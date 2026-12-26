@@ -2503,6 +2503,70 @@ test('what he typed outlives a reload, for his account only, at most a day, and 
   });
 });
 
+test('a draft that has no room, or is longer than anything she takes, leaves no older one to come back after a reload', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), { MOST_DRAFT } = await d.ssr('/src/shared/novie-hints.ts'), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
+    const stored = () => d.w.localStorage.getItem(KEY), again = () => new NovieTab('u1', m.deps).snapshot().draft;
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    tab.type('Old'); assert.equal(again(), 'Old');
+    tab.type('x'.repeat(MOST_DRAFT)); assert.equal(again().length, MOST_DRAFT);
+    tab.type('x'.repeat(MOST_DRAFT + 1)); assert.deepEqual([stored(), again()], [null, '']);
+    tab.type('Old');
+    // The browser has room for ten letters more, and that only once.
+    const proto = Object.getPrototypeOf(d.w.localStorage), real = proto.setItem;
+    proto.setItem = function (k, v) { if (String(v).includes('no room')) throw new Error('QuotaExceededError'); real.call(this, k, v); };
+    try {
+      tab.type('Old, and for this there is no room');
+      assert.equal(stored(), null, 'the older words must not come back');
+      assert.equal(tab.snapshot().draft, 'Old, and for this there is no room', 'the box has them all the same');
+      tab.type('Short'); assert.equal(again(), 'Short');
+    } finally { proto.setItem = real; }
+    tab.close();
+  });
+});
+
+test('a message of which nobody knows keeps its number over a second reload too, and one that came back without a reload as well', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), stored = () => JSON.parse(d.w.localStorage.getItem('noevia.v2.novieTab.draft'));
+    for (const how of ['reloaded twice', 'the line broke, then a reload']) {
+      const m = madeUp(); let tab = new NovieTab('u1', m.deps);
+      await tab.open(); tab.type('One'); void tab.send(); await tick();
+      const { message_id: number } = sent(m)[0], { since } = stored().sent;
+      if (how === 'reloaded twice') { tab = new NovieTab('u1', m.deps); await tab.open(); await tick(); } else { m.cut(); await tick(10); }
+      assert.equal(tab.snapshot().draft, 'One', how);
+      tab.type('One\n\nand more'); // anything that writes it down again
+      tab.type('Something else'); assert.equal(stored().sent, undefined, `${how}: other words are another message`); tab.type('One\n\nand more');
+      assert.deepEqual(stored().sent, { id: number, text: 'One', since }, how);
+      tab = new NovieTab('u1', m.deps); await tab.open(); await tick();
+      tab.type('One'); void tab.send(); await tick();
+      assert.equal(sent(m).at(-1).message_id, number, how);
+      tab.close();
+    }
+  });
+});
+
+test('two tabs of his show one draft: what is typed or sent in one is so in the other, and neither says it a second time', async () => {
+  await withDom(server, { handler: accountServer({ answer: (p) => (p === '/status' ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { messages: [], older: null }) }) }, async (d) => {
+    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
+    const { novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts'), here = novieTabOf('u1'), there = new NovieTab('u1', m.deps), box = () => here.snapshot().draft;
+    /** Something happens in the other tab, and the browser tells this one. */
+    const other = async (does) => { const was = d.w.localStorage.getItem(KEY); does(); await tick(); const now = d.w.localStorage.getItem(KEY); if (now !== was) d.w.dispatchEvent(new d.w.StorageEvent('storage', { key: KEY, oldValue: was, newValue: now })); };
+    await here.open(); await there.open(); await tick();
+    await other(() => there.type('Pay the bill')); assert.equal(box(), 'Pay the bill');
+    await other(() => void there.send());
+    const { id } = JSON.parse(d.w.localStorage.getItem(KEY)).sent;
+    assert.deepEqual([box(), here.unsent().kept.id], ['Pay the bill', id], 'on its way there: under the same number it can only be said once');
+    await other(() => m.say({ event: 'accepted', run: 'r_1' })); assert.equal(box(), '', 'she has it');
+    // This box holds something else: it stays, and so does another account's draft.
+    here.type('Mine'); const mine = d.w.localStorage.getItem(KEY);
+    const tell = (was, now) => d.w.dispatchEvent(new d.w.StorageEvent('storage', { key: KEY, oldValue: was, newValue: now }));
+    tell(null, JSON.stringify({ user: 'u1', text: 'Hi', at: Date.now() })); assert.equal(box(), 'Mine');
+    tell(mine, JSON.stringify({ user: 'u2', text: 'Hi', at: Date.now() })); assert.equal(box(), 'Mine');
+    there.close(); here.close(); (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams();
+  });
+});
+
 test('a reload while nobody knows whether his message has arrived: she never reads it twice, and it is never lost', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
@@ -2741,8 +2805,12 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
-const wrote = (m, n, text = `Hers ${n}`) => { const id = `m_b${n}`; m.she.messages = [...m.she.messages, { ...line(id, 'novie', text), began: true }]; m.she.began = { message: id, at: soon(), mark: String(1_798_000_000_000 + n), seen: false }; m.she.chat = 't_1'; };
-const toldSeen = (m) => m.asked.filter((a) => a.p === '/seen').map((a) => a.body);
+/** The mark of the n-th one, and when that was: her door tells the time to the second. */
+const BEGAN = Math.floor(Date.now() / 1000) * 1000 - 60_000;
+const mark = (n) => String(BEGAN + n * 5000 + 372);
+const wrote = (m, n, text = `Hers ${n}`, more = {}) => { const id = `m_b${n}`; m.she.messages = [...m.she.messages, { ...line(id, 'novie', text), at: new Date(BEGAN + n * 5000).toISOString(), began: true, ...more }]; m.she.began = { message: id, at: new Date(BEGAN + n * 5000).toISOString(), mark: mark(n), seen: false }; m.she.chat = 't_1'; };
+/** What her door was told he has seen. The very first moment tells nothing: with it the page asks how far that is. */
+const toldSeen = (m) => m.asked.filter((a) => a.p === '/seen' && a.body.mark !== '0000000000001').map((a) => a.body);
 const unread = (tab) => tab.snapshot().unread;
 
 test('she writes first: two of them come before him together, and her door is told of both at once, not only with the next look', async () => {
@@ -2753,9 +2821,9 @@ test('she writes first: two of them come before him together, and her door is to
     await tab.open(); wrote(m, 1); await look(); wrote(m, 2); await look();
     assert.deepEqual(unread(tab), ['m_b1', 'm_b2']);
     tab.saw('m_b1'); tab.saw('m_b2'); await tick(); await tick();
-    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], ['1798000000001', '1798000000002']]);
+    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(1), mark(2)]]);
     // Her door's clock is behind: it takes less than it was told, and is not asked again and again.
-    wrote(m, 3); await look(); let asked = 0; m.she.answer['/seen'] = () => ((asked += 1) > 9 ? refuse('door_failed') : new Response(JSON.stringify({ mark: '1798000000002' }), { status: 200 })); tab.saw('m_b3'); await tick(); await tick();
+    wrote(m, 3); await look(); let asked = 0; m.she.answer['/seen'] = () => ((asked += 1) > 9 ? refuse('door_failed') : new Response(JSON.stringify({ mark: mark(2) }), { status: 200 })); tab.saw('m_b3'); await tick(); await tick();
     assert.equal(asked, 1);
     tab.close();
   });
@@ -2774,21 +2842,22 @@ test('she writes first: it is there with the next look, unread until he has seen
     shown = false; tab.saw('m_b1'); await tick();
     assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'a page that nobody sees has shown him nothing');
     shown = true; tab.saw('m_b9'); tab.saw('m_b1'); await tick(); tab.saw('m_b1'); await tick();
-    assert.deepEqual([unread(tab), toldSeen(m)], [[], [{ mark: '1798000000001', chat: 't_1' }]]);
+    assert.deepEqual([unread(tab), toldSeen(m)], [[], [{ mark: mark(1), chat: 't_1' }]]);
     await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [[], 1], 'and not again');
     // Seen on his other device.
     wrote(m, 2); await look(); assert.deepEqual(unread(tab), ['m_b2']);
     m.she.began.seen = true; await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [[], 1]);
     // Nobody can say just now: what the page knows stays. "There is none" is an answer.
     wrote(m, 3); await look(); const { began } = m.she; m.she.began = undefined; await look(); assert.deepEqual(unread(tab), ['m_b3']);
-    m.she.began = null; await look(); assert.deepEqual(unread(tab), []);
+    m.she.began = null; await look(); assert.deepEqual(unread(tab), []); m.she.messages.pop();
     // Seen, and the next one is there before she was asked again: only what is new to her door is told.
     wrote(m, 4); await look(); tab.saw('m_b4'); await tick(); wrote(m, 5); await look();
-    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [['m_b5'], ['1798000000001', '1798000000004']]);
+    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [['m_b5'], [mark(1), mark(4)]]);
     m.she.began.seen = true; await look();
     // He writes to her: her door counts what came before as seen, and so does the page.
-    m.she.began = began; await look(); assert.deepEqual(unread(tab), ['m_b3']);
-    tab.type('Hello'); void tab.send(); await tick(); assert.deepEqual(unread(tab), []);
+    wrote(m, 6); await look(); m.she.began = began; await look(); assert.deepEqual(unread(tab), ['m_b6'], 'an older one says nothing new');
+    tab.type('Hello'); void tab.send(); await tick(); assert.deepEqual(unread(tab), ['m_b6'], 'not before she has it');
+    m.say({ event: 'accepted', run: 'r_1' }); await tick(); assert.deepEqual(unread(tab), []);
     tab.close();
   });
 });
@@ -2803,18 +2872,101 @@ test('two of hers: seen goes up to the last one before the first he has not seen
     tab.saw('m_b2'); await tick();
     assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'the one before it he has not seen, and "up to here" would say so');
     m.she.answer['/seen'] = () => refuse('away', 503);
-    tab.saw('m_b1'); await tick(); assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], ['1798000000002']]);
+    tab.saw('m_b1'); await tick(); assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(2)]]);
     delete m.she.answer['/seen']; await look();
     assert.deepEqual([unread(tab), toldSeen(m).length, m.she.began.seen], [[], 2, true], 'told again, and he sees no mark for it');
     // Another chat is open there now.
     wrote(m, 3); await look(); m.she.answer['/seen'] = () => refuse('not_found'); tab.saw('m_b3'); await tick(); await look();
     // One that the history doesn't have is not looked for again and again.
-    delete m.she.answer['/seen']; m.she.began = { message: 'm_gone', at: soon(), mark: '1798000000009', seen: false };
+    delete m.she.answer['/seen']; m.she.began = { message: 'm_gone', at: soon(), mark: mark(9), seen: false };
     const pagesAsked = () => m.asked.filter((a) => a.p.startsWith('/history')).length;
     await look(); const was = pagesAsked(); await look(); await look(); assert.equal(pagesAsked(), was);
     const before = toldSeen(m).length; m.she.unlocked = false; await look();
     assert.deepEqual([tab.snapshot().at, unread(tab)], ['locked', []]);
     tab.saw('m_gone'); await tick(); assert.equal(toldSeen(m).length, before);
+    tab.close();
+  });
+});
+
+test('an answer that was asked for before he saw it brings no mark back: seen here, and seen by writing to her', async () => {
+  await withDom(server, {}, async (d) => {
+    for (const how of ['seen', 'he writes', 'he writes, and it waits']) {
+      const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+      m.she.messages = many(100, 104); m.she.began = null; m.she.chat = 't_1';
+      const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+      await tab.open();
+      if (how === 'he writes, and it waits') { m.she.runs = ['r_0']; m.she.novie = 'answering'; }
+      wrote(m, 1); await tab.open(); await tick(); assert.deepEqual(unread(tab), ['m_b1'], how);
+      const old = m.she.began, slow = held(() => status({ began: old, chat: 't_1', runs: m.she.runs, novie: m.she.novie }));
+      m.she.answer['/status'] = slow.answer; const asked = tab.look(); await tick();
+      if (how === 'seen') tab.saw('m_b1'); else { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_9' }); }
+      await tick(); assert.deepEqual(unread(tab), [], how);
+      delete m.she.answer['/status']; slow.go(); await asked; await tick(20);
+      assert.deepEqual([unread(tab), toldSeen(m).length], [[], how === 'seen' ? 1 : 0], `${how}: the older answer`);
+      // A message that doesn't reach her is no word that he has seen anything; and another chat counts for itself.
+      if (how === 'seen') { wrote(m, 2); await look(); m.she.send = () => refuse('busy', 503); tab.type('Hello'); await tab.send(); await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [['m_b2'], 1]);
+        m.she.chat = 't_2'; m.she.messages = []; m.she.began = null; await look(); wrote(m, 1); m.she.chat = 't_2'; await look(); assert.deepEqual(unread(tab), ['m_b1'], 'another chat'); }
+      tab.close();
+    }
+  });
+});
+
+test('two of hers before one look: both count, so a short one does not make a long one before it seen; where he has seen the first elsewhere, only the second is new', async () => {
+  await withDom(server, {}, async (d) => {
+    for (const upTo of ['0000000000001', mark(1), 'not to be had']) {
+      const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+      wrote(m, 1, 'A long one.'); wrote(m, 2, 'A short one.');
+      m.she.answer['/seen'] = () => (upTo === 'not to be had' ? refuse('away', 503) : new Response(JSON.stringify({ mark: upTo }), { status: 200 }));
+      const tab = new (await load(d))('u1', m.deps); await tab.open(); await tick();
+      assert.deepEqual([[...unread(tab)].sort(), m.asked.filter((a) => a.p === '/seen').map((a) => a.body)], [upTo === '0000000000001' ? ['m_b1', 'm_b2'] : ['m_b2'], [{ mark: '0000000000001', chat: 't_1' }]], upTo);
+      delete m.she.answer['/seen'];
+      tab.saw('m_b2'); await tick();
+      if (upTo === '0000000000001') { assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'the long one he has not seen'); tab.saw('m_b1'); await tick(); }
+      assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(2)]], upTo);
+      tab.close();
+    }
+  });
+});
+
+test('what she begins answers nothing he wrote: a message of his that failed, or that she keeps, says so until she has answered it', async () => {
+  const at = (s) => ({ at: new Date(Date.now() + s * 1000).toISOString() });
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const [code, text, says] of [['model', '', 'novie model'], ['model', 'Half', 'novie Half model'], ['kept', '', 'novie back']]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps); m.she.began = null; m.she.chat = 't_1';
+      await tab.open(); await ends(m, tab, code, text);
+      m.she.messages = [{ ...line('m_1', 'him', 'Hello'), ...at(1) }, { ...line('m_b1', 'novie', 'By the way.'), ...at(2), began: true }, ...(text ? [{ ...line('m_2', 'novie', text), ...at(3) }] : [])];
+      await tab.open(); await tick();
+      assert.deepEqual(texts(tab), ['him Hello', says, 'novie By the way.'], `${code} ${text}`);
+      m.she.messages = [...m.she.messages.slice(0, 2), { ...line('m_3', 'novie', 'Hi.'), ...at(4) }];
+      await tab.open(); await tick();
+      assert.deepEqual(texts(tab), ['him Hello', 'novie By the way.', 'novie Hi.'], `${code} ${text}: answered`);
+      tab.close();
+    }
+  });
+});
+
+test('on the page: seen in the very moment in which the page goes is told when he is back; one with only a picture has its words between the marks', async () => {
+  await withDom(server, {}, async (d) => {
+    const watched = [], before = global.IntersectionObserver, m = madeUp(); let shown = true; m.deps.visible = () => shown;
+    wrote(m, 1, '', { pictures: 1 });
+    const { tab } = await page(d, m);
+    d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn) { this.fn = fn; } observe(el) { watched.push([el, this.fn]); } disconnect() {} };
+    try {
+      wrote(m, 2, 'And this.'); await d.act(async () => { await tab.open(); });
+      const el = d.q('[data-line="m_b1"]'), [from, to] = ['start', 'end'].map((x) => el.querySelector(`[data-novie-began-${x}]`)), words = [...el.querySelectorAll('p')].find((p) => /picture/i.test(p.textContent));
+      assert.ok(words && from.compareDocumentPosition(words) & 4 && words.compareDocumentPosition(to) & 4, 'something stands between them that can be covered');
+      shown = false;
+      await d.act(async () => { for (const [x, fn] of watched) if (d.q('[data-line="m_b2"]').contains(x)) fn([{ isIntersecting: true }]); await tick(); });
+      assert.ok(d.q('[data-line="m_b2"] [data-novie-new]'), 'nobody has seen it');
+      shown = true;
+      await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); await tick(); });
+      assert.ok(!d.q('[data-line="m_b2"] [data-novie-new]'), 'told now');
+    } finally { global.IntersectionObserver = before; }
+    const { NovieSign, NovieSays } = await d.ssr('/src/v2/components/NovieSign.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    await d.mount(d.React.createElement('div', null, d.React.createElement(NovieSign), d.React.createElement(NovieSays)));
+    await d.act(async () => { tellHer({ at: 'open', mood: null, working: false, running: false, asleepOver: false, wrote: true, stop: null }); });
+    assert.ok(d.q('[data-novie-wrote]')); assert.equal(d.text(), ', has written to you', 'nobody knows how she is, and the dot is said all the same');
     tab.close();
   });
 });

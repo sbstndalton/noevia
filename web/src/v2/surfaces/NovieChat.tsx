@@ -221,9 +221,10 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     }
     const justSent = followed.current !== sent;
     followed.current = sent;
-    // What she writes first and is longer than the view is met at its beginning, once: at its end he would not see how it begins.
-    const hers = last?.kind === 'said' && last.began && unread.includes(last.id) && metFirst.current !== last.id ? [...el.querySelectorAll<HTMLElement>('[data-novie-began]')].pop() : undefined;
-    if (hers && atEnd.current && !justSent && hers.offsetHeight > el.clientHeight - (parseFloat(getComputedStyle(el).paddingBottom) || 0) - 24) {
+    // What she writes first and is longer than the view is met at its beginning, once: at its end he would not see how it begins. With several, at the first he hasn't seen.
+    const all = last?.kind === 'said' && last.began && unread.includes(last.id) && metFirst.current !== last.id ? [...el.querySelectorAll<HTMLElement>('[data-novie-began]')] : [];
+    const hers = all.find((x) => unread.includes(x.dataset.line!)), end = all.at(-1);
+    if (hers && end && atEnd.current && !justSent && end.offsetTop + end.offsetHeight - hers.offsetTop > el.clientHeight - (parseFloat(getComputedStyle(el).paddingBottom) || 0) - 24) {
       metFirst.current = last!.id;
       el.scrollTop = hers.offsetTop - 24;
       atEnd.current = false;
@@ -435,7 +436,14 @@ function Began({ id, saw, children }: { id: string; /** Only while it is unread.
   const t = useT();
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   const says = useSeen(saw ? id : '', end, false, start);
-  useEffect(() => { if (says === 'seen') saw?.(id); }, [says, id, saw]);
+  useEffect(() => {
+    if (says !== 'seen' || !saw) return undefined;
+    // The page can be gone in the very moment in which he has seen it: then it is told when he is back.
+    const tell = () => saw(id);
+    tell();
+    document.addEventListener('visibilitychange', tell);
+    return () => document.removeEventListener('visibilitychange', tell);
+  }, [says, id, saw]);
   return (
     <div className="nt-began">
       <span ref={start} aria-hidden data-novie-began-start="" className="nt-mark" />
@@ -450,7 +458,7 @@ const Said = memo(function Said({ line, when, next, saw }: { line: Line; when: s
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>;
-  const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' ');
+  const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
@@ -458,13 +466,13 @@ const Said = memo(function Said({ line, when, next, saw }: { line: Line; when: s
         ? <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
         : (
           <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
-            {line.began ? <Began id={line.id} saw={saw}>{words}</Began> : words}
+            {line.began ? <Began id={line.id} saw={saw}>{words}{over}</Began> : words}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>
         )}
       {next && <p className="nt-under" role="status" data-novie-next="">{t(TOLD.next)}</p>}
-      {more && <p className="nt-over">{more}</p>}
+      {!line.began && over}
     </>
   );
 });

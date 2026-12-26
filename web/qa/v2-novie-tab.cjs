@@ -507,7 +507,7 @@ async function writesFirst(browser) {
       await passkey(ctx, page, base); await page.locator('[data-novie-unlock]').click(); await page.locator('[data-novie-box]').waitFor({ timeout: 15000 });
       return { page, wrong };
     };
-    const seen = async () => (await door(base)).heard.filter((h) => h.do === 'seen').length;
+    const seen = async () => (await door(base)).heard.filter((h) => h.do === 'seen' && h.mark !== '0000000000001').length; // with the very first moment the page only asks how far he has seen
     const look = (page) => page.evaluate(() => window.dispatchEvent(new Event('online'))); // she is asked at once
     const state = (page, text) => page.evaluate((x) => { const el = document.querySelector('.nt-scroll'), it = [...document.querySelectorAll('[data-novie-began]')].find((e) => e.textContent.includes(x)), r = it?.getBoundingClientRect(), v = el.getBoundingClientRect(), dot = it?.querySelector('[data-novie-new]')?.getBoundingClientRect(); return { there: !!it, dot: !!dot, drawn: !!dot && dot.width > 0 && dot.left >= 0, top: r ? Math.round(r.top - v.top) : null, high: r ? Math.round(r.height) : null, below: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), pill: document.querySelector('[data-novie-below]')?.dataset.novieBelow ?? null, menu: document.querySelectorAll('[data-novie-wrote]').length }; }, text);
     try {
@@ -550,15 +550,24 @@ async function writesFirst(browser) {
       const end = await state(page, 'That was all');
       check(!end.dot && await seen() === 3, `${at}: read to its end`, { end, seen: await seen() });
 
+      // Two at once, a long one and a short one after it: met at the beginning of the first, and the short one alone tells nothing.
+      await door(base, { begins: [`Two at once.\n\n${Array.from({ length: 40 }, (_, i) => `Bit ${i + 1}. ${'A few words about the harbour. '.repeat(3)}`).join('\n\n')}`, 'And a short one.'] }); await look(page); await page.waitForFunction(() => document.body.innerText.includes('And a short one.'), null, { timeout: 8000 }); await page.waitForTimeout(900);
+      const [one, two] = [await state(page, 'Two at once'), await state(page, 'And a short one')];
+      check(one.top >= 0 && one.top < 80 && one.dot && two.dot && await seen() === 3, `${at}: two at once: met at the beginning of the first, and none is seen yet`, { one, two, seen: await seen() });
+      await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-5-two.png`) });
+      await page.locator('.nt-scroll').evaluate(async (el) => { for (let i = 0; i < 200 && el.scrollHeight - el.scrollTop - el.clientHeight > 1; i += 1) { el.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true })); el.scrollTop += 300; await new Promise((r) => setTimeout(r, 30)); } }); await page.waitForTimeout(900);
+      const both = await seen();
+      check(!(await state(page, 'Two at once')).dot && !(await state(page, 'And a short one')).dot && both > 3, `${at}: and both once he has read to the end`, { both });
+
       // Elsewhere in the app the sign in the menu says it. Locked, nothing does.
       await page.evaluate(() => { window.location.hash = '#/chat'; }); await page.waitForTimeout(500);
       await door(base, { begins: 'One more thing.' });
       await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.waitForTimeout(100); await page.evaluate(() => { window.location.hash = '#/chat'; }); await page.waitForTimeout(1200);
       const menu = await page.evaluate(() => { const c = document.querySelector('[data-novie-wrote]'), r = c?.getBoundingClientRect(); return { dot: !!c && r.width > 3, says: c?.closest('button, a')?.textContent ?? '' }; });
-      check(menu.dot && /has written to you/.test(menu.says) && await seen() === 3, `${at}: on another page the sign in the menu says that she has written`, { menu, seen: await seen() });
+      check(menu.dot && /has written to you/.test(menu.says) && await seen() === both, `${at}: on another page the sign in the menu says that she has written`, { menu, seen: await seen() });
       await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-4-menu.png`) });
       await door(base, { forget: true }); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 9000 }); await page.waitForTimeout(500);
-      check(await page.locator('[data-novie-wrote], [data-novie-new], [data-novie-began]').count() === 0 && !/One more thing/.test(await page.locator('body').innerText()) && await seen() === 3, `${at}: locked, nothing says anything about it`);
+      check(await page.locator('[data-novie-wrote], [data-novie-new], [data-novie-began]').count() === 0 && !/One more thing/.test(await page.locator('body').innerText()) && await seen() === both, `${at}: locked, nothing says anything about it`);
       check(wrong.length === 0, `${at}: no error on the page`, wrong);
     } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await open[0]?.pages()[0]?.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-broken.png`) }).catch(() => {}); } finally { for (const c of open) await c.close(); child.kill(); }
   }

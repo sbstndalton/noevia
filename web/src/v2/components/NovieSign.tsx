@@ -21,5 +21,6 @@ export function NovieSign() {
 export function NovieSays() {
   const t = useT();
   const { mood, wrote } = useHer();
-  return mood && <span className="sr-only">, {t(mood === 'awake' ? 'rail.hers.awake' : 'rail.hers.asleep')}{wrote && `, ${t('rail.hers.wrote')}`}</span>;
+  const says = [mood && t(mood === 'awake' ? 'rail.hers.awake' : 'rail.hers.asleep'), wrote && t('rail.hers.wrote')].filter(Boolean);
+  return says.length > 0 && <span className="sr-only">, {says.join(', ')}</span>;
 }

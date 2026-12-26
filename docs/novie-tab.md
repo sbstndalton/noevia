@@ -74,7 +74,8 @@ The page fetches it with the next look at her (on her own page within seconds; o
 at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
 really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
 never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
-it goes up to the last one before the first that he hasn't seen. What doesn't arrive is told with the next look. A message of his counts as
+it goes up to the last one before the first that he hasn't seen. What doesn't arrive is told with the next look. Her door names only the
+newest one, so when there are more the page asks how far he has seen, by telling the very first moment (`0000000000001`), which changes nothing. A message of his counts as
 well. Nothing of it is stored in the browser.
 
 ## When the browser leaves
@@ -163,7 +164,9 @@ the passkey was read, when unlocking last came to nothing, and his own words tha
   soon as she has read it, it has become a message of its own, or it is back in the box;
 - his draft (`noevia.v2.novieTab.draft`): what stands in her box, and a message that may not have arrived yet, with its
   number, so that it can't be said twice. It goes as soon as she has it and a day after he last wrote. A locked page says
-  nothing about it.
+  nothing about it. A message that came back keeps its
+  number for as long as it stands in the box. When the browser has no room, or the draft is longer than anything she takes (400,000 letters),
+  nothing is written down, and no older draft stays in its place. Two tabs of his share the one draft.
 
 Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
