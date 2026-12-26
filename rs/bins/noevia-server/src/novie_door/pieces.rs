@@ -110,12 +110,13 @@ pub async fn names(app: &Arc<App>, user: &str) -> Result<Vec<(String, String)>, 
     with_reader(app, user, &None, |r| r.names()).await
 }
 
-/// Reads. On a refusal the project comes along when it is one of his.
+/// Reads. `alone`: `place` is every place there is. On a refusal the project comes along when it is one of his.
 pub async fn read(
     app: &Arc<App>,
     user: &str,
     ask: Ask,
     diary_on: bool,
+    alone: bool,
     place: OwnedSemaphorePermit,
 ) -> Result<Read, (No, Option<String>)> {
     let place = &Some(Arc::new(place));
@@ -134,7 +135,7 @@ pub async fn read(
         }
         Ask::Item(p, item) => {
             let project = p.clone();
-            with_reader(app, user, place, move |r| r.item(&p, &item, diary_on))
+            with_reader(app, user, place, move |r| r.item(&p, &item, diary_on, alone))
                 .await
                 .map(|got| Read {
                     got,

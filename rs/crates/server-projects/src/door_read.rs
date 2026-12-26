@@ -122,10 +122,10 @@ fn word(state: &str) -> String {
         .collect()
 }
 
-/// The longest document and the longest stored chat that are read, in bytes. A chat's own cap is 30 MiB. With two
-/// readings at a time (noevia-server `novie_door.rs`) that bounds the memory the door can take.
-const LONGEST_DOCUMENT: u64 = 16 * 1024 * 1024;
-const LONGEST_CHAT: u64 = 32 * 1024 * 1024;
+/// A document or a stored chat longer than this, in bytes, is read alone, while nobody else reads
+/// (noevia-server `novie_door.rs`): that bounds the memory the door takes. She gets it whole all the same.
+const LONG_DOCUMENT: u64 = 16 * 1024 * 1024;
+const LONG_CHAT: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum No {
@@ -134,6 +134,8 @@ pub enum No {
     /// A chat that used the Diary, while his Diary switch for her is off.
     DiaryOff,
     Unavailable,
+    /// Long: ask again when nobody else reads.
+    Alone,
 }
 
 /// What was read, and whether a chat that used the Diary is in it.
@@ -336,8 +338,8 @@ impl Reader<'_> {
         })
     }
 
-    /// One part with its whole text. `diary_on`: his Diary switch for her.
-    pub fn item(&self, project: &str, item: &str, diary_on: bool) -> Result<Got, No> {
+    /// One part with its whole text. `diary_on`: his Diary switch for her. `alone`: nobody else reads.
+    pub fn item(&self, project: &str, item: &str, diary_on: bool, alone: bool) -> Result<Got, No> {
         let p = self.project(project)?;
         let one = |piece| {
             Ok(Got {
@@ -377,8 +379,13 @@ impl Reader<'_> {
                 .title(name)
                 .at(file.get("updatedAt"));
             let dir = self.dir()?;
-            if sources::text_len(&dir, project, file).is_some_and(|n| n > LONGEST_DOCUMENT) {
+            let long = sources::text_len(&dir, project, file).unwrap_or(0);
+            if long > sources::MAX_TEXT {
+                // Noevia itself reads no longer one, for nobody.
                 return one(piece.state("too_long"));
+            }
+            if long > LONG_DOCUMENT && !alone {
+                return Err(No::Alone);
             }
             return one(match sources::text(&dir, project, file) {
                 Ok(text) if !text.is_empty() => piece.text(&text),
@@ -394,10 +401,9 @@ impl Reader<'_> {
             .ok_or(No::Missing)?;
         // First of all: whether it used the Diary is told by reading it.
         let long = transcript::stamp(self.data_dir, self.user, id)
-            .is_ok_and(|[t, _]| t.is_some_and(|(_, len, _)| len > LONGEST_CHAT));
-        if long {
-            let piece = Piece::new(format!("chat:{id}"), "chat", By::Foreign);
-            return one(piece.state("too_long"));
+            .is_ok_and(|[t, _]| t.is_some_and(|(_, len, _)| len > LONG_CHAT));
+        if long && !alone {
+            return Err(No::Alone);
         }
         // Known already: its messages aren't even read.
         let known = self.diary_chat(id);
@@ -569,10 +575,10 @@ mod tests {
                 used_diary: &|_| false,
                 used_diary_in: &|_, _| after,
             };
-            let shut = reader.item("p", "chat:c-1", false);
+            let shut = reader.item("p", "chat:c-1", false, true);
             assert_eq!(shut.is_err(), diary, "{after:?}");
             assert!(!diary || shut == Err(No::DiaryOff));
-            let open = reader.item("p", "chat:c-1", true).unwrap();
+            let open = reader.item("p", "chat:c-1", true, true).unwrap();
             assert_eq!((open.diary, open.pieces.len()), (diary, 2));
         }
     }

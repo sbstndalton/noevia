@@ -79,8 +79,10 @@ const BAD_A_MINUTE: usize = 30;
 const KNOCKS_A_MINUTE: usize = 300;
 /// How many read his projects at the same time, and how long another one waits for its turn. Reading a long chat takes
 /// memory and a while, and every page of it reads it again.
-const READING: usize = 2;
+const READING: u32 = 2;
 const TURN: Duration = Duration::from_secs(5);
+/// The same for a long one, which waits until nobody reads.
+const ALONE: Duration = Duration::from_secs(15);
 const CONNECTIONS: usize = 8;
 const MINUTE: Duration = Duration::from_secs(60);
 const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -158,7 +160,7 @@ impl Live {
             }),
             storing: Mutex::new(()),
             files: Mutex::default(),
-            reading: Arc::new(Semaphore::new(READING)),
+            reading: Arc::new(Semaphore::new(READING as usize)),
             knocks: Mutex::default(),
             asked: Mutex::default(),
             bad: Mutex::default(),
@@ -281,11 +283,12 @@ pub mod testing {
     use super::{App, Live};
     use std::sync::Arc;
 
-    /// Takes every place for reading, until what comes back is dropped.
-    pub fn hold_reading(app: &App) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    /// Takes so many of the two places for reading, until what comes back is dropped.
+    pub fn hold_reading(app: &App, places: u32) -> Option<tokio::sync::OwnedSemaphorePermit> {
         let live = &app.config.novie_door.as_ref()?.live;
-        let all = u32::try_from(super::READING).ok()?;
-        Arc::clone(&live.reading).try_acquire_many_owned(all).ok()
+        Arc::clone(&live.reading)
+            .try_acquire_many_owned(places)
+            .ok()
     }
 
     /// Her files are busy for so long: a slow disk under a request of hers.
@@ -600,7 +603,7 @@ impl From<No> for Refusal {
         match no {
             No::Missing => Refusal::Missing,
             No::DiaryOff => Refusal::DiaryOff,
-            No::Unavailable => Refusal::Unavailable,
+            No::Unavailable | No::Alone => Refusal::Unavailable,
         }
     }
 }
@@ -832,13 +835,21 @@ type Done = Result<(Value, Option<String>, bool), (Refusal, Option<String>)>;
 async fn read(app: &Arc<App>, settings: &Settings, ask: Ask, query: Option<&str>) -> Done {
     let user = settings.account.as_str();
     let diary_on = matches!(ask, Ask::Item(..)) && bridge::chats_open(app, user).await;
-    let turn = Arc::clone(&settings.live.reading).acquire_owned();
-    let Ok(Ok(place)) = tokio::time::timeout(TURN, turn).await else {
-        return Err((Refusal::Slow(now_s() + TURN.as_secs() as i64), None));
-    };
-    let read = pieces::read(app, user, ask, diary_on, place)
-        .await
-        .map_err(|(no, project)| (no.into(), project))?;
+    let mut read = Err((No::Alone, None));
+    // A long one is found out only on the way: then once more, with every place, so that nobody else reads meanwhile.
+    for alone in [false, true] {
+        let places = if alone { READING } else { 1 };
+        let wait = if alone { ALONE } else { TURN };
+        let turn = Arc::clone(&settings.live.reading).acquire_many_owned(places);
+        let Ok(Ok(place)) = tokio::time::timeout(wait, turn).await else {
+            return Err((Refusal::Slow(now_s() + TURN.as_secs() as i64), None));
+        };
+        read = pieces::read(app, user, ask.clone(), diary_on, alone, place).await;
+        if !matches!(read, Err((No::Alone, _))) {
+            break;
+        }
+    }
+    let read = read.map_err(|(no, project)| (no.into(), project))?;
     let project = read.project;
     let Some(body) = pieces::page(&read.got.pieces, query) else {
         return Err((Refusal::Missing, project));

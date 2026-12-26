@@ -3,7 +3,7 @@
 use crate::{js, Ctx, Reply};
 use js_json::{wtf16, JValue};
 use std::io::Read;
-const MAX_TEXT: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_TEXT: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextUnavailable;
 

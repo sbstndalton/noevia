@@ -76,7 +76,9 @@ once; a longer text goes on under the same id.
 A no is `{"error": "<word>"}`: `key` (401), `signature`, `late`, `twice`, `off`, `diary_off` (403), `missing` (404, also for
 another account's id), `slow` (429, with `until`), `unavailable` (503). Limits: 120 requests a minute, 8 connections, 30 requests
 a minute without a good key, signature or time, 300 of any kind. Two are read at a time; whoever waits longer than 5 seconds
-gets `slow`. A document over 16 MiB or a stored chat over 32 MiB comes without text, with the state `too_long`.
+gets `slow`. A document over 16 MiB or a stored chat over 32 MiB is read alone, while nobody else
+reads, and comes whole, page by page. Only a document over 64 MiB, which Noevia reads for nobody, comes without text, with the
+state `too_long`.
 
 ## The switch
 
