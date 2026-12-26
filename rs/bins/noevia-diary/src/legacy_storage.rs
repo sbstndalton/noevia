@@ -523,10 +523,10 @@ impl MigrationGate for FileMigrationGate {
         })?;
         let lock = crate::held_lock::HeldLock::wait(&self.tenant_root.join("managed-diary.lock"))
             .map_err(|e| BackendError::Os {
-                errno: e.raw_os_error().unwrap_or(0),
-                filename: None,
-                filename2: None,
-            })?;
+            errno: e.raw_os_error().unwrap_or(0),
+            filename: None,
+            filename2: None,
+        })?;
         MIGRATION_DEPTH.with(|d| {
             d.borrow_mut().insert(self.tenant_root.clone(), 1);
         });
