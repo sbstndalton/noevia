@@ -798,9 +798,14 @@ mod tests {
         assert_eq!((e.others(), e.old), (0, Some(false)));
     }
 
-    /// The list may hold nothing but the clock and the tools of the public web's box.
+    /// Exactly the clock and the tools of the public web's box. One more is a decision, not an addition: it has to be made here, too.
     #[test]
-    fn no_lookup_reaches_the_persons_things() {
+    fn the_lookups_are_the_clock_and_the_public_web_and_nothing_else() {
+        let web = ["search", "extract", "research", "crawl", "map"].map(|t| format!("tavily_{t}"));
+        let pinned: Vec<&str> = std::iter::once("get_current_time")
+            .chain(web.iter().map(String::as_str))
+            .collect();
+        assert_eq!(LOOKUPS.as_slice(), pinned.as_slice());
         const BOXES: &str = include_str!("../../../../core/server/mcp-toolbox-manifest.cjs");
         for name in LOOKUPS.iter().filter(|n| **n != "get_current_time") {
             let at = BOXES.find(&format!("'{name}'")).unwrap();
