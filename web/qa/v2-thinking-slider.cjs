@@ -5,8 +5,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -19,18 +19,9 @@ const check = (ok, msg) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${msg}`);
 };
 
-const freePort = () =>
-  new Promise((res, rej) => {
-    const s = net.createServer();
-    s.once('error', rej);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-  });
 
 async function startStub() {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, QA_PER_CHAT_MODEL: '1', QA_AI_PANE: '1' },
@@ -131,7 +122,29 @@ async function walk(browser, size, scheme) {
     check(Math.abs(await knob() - x(1)) <= 1.5 && high.test(await words.innerText()), `${at}: refused: it says so, and the knob is back at what is set`);
     await p.keyboard.press('Escape'); await p.waitForTimeout(700);
     check(await p.locator(slider).count() === 0, `${at}: Escape closes the menu`);
-  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot(p, `slider-${size.name}-${scheme}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]} [set: ${puts.join()}; ${await p.evaluate(() => { const s = document.querySelector('[data-step-slider]'); return s ? `${s.getAttribute('aria-valuetext')}, ${s.getAttribute('aria-disabled') ? 'waiting for the server' : 'at rest'}` : 'no slider'; }).catch(() => '')}]`); await shot(p, `slider-${size.name}-${scheme}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
+}
+
+/** Set to Auto and opened again: the level must still be there, or nobody gets away from Auto. In a new chat, a running one and a project's, after a reload each. */
+async function stays(browser, size) {
+  const at = `${size.name}: on Auto`, { child, base } = await startStub(), { ctx, p, puts } = await openChat(browser, base, size, 'dark');
+  try {
+    const work = await p.evaluate(async () => (await fetch('/api/workspace')).json());
+    const inProject = work.projects.find((x) => x.chats?.length)?.chats[0].id, running = work.freeChats[0]?.id;
+    check(!!inProject && !!running, `${at}: the made-up server has a running chat and a project's`);
+    for (const [what, hash] of [['new chat', '#/chat'], ['running chat', `#/chat/${running}`], ['project chat', `#/chat/${inProject}`]]) {
+      await p.goto(`${base}/ui-v2.html${hash}`); await p.reload(); await p.locator(chip).waitFor({ timeout: 15000 }); await p.waitForTimeout(600);
+      await p.locator(chip).click(); await p.locator('[data-model-picker]').waitFor({ timeout: 8000 }); await p.waitForTimeout(900);
+      const there = await p.locator(slider).count() === 1 && await p.locator(slider).isVisible();
+      check(there && (await p.locator(slider).getAttribute('aria-valuetext')) === 'Auto', `${at}, ${what}: the thinking level is there`);
+      if (size.phone) check(await p.locator('[data-mobile-options]').count() === 1 && await p.evaluate(() => { const o = document.querySelector('[data-mobile-options]')?.getBoundingClientRect(), f = document.querySelector('.model-picker-mobile-search')?.getBoundingClientRect(); return !!o && !!f && o.height > 80 && o.bottom <= f.top + 2 && f.bottom <= innerHeight; }), `${at}, ${what}: the options stand whole above "Find a model"`);
+      await shot(p, `stays-${size.name}-${what.replace(' ', '-')}`);
+      if (there && what === 'new chat') { // away from Auto and back, as on the live server
+        await p.locator(slider).focus(); await p.keyboard.press('End'); await p.waitForTimeout(700); await p.keyboard.press('Home'); await p.waitForTimeout(700);
+        check(puts.join() === 'high,default', `${at}, ${what}: High, and back to Auto (${puts.join()})`);
+      }
+    }
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot(p, `stays-${size.name}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
 }
 
 /** Open, slide, snap, close. The dot is the finger; only this script draws it. */
@@ -171,7 +184,10 @@ async function film(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     if (process.env.QA_FILM === '1') await film(browser);
-    else await Promise.all(SIZES.map(async (size) => { for (const scheme of size.schemes) await walk(browser, size, scheme); }));
+    else {
+      await Promise.all([{ name: '390', width: 390, height: 844, phone: true }, { name: '320', width: 320, height: 640, phone: true }, { name: '1440', width: 1440, height: 900 }].map((size) => stays(browser, size)));
+      if (process.env.QA_ONLY !== 'stays') await Promise.all(SIZES.map(async (size) => { for (const scheme of size.schemes) await walk(browser, size, scheme); }));
+    }
   } finally { await browser.close(); }
   process.exit(failed ? 1 : 0);
 })();

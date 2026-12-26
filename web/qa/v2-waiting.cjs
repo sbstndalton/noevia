@@ -4,11 +4,13 @@
 // nothing sideways, no answer in the list, a row opens the original card, an answer there takes the row away, no page error.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-waiting.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31907);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -58,7 +60,7 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
         const m = await p.evaluate(() => {
           const line = document.querySelector('[data-waiting-line]'); const main = document.querySelector('main').getBoundingClientRect(); const r = line?.getBoundingClientRect(); const words = line?.querySelector('span');
           const small = [...document.querySelectorAll('[data-waiting-line], [data-waiting-page] :is(a, button)')].filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => e.textContent.slice(0, 20));
-          return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, top: r ? r.top - main.top : null, wide: r ? Math.abs(r.width - main.width) : null, cut: words ? words.scrollWidth > words.clientWidth + 1 : false, small };
+          return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, top: r ? r.top - main.top : null, wide: r ? Math.abs(r.width - main.width) : null, edge: r ? Math.round(main.right - r.right) : null, width: r ? Math.round(r.width) : null, cut: words ? words.scrollWidth > words.clientWidth + 1 : false, small };
         });
         check(m.side <= 0, `${at} ${what}: nothing sideways (${m.side})`);
         if (touch) check(m.small.length === 0, `${at} ${what}: 44 px for a finger (${m.small.join(', ') || 'all'})`);
@@ -66,7 +68,8 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
       };
       for (const [name, hash, wait] of [['chat', '#/chat', '.composer'], ['projects', '#/projects', 'main h1'], ['make', '#/make', 'main h1'], ['diary', '#/diary', 'main'], ['agents', '#/agents/tasks', 'main h2']]) {
         await go(hash, wait); await p.locator('[data-waiting-line]').waitFor({ state: 'visible', timeout: 8000 }); const m = await measure(name);
-        check(m.top === 0 && m.wide < 1 && !m.cut && (await p.locator('[data-waiting-line]').count()) === 1, `${at} ${name}: one line, on top, whole (${JSON.stringify(m)})`);
+        const low = h <= 480;
+        check(m.top === 0 && (low ? m.edge === 0 && m.width === 44 : m.wide < 1 && !m.cut) && (await p.locator('[data-waiting-line]').count()) === 1, `${at} ${name}: one line, ${low ? 'upright at the edge' : 'on top, whole'} (${JSON.stringify(m)})`);
         if (name !== 'make') await shot(`line-${name}`);
       }
       check((await p.locator('[data-waiting-line]').getAttribute('data-waiting-line')) === '3', `${at}: three things, the one that runs is not one of them`);
@@ -92,9 +95,10 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
     }));
 
     // The tab as Novie, which is how he has it: the line on her (locked) page and on Earlier tasks.
-    const hers = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT + 40)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
+    const herPort = takePort();
+    const hers = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(herPort)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
     try {
-      const base = `http://127.0.0.1:${PORT + 40}`;
+      const base = `http://127.0.0.1:${herPort}`;
       for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
       for (const phone of [true, false]) {
         const at = `Novie, ${phone ? 'phone' : 'computer'}`;
@@ -120,7 +124,7 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
     const card = p.locator('[data-run-approval-card]'); await card.waitFor({ timeout: 10000 });
     check(/write pelican-notes\.md/.test(await card.innerText()), 'a row opens the run with its whole card');
     if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'card.png') });
-    await card.locator('[data-agent-action="deny"]').tap();
+    await (await steady(card.locator('[data-agent-action="deny"]'))).tap();
     await p.waitForFunction((n) => Number(document.querySelector('[data-waiting-line]')?.dataset.waitingLine ?? 0) === n, before - 1, { timeout: 6000 }).then(() => check(true, `answered on the card: ${before} became ${before - 1}`), () => check(false, 'the line did not follow the answer'));
     await ctx.close();
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }

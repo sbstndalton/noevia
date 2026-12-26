@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
-import { DoorError, fetchDoor, fetchDoorEntries, setDoor as sendDoor, type Door, type DoorEntry } from '../data/novie-in-noevia';
+import { DoorError, fetchDoor, fetchDoorEntries, setDoor as sendDoor, type Connections, type Door, type DoorEntry } from '../data/novie-in-noevia';
 import { useSession } from '../data/session';
 import '../i18n/door';
 import { useT } from '../i18n';
@@ -14,12 +14,12 @@ const LOOK_MS = 20_000;
 const FIRST = 5;
 
 /** What the last tap led to. '' says nothing. */
-type Note = '' | 'cutting' | 'opening' | 'cut' | 'unsaved' | 'stillOn' | 'notOn' | 'unclear';
-const WRONG: readonly Note[] = ['unsaved', 'stillOn', 'notOn', 'unclear'];
+type Note = '' | 'cutting' | 'opening' | 'cut' | 'closing' | 'off' | 'stillOn' | 'notOn' | 'unclear';
+const WRONG: readonly Note[] = ['stillOn', 'notOn', 'unclear'];
 
-/** A sentence about a tap goes as soon as a later answer says something else. */
+/** A sentence about a tap goes as soon as a later answer says something else. "Still closing" is true for a moment only, and nobody tells when it's over. */
 const stillTrue = (note: Note, on: boolean): Note =>
-  note === 'unclear' || (on ? ['cut', 'unsaved', 'notOn'] : ['stillOn']).includes(note) ? '' : note;
+  note === 'unclear' || note === 'closing' || (on ? ['cut', 'off', 'notOn'] : ['stillOn']).includes(note) ? '' : note;
 
 export function NovieInNoevia() {
   const { user } = useSession();
@@ -85,10 +85,10 @@ function DoorCard() {
     const mine = ++seq.current;
     setBusy(true); setNote(on ? 'opening' : 'cutting');
     let next: Door | null = null;
-    let unsaved = false;
+    let connections: Connections = null;
     let gone = false;
-    try { next = await sendDoor(on); } catch (e) {
-      unsaved = e instanceof DoorError && e.unavailable;
+    try { ({ door: next, connections } = await sendDoor(on)); } catch (e) {
+      if (e instanceof DoorError) connections = e.connections;
       // Whatever went wrong, show what the server holds now.
       try { next = await fetchDoor(); } catch (again) { gone = again instanceof DoorError && again.absent; }
     }
@@ -98,7 +98,7 @@ function DoorCard() {
     if (gone) { setAbsent(true); return; }
     if (!next) { setNote('unclear'); return; }
     show(next);
-    setNote(on ? (next.on ? '' : 'notOn') : next.on ? 'stillOn' : unsaved ? 'unsaved' : 'cut');
+    setNote(on ? (next.on ? '' : 'notOn') : next.on ? 'stillOn' : connections === 'closed' ? 'cut' : connections ?? 'off');
     void loadList();
   };
 
@@ -115,6 +115,7 @@ function DoorCard() {
   const title = t('door.title');
   const since = door?.changedAt ? t(door.on ? 'door.onSince' : 'door.offSince', { when: formatDateTime(door.changedAt) }) : '';
   const quiet = note ? '' : !door ? t('door.unknown') : blind ? t('door.lastKnown') : since;
+  const unsaved = !!door && !door.on && !door.saved && !busy;
   const shown = all ? entries : entries?.slice(0, FIRST);
 
   return (
@@ -133,8 +134,11 @@ function DoorCard() {
       <div className="flex flex-col gap-1 px-3 pb-3 text-xs text-fg-muted">
         {door && !door.hasKey && <p data-novie-door-key="">{t('door.noKey')}</p>}
         {quiet && <p data-novie-door-since="">{quiet}</p>}
-        <p role="status" data-novie-door-note={note} className={WRONG.includes(note) ? 'text-warning' : note ? undefined : '-mt-1'}>{note && t(`door.note.${note}`)}</p>
-        {(!door || note === 'unsaved') && (
+        <div role="status" className={note || unsaved ? 'flex flex-col gap-1' : '-mt-1'}>
+          {note && <p data-novie-door-note={note} className={WRONG.includes(note) ? 'text-warning' : undefined}>{t(`door.note.${note}`)}</p>}
+          {unsaved && <p data-novie-door-unsaved="" className="text-warning">{t('door.notSaved')}</p>}
+        </div>
+        {(!door || unsaved) && (
           <Button size="sm" variant="secondary" className="min-h-touch self-start" disabled={busy} onClick={() => void turn(false)}>{t(door ? 'door.saveAgain' : 'door.turnOff')}</Button>
         )}
       </div>

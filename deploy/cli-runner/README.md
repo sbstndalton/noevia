@@ -155,6 +155,13 @@ each turn the runner removes everything in the account's Codex home except the s
 `installation_id`. Turns are shown only while `NOEVIA_FEATURE_CLI_TURNS` is on and the runner says it can run them, so
 an older runner pin keeps the row hidden.
 
+## Claude turns leave nothing behind
+
+`check-claude-pin.sh` runs the pinned claude through the sidecar's own turn code against a mock, with a made-up sign-in,
+and searches the account's home and the shared temporary directories for the question and the answer afterwards: after a
+turn that ended well, one with a very long question, one stopped half way and one that failed. Required for every bump of
+claude or of the Agent SDK.
+
 ## Network (slice 1b)
 
 `cli` is an internal network: no route out. The CLIs reach their providers only through **`cli-egress`**, the egress
@@ -164,8 +171,9 @@ proxy (`deploy/egress-proxy`, image `CLI_EGRESS_IMAGE`) on `cli` and its own `cl
   0750 directory: no account's CLI can read it) with **one grant per CLI**: a random token and that CLI's hosts
   (`bins/cli-runner/src/egress.rs`: claude = `api.anthropic.com`, `claude.ai`, `platform.claude.com`,
   `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`,
-  `cloudcode-pa.googleapis.com`, `antigravity.google`; codex = `auth.openai.com`, `chatgpt.com`; freebuff = none, so
-  no egress). Each grant uses `=host` rules for exact host matching. The runner reuses the file on restart only
+  `daily-cloudcode-pa.googleapis.com`, `antigravity.google`; codex =
+  `auth.openai.com`, `chatgpt.com`; freebuff = none, so no egress). Each grant uses `=host` rules for exact host
+  matching. The runner reuses the file on restart only
   while its rules match this list, and rewrites it otherwise. Codex starts with analytics and telemetry export off.
 - Each CLI is started with its own grant in its proxy URL (`http://cli:<token>@cli-egress:8041`), so claude can reach
   only Anthropic, agy only Google and codex only OpenAI's sign-in and ChatGPT hosts. The proxy refuses any other host (403), any request without a grant (407), and

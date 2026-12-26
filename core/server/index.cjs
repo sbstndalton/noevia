@@ -505,6 +505,7 @@ const {
   documentSources,
   workspace: () => currentWorkspace(),
   serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
+  storageConnection: () => { const id = requestScope.getStore()?.authn?.user?.id || currentWorkspace().userId; return id ? authService.getStorage(id) : null; },
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });
 // GET /api/toolboxes/permitted is the Rust front's (sbstndalton/noevia#2202 round 2, rust-toolboxes-permitted.cjs):
@@ -634,9 +635,9 @@ const codeEngine = () => {
     contextTokens: Number(process.env.CODE_CONTEXT_TOKENS) || undefined,
   };
 };
-const codeSharedContext = (workspace, project) => {
+const codeSharedContext = async (workspace, project) => {
   const shared = require('./shared-context.cjs');
-  return shared.read(project).code ? shared.forCode(project, shared.shareableChats(workspace.dir, loadChats(project.id))) : '';
+  return shared.read(project).code ? shared.forCode(project, await shared.shareableChats(workspace.dir, loadChats(project.id))) : '';
 };
 const codeTasks = require('./code-tasks.cjs').createCodeTasks({ repos: process.env.CODE_REPOS });
 

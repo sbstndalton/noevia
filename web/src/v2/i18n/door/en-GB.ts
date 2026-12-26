@@ -9,10 +9,12 @@ export const EN_GB_DOOR = {
   "door.turnOff": "Turn it off",
   "door.saveAgain": "Save again",
   "door.noKey": "She has no key for this yet, so she can’t come in.",
-  "door.note.cutting": "Turning it off…",
+  "door.note.cutting": "Closing…",
   "door.note.opening": "Turning it on…",
   "door.note.cut": "It’s off. Everything she had open through this is closed.",
-  "door.note.unsaved": "It’s off now, but the server couldn’t confirm that it saved this. After a restart it could be on again.",
+  "door.note.closing": "It’s off, and she gets nothing more. Something she had open is still closing.",
+  "door.note.off": "It’s off.",
+  "door.notSaved": "The server hasn’t saved that this is off. After a restart it could be on again.",
   "door.note.stillOn": "That didn’t work. It’s still on. Try again.",
   "door.note.notOn": "That didn’t work. It’s still off. Try again.",
   "door.note.unclear": "No answer from the server, so it isn’t clear whether this is on or off. Try again.",
@@ -40,6 +42,7 @@ export const EN_GB_DOOR = {
   "door.result.diary_off": "not read, she may not use your Diary",
   "door.result.off": "refused, this was off",
   "door.result.slow": "too many at once, she has to wait",
+  "door.result.unavailable": "something in Noevia didn’t work, so she got nothing",
   "door.result.unclear": "not known how it went",
 };
 export type DoorKey = keyof typeof EN_GB_DOOR;

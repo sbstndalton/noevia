@@ -5,6 +5,8 @@ import { apiFetch } from '../../shared/api';
 
 export interface Door {
   on: boolean;
+  /** False: she is shut out, but the server hasn't saved that. Its next start could let her in again. */
+  saved: boolean;
   /** Milliseconds; null while it was never moved. */
   changedAt: number | null;
   /** Whether she has a live key for it. Without one nothing comes in, whatever the switch says. */
@@ -12,7 +14,7 @@ export interface Door {
 }
 
 export const DOOR_KINDS = ['projects', 'project', 'goal', 'instructions', 'memory', 'document', 'chat', 'code', 'code_task', 'waiting', 'other'] as const;
-export const DOOR_RESULTS = ['ok', 'missing', 'diary_off', 'off', 'slow'] as const;
+export const DOOR_RESULTS = ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable'] as const;
 export type DoorKind = (typeof DOOR_KINDS)[number];
 /** `unclear`: a word this page doesn't know. It is never shown as if it had gone well. */
 export type DoorResult = (typeof DOOR_RESULTS)[number] | 'unclear';
@@ -26,8 +28,11 @@ export interface DoorEntry {
   times: number;
 }
 
+/** After an "off": whether everything she had open has really ended. null: the server didn't say, so the page doesn't either. */
+export type Connections = 'closed' | 'closing' | null;
+
 export class DoorError extends Error {
-  constructor(readonly code: string, readonly status: number) { super(code); }
+  constructor(readonly code: string, readonly status: number, readonly connections: Connections = null) { super(code); }
   /** This account has no such switch, or not any more. */
   get absent(): boolean { return [401, 403, 404, 405].includes(this.status); }
   /** The door is there, but the server couldn't read or save its state. Only the one account ever gets this answer. */
@@ -39,13 +44,14 @@ const PATH = '/api/novie-door';
 const PATIENCE_MS = 20_000;
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+const connectionsOf = (v: unknown): Connections => { const said = record(v).connections; return said === 'closed' || said === 'closing' ? said : null; };
 const seconds = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e11 ? v * 1000 : null);
 
 /** A damaged answer is an error, never "off". */
 export function parseDoor(value: unknown): Door {
   const v = record(value);
   if (typeof v.on !== 'boolean') throw new DoorError('bad_reply', 200);
-  return { on: v.on, changedAt: seconds(v.changedAt), hasKey: typeof record(v.token).id === 'string' };
+  return { on: v.on, saved: v.saved === true, changedAt: seconds(v.changedAt), hasKey: typeof record(v.token).id === 'string' };
 }
 
 export function parseDoorEntries(value: unknown): DoorEntry[] {
@@ -72,13 +78,15 @@ async function ask(path: string, init: RequestInit = {}): Promise<unknown> {
   const body: unknown = await r.json().catch(() => null);
   if (!r.ok) {
     const code = record(body).error;
-    throw new DoorError(typeof code === 'string' ? code : 'unknown', r.status);
+    throw new DoorError(typeof code === 'string' ? code : 'unknown', r.status, connectionsOf(body));
   }
   return body;
 }
 
 export const fetchDoor = async (): Promise<Door> => parseDoor(await ask(PATH));
-/** The answer to "off" comes when every open connection of hers has ended. */
-export const setDoor = async (on: boolean): Promise<Door> =>
-  parseDoor(await ask(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) }));
+/** "Off" holds from the moment the server has it; its answer waits up to two seconds for what she had open. */
+export async function setDoor(on: boolean): Promise<{ door: Door; connections: Connections }> {
+  const body = await ask(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
+  return { door: parseDoor(body), connections: connectionsOf(body) };
+}
 export const fetchDoorEntries = async (): Promise<DoorEntry[]> => parseDoorEntries(await ask(`${PATH}/last`));
