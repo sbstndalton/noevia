@@ -716,4 +716,7 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.notWhole": "Esta pergunta não mostra tudo o que permitiria, então não pode ser permitida. Recuse ou pare a tarefa.",
   "projects.code.answer.later": "A tarefa não pode receber a sua resposta agora. A pergunta continua esperando; tente de novo em instantes.",
   "projects.code.q.emptyNot": "Isto deixaria o arquivo vazio, e isso ainda não pode ser permitido aqui. Você só pode recusar; o assistente continua.",
+  "projects.code.noted.title": "A resposta é não.",
+  "projects.code.noted.detail": "Está anotada. A tarefa continua sem isso quando você tocar em “Continuar”.",
+  "projects.code.noted.go": "Continuar",
 };

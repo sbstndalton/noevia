@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from './ui/button';
 import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText, firstPart } from './ApprovalCard';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -37,6 +37,15 @@ export function AnswerScope({ standing }: { standing: boolean }) {
   );
 }
 
+/** Why the task does not go on. `press`: the press that was refused, counted; 0 when nobody pressed and a reading found it. */
+export interface Refusal { words: string; press: number }
+/** Right above the answers. A refused press brings it into view and reads it out, each press once: none may seem to do nothing. */
+function Refused({ words, press }: Refusal) {
+  const here = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (press) here.current?.scrollIntoView?.({ block: 'nearest' }); }, [press]);
+  return <p ref={here} role={press ? 'alert' : undefined} data-answer-refused="" className="scroll-my-4 text-danger">{words}</p>;
+}
+
 /** The plan a planner proposes, to read before anything runs. */
 export function PlanApproval({ approval }: { approval: CodeApproval }) {
   const t = useT();
@@ -51,7 +60,7 @@ export function PlanApproval({ approval }: { approval: CodeApproval }) {
  *  The rule is the Code tab's, from the same function: an answer that allows is there only when the whole action is on the card, and works once its end was in view.
  *  Otherwise it can be declined here, and `onOpen` leads to the task in Code.
  *  Without `onDecide` the card is read-only (a member reading their project's task): the same words and verdict, no answer buttons, no hint about answering. */
-export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }: { approval: CodeApproval; /** The task that asks did nothing at all (`neverBegan`). */ empty?: boolean; busy: boolean; onDecide?: Decide; onOpen?: () => void }) {
+export function TaskApproval({ approval, empty = false, busy, refused, onDecide, onOpen }: { approval: CodeApproval; /** The task that asks did nothing at all (`neverBegan`). */ empty?: boolean; busy: boolean; refused?: Refusal; onDecide?: Decide; onOpen?: () => void }) {
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   const label = KNOWN_ACTIONS.has(approval.action) ? actionLabel(approval.action) : t('projects.approval.permission');
@@ -61,7 +70,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const pipeline = review && isPipelineCard(approval);
   const permission = !review && !plan;
   // A finished change is named here by its commits; its lines stand only in Code, so only there it is accepted (Security, #4628). A plan stands here whole.
-  const allow = isWhole(approval) && !review;
+  const allow = isWhole(approval) && !review && !approval.noted;
   const end = useRef<HTMLSpanElement>(null);
   const start = useRef<HTMLSpanElement>(null);
   const goesOn = useId();
@@ -70,26 +79,28 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const seen = useSeen(noChange ? '' : `${id} ${opened}`, end, false, start);
   const leads = seen === 'below' || seen === 'above';
   const shut = busy || seen !== 'seen';
+  const noted = !!approval.noted;
   const more = approval.title && !isToolName(approval) && !titleIsPath(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
-  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
+  const note = !onDecide || noChange || noted ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
-    <ApprovalCard role="group" tabIndex={-1} which={id} start={noChange ? undefined : start} aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
-      open={!noChange} onOpened={() => setOpened((n) => n + 1)} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
+    <ApprovalCard role="group" tabIndex={-1} which={noted ? `${id}:noted` : id} start={noChange ? undefined : start} aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
+      open={!noChange} heading={noted ? t('projects.code.noted.title') : undefined} onOpened={() => setOpened((n) => n + 1)} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
       actions={!onDecide ? null : noChange
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
         : <>
             {allow && <ApproveButton disabled={shut} aria-describedby={leads ? goesOn : undefined} onClick={() => onDecide('approve', id)}>{plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</ApproveButton>}
-            <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
+            <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t(noted ? 'projects.code.noted.go' : 'projects.approval.decline')}</DenyButton>
             {allow && standing && <AllowMoreButton disabled={shut} aria-describedby={leads ? goesOn : undefined} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</AllowMoreButton>}
-            {onOpen && !allow && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
+            {onOpen && !allow && !noted && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
           </>}>
       {review && !noChange && approval.review && <ReviewVerdict review={approval.review} />}
       {review && !noChange && !approval.review && !pipeline && <p className="text-fg-muted">{t('projects.pipe.notReviewed')}</p>}
       {review && !noChange && <AcceptWhat approval={approval} />}
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
-      {approval.asleep && onDecide && !noChange && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
+      {noted && <p data-noted="">{t('projects.code.noted.detail')}</p>}
+      {approval.asleep && onDecide && !noChange && !noted && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
       {/* The way to the end goes away once it was seen: the focus stays with the card, not nowhere. */}
       {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
@@ -104,6 +115,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
       {onDecide && permission && allow && <AnswerScope standing={standing} />}
       {onDecide && allow && leads && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 phone:min-h-touch max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" id={goesOn} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[role="group"]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(start.current, end.current); else showEnd(end.current, start.current); }}>{seen === 'above' ? t('common.beginsAbove') : t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
+      {onDecide && refused && <Refused key={refused.press} {...refused} />}
     </ApprovalCard>
   );
 }

@@ -716,4 +716,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.notWhole": "Frågan visar inte allt den skulle tillåta, så den kan inte tillåtas. Avböj den eller stoppa uppgiften.",
   "projects.code.answer.later": "Uppgiften kan inte ta emot ditt svar just nu. Frågan väntar fortfarande; försök igen om en stund.",
   "projects.code.q.emptyNot": "Det här skulle tömma filen, och det kan inte tillåtas här än. Du kan bara neka; assistenten fortsätter då.",
+  "projects.code.noted.title": "Svaret är nej.",
+  "projects.code.noted.detail": "Det är antecknat. Uppgiften fortsätter utan detta när du trycker på ”Fortsätt”.",
+  "projects.code.noted.go": "Fortsätt",
 };

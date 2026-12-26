@@ -2353,6 +2353,8 @@ mod background_jobs;
 mod chat_record;
 #[path = "hermes_diary/novie_switch.rs"]
 mod novie_switch;
+#[path = "hermes_diary/plain_no.rs"]
+mod plain_no;
 #[path = "hermes_diary/proof_v2.rs"]
 mod proof_v2;
 #[path = "hermes_diary/review_fixes.rs"]

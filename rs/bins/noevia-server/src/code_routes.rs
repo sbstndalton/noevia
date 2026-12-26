@@ -1259,11 +1259,18 @@ pub async fn serve(
     authn: server_auth::Identity,
     data_dir: PathBuf,
     action: Action,
-    body: Body,
+    mut body: Body,
 ) -> Response<Body> {
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
     let person = started_by_person(&authn);
+    if matches!(action, Action::Decide(_, _)) {
+        let asked = crate::plain_no::Question::Task;
+        body = match crate::plain_no::admit(app, &user, asked, body).await {
+            Ok(admitted) => admitted.body,
+            Err(refused) => return *refused,
+        };
+    }
     match task_routes::code_flag(app, &user, admin).await {
         None => return task_routes::unreachable(),
         Some(Facts::Off) => {
@@ -1283,7 +1290,7 @@ pub async fn serve(
             return reply::error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, true)
         }
     }
-    if matches!(action, Action::Start(_) | Action::Decide(_, _)) {
+    if matches!(action, Action::Start(_)) {
         if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
             return refused;
         }
@@ -1335,9 +1342,12 @@ pub async fn serve(
             }
         }
         Action::Decide(_, task) => {
-            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
-                return refused;
-            }
+            // Asked again: the lock may have come on since.
+            let asked = crate::plain_no::Question::Task;
+            let body = match crate::plain_no::admit(app, &user, asked, body).await {
+                Ok(admitted) => admitted.body,
+                Err(refused) => return *refused,
+            };
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,
@@ -1350,9 +1360,17 @@ pub async fn serve(
             // person who answers.
             let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
             let caller = crate::egress::current_context().map(|c| c.detached_clone());
+            let asker = caller.as_ref().map(|c| c.detached_clone());
             let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
             let work = tokio::task::spawn_blocking(move || {
+                let shut = std::cell::Cell::new(false);
                 let resolve = |named: Option<&str>| {
+                    // Only a sleeping task asks, before anything of it has changed: any answer would wake it, a "no" too.
+                    // While the account is locked it sleeps on, and a "no" is written down below.
+                    if rt.block_on(crate::plain_no::is_locked(&app, &user, asker.as_ref())) {
+                        shut.set(true);
+                        return Err(fail(403, "locked"));
+                    }
                     rt.block_on(resolve(
                         Arc::clone(&app),
                         user.clone(),
@@ -1367,7 +1385,7 @@ pub async fn serve(
                         ..resolved
                     })
                 };
-                service.decide_with(
+                let done = service.decide_with(
                     &dir,
                     Some(&user),
                     &project_id,
@@ -1375,12 +1393,28 @@ pub async fn serve(
                     &decision,
                     &approval,
                     &resolve,
-                )
+                );
+                if !shut.get() {
+                    return Some(done);
+                }
+                // `None`: refused by the lock, like every other answer.
+                if decision != "deny" {
+                    return None;
+                }
+                match service.note_no(&dir, &project_id, &task, &approval) {
+                    Ok(true) => {
+                        let yes = JValue::Bool(true);
+                        Some(Ok(JValue::obj([("ok", yes.clone()), ("noted", yes)])))
+                    }
+                    Ok(false) => None,
+                    Err(e) => Some(Err(e)),
+                }
             })
             .await;
             match work {
-                Ok(Ok(v)) => answer(StatusCode::OK, &v),
-                Ok(Err(e)) => refused(&e),
+                Ok(None) => crate::hermes_diary_bridge::diary_tainted_refused_response(),
+                Ok(Some(Ok(v))) => answer(StatusCode::OK, &v),
+                Ok(Some(Err(e))) => refused(&e),
                 Err(_) => Rejection::Unavailable.into_response(),
             }
         }
@@ -1388,7 +1422,10 @@ pub async fn serve(
             let work =
                 tokio::task::spawn_blocking(move || service.cancel(&dir, &project_id, &task)).await;
             match work {
-                Ok(Ok(v)) => answer(StatusCode::OK, &v),
+                Ok(Ok(v)) => {
+                    let v = crate::plain_no::stopped(app, &user, v).await;
+                    answer(StatusCode::OK, &v)
+                }
                 Ok(Err(e)) => refused(&e),
                 Err(_) => Rejection::Unavailable.into_response(),
             }

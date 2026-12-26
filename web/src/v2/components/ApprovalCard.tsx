@@ -26,6 +26,8 @@ type CardProps = {
   title: ReactNode;
   /** false once it is answered: the card goes quiet, because nothing is being asked any more. */
   open?: boolean;
+  /** What stands beside the shield, where it is no longer a question. */
+  heading?: string;
   /** The id of the question. What allows on this card then works only after the end of the request was in view (use-seen.ts); a card without it has that rule itself. */
   asks?: string;
   /** The id of the question for a card with a rule of its own, so that the next question's buttons are new ones (use-armed.ts). */
@@ -43,7 +45,7 @@ type CardProps = {
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, start, children, actions, onOpened, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, heading, asks = '', which = asks, start, children, actions, onOpened, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
   /** How many folded parts he opened: each makes the card longer, and its end another one. */
@@ -62,7 +64,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
     <Tag {...rest} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
       {(reads || start) && <span ref={start ?? own} data-request-start="" aria-hidden="true" className="-mb-3 block h-px" />}
       <div className="flex min-w-0 flex-col gap-2">
-        {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
+        {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{heading ?? t('common.approvalNeeded')}</span></p>}
         <div className="min-w-0 break-words text-base leading-snug text-fg">{title}</div>
       </div>
       {children}

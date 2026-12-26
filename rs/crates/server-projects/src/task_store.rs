@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// jobs.cjs `TYPES`.
-pub const TYPES: [&str; 25] = [
+pub const TYPES: [&str; 26] = [
     "job.created",
     "job.started",
     "step.started",
@@ -84,6 +84,7 @@ pub const TYPES: [&str; 25] = [
     "progress",
     "approval.requested",
     "approval.decided",
+    "approval.noted",
     "tool.started",
     "tool.completed",
     "tool.uncertain",
