@@ -31,20 +31,30 @@ const SAMPLE_TEXTS = {
   n_lemon: {
     note: 'n_lemon',
     title: 'Lemon tree',
-    text: '- Moved into the blue pot. See [[Balcony|the ledge]] and [[Duplicate]] and [[Missing]].\n  noted:: [[Dec 20th, 2026]]\n- Prefers rainwater (bodyonlysecretword).\n- ~~Stands in the red pot.~~\n  replaced:: [[Dec 20th, 2026]]\n',
+    text: '- Moved into the blue pot. See [[Balcony|the ledge]] and [[Duplicate]] and [[Missing]] and [[Watering routine]].\n  noted:: [[Dec 20th, 2026]]\n  about:: [[Balcony]]\n  custom:: kept verbatim\n- Prefers rainwater (bodyonlysecretword).\n  because:: Tap water leaves salt marks.\n  source:: [[Feb 30th, 2026]]\n- ~~Stands in the red pot.~~\n  replaced:: [[Dec 3rd, 2026]]\n',
+    cut: false,
+    // Intentionally omits `Watering routine` even though it exists in SAMPLE_NOTES, to prove no title guessing.
+    names: { Balcony: 'n_balcony' },
+  },
+  n_no_names: {
+    note: 'n_no_names',
+    title: 'Older door note',
+    text: '- Mentions [[Balcony]] without a names map.\n',
     cut: false,
   },
   n_hostile: {
     note: 'n_hostile',
     title: 'Hostile',
-    text: '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=1)\n\n![inline](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=)\n\n[click](javascript:window.__bad=1)\n\n~~Old line~~',
+    text: '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret)\n\n![inline](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=)\n\n[click](javascript:window.__bad=1)\n\n~~Old line~~',
     cut: true,
+    names: {},
   },
   n_old: {
     note: 'n_old',
     title: 'Old watering plan',
-    text: '- ~~Water the [[Lemon tree]] every day.~~\n',
+    text: '- ~~Water the [[Lemon tree]] every day.~~\n  replaced:: [[Watering routine]]\n',
     cut: false,
+    names: { 'Lemon tree': 'n_lemon', 'Watering routine': 'n_water' },
   },
 };
 
@@ -159,7 +169,7 @@ test('no_notebook and unreadable show plain message and no empty list', async ()
   }
 });
 
-test('one note renders strikethrough, unique wikilink as button, ambiguous/missing as plain text without lying tooltip, and links/backlinks', async () => {
+test('one note links only via names map, formats known indented props under bullets, leaves unknown keys and bad dates verbatim', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents/notes/n_lemon' }, async (d) => {
     await mountNotes(d, { hash: '#/agents/notes/n_lemon' });
     await d.waitFor(() => d.q('[data-note-text]'), { what: 'note body' });
@@ -168,17 +178,46 @@ test('one note renders strikethrough, unique wikilink as button, ambiguous/missi
     const del = body.querySelector('del');
     assert.ok(del);
     assert.match(del.textContent, /Stands in the red pot\./);
-    // Unique wikilink with alias renders as a button.
+    // Only `Balcony` (present in `names`) renders as a button; `Watering routine` is NOT guessed from title.
     const ledgeBtn = [...body.querySelectorAll('button.diary-markdown-link')].find((b) => b.textContent === 'the ledge');
-    assert.ok(ledgeBtn, 'unique [[Balcony|the ledge]] is a button');
-    // Ambiguous duplicate title, missing note & day references render as plain text, NOT buttons and NOT "no file of that name".
+    assert.ok(ledgeBtn, '[[Balcony|the ledge]] in names is a button');
+    const propAboutBtn = body.querySelector('[data-note-prop="about"] button.diary-markdown-link');
+    assert.ok(propAboutBtn && propAboutBtn.textContent === 'Balcony');
+    const waterBtn = [...body.querySelectorAll('button.diary-markdown-link')].find((b) => b.textContent === 'Watering routine');
+    assert.equal(waterBtn, undefined, 'must not guess link by title when omitted from names');
+    // Unmapped wikilinks stay plain text without lying tooltip.
     assert.ok(!body.querySelector('[title*="No file"]'));
     const plain = [...body.querySelectorAll('.md-wikilink-plain')].map((el) => el.textContent);
-    assert.deepEqual(plain, ['Duplicate', 'Missing', 'Dec 20th, 2026', 'Dec 20th, 2026']);
+    assert.deepEqual(plain, ['Duplicate', 'Missing', 'Watering routine', 'Feb 30th, 2026']);
+    // Indented metadata lines sit inside their <li>, without raw `noted::` / `because::` / `replaced::`.
+    assert.ok(body.querySelector('li [data-note-prop="noted"]'));
+    assert.match(body.querySelector('[data-note-prop="noted"]').textContent, /^Noted 20 December 2026$/);
+    assert.match(body.querySelector('[data-note-prop="because"]').textContent, /^Because: Tap water leaves salt marks\.$/);
+    assert.match(body.querySelector('[data-note-prop="replaced"]').textContent, /^Replaced: 3 December 2026$/);
+    assert.match(body.querySelector('[data-note-prop="source"]').textContent, /^Source: Feb 30th, 2026$/);
+    assert.doesNotMatch(body.textContent, /\b(?:noted|because|about|source|replaced)::/i);
+    // Unknown key stays verbatim.
+    assert.match(body.querySelector('[data-note-prop-raw="custom"]').textContent, /^custom:: kept verbatim$/);
     // Outgoing & incoming link chips.
     assert.ok(d.q('[data-note-link-out="n_balcony"]'));
     assert.ok(d.q('[data-note-link-in="n_old"]'));
   });
+  // Older door without `names` renders links as plain text.
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_no_names' }, async (d) => {
+    await mountNotes(d, {
+      notes: [...SAMPLE_NOTES, { id: 'n_no_names', title: 'Older door note', kind: 'thing', line: null, changed: '2026-12-20T00:00:00Z', links: [], replaced_by: null }],
+      hash: '#/agents/notes/n_no_names',
+    });
+    await d.waitFor(() => d.q('[data-note-text]'), { what: 'older door note body' });
+    const body = d.q('[data-note-text]');
+    assert.equal(body.querySelector('button.diary-markdown-link'), null);
+    assert.ok(body.querySelector('.md-wikilink-plain'));
+  });
+});
+
+test('novie-notes.css uses no amber (--warning) for note kinds or chips', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'novie-notes.css'), 'utf8');
+  assert.doesNotMatch(css, /--warning/);
 });
 
 test('replaced_by names replacing note as button or falls back plainly when absent', async () => {
@@ -237,11 +276,13 @@ test('mark is sent again on reopen, not_found refreshes without mark, and Back r
     await d.act(async () => { await tab.loadNotes(); });
     assert.ok(calls.some((c) => c === '/notes?mark=n_mark_1'), `expected mark re-ask in ${JSON.stringify(calls)}`);
 
-    // Open a missing note -> shows not_found and re-fetches /notes without mark.
+    // Open a missing note -> shows not_found ("can't be read right now", not "gone") and re-fetches /notes without mark.
     const beforeNotes = calls.filter((c) => c === '/notes').length;
     await d.act(async () => { await tab.openNote('does_not_exist'); await tick(); });
     assert.equal(tab.snapshot().notes.openError, 'not_found');
     assert.ok(calls.filter((c) => c === '/notes').length > beforeNotes);
+    const enNovie = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'i18n', 'novie', 'en-GB.ts'), 'utf8');
+    assert.match(enNovie, /"novie\.notes\.notFound":\s*"This note can’t be read right now/);
 
     // Open Lemon tree via row click, then go Back -> focus returns to row.
     await d.click(d.q('[data-note-row="n_lemon"]'));

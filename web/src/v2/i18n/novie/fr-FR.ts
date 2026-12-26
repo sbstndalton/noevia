@@ -168,7 +168,7 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.notes.noNotebook": "Aucun carnet partagé n’est encore configuré.",
   "novie.notes.unreadable": "Le carnet ne peut pas être lu pour le moment. Réessayez plus tard.",
   "novie.notes.notSupported": "Les notes ne sont pas encore disponibles.",
-  "novie.notes.notFound": "Cette note n’est plus dans le carnet.",
+  "novie.notes.notFound": "Cette note ne peut pas être lue pour le moment. Elle a peut-être été déplacée ou n’est pas disponible.",
   "novie.notes.empty": "Aucune note partagée pour l’instant.",
   "novie.notes.count.one": "1 note",
   "novie.notes.count.other": "{count} notes",
@@ -212,4 +212,9 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.notes.kindOne.thing": "Chose",
   "novie.notes.kindOne.lesson": "Leçon",
   "novie.notes.kindOne.none": "Note",
+  "novie.notes.prop.noted": "Noté le {value}",
+  "novie.notes.prop.because": "Parce que : {value}",
+  "novie.notes.prop.about": "À propos : {value}",
+  "novie.notes.prop.source": "Source : {value}",
+  "novie.notes.prop.replaced": "Remplacée : {value}",
 };

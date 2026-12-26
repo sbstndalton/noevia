@@ -290,7 +290,28 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (door.notebook !== 'ok') throw new Problem('not_found');
       const found = door.noteTexts instanceof Map ? door.noteTexts.get(body.note) : door.noteTexts?.[body.note];
       if (!found) throw new Problem('not_found');
-      return [{ event: 'note', note: body.note, title: found.title, text: found.text, cut: !!found.cut }];
+      const names = {};
+      if (door.older !== 'notes_no_names') {
+        if (plain(found.names)) {
+          for (const [k, v] of Object.entries(found.names)) {
+            if (Object.keys(names).length >= 100) break;
+            if (k && k.length <= 120 && aNoteId(v)) names[k] = v;
+          }
+        } else {
+          const byTitle = new Map();
+          for (const n of door.notes) {
+            const k = n.title.toLowerCase();
+            byTitle.set(k, byTitle.has(k) ? null : n.id);
+          }
+          for (const m of String(found.text || '').matchAll(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g)) {
+            const key = m[1].trim();
+            if (!key || key.length > 120 || Object.hasOwn(names, key)) continue;
+            const target = byTitle.get(key.toLowerCase());
+            if (target && Object.keys(names).length < 100) names[key] = target;
+          }
+        }
+      }
+      return [{ event: 'note', note: body.note, title: found.title, text: found.text, cut: !!found.cut, ...(door.older === 'notes_no_names' ? {} : { names }) }];
     },
     status(body) {
       const at = until(body);

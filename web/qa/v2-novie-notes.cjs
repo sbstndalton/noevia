@@ -146,6 +146,8 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
     await page.locator('[data-novie-notes="open"]').waitFor({ timeout: 20000 });
     await page.locator('[data-note-text]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(250);
+    const noteText = await page.locator('[data-note-text]').textContent();
+    check(!/\b(?:noted|because|about|source|replaced)::/i.test(noteText || ''), `${name}: no raw prop markers in note`);
     await shot('note');
     await fits(page, `${name} note`, phone);
 

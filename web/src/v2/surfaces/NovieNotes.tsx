@@ -1,17 +1,17 @@
 // Her notes (`#/agents/notes` and `#/agents/notes/<id>`): list and one note, behind the same unlock as her talk.
 // Held in memory only (data/novie-tab.ts); gone on lock, sign-out and account change. Read-only: never changes a note.
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Search, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { SessionContext } from '../data/session';
-import { NOTE_KINDS, useNovieTab, type Code, type NoteKind, type NoteSummary, type NovieTab } from '../data/novie-tab';
+import { NOTE_KINDS, useNovieTab, type Code, type NoteDetail, type NoteKind, type NoteSummary, type NovieTab } from '../data/novie-tab';
 import { useIsMobile } from '../lib/use-mobile';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useT, type V2Key } from '../i18n';
-import { formatLongDay } from '../i18n/format';
+import { formatLongDay, formatUtcDate } from '../i18n/format';
 import { Locked, Unreachable } from './NovieChat';
 import '../i18n/common';
 import '../i18n/novie';
@@ -71,6 +71,136 @@ const KIND_ONE_KEY = {
   lesson: 'novie.notes.kindOne.lesson',
   none: 'novie.notes.kindOne.none',
 } satisfies Record<GroupKey, V2Key>;
+
+type PropKey = 'noted' | 'because' | 'about' | 'source' | 'replaced';
+const PROP_LABEL_KEY = {
+  noted: 'novie.notes.prop.noted',
+  because: 'novie.notes.prop.because',
+  about: 'novie.notes.prop.about',
+  source: 'novie.notes.prop.source',
+  replaced: 'novie.notes.prop.replaced',
+} satisfies Record<PropKey, V2Key>;
+
+function asPropKey(key: string): PropKey | null {
+  switch (key.toLowerCase()) {
+    case 'noted': return 'noted';
+    case 'because': return 'because';
+    case 'about': return 'about';
+    case 'source': return 'source';
+    case 'replaced': return 'replaced';
+    default: return null;
+  }
+}
+
+const MONTHS: Record<string, number> = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8,
+  september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+};
+
+function parseNoteDate(raw: string, locale: string): { iso: string; label: string } | null {
+  const s = raw.trim();
+  let y = 0, m = -1, d = 0;
+  let match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (match) {
+    y = Number(match[1]); m = Number(match[2]) - 1; d = Number(match[3]);
+  } else if ((match = /^([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i.exec(s))) {
+    m = MONTHS[match[1]!.toLowerCase()] ?? -1; d = Number(match[2]); y = Number(match[3]);
+  } else if ((match = /^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\.?,?\s+(\d{4})$/i.exec(s))) {
+    d = Number(match[1]); m = MONTHS[match[2]!.toLowerCase()] ?? -1; y = Number(match[3]);
+  } else {
+    return null;
+  }
+  if (m < 0 || m > 11 || d < 1 || d > 31 || y < 1000 || y > 9999) return null;
+  const date = new Date(Date.UTC(y, m, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m || date.getUTCDate() !== d) return null;
+  const iso = `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const label = formatUtcDate(date, locale);
+  return { iso, label };
+}
+
+interface NoteProp { key: string; value: string }
+interface NoteListItem { lines: string[]; props: NoteProp[] }
+type NoteBlock =
+  | { kind: 'text'; text: string }
+  | { kind: 'list'; ordered: boolean; items: NoteListItem[] };
+
+const BULLET_RE = /^([*+-]|\d+\.)[ \t]+(.*)$/;
+const INDENT_PROP_RE = /^[ \t]+([a-zA-Z][a-zA-Z0-9_-]*)::[ \t]*(.*)$/;
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
+
+function parseNoteBlocks(text: string): NoteBlock[] {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const blocks: NoteBlock[] = [];
+  let textBuf: string[] = [];
+  let listBuf: { ordered: boolean; items: NoteListItem[] } | null = null;
+  let fence = '';
+
+  const flushText = () => {
+    if (textBuf.length) {
+      blocks.push({ kind: 'text', text: textBuf.join('\n') });
+      textBuf = [];
+    }
+  };
+  const flushList = () => {
+    if (listBuf && listBuf.items.length) {
+      blocks.push({ kind: 'list', ordered: listBuf.ordered, items: listBuf.items });
+    }
+    listBuf = null;
+  };
+
+  for (const line of lines) {
+    const f = FENCE_RE.exec(line);
+    if (f) {
+      const marker = f[1]![0]!;
+      if (!fence) {
+        flushList();
+        fence = marker;
+      } else if (marker === fence) {
+        fence = '';
+      }
+      textBuf.push(line);
+      continue;
+    }
+    if (fence) {
+      textBuf.push(line);
+      continue;
+    }
+    const bullet = BULLET_RE.exec(line);
+    if (bullet) {
+      const ordered = /\d/.test(bullet[1]!);
+      flushText();
+      if (!listBuf || listBuf.ordered !== ordered) {
+        flushList();
+        listBuf = { ordered, items: [] };
+      }
+      listBuf.items.push({ lines: [bullet[2]!], props: [] });
+      continue;
+    }
+    if (listBuf && listBuf.items.length) {
+      const prop = INDENT_PROP_RE.exec(line);
+      if (prop) {
+        listBuf.items[listBuf.items.length - 1]!.props.push({ key: prop[1]!, value: prop[2]! });
+        continue;
+      }
+      if (/^[ \t]+\S/.test(line)) {
+        listBuf.items[listBuf.items.length - 1]!.lines.push(line.trim());
+        continue;
+      }
+      flushList();
+    }
+    textBuf.push(line);
+  }
+  flushList();
+  flushText();
+  return blocks;
+}
+
+function renderTemplate(template: string, value: ReactNode): ReactNode {
+  const at = template.indexOf('{value}');
+  if (at === -1) return template;
+  return <>{template.slice(0, at)}{value}{template.slice(at + '{value}'.length)}</>;
+}
 
 /** Distinct geometric mark per kind (shape + tone, never colour alone). */
 function KindMark({ kind }: { kind: GroupKey }) {
@@ -160,17 +290,6 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   }, [at]);
 
   const byId = useMemo(() => new Map(ns.notes.map((n) => [n.id, n])), [ns.notes]);
-  const byTitle = useMemo(() => {
-    const map = new Map<string, NoteSummary[]>();
-    for (const n of ns.notes) {
-      const k = fold(n.title);
-      if (!k) continue;
-      const list = map.get(k);
-      if (list) list.push(n);
-      else map.set(k, [n]);
-    }
-    return map;
-  }, [ns.notes]);
 
   const incomingById = useMemo(() => {
     const map = new Map<string, NoteSummary[]>();
@@ -211,12 +330,15 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     goPath('agents', 'notes');
   }, []);
 
+  const activeDetail = routeNoteId && ns.openNote?.note === routeNoteId ? ns.openNote : null;
+  const activeNames = useMemo(() => activeDetail?.names ?? {}, [activeDetail]);
+
   const resolveWikiLink = useCallback(({ target }: { target: string }) => {
-    const matches = byTitle.get(fold(target));
-    if (!matches || matches.length !== 1) return undefined;
-    const only = matches[0]!;
-    return () => selectNote(only.id);
-  }, [byTitle, selectNote]);
+    if (!target || !Object.hasOwn(activeNames, target)) return undefined;
+    const id = activeNames[target];
+    if (!id) return undefined;
+    return () => selectNote(id);
+  }, [activeNames, selectNote]);
 
   const selectedSummary = routeNoteId ? byId.get(routeNoteId) ?? null : null;
   const incoming = routeNoteId ? incomingById.get(routeNoteId) ?? [] : [];
@@ -228,7 +350,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   const notePaneContent = routeNoteId ? (
     <NoteBody
       summary={selectedSummary}
-      detail={ns.openNote?.note === routeNoteId ? ns.openNote : null}
+      detail={activeDetail}
       loading={ns.openLoading}
       error={ns.openError}
       outgoing={outgoing}
@@ -412,7 +534,7 @@ function NoteBody({
   showBack,
 }: {
   summary: NoteSummary | null;
-  detail: { note: string; title: string; text: string; cut: boolean } | null;
+  detail: NoteDetail | null;
   loading: boolean;
   error: Code | null;
   outgoing: NoteSummary[];
@@ -479,14 +601,7 @@ function NoteBody({
         </div>
       ) : detail ? (
         <div className="nn-note-body" dir="auto" data-note-text="">
-          <MarkdownPreview
-            text={detail.text}
-            inlineImages={false}
-            autolink={false}
-            strikethrough
-            wikiLinkPlain
-            wikiLink={resolveWikiLink}
-          />
+          <NoteText text={detail.text} names={detail.names} resolveWikiLink={resolveWikiLink} />
           {detail.cut && <p className="nn-note-cut" data-note-cut="">{t('novie.notes.cut')}</p>}
         </div>
       ) : null}
@@ -528,5 +643,107 @@ function NoteBody({
         </div>
       )}
     </article>
+  );
+}
+
+function NoteText({
+  text,
+  names,
+  resolveWikiLink,
+}: {
+  text: string;
+  names: Record<string, string>;
+  resolveWikiLink: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | undefined;
+}) {
+  const t = useT();
+  const blocks = useMemo(() => parseNoteBlocks(text), [text]);
+  const renderValue = (raw: string): ReactNode => {
+    const trimmed = raw.trim();
+    const wiki = /^\[\[([^\]|#]+)\]\]$/.exec(trimmed);
+    if (wiki) {
+      const target = wiki[1]!.trim();
+      if (!Object.hasOwn(names, target)) {
+        const parsed = parseNoteDate(target, t.locale);
+        if (parsed) return <time dateTime={parsed.iso}>{parsed.label}</time>;
+      }
+    } else {
+      const parsed = parseNoteDate(trimmed, t.locale);
+      if (parsed) return <time dateTime={parsed.iso}>{parsed.label}</time>;
+    }
+    return (
+      <MarkdownPreview
+        text={raw}
+        inlineImages={false}
+        autolink={false}
+        strikethrough
+        wikiLinkPlain
+        wikiLink={resolveWikiLink}
+      />
+    );
+  };
+
+  return (
+    <>
+      {blocks.map((block, bi) => {
+        if (block.kind === 'text') {
+          if (!block.text.trim()) return null;
+          return (
+            <MarkdownPreview
+              key={bi}
+              text={block.text}
+              inlineImages={false}
+              autolink={false}
+              strikethrough
+              wikiLinkPlain
+              wikiLink={resolveWikiLink}
+            />
+          );
+        }
+        const Tag = block.ordered ? 'ol' : 'ul';
+        return (
+          <Tag key={bi} className="nn-note-list">
+            {block.items.map((item, ii) => (
+              <li key={ii} className="nn-note-item">
+                <MarkdownPreview
+                  text={item.lines.join('\n')}
+                  inlineImages={false}
+                  autolink={false}
+                  strikethrough
+                  wikiLinkPlain
+                  wikiLink={resolveWikiLink}
+                />
+                {item.props.length > 0 && (
+                  <div className="nn-note-props">
+                    {item.props.map((prop, pi) => {
+                      const pk = asPropKey(prop.key);
+                      if (pk) {
+                        return (
+                          <p key={pi} className="nn-note-prop" data-note-prop={pk}>
+                            {renderTemplate(t(PROP_LABEL_KEY[pk]), renderValue(prop.value))}
+                          </p>
+                        );
+                      }
+                      return (
+                        <p key={pi} className="nn-note-prop nn-note-prop-raw" data-note-prop-raw={prop.key}>
+                          {`${prop.key}:: `}
+                          <MarkdownPreview
+                            text={prop.value}
+                            inlineImages={false}
+                            autolink={false}
+                            strikethrough
+                            wikiLinkPlain
+                            wikiLink={resolveWikiLink}
+                          />
+                        </p>
+                      );
+                    })}
+                  </div>
+                )}
+              </li>
+            ))}
+          </Tag>
+        );
+      })}
+    </>
   );
 }

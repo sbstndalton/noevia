@@ -95,6 +95,7 @@ export interface NoteDetail {
   title: string;
   text: string;
   cut: boolean;
+  names: Record<string, string>;
 }
 export interface NotesState {
   /** null: not checked yet. false: older door doesn't know `notes`. true: supported. */
@@ -764,11 +765,17 @@ export class NovieTab {
     const keep = this.state.notes.openNote?.note === id ? this.state.notes.openNote : null;
     this.setNotes({ openId: id, openNote: keep, openLoading: true, openError: null });
     try {
-      const res = await this.ask<NoteDetail>('GET', `/note?note=${encodeURIComponent(id)}`);
+      const res = await this.ask<Partial<NoteDetail>>('GET', `/note?note=${encodeURIComponent(id)}`);
       if (this.closed || turn !== this.noteTurn || this.state.at !== 'open') return;
       this.setNotes({
         openId: id,
-        openNote: { note: res.note, title: res.title, text: res.text, cut: res.cut === true },
+        openNote: {
+          note: typeof res.note === 'string' ? res.note : id,
+          title: typeof res.title === 'string' ? res.title : '',
+          text: typeof res.text === 'string' ? res.text : '',
+          cut: res.cut === true,
+          names: cleanNoteNames(res.names),
+        },
         openLoading: false,
         openError: null,
       });
@@ -1465,6 +1472,23 @@ interface Status { /** The newest one she began herself. Null: there is none. No
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
 interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; began?: boolean; laid?: string[] }[]; older: string | null }
 interface NotesAnswer { mark: string | null; same?: boolean; notes?: NoteSummary[]; left_out?: number; reason?: NoteReason | null }
+const NOTE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function cleanNoteNames(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 100) break;
+    if (!k || k.length > 120 || UNSAFE_KEYS.has(k)) continue;
+    if (typeof v === 'string' && NOTE_ID_RE.test(v)) {
+      out[k] = v;
+      count += 1;
+    }
+  }
+  return out;
+}
+
 const cleanNote = (n: NoteSummary): NoteSummary => ({
   id: n.id,
   title: n.title,

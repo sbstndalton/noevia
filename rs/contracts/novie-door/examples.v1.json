@@ -129,7 +129,7 @@
 {"name":"note",
  "request":{"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","do":"note","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","note":"5f0c2a9b71de"},
  "answer":[
-  {"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","n":0,"event":"note","note":"5f0c2a9b71de","title":"Lemon tree","text":"- Moved into the blue pot, with fresh soil. See [[Balcony]].\n  noted:: [[Dec 20th, 2026]]\n- ~~Stands in the red pot.~~\n  noted:: [[Dec 3rd, 2026]]\n  replaced:: [[Dec 20th, 2026]]\n","cut":false},
+  {"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","n":0,"event":"note","note":"5f0c2a9b71de","title":"Lemon tree","text":"- Moved into the blue pot, with fresh soil. See [[Balcony]].\n  noted:: [[Dec 20th, 2026]]\n- ~~Stands in the red pot.~~\n  noted:: [[Dec 3rd, 2026]]\n  replaced:: [[Dec 20th, 2026]]\n","cut":false,"names":{"Balcony":"0b7d4e1f22aa"}},
   {"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","n":1,"event":"end"}
  ]},
 {"name":"history with laid",

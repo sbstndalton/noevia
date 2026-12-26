@@ -168,7 +168,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.notes.noNotebook": "Ingen delad anteckningsbok har ställts in ännu.",
   "novie.notes.unreadable": "Anteckningsboken kan inte läsas just nu. Försök igen senare.",
   "novie.notes.notSupported": "Anteckningar är inte tillgängliga ännu.",
-  "novie.notes.notFound": "Den här anteckningen finns inte längre i anteckningsboken.",
+  "novie.notes.notFound": "Den här anteckningen kan inte läsas just nu. Den kan ha flyttats eller vara otillgänglig.",
   "novie.notes.empty": "Inga delade anteckningar ännu.",
   "novie.notes.count.one": "1 anteckning",
   "novie.notes.count.other": "{count} anteckningar",
@@ -212,4 +212,9 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.notes.kindOne.thing": "Sak",
   "novie.notes.kindOne.lesson": "Lärdom",
   "novie.notes.kindOne.none": "Anteckning",
+  "novie.notes.prop.noted": "Noterat {value}",
+  "novie.notes.prop.because": "Därför att: {value}",
+  "novie.notes.prop.about": "Om: {value}",
+  "novie.notes.prop.source": "Källa: {value}",
+  "novie.notes.prop.replaced": "Ersatt: {value}",
 };

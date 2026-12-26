@@ -72,6 +72,16 @@
 .nn-note-body .diary-markdown-link { display: inline; min-height: 0; min-width: 0; padding: 0; vertical-align: baseline }
 .nn-note-body .md-list { margin-block: 0.35em }
 .nn-note-body p { margin: 0.1em 0 }
+.nn-note-list { margin: 0.35em 0; padding-inline-start: 1.4em; display: flex; flex-direction: column; gap: 0.55em }
+ul.nn-note-list { list-style: disc }
+ol.nn-note-list { list-style: decimal }
+.nn-note-list > li::marker { color: var(--text-subtle) }
+.nn-note-item > .markdown-preview p { margin: 0 }
+.nn-note-props { margin-top: 0.2em; display: flex; flex-direction: column; gap: 0.15em }
+.nn-note-prop { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere }
+.nn-note-prop .markdown-preview { display: inline; font-size: inherit; line-height: inherit; color: inherit }
+.nn-note-prop .markdown-preview p { display: inline; margin: 0 }
+.nn-note-prop-raw { color: var(--text-muted) }
 .nn-note-cut { margin-top: var(--sp-4); color: var(--text-muted); font-size: 13px; font-style: italic }
 
 .nn-links { display: flex; flex-direction: column; gap: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--border) }
@@ -83,16 +93,16 @@
 @media (pointer: coarse) { .nn-chip { min-height: 44px; padding-inline: var(--sp-4) } }
 .nn-link-none { margin: 0; color: var(--text-subtle); font-size: 14px }
 
-/* Kind marks: subtle tones that hold up on true black, dark and light (shape always distinguishes too). */
+/* Kind marks: shape + theme tones only (never amber, which is reserved for approval prompts). */
 .nn-mark { flex: none }
 .nn-kind-project { color: var(--accent) }
 .nn-kind-person { color: var(--text) }
-.nn-kind-decision { color: var(--warning, var(--text-muted)) }
+.nn-kind-decision { color: var(--accent) }
 .nn-kind-preference { color: var(--text-muted) }
-.nn-kind-system { color: var(--accent) }
+.nn-kind-system { color: var(--text-muted) }
 .nn-kind-concept { color: var(--text) }
 .nn-kind-source { color: var(--text-muted) }
-.nn-kind-question { color: var(--warning, var(--text-muted)) }
+.nn-kind-question { color: var(--text) }
 .nn-kind-idea { color: var(--accent) }
 .nn-kind-thing { color: var(--text) }
 .nn-kind-lesson { color: var(--text-muted) }

@@ -11,6 +11,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -276,8 +277,64 @@ where
 /// A short line of foreign words: at most `MOST` characters, none invisible, no newlines.
 pub const MAX_NOTES: usize = 2000;
 pub const MAX_NOTE_LINKS: usize = 100;
+pub const MAX_NOTE_NAMES: usize = 100;
+pub const MAX_NOTE_NAME_CHARS: usize = 120;
 pub const MAX_NOTE_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_LAID: usize = 5;
+
+/// Parsed entries from a `notes` response; damaged entries are dropped and counted rather than emptying the list.
+#[derive(Default)]
+pub struct NotesBatch {
+    pub items: Vec<NoteSummary>,
+    pub dropped: u64,
+}
+
+/// Deserializes the `notes` array, leaving out damaged entries and counting them in `dropped`.
+fn note_summaries<'de, D>(d: D) -> Result<NotesBatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Value::Array(raw) = Value::deserialize(d)? else {
+        return Err(serde::de::Error::custom("notes must be an array"));
+    };
+    let mut items = Vec::with_capacity(raw.len().min(MAX_NOTES));
+    let mut dropped = 0u64;
+    for entry in raw {
+        if items.len() >= MAX_NOTES {
+            dropped = dropped.saturating_add(1);
+            continue;
+        }
+        match serde_json::from_value::<NoteSummary>(entry) {
+            Ok(summary) => items.push(summary),
+            Err(_) => dropped = dropped.saturating_add(1),
+        }
+    }
+    Ok(NotesBatch { items, dropped })
+}
+
+/// Deserializes the closed `names` map on `note`: exact link text (1..=120 chars, no control/invisible) to valid `Id`, capped at 100.
+fn note_names<'de, D>(d: D) -> Result<BTreeMap<String, Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Ok(Value::Object(raw)) = Value::deserialize(d) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        if out.len() >= MAX_NOTE_NAMES {
+            break;
+        }
+        let len = k.chars().count();
+        if len == 0 || len > MAX_NOTE_NAME_CHARS || k.chars().any(|c| c.is_control() || is_invisible(c)) {
+            continue;
+        }
+        if let Ok(id) = serde_json::from_value::<Id>(v) {
+            out.insert(k, id);
+        }
+    }
+    Ok(out)
+}
 
 /// Deduplicates `ids` while preserving order and enforcing `max`.
 pub fn clean_ids(ids: Vec<Id>, max: usize) -> Vec<Id> {
@@ -753,8 +810,8 @@ pub enum Event {
         mark: Option<Id>,
         #[serde(default, deserialize_with = "if_good")]
         same: Option<bool>,
-        #[serde(default)]
-        notes: Vec<NoteSummary>,
+        #[serde(default, deserialize_with = "note_summaries")]
+        notes: NotesBatch,
         #[serde(default)]
         left_out: u64,
         #[serde(default, deserialize_with = "if_good")]
@@ -765,6 +822,8 @@ pub enum Event {
         title: Words<120>,
         text: String,
         cut: bool,
+        #[serde(default, deserialize_with = "note_names")]
+        names: BTreeMap<String, Id>,
     },
     State {
         unlocked: bool,

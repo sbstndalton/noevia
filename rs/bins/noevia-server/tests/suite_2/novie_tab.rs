@@ -2336,6 +2336,9 @@ async fn notes_and_note_follow_section_12_and_leak_nothing() {
     assert_eq!(one["title"], json!("Lemon tree"));
     assert_eq!(one["cut"], json!(false));
     assert!(one["text"].as_str().unwrap().contains("[[Balcony]]"));
+    assert_eq!(one["names"]["Balcony"], json!("0b7d4e1f22aa"));
+    assert_eq!(one["names"]["Old pot"], json!("cf3a4b5c6d7e"));
+    assert!(one["names"].get("Dec 20th, 2026").is_none());
     assert_eq!(
         code(&him.get("/note?note=missing_note").await),
         (409, "not_found".into())
@@ -2345,6 +2348,32 @@ async fn notes_and_note_follow_section_12_and_leak_nothing() {
     door.set(json!({"leftOut": 3}));
     let with_left = him.get("/notes").await.json();
     assert_eq!(with_left["left_out"], json!(3));
+    door.set(json!({"leftOut": 0}));
+
+    // Damaged entry in `notes` is dropped and counted in `left_out`; good entry stays.
+    door.set(json!({
+        "leftOut": 1,
+        "notes": [
+            {
+                "id": "5f0c2a9b71de",
+                "title": "Lemon tree",
+                "kind": "thing",
+                "line": "Blue pot",
+                "changed": "2026-12-20T17:03:00Z",
+                "links": [],
+                "replaced_by": null
+            },
+            {
+                "id": "bad id!",
+                "title": "Broken",
+                "changed": "2026-12-20T17:03:00Z"
+            }
+        ]
+    }));
+    let partial = him.get("/notes").await.json();
+    assert_eq!(partial["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["notes"][0]["id"], json!("5f0c2a9b71de"));
+    assert_eq!(partial["left_out"], json!(2));
     door.set(json!({"leftOut": 0}));
 
     // cut: true.

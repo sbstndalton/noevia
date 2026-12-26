@@ -167,7 +167,7 @@ export const EN_GB_NOVIE = {
   "novie.notes.noNotebook": "No shared notebook is set up yet.",
   "novie.notes.unreadable": "The notebook can’t be read right now. Try again later.",
   "novie.notes.notSupported": "Notes aren’t available yet.",
-  "novie.notes.notFound": "This note is no longer in the notebook.",
+  "novie.notes.notFound": "This note can’t be read right now. It may have moved, or it isn’t available.",
   "novie.notes.empty": "No shared notes yet.",
   "novie.notes.count.one": "1 note",
   "novie.notes.count.other": "{count} notes",
@@ -211,5 +211,10 @@ export const EN_GB_NOVIE = {
   "novie.notes.kindOne.thing": "Thing",
   "novie.notes.kindOne.lesson": "Lesson",
   "novie.notes.kindOne.none": "Note",
+  "novie.notes.prop.noted": "Noted {value}",
+  "novie.notes.prop.because": "Because: {value}",
+  "novie.notes.prop.about": "About: {value}",
+  "novie.notes.prop.source": "Source: {value}",
+  "novie.notes.prop.replaced": "Replaced: {value}",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

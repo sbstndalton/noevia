@@ -168,7 +168,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.notes.noNotebook": "Es ist noch kein gemeinsames Notizbuch eingerichtet.",
   "novie.notes.unreadable": "Das Notizbuch lässt sich gerade nicht lesen. Versuch es später noch einmal.",
   "novie.notes.notSupported": "Notizen sind noch nicht verfügbar.",
-  "novie.notes.notFound": "Diese Notiz ist nicht mehr im Notizbuch.",
+  "novie.notes.notFound": "Diese Notiz kann gerade nicht gelesen werden. Sie wurde vielleicht verschoben oder ist nicht verfügbar.",
   "novie.notes.empty": "Noch keine gemeinsamen Notizen.",
   "novie.notes.count.one": "1 Notiz",
   "novie.notes.count.other": "{count} Notizen",
@@ -212,4 +212,9 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.notes.kindOne.thing": "Ding",
   "novie.notes.kindOne.lesson": "Erkenntnis",
   "novie.notes.kindOne.none": "Notiz",
+  "novie.notes.prop.noted": "Notiert {value}",
+  "novie.notes.prop.because": "Weil: {value}",
+  "novie.notes.prop.about": "Zu: {value}",
+  "novie.notes.prop.source": "Quelle: {value}",
+  "novie.notes.prop.replaced": "Ersetzt: {value}",
 };

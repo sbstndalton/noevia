@@ -168,7 +168,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.notes.noNotebook": "Nenhum caderno compartilhado foi configurado ainda.",
   "novie.notes.unreadable": "O caderno não pode ser lido agora. Tente novamente mais tarde.",
   "novie.notes.notSupported": "As notas ainda não estão disponíveis.",
-  "novie.notes.notFound": "Esta nota não está mais no caderno.",
+  "novie.notes.notFound": "Esta nota não pode ser lida agora. Ela pode ter sido movida ou não estar disponível.",
   "novie.notes.empty": "Nenhuma nota compartilhada ainda.",
   "novie.notes.count.one": "1 nota",
   "novie.notes.count.other": "{count} notas",
@@ -212,4 +212,9 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.notes.kindOne.thing": "Coisa",
   "novie.notes.kindOne.lesson": "Lição",
   "novie.notes.kindOne.none": "Nota",
+  "novie.notes.prop.noted": "Anotado: {value}",
+  "novie.notes.prop.because": "Porque: {value}",
+  "novie.notes.prop.about": "Sobre: {value}",
+  "novie.notes.prop.source": "Fonte: {value}",
+  "novie.notes.prop.replaced": "Substituída: {value}",
 };

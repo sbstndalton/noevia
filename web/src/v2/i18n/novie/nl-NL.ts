@@ -168,7 +168,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.notes.noNotebook": "Er is nog geen gedeeld notitieboek ingesteld.",
   "novie.notes.unreadable": "Het notitieboek kan nu niet worden gelezen. Probeer het later opnieuw.",
   "novie.notes.notSupported": "Notities zijn nog niet beschikbaar.",
-  "novie.notes.notFound": "Deze notitie staat niet meer in het notitieboek.",
+  "novie.notes.notFound": "Deze notitie kan nu niet worden gelezen. Misschien is hij verplaatst of niet beschikbaar.",
   "novie.notes.empty": "Nog geen gedeelde notities.",
   "novie.notes.count.one": "1 notitie",
   "novie.notes.count.other": "{count} notities",
@@ -212,4 +212,9 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.notes.kindOne.thing": "Ding",
   "novie.notes.kindOne.lesson": "Les",
   "novie.notes.kindOne.none": "Notitie",
+  "novie.notes.prop.noted": "Genoteerd {value}",
+  "novie.notes.prop.because": "Omdat: {value}",
+  "novie.notes.prop.about": "Over: {value}",
+  "novie.notes.prop.source": "Bron: {value}",
+  "novie.notes.prop.replaced": "Vervangen: {value}",
 };

@@ -759,8 +759,10 @@ async fn notes(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
     if let Some(reason) = reason {
         return ok(json!({"mark": Value::Null, "notes": [], "left_out": 0, "reason": reason}));
     }
-    let extra = notes.len().saturating_sub(door::MAX_NOTES) as u64;
+    let notes_dropped = notes.dropped;
+    let extra = notes.items.len().saturating_sub(door::MAX_NOTES) as u64;
     let notes: Vec<door::NoteSummary> = notes
+        .items
         .into_iter()
         .take(door::MAX_NOTES)
         .map(door::NoteSummary::clean)
@@ -768,7 +770,7 @@ async fn notes(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
     ok(json!({
         "mark": mark,
         "notes": notes,
-        "left_out": left_out.saturating_add(extra),
+        "left_out": left_out.saturating_add(notes_dropped).saturating_add(extra),
         "reason": Value::Null,
     }))
 }
@@ -792,12 +794,13 @@ async fn single_note(settings: &Settings, pass: Option<Pass>, query: &str) -> Re
         title,
         text,
         cut,
+        names,
     } = only(door::once(settings, Ask::new("note", fields)).await?)?
     else {
         return Err(Refusal::Odd);
     };
     let (text, trimmed) = door::truncate_utf8(text, door::MAX_NOTE_TEXT_BYTES);
-    ok(json!({"note": note, "title": title, "text": text, "cut": cut || trimmed}))
+    ok(json!({"note": note, "title": title, "text": text, "cut": cut || trimmed, "names": names}))
 }
 
 async fn unlock(

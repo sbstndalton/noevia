@@ -168,7 +168,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.notes.noNotebook": "Ingen delt notatbok er satt opp ennå.",
   "novie.notes.unreadable": "Notatboken kan ikke leses akkurat nå. Prøv igjen senere.",
   "novie.notes.notSupported": "Notater er ikke tilgjengelige ennå.",
-  "novie.notes.notFound": "Dette notatet er ikke lenger i notatboken.",
+  "novie.notes.notFound": "Dette notatet kan ikke leses akkurat nå. Det kan være flyttet eller utilgjengelig.",
   "novie.notes.empty": "Ingen delte notater ennå.",
   "novie.notes.count.one": "1 notat",
   "novie.notes.count.other": "{count} notater",
@@ -212,4 +212,9 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.notes.kindOne.thing": "Ting",
   "novie.notes.kindOne.lesson": "Lærdom",
   "novie.notes.kindOne.none": "Notat",
+  "novie.notes.prop.noted": "Notert {value}",
+  "novie.notes.prop.because": "Fordi: {value}",
+  "novie.notes.prop.about": "Om: {value}",
+  "novie.notes.prop.source": "Kilde: {value}",
+  "novie.notes.prop.replaced": "Erstattet: {value}",
 };

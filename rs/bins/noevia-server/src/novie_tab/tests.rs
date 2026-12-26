@@ -877,3 +877,79 @@ fn laid_in_status_and_history_is_closed() {
     .unwrap();
     assert!(note_ev.for_page().is_none());
 }
+
+/// One damaged note inside `notes` is dropped and counted in `dropped` instead of emptying the list.
+#[test]
+fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
+    let ev: Event = serde_json::from_value(json!({
+        "event": "notes",
+        "mark": "n_mix",
+        "left_out": 2,
+        "notes": [
+            {
+                "id": "5f0c2a9b71de",
+                "title": "Lemon tree",
+                "kind": "thing",
+                "line": "Blue pot",
+                "changed": "2026-12-20T17:03:00Z",
+                "links": [],
+                "replaced_by": null
+            },
+            { "id": "bad id!", "title": "Bad", "changed": "2026-12-20T17:03:00Z" },
+            { "id": "no_title", "changed": "2026-12-20T17:03:00Z" },
+            { "id": "bad_time", "title": "Bad time", "changed": "not-a-date" },
+            42
+        ]
+    }))
+    .unwrap();
+    let Event::Notes {
+        notes, left_out, ..
+    } = ev
+    else {
+        unreachable!()
+    };
+    assert_eq!(notes.items.len(), 1);
+    assert_eq!(json!(notes.items[0].title), json!("Lemon tree"));
+    assert_eq!(notes.dropped, 4);
+    assert_eq!(left_out.saturating_add(notes.dropped), 6);
+
+    // Closed `names` map on `note`: drops empty, >120 chars, invisible/control, bad id, caps at 100.
+    let mut raw_names = serde_json::Map::new();
+    raw_names.insert("Balcony".into(), json!("0b7d4e1f22aa"));
+    raw_names.insert("".into(), json!("0b7d4e1f22aa"));
+    raw_names.insert("x".repeat(121), json!("0b7d4e1f22aa"));
+    raw_names.insert("Bad\u{202e}name".into(), json!("0b7d4e1f22aa"));
+    raw_names.insert("Ctrl\nname".into(), json!("0b7d4e1f22aa"));
+    raw_names.insert("BadId".into(), json!("not an id"));
+    for i in 0..105 {
+        raw_names.insert(format!("Note {i}"), json!(format!("id_{i}")));
+    }
+    let Event::Note { names, .. } = serde_json::from_value(json!({
+        "event": "note",
+        "note": "5f0c2a9b71de",
+        "title": "Lemon tree",
+        "text": "See [[Balcony]].",
+        "cut": false,
+        "names": raw_names
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(names.len(), MAX_NOTE_NAMES);
+    assert_eq!(names.get("Balcony").map(|v| json!(v)), Some(json!("0b7d4e1f22aa")));
+    assert!(!names.contains_key(""));
+    assert!(!names.contains_key("BadId"));
+
+    // Older door without `names` yields empty map.
+    let Event::Note { names: empty, .. } = serde_json::from_value(json!({
+        "event": "note",
+        "note": "5f0c2a9b71de",
+        "title": "Lemon tree",
+        "text": "See [[Balcony]].",
+        "cut": false
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    assert!(empty.is_empty());
+}
