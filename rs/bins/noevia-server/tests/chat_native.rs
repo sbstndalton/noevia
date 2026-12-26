@@ -4521,3 +4521,78 @@ async fn stable_prefix_flags_front_host_inner() {
         "expected canonicalized parameter key order in raw body: {raw_body}"
     );
 }
+
+#[test]
+fn a_turn_core_prepared_leaves_a_receipt_only_when_all_it_was_given_has_one() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "receipts_of_core_prepared_turns_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_turn_core_prepared_leaves_a_receipt_only_when_all_it_was_given_has_one, in a process of its own"]
+async fn receipts_of_core_prepared_turns_inner() {
+    let _deadline = deadline("receipts_of_core_prepared_turns_inner", 100);
+    engine_admission::authority::global()
+        .node_session("qa-receipts-boot", 1)
+        .unwrap();
+    noevia_server::chat_native::install_approvals(None);
+    let base = arr(wtf16::parse(FIXTURE).unwrap().get("cases"))
+        .into_iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .unwrap();
+    // Core's own word on the turn's meta event, and the history the page sent.
+    let turn = |history: &str| {
+        let text = js::stringify(&base);
+        assert!(text.contains(r#""type":"meta""#));
+        let text = text.replace(r#""type":"meta""#, r#""type":"meta","chatOnly":true"#);
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["input"]["body"]["history"] = serde_json::from_str(history).unwrap();
+        wtf16::parse(&v.to_string()).unwrap()
+    };
+    let script: Shared = Arc::default();
+    let s1 = Arc::clone(&script);
+    let core = listen(move |r| core_service(Arc::clone(&s1), r)).await;
+    let s2 = Arc::clone(&script);
+    let engine = listen(move |r| engine_service(Arc::clone(&s2), r)).await;
+    let url = format!("http://{engine}/v1/chat/completions");
+    let f = front_with(
+        core,
+        &[
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1".to_owned()),
+            ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", "1".to_owned()),
+        ],
+    )
+    .await;
+    graph_seed_project(&f);
+    let file = server_projects::store::user_dir(&f.data, &f.user)
+        .unwrap()
+        .join(format!("sign-in-receipts-{GRAPH_CHAT}.json"));
+    let given = || {
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|_| "[]".to_owned());
+        let list: serde_json::Value = serde_json::from_str(&text).unwrap();
+        list.as_array().unwrap().len()
+    };
+    const UNPROVEN: &str =
+        r#"[{"role":"user","content":"Q?"},{"role":"assistant","content":"from a file"}]"#;
+    for (n, (history, want)) in [(UNPROVEN, 0), ("[]", 1), (UNPROVEN, 1)].into_iter().enumerate() {
+        let id = format!("qa-r-{n}");
+        let words = format!("QA question {n}");
+        let (status, done, _, _) =
+            graph_turn(&script, &turn(history), &url, &f, &id, &words).await;
+        assert_eq!((status, done), (200, true), "turn {n}");
+        assert_eq!(given(), want, "turn {n}");
+    }
+}

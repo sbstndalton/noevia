@@ -414,7 +414,11 @@ pub(crate) async fn given_is_proven(app: &Arc<App>, user: &str, body: &JValue) -
     if !app.config.sign_in_others {
         return false;
     }
-    let (user, chat, given) = (user.to_owned(), chat.to_owned(), body.get("history").clone());
+    let (user, chat, given) = (
+        user.to_owned(),
+        chat.to_owned(),
+        body.get("history").clone(),
+    );
     tokio::task::spawn_blocking(move || {
         server_projects::sign_in_history::proven(&dir, &user, &chat, &given)
     })
@@ -1257,11 +1261,11 @@ async fn drive_prepared(
     // A whole answer that rests on the chat alone gets the server's receipt, before the stream ends (the page asks what goes along after that): only
     // with it may it go along to one of the person's sign-ins later (server_projects::sign_in_history).
     if app_others && matches!(ended, native::Ended::Done) && !left && !stopped && !stale_turn {
-        let answer = host
-            .saving
-            .lock()
-            .ok()
-            .and_then(|s| s.record.chat_alone().map(|(text, web)| (text.to_owned(), web)));
+        let answer = host.saving.lock().ok().and_then(|s| {
+            s.record
+                .chat_alone()
+                .map(|(text, web)| (text.to_owned(), web))
+        });
         // A message picked for a model by hand was never looked at for secrets (routing modes ask that only of Automatic turns).
         let secret = |text: &str| chat_prepare::pre_rules::pre_rule(text, true).is_some();
         let answer = answer.filter(|(text, _)| !secret(text) && !secret(&p.message));
@@ -7298,7 +7302,12 @@ mod engine_metrics_captured_fixture_tests {
             ("1", vec![word], true, true),
             ("0", vec![word], true, false),
             ("1", vec![word], false, false),
-            ("1", vec![r#"{"type":"meta","model":"qa-model"}"#], true, false),
+            (
+                "1",
+                vec![r#"{"type":"meta","model":"qa-model"}"#],
+                true,
+                false,
+            ),
             ("1", vec![word, r#"{"type":"chatOnly"}"#], true, false),
         ] {
             let d = tempfile::tempdir().unwrap();

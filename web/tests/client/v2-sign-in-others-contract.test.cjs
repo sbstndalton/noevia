@@ -22,17 +22,17 @@ const SECRET = 'My password: hunter2xyz9';
 
 /** Each step is a press (or a message to send); each turn takes the next answer. */
 const CASES = [
-  ['a plain answer', 1, [answer('One.')], ['send']],
-  ['two plain answers', 2, [answer('One.'), answer('Two.')], ['send', 'send']],
-  ['an answer made with a tool', 0, [answer('One.', READS)], ['send']],
-  ['two questions, the second with a tool', 1, [answer('One.'), answer('Two.', READS)], ['send', 'send']],
-  ['a file tool, then a plain answer', 0, [answer('One.', READS), answer('Two.')], ['send', 'send']],
-  ['a file tool, another answer beside it, the first again and a question on it, then the other shown', 0, [answer('One.', READS), answer('Other.'), answer('Two.')], ['send', 'regenerate', 'previous', 'send', 'next']],
-  ['kept here as sensitive, then a plain answer', 0, [answer('Held.', HELD), answer('Two.')], [{ send: SECRET }, 'send']],
-  ['kept here as sensitive, regenerated and stepped back to', 0, [answer('Held.', HELD), answer('Free.', HELD)], [{ send: SECRET }, 'regenerate', 'previous']],
-  ['a plain answer stepped back to', 1, [answer('One.'), answer('Two.')], ['send', 'regenerate', 'previous']],
-  ['a plain answer, another beside it, and a question on that', 2, [answer('One.'), answer('Other.'), answer('Two.')], ['send', 'regenerate', 'send']],
-  ['an edited message', 1, [answer('One.'), answer('Two.')], ['send', 'edit']],
+  ['a plain answer', ['One.'], [answer('One.')], ['send']],
+  ['two plain answers', ['One.', 'Two.'], [answer('One.'), answer('Two.')], ['send', 'send']],
+  ['an answer made with a tool', [], [answer('One.', READS)], ['send']],
+  ['two questions, the second with a tool', ['One.'], [answer('One.'), answer('Two.', READS)], ['send', 'send']],
+  ['a file tool, then a plain answer', [], [answer('One.', READS), answer('Two.')], ['send', 'send']],
+  ['a file tool, another answer beside it, the first again and a question on it, then the other shown', ['Other.'], [answer('One.', READS), answer('Other.'), answer('Two.')], ['send', 'regenerate', 'previous', 'send', 'next']],
+  ['kept here as sensitive, then a plain answer', [], [answer('Held.', HELD), answer('Two.')], [{ send: SECRET }, 'send']],
+  ['kept here as sensitive, regenerated and stepped back to', [], [answer('Held.', HELD), answer('Free.', HELD)], [{ send: SECRET }, 'regenerate', 'previous']],
+  ['a plain answer stepped back to', ['One.'], [answer('One.'), answer('Two.')], ['send', 'regenerate', 'previous']],
+  ['a plain answer, another beside it, and a question on that', ['Other.', 'Two.'], [answer('One.'), answer('Other.'), answer('Two.')], ['send', 'regenerate', 'send']],
+  ['an edited message', ['Two.'], [answer('One.'), answer('Two.')], ['send', 'edit']],
 ];
 
 function numbered(history) {
@@ -93,7 +93,7 @@ async function saved(turns, steps) {
 test('the front reads the messages this page saves', async () => {
   const cases = [];
   for (const [name, goes, turns, steps] of CASES) cases.push({ name, goes, ...await saved(turns, steps) });
-  if (process.env.SIGN_IN_OTHERS_WRITE === '1') fs.writeFileSync(FILE, `${JSON.stringify({ note: 'Written by web/tests/client/v2-sign-in-others-contract.test.cjs from what the page sent and saved; run by rs/bins/noevia-server/tests/chat_prepare_native.rs. given: the history a turn was sent with, saved: the chat after it. goes: answers of other models that may go along.', cases }, null, 1)}\n`);
+  if (process.env.SIGN_IN_OTHERS_WRITE === '1') fs.writeFileSync(FILE, `${JSON.stringify({ note: 'Written by web/tests/client/v2-sign-in-others-contract.test.cjs from what the page sent and saved; run by rs/bins/noevia-server/tests/chat_prepare_native.rs. given: the history a turn was sent with, saved: the chat after it. goes: the answers of other models that may go along.', cases }, null, 1)}\n`);
   const kept = JSON.parse(fs.readFileSync(FILE, 'utf8')).cases;
   assert.deepEqual(cases, kept, 'the page saves something else now: write the file anew, then sign_in_history.rs (`plain`) has to know every field');
   // Every real question has its mark and time; what the server says about an answer is never written into it.

@@ -7370,11 +7370,20 @@ async fn page_turn(f: &TestFront, turn: &serde_json::Value, project: bool) -> St
     if let Some(tool) = turn["tool"].as_str() {
         let call = serde_json::json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "t1", "type": "function",
             "function": {"name": tool, "arguments": "{\"path\":\"a.md\"}"}}]});
-        f.engine.stream_queue.lock().unwrap().push_back(sse_of(call, "tool_calls"));
+        f.engine
+            .stream_queue
+            .lock()
+            .unwrap()
+            .push_back(sse_of(call, "tool_calls"));
     }
     let says = serde_json::json!({"role": "assistant", "content": turn["says"]});
-    f.engine.stream_queue.lock().unwrap().push_back(sse_of(says, "stop"));
-    let mut body = serde_json::json!({"chatId": "c1", "message": turn["message"], "history": turn["given"]});
+    f.engine
+        .stream_queue
+        .lock()
+        .unwrap()
+        .push_back(sse_of(says, "stop"));
+    let mut body =
+        serde_json::json!({"chatId": "c1", "message": turn["message"], "history": turn["given"]});
     if project {
         body["projectId"] = "p1".into();
     }
@@ -7382,12 +7391,15 @@ async fn page_turn(f: &TestFront, turn: &serde_json::Value, project: bool) -> St
     assert_eq!(st, 200, "{sse}");
     assert!(sse.contains(turn["says"].as_str().unwrap()), "{sse}");
     assert!(f.engine.stream_queue.lock().unwrap().is_empty(), "{sse}");
-    assert!(f.node.hits.lock().unwrap().is_empty(), "prepared here: {sse}");
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "prepared here: {sse}"
+    );
     sse
 }
 
-/// How many answers of other models would go along now.
-fn others_now(f: &TestFront) -> usize {
+/// The answers of other models that would go along now.
+fn others_now(f: &TestFront) -> Vec<String> {
     let data = f.user_dir.parent().unwrap().parent().unwrap();
     let e = server_projects::sign_in_history::read(
         data,
@@ -7398,8 +7410,14 @@ fn others_now(f: &TestFront) -> usize {
         &|_| Some(false),
         true,
     );
-    assert_eq!((e.state, e.old), (server_projects::sign_in_history::State::Ok, Some(false)));
-    e.others()
+    assert_eq!(
+        (e.state, e.old),
+        (server_projects::sign_in_history::State::Ok, Some(false))
+    );
+    let of_others = |p: &server_projects::sign_in_history::Pair| {
+        (p.cli == server_projects::sign_in_history::OTHER).then(|| p.answer.clone())
+    };
+    e.pairs.iter().filter_map(of_others).collect()
 }
 
 fn page_cases() -> Vec<serde_json::Value> {
@@ -7409,14 +7427,19 @@ fn page_cases() -> Vec<serde_json::Value> {
 }
 
 fn page_case(name: &str) -> serde_json::Value {
-    page_cases().into_iter().find(|c| c["name"] == name).unwrap()
+    page_cases()
+        .into_iter()
+        .find(|c| c["name"] == name)
+        .unwrap()
 }
 
 /// A person whose Automatic turns stay here when they look sensitive.
 fn hybrid(f: &TestFront, on: bool) {
     cloud_routing(&f.user_dir, "hybrid");
     let file = f.user_dir.join("routing-mode.json");
-    let text = std::fs::read_to_string(&file).unwrap().replace("ask", "local");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("ask", "local");
     std::fs::write(&file, text).unwrap();
     let roles = f.user_dir.join("auto-roles.json");
     if on {
@@ -7445,7 +7468,12 @@ async fn what_goes_along_of_the_chats_the_page_really_makes() {
             }
         }
         put_history(&f, &case["history"]);
-        assert_eq!(case["goes"], others_now(&f), "{}", case["name"]);
+        assert_eq!(
+            case["goes"],
+            serde_json::json!(others_now(&f)),
+            "{}",
+            case["name"]
+        );
     }
 }
 
@@ -7471,20 +7499,22 @@ async fn after_an_answer_that_had_to_stay_the_next_one_stays_too() {
         page_turn(&f, &turns[0], true).await;
         put_chat(&f, later, "");
         page_turn(&f, &turns[1], later.is_some()).await;
-        assert_eq!(end(), 0, "{later:?}");
+        assert!(end().is_empty(), "{later:?}");
     }
     // Without a file both go: it is the file that kept them.
     fresh(Some("[]"), "");
     page_turn(&f, &turns[0], true).await;
     page_turn(&f, &turns[1], true).await;
-    assert_eq!(end(), 2);
+    assert_eq!(end(), ["One.", "Two."]);
     // An answer this server did not give (imported, or of a model at an added address), then a plain one.
     fresh(None, "");
     page_turn(&f, &turns[1], false).await;
-    assert_eq!(end(), 0);
+    assert!(end().is_empty());
     // A question with a password for a model picked by hand.
     fresh(None, "");
-    let text = turns[1].to_string().replace("Question 1?", "My password: hunter2xyz9");
+    let text = turns[1]
+        .to_string()
+        .replace("Question 1?", "My password: hunter2xyz9");
     let mut second: serde_json::Value = serde_json::from_str(&text).unwrap();
     let mut first = turns[0].clone();
     first["message"] = "My password: hunter2xyz9".into();
@@ -7492,7 +7522,7 @@ async fn after_an_answer_that_had_to_stay_the_next_one_stays_too() {
     page_turn(&f, &first, false).await;
     page_turn(&f, &second, false).await;
     put_history(&f, &second["saved"].take());
-    assert_eq!(others_now(&f), 0);
+    assert!(others_now(&f).is_empty());
 }
 
 /// A summary of earlier turns can hold what the messages shown no longer do.
@@ -7519,15 +7549,20 @@ async fn an_answer_given_a_summary_of_earlier_turns_stays() {
         all = now;
     }
     put_history(&f, &all.clone().into());
-    assert_eq!(others_now(&f), 6);
-    let body = serde_json::json!({"chatId": "c1", "compactOnly": true, "message": "", "history": all}).to_string();
+    assert_eq!(others_now(&f).len(), 6);
+    let body =
+        serde_json::json!({"chatId": "c1", "compactOnly": true, "message": "", "history": all})
+            .to_string();
     let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body).await;
     assert_eq!(st, 200, "{sse}");
     let (turn, now) = ask(7);
     let sse = page_turn(&f, &turn, false).await;
-    assert!(sse.contains(r#""covered":"#) && !sse.contains(r#""covered":0"#), "a summary was used: {sse}");
+    assert!(
+        sse.contains(r#""covered":"#) && !sse.contains(r#""covered":0"#),
+        "a summary was used: {sse}"
+    );
     put_history(&f, &now.into());
-    assert_eq!(others_now(&f), 6, "the seventh stays");
+    assert_eq!(others_now(&f).len(), 6, "the seventh stays");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7541,9 +7576,9 @@ async fn nothing_of_another_model_leaves_a_chat_that_is_kept_local() {
         page_turn(&f, turn, false).await;
     }
     put_history(&f, &case["history"]);
-    assert_eq!(others_now(&f), 2);
+    assert_eq!(others_now(&f), ["One.", "Two."]);
     put_chat(&f, None, r#","forceLocal":true"#);
-    assert_eq!(others_now(&f), 0);
+    assert!(others_now(&f).is_empty());
     // Marked while they were given, by a model picked by hand; then no longer.
     std::fs::remove_file(f.user_dir.join("sign-in-receipts-c1.json")).unwrap();
     for turn in turns {
@@ -7551,5 +7586,5 @@ async fn nothing_of_another_model_leaves_a_chat_that_is_kept_local() {
     }
     put_chat(&f, None, "");
     put_history(&f, &case["history"]);
-    assert_eq!(others_now(&f), 0);
+    assert!(others_now(&f).is_empty());
 }

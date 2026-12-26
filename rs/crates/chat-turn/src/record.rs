@@ -1341,8 +1341,9 @@ mod tests {
         // A look at the public web, by this server's word and not by the name alone.
         let call = |name: &str, public: &str| {
             let ran = format!(r#"{{"type":"tool","index":0,"name":"{name}"}}"#);
-            let result =
-                format!(r#"{{"type":"tool_result","index":0,"name":"{name}","result":"r"{public}}}"#);
+            let result = format!(
+                r#"{{"type":"tool_result","index":0,"name":"{name}","result":"r"{public}}}"#
+            );
             told(&[meta, &ran, &result, text])
         };
         for name in LOOKUPS {
@@ -1356,7 +1357,10 @@ mod tests {
     #[test]
     fn the_lookups_are_searches_of_the_public_web_and_nothing_else() {
         const BOXES: &str = include_str!("../../../../core/server/mcp-toolbox-manifest.cjs");
-        assert_eq!(LOOKUPS, ["search", "extract", "research"].map(|t| format!("tavily_{t}")));
+        assert_eq!(
+            LOOKUPS,
+            ["search", "extract", "research"].map(|t| format!("tavily_{t}"))
+        );
         for name in LOOKUPS {
             let at = BOXES.find(&format!("'{name}'")).unwrap();
             let server = BOXES[..at].rfind("server: '").unwrap();

@@ -118,7 +118,7 @@ fn asked(m: &JValue) -> bool {
 }
 
 /// How deep versions of messages are looked into; what lies deeper counts as unsure.
-const DEEPEST: usize = 32;
+const DEEPEST: usize = 16;
 
 /// Whether the message, or one in an earlier version of it, is from before [`SURE_SINCE_MS`] or does not say when it was sent.
 fn unsure(m: &JValue) -> bool {
@@ -206,9 +206,7 @@ fn plain(q: &JValue, a: &JValue) -> bool {
 
 /// Whether a list says of the chat that it is kept on the person's own machines (`forceLocal`).
 pub(crate) fn stays_here(dir: &Path, chat: &str) -> Result<bool, StoreError> {
-    let kept = |list: &JValue| {
-        matches!(list, JValue::Arr(items) if items.iter().any(|c| c.get("id").as_str() == Some(chat) && c.get("forceLocal").truthy()))
-    };
+    let kept = |list: &JValue| matches!(list, JValue::Arr(items) if items.iter().any(|c| c.get("id").as_str() == Some(chat) && c.get("forceLocal").truthy()));
     Ok(
         store::read_json(&dir.join("free-chats.json"))?.is_some_and(|l| kept(&l))
             || store::read(dir)?.iter().any(|p| kept(p.get("chats"))),
@@ -794,12 +792,19 @@ mod tests {
         changed[3] = &other;
         assert_eq!(as_stored(&c, &changed).others(), 1);
         changed.splice(2..4, [lone.as_str()]);
-        assert_eq!(as_stored(&c, &changed).others(), 1, "a question nobody answered");
+        assert_eq!(
+            as_stored(&c, &changed).others(),
+            1,
+            "a question nobody answered"
+        );
         // An answer that looked something up stays, what follows it goes; a sign-in's own pair is none of it.
         let give = |cli: &str, q: &str, a: &str| {
             let text = format!(r#"{{"history":[{{"role":"user","content":"{q}"}}]}}"#);
             std::fs::write(history_file(&c.dir(), "c1"), text).unwrap();
-            assert_eq!(issue(c.root.path(), ANNA, "c1", cli, q, a).unwrap(), Issued::Kept);
+            assert_eq!(
+                issue(c.root.path(), ANNA, "c1", cli, q, a).unwrap(),
+                Issued::Kept
+            );
         };
         std::fs::remove_file(file_for(&c.dir(), "c1")).unwrap();
         give(crate::sign_in_receipts::LOOKED_UP, "One?", "1");
@@ -833,7 +838,12 @@ mod tests {
             assert!(!given(more), "{more:?}");
         }
         assert!(!proven(c.root.path(), ANNA, "c1", &JValue::Undefined));
-        assert!(!proven(c.root.path(), ANNA, "c2", &js_json::parse(&format!("[{Q},{A}]")).unwrap()));
+        assert!(!proven(
+            c.root.path(),
+            ANNA,
+            "c2",
+            &js_json::parse(&format!("[{Q},{A}]")).unwrap()
+        ));
     }
 
     #[test]
@@ -841,9 +851,15 @@ mod tests {
         for project in [None, Some("work")] {
             let c = Chat::new(project);
             assert_eq!(with_others(&c, &[Q, A]).others(), 1);
-            let file = c.dir().join(project.map_or("free-chats.json", |_| "projects.json"));
+            let file = c
+                .dir()
+                .join(project.map_or("free-chats.json", |_| "projects.json"));
             let list = std::fs::read_to_string(&file).unwrap();
-            std::fs::write(&file, list.replace(r#""id":"c1""#, r#""id":"c1","forceLocal":true"#)).unwrap();
+            std::fs::write(
+                &file,
+                list.replace(r#""id":"c1""#, r#""id":"c1","forceLocal":true"#),
+            )
+            .unwrap();
             let e = as_stored(&c, &[Q, A]);
             assert_eq!((e.others(), e.unproven(), e.old), (0, 1, Some(false)));
             // No receipt is given there either, so none is left when the person changes that again.
@@ -872,7 +888,7 @@ mod tests {
         let undated_version =
             Q.replace(r#""at""#, r#""branches":[{"content":"v","tail":[]}],"at""#);
         let odd = Q.replace(r#""at""#, r#""branches":"x","at""#);
-        let deep = (0..34).fold(Q.to_owned(), |inner, _| {
+        let deep = (0..18).fold(Q.to_owned(), |inner, _| {
             Q.replace(
                 r#""at""#,
                 &format!(r#""branches":[{{"at":1798286400000,"tail":[{inner}]}}],"at""#),
