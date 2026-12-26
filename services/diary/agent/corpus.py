@@ -24,7 +24,17 @@ from typing import List, Optional, Tuple
 DAY_HEADER_RE = re.compile(r"^## (?:(?P<dow>[A-Za-z]+), )?(?P<month>[A-Za-z]+) (?P<day>\d{1,2}), (?P<year>\d{4})\s*$")
 SUB_HEADER_RE = re.compile(r"^### (?P<rest>.+?)\s*$")
 ME_RE = re.compile(r"^\*\*Me:\*\*[ \t]?", re.M)
-ASSISTANT_RE = re.compile(r"^\*\*(?:Assistant|Claude):\*\*[ \t]?", re.M)
+# Who answered. `**Assistant:**` is the home model's, `**Claude:**` stands in old days, `**Novie:**` is hers.
+ASSISTANT_RE = re.compile(r"^\*\*(?P<by>Assistant|Claude):\*\*[ \t]?", re.M)
+NOVIE_RE = re.compile(r"^\*\*(?P<by>Novie):\*\*[ \t]?", re.M)
+ANSWERED_BY = ("Assistant", "Claude", "Novie")
+
+
+def answer_label(text: str) -> Optional[re.Match]:
+    """The label of the answer in one exchange (its text after `**Me:**`). A release before `**Novie:**` did not escape
+    that line in the person's own words, and it always wrote `**Assistant:**`: so where one of the older labels
+    stands, that is the label, and hers counts only where there is none."""
+    return ASSISTANT_RE.search(text) or NOVIE_RE.search(text)
 MARKER_RE = re.compile(r"<!--\s*xid:(?P<xid>[0-9a-fA-F-]+)\s*-->")
 TIME_PREFIX_RE = re.compile(r"^(?P<time>\d{1,2}:\d{2})(?:\s*[—–-]\s*(?P<topic>.*))?$")
 
@@ -36,6 +46,13 @@ class Exchange:
     me: str
     claude: str
     xid: Optional[str] = None
+    by: str = ""  # the label the answer stands under (ANSWERED_BY); "" without an answer label
+
+    @property
+    def shown_by(self) -> str:
+        """The label this answer is passed on with. An old `**Claude:**` goes on as `**Assistant:**`, as it always has:
+        the search index holds these texts, and another word in them would make all of it new."""
+        return "Novie" if self.by == "Novie" else "Assistant"
 
 
 @dataclass
@@ -84,7 +101,7 @@ _LINE_BREAK_CHARS = "\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 _LINE_BREAKS_RE = re.compile("[" + _LINE_BREAK_CHARS + "]+")
 # Line starts parse_diary/_exchange_bounds/_append_buf_to_sub read as structure.
 _HEADING_LINE_RE = re.compile(r"#{1,6}(?=[ \t]|\Z)")
-_ROLE_LINE_RE = re.compile(r"\*\*(?:Me|Assistant|Claude):\*\*")
+_ROLE_LINE_RE = re.compile(r"\*\*(?:Me|Assistant|Claude|Novie):\*\*")
 _MARKER_OPEN_RE = re.compile(r"<!--(?=\s*xid:)")
 
 
@@ -97,7 +114,7 @@ def escape_entry_text(text: str) -> str:
     escaped the standard Markdown way, so viewers still show the original characters:
 
       - a line starting with 1-6 '#' then a space/tab/end  -> '\\' prefix
-      - a line starting with **Me:** / **Assistant:** / **Claude:**  -> '\\*\\*' prefix
+      - a line starting with **Me:** / **Assistant:** / **Claude:** / **Novie:**  -> '\\*\\*' prefix
       - '<!--' opening an xid comment anywhere, even split across lines  -> '<\\!--'
 
     The first line is not escaped for headings: the renderers put it after a
@@ -131,6 +148,12 @@ def render_exchange(me: str, claude: str, xid: str) -> str:
         f"**Assistant:** {claude_clean}\n\n"
         f"<!-- xid:{xid} -->\n"
     )
+
+
+def render_words(text: str, xid: str) -> str:
+    """An entry that holds a message and no note yet. Nothing of the text is trimmed: what was typed is what stands
+    between the label and the blank line before the next one. Only lines that would read as structure are escaped."""
+    return f"**Me:** {escape_entry_text(text)}\n\n**Assistant:** \n\n<!-- xid:{xid} -->\n"
 
 
 def render_subsection_block(header: str, body: str) -> str:
@@ -214,7 +237,7 @@ def _append_buf_to_sub(sub: SubSection, body: str) -> None:
             part = part[me_m.start():]
             me_m = ME_RE.search(part)
         rest = part[me_m.end():]
-        claude_m = ASSISTANT_RE.search(rest)
+        claude_m = answer_label(rest)
         if claude_m:
             me_text = rest[: claude_m.start()].strip()
             claude_text = rest[claude_m.end():].strip()
@@ -226,7 +249,7 @@ def _append_buf_to_sub(sub: SubSection, body: str) -> None:
         xid = xid_m.group("xid") if xid_m else None
         claude_text = MARKER_RE.sub("", claude_text).strip()
         me_text = MARKER_RE.sub("", me_text).strip()
-        sub.exchanges.append(Exchange(me=me_text, claude=claude_text, xid=xid))
+        sub.exchanges.append(Exchange(me=me_text, claude=claude_text, xid=xid, by=claude_m["by"] if claude_m else ""))
 
 
 # ---------------- editing ----------------
@@ -293,6 +316,71 @@ def exchange_text(text: Optional[str], xid: str) -> Optional[str]:
     return "\n".join(lines[me_start:marker_idx]).strip()
 
 
+def unescape_entry_text(text: str) -> str:
+    """The text as it was typed, from the text as it stands in the file (what escape_entry_text put there). Lines are
+    split exactly as there, at every separator str.splitlines() knows."""
+    out = []
+    for i, line in enumerate(text.replace("<\\!--", "<!--").splitlines(keepends=True)):
+        body = line.rstrip(_LINE_BREAK_CHARS)
+        if i and body.startswith("\\") and _HEADING_LINE_RE.match(body[1:]):
+            line = line[1:]
+        elif body.startswith("\\*\\*") and _ROLE_LINE_RE.match("**" + body[4:]):
+            line = "**" + line[4:]
+        out.append(line)
+    return "".join(out)
+
+
+def _answer_line(lines: List[str]) -> Optional[int]:
+    """The line on which the answer's label stands, in the lines of one exchange (answer_label)."""
+    for label in (ASSISTANT_RE, NOVIE_RE):
+        at = next((i for i, line in enumerate(lines) if label.match(line)), None)
+        if at is not None:
+            return at
+    return None
+
+
+def _label_of(line: str) -> re.Match:
+    return ASSISTANT_RE.match(line) or NOVIE_RE.match(line)
+
+
+def split_exchange(block: str) -> Tuple[str, str]:
+    """(the person's words, the note under them) of one block of exchange_text, as they stand in the file. Their own
+    lines that look like a label are escaped there, so the first label is the real one."""
+    lines = block.split("\n")
+    lines[0] = re.sub(r"^\*\*Me:\*\*[ \t]?", "", lines[0])
+    at = _answer_line(lines)
+    if at is None:
+        return "\n".join(lines).strip(), ""
+    note = [lines[at][_label_of(lines[at]).end():]] + lines[at + 1:]
+    return "\n".join(lines[:at]).strip(), "\n".join(note).strip()
+
+
+def answered_by(block: str) -> str:
+    """The label the answer of one block of exchange_text stands under; "Assistant" where there is none yet."""
+    lines = block.split("\n")
+    lines[0] = re.sub(r"^\*\*Me:\*\*[ \t]?", "", lines[0])
+    at = _answer_line(lines)
+    return "Assistant" if at is None else _label_of(lines[at])["by"]
+
+
+def put_note(text: str, xid: str, note: str, by: str = "Assistant") -> Optional[str]:
+    """`note` under the words of one exchange, with the label of who answered. Not a character of the words or of
+    anything else changes. The text as it is when a note stands there already; None when the exchange is missing or
+    malformed."""
+    if by not in ANSWERED_BY:
+        raise ValueError("unknown label")
+    bounds = _exchange_bounds(text, xid)
+    if bounds is None:
+        return None
+    lines, start, end = bounds
+    found = _answer_line(lines[start + 1:end])
+    at = None if found is None else start + 1 + found
+    if at is not None and "\n".join([lines[at][_label_of(lines[at]).end():]] + lines[at + 1:end]).strip():
+        return text
+    before = lines[:at] if at is not None else lines[:end] + ([] if lines[end - 1] == "" else [""])
+    return "\n".join(before + [f"**{by}:** {escape_entry_text(note.strip())}", ""] + lines[end:])
+
+
 def replace_exchange_text(text: str, xid: str, new_me: str, new_claude: str) -> Optional[str]:
     """Rewrite one exchange (matched by its hidden xid marker) in place.
 
@@ -317,7 +405,9 @@ def replace_exchange_text(text: str, xid: str, new_me: str, new_claude: str) -> 
     claude_clean = escape_entry_text(new_claude.strip())
     replacement: List[str] = [f"**Me:** {me_clean}"]
     if claude_clean:
-        replacement.extend(["", f"**Assistant:** {claude_clean}"])
+        # Who answered stays who answered: a corrected entry keeps its label.
+        by = answered_by("\n".join(lines[me_start:marker_idx]))
+        replacement.extend(["", f"**{by}:** {claude_clean}"])
     replacement.append("")
     replacement.append(marker)
 

@@ -598,7 +598,7 @@ pub(crate) fn format_day_text(
                     parts.push(String::new());
                 }
                 if !ex.claude.is_empty() {
-                    parts.push(format!("**Assistant:** {}", ex.claude));
+                    parts.push(format!("**{}:** {}", ex.shown_by(), ex.claude));
                     parts.push(String::new());
                 }
                 if include_markers {
