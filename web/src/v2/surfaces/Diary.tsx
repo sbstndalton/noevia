@@ -20,7 +20,7 @@ const DiaryShare = lazyNamed(() => import('./DiaryShare'), 'DiaryShare');
 const DiaryExtras = lazyNamed(() => import('./DiaryExtras'), 'DiaryExtras');
 import { NoeviaMark } from '../components/NoeviaMark';
 import { useSession } from '../data/session';
-import { dayBody, dayMatches, dayTitle, isDayId, listDraftDays, searchWords, writeDraft } from '../lib/diary-model';
+import { dayBody, dayMatches, dayTitle, isDayId, forgetDay, hasNoteWords, listUnsavedDays, searchWords } from '../lib/diary-model';
 import { fetchDiaryMonth, fetchDiarySource } from '../../shared/api';
 import { dayLabel, localDay, monthLabel, shiftDay, splitDays } from '../../shared/diary-data';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -98,11 +98,12 @@ export function DiarySurface() {
   const [filesSeen, setFilesSeen] = useState(false);
   useEffect(() => { if (tab === 'files') setFilesSeen(true); }, [tab]);
 
-  // Unsaved writing kept in this tab for days other than the one open: offered back after a reload.
+  // Unsaved writing kept in this tab for days other than the one open: offered back after a reload. For the open day itself only what the box of the month
+  // does not show: a note half changed or not added yet.
   useEffect(() => {
     const store = draftStore();
-    setDrafts(store ? listDraftDays(store, userId).filter((d) => d !== editing) : []);
-  }, [userId, editing, discardDay]);
+    setDrafts(store ? listUnsavedDays(store, userId).filter((d) => d !== editing || (view !== 'day' && hasNoteWords(store, userId, d))) : []);
+  }, [userId, editing, discardDay, view]);
 
   useEffect(() => {
     let live = true;
@@ -154,7 +155,7 @@ export function DiarySurface() {
   };
   const forget = (day: string) => {
     const store = draftStore();
-    if (store) writeDraft(store, userId, day, null);
+    if (store) forgetDay(store, userId, day);
     setDiscardDay(null);
   };
 
@@ -166,7 +167,8 @@ export function DiarySurface() {
           <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
             <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
             <Button size="sm" variant="outline" onClick={() => selectDay(d)}>{t('diary.continueIt')}</Button>
-            <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
+            {/* The open day's words are still in its editor: there he discards exactly what he sees. */}
+            {d !== editing && <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>}
           </div>
         ))}
 

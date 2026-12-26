@@ -92,9 +92,20 @@ const BOX = '#diary-entry-box';
       check(k.side <= 0 && k.words && k.note && k.open === 0 && (!phone || k.low >= 43.5), `${at}: an old edit is shown beside the newer note, not over it (${JSON.stringify(k)})`);
       check(wrote.length === 0 && asked.filter((x) => x.includes(today)).length <= 2, `${at}: nothing was written, today was read only when it opened (${asked.length} reads)`);
 
+      // Half-made words of a past day: offered in the month, and an edit again after the page was read anew.
+      p.on('dialog', (d) => d.accept());
+      await p.locator('[data-diary-kept] button').last().click(); await p.locator('[data-back-month]').click(); await p.locator('.journal-days').waitFor();
+      if (day) {
+        await p.locator(`[data-day="${day}"]`).click(); await p.locator('[data-diary-writing] button[aria-label*="1"]').click(); await p.locator('[data-diary-note="0"] textarea').fill('Made-up words, half changed.');
+        await open(); const row = p.locator('[data-diary-writing] [role="note"]').filter({ has: p.locator('button') }).first(); await row.waitFor(); await p.locator(BOX).waitFor(); await p.waitForTimeout(300); await shot('7-offered');
+        const o = await p.evaluate(() => ({ side: document.documentElement.scrollWidth - innerWidth, low: Math.min(...[...document.querySelectorAll('[data-diary-writing] [role="note"] button')].map((e) => e.getBoundingClientRect().height)) }));
+        check(o.side <= 0 && (!phone || o.low >= 43.5), `${at}: a day with half-made words is offered after a reload (${JSON.stringify(o)})`);
+        await row.locator('button').first().click(); await p.locator('[data-diary-note="0"] textarea').waitFor();
+        check(await p.locator('[data-diary-note="0"] textarea').inputValue() === 'Made-up words, half changed.' && wrote.length === 0, `${at}: and it is an edit again, with his words`); await shot('8-continued');
+      }
       await p.evaluate(() => sessionStorage.clear()); slow = 0;
       long = `# ${today}\n\n${Array.from({ length: 60 }, (_, i) => `Made-up line ${i + 1} about a quiet garden.`).join('\n')}\n`;
-      p.on('dialog', (d) => d.accept()); await open(); await p.locator(BOX).waitFor(); await p.waitForTimeout(400); await shot('5-long');
+      await open(); await p.locator(BOX).waitFor(); await p.waitForTimeout(400); await shot('5-long');
       const l = await p.locator(BOX).evaluate((e) => ({ inside: e.scrollHeight > e.clientHeight + 4, tall: e.clientHeight, page: innerHeight, save: Math.round(e.closest('.dcomp').querySelector('.btn.ink').getBoundingClientRect().bottom), floor: Math.round(document.querySelector('[data-phone-tabs]')?.getBoundingClientRect().top ?? innerHeight) }));
       check(l.inside && l.tall <= l.page * 0.46, `${at}: a long day scrolls inside its box (${JSON.stringify(l)})`);
       if (h > 600) check(l.save <= l.floor, `${at}: and Save stays in view under it (${l.save} of ${l.floor})`);
