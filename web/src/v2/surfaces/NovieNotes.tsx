@@ -267,6 +267,20 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
               <p>{t('novie.notes.notSupported')}</p>
               <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => goPath('agents')}>{t('novie.notes.backToTalk')}</Button>
             </div>
+          ) : ns.reason === 'no_notebook' ? (
+            <div className="nn-state" data-novie-notes-state="no_notebook">
+              <p>{t('novie.notes.noNotebook')}</p>
+            </div>
+          ) : ns.reason === 'unreadable' ? (
+            <div className="nn-state" data-novie-notes-state="unreadable">
+              <p role="alert">{t('novie.notes.unreadable')}</p>
+              <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</Button>
+            </div>
+          ) : ns.error && !ns.notes.length ? (
+            <div className="nn-state" data-novie-notes-state="error">
+              <p role="alert">{t(WHY[ns.error])}</p>
+              <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</Button>
+            </div>
           ) : (
             <div className="nn-layout" data-has-open={routeNoteId ? '' : undefined}>
               <div ref={listRef} className="nn-list-pane">
@@ -292,21 +306,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                   <p id="nn-search-hint" className="nn-hint">{t('novie.notes.searchHint')}</p>
                 </div>
 
-                {ns.reason === 'no_notebook' ? (
-                  <div className="nn-state" data-novie-notes-state="no_notebook">
-                    <p>{t('novie.notes.noNotebook')}</p>
-                  </div>
-                ) : ns.reason === 'unreadable' ? (
-                  <div className="nn-state" data-novie-notes-state="unreadable">
-                    <p role="alert">{t('novie.notes.unreadable')}</p>
-                    <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</Button>
-                  </div>
-                ) : ns.error && !ns.notes.length ? (
-                  <div className="nn-state" data-novie-notes-state="error">
-                    <p role="alert">{t(WHY[ns.error])}</p>
-                    <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</Button>
-                  </div>
-                ) : ns.loading && !ns.notes.length ? (
+                {ns.loading && !ns.notes.length ? (
                   <div className="nn-state" role="status"><p>{t('novie.notes.loading')}</p></div>
                 ) : (
                   <div className="nn-list-scroll">
