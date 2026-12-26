@@ -1,0 +1,55 @@
+/* Her notes map (`surfaces/NovieNotesMap.tsx`): lazy-loaded stylesheet using v2 tokens only. */
+.nn-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 420px); flex: 1; min-height: 0; min-width: 0; overflow: hidden }
+.nn-map-layout[data-has-open] { grid-template-columns: minmax(0, 1fr) minmax(320px, 460px) }
+@media (max-width: 767px) {
+  .nn-map-layout,
+  .nn-map-layout[data-has-open] { display: flex; flex-direction: column }
+}
+
+.nn-map-pane { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); border-inline-end: 1px solid var(--border) }
+@media (max-width: 767px) { .nn-map-pane { border-inline-end: 0 } }
+
+.nn-map-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg); flex: none }
+.nn-map-search { flex: 1 1 180px; min-width: 0 }
+.nn-map-search .nn-search-box { min-height: 36px }
+@media (pointer: coarse) { .nn-map-search .nn-search-box { min-height: 44px } }
+.nn-map-controls { display: flex; align-items: center; gap: var(--sp-2); flex: none }
+.nn-map-meta-bar { display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-1) var(--sp-3); border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); flex-wrap: wrap; flex: none; background: var(--bg) }
+.nn-map-meta-bar:empty { display: none }
+.nn-map-near { color: var(--text-subtle) }
+.nn-map-laid-key { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--text); font-weight: 500; margin-inline-start: auto }
+.nn-map-laid-ring { width: 10px; height: 10px; border-radius: var(--radius-full); border: 1.5px solid var(--accent); flex: none }
+
+.nn-map-stage { position: relative; flex: 1; min-height: 220px; min-width: 0; overflow: hidden; touch-action: none; background: var(--bg) }
+.nn-map-stage:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.nn-map-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none }
+.nn-map-canvas:active { cursor: grabbing }
+.nn-map-edge-actions { position: absolute; inset-block-end: var(--sp-3); inset-inline-end: var(--sp-3); display: flex; align-items: center; gap: var(--sp-2) }
+.nn-map-edge-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); min-height: 36px; padding: 0 var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-xs); font-weight: 500; cursor: pointer }
+.nn-map-edge-btn:hover { background: var(--hover); border-color: var(--border-strong) }
+.nn-map-edge-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+@media (pointer: coarse) { .nn-map-edge-btn { min-height: 44px; padding-inline: var(--sp-4) } }
+
+.nn-map-legend { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); background: var(--bg); overflow-x: auto; white-space: nowrap; scrollbar-width: none; flex: none }
+.nn-map-legend::-webkit-scrollbar { display: none }
+.nn-legend-btn { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; min-height: 32px; padding: 2px var(--sp-2); border: 1px solid transparent; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-xs); cursor: pointer; white-space: nowrap }
+.nn-legend-btn:hover { background: var(--hover); color: var(--text) }
+.nn-legend-btn[aria-pressed="true"] { background: var(--surface); border-color: var(--border-strong); color: var(--text); font-weight: 600 }
+.nn-legend-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+@media (pointer: coarse) { .nn-legend-btn { min-height: 44px; padding-inline: var(--sp-3) } }
+.nn-legend-ball { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: var(--radius-full); flex: none; color: var(--bg) }
+.nn-legend-ball[data-kind="project"] { background: var(--accent) }
+.nn-legend-ball[data-kind="decision"] { background: color-mix(in oklab, var(--accent) 72%, var(--text)) }
+.nn-legend-ball[data-kind="idea"] { background: color-mix(in oklab, var(--accent) 60%, var(--text-muted)) }
+.nn-legend-ball[data-kind="person"] { background: var(--text) }
+.nn-legend-ball[data-kind="concept"] { background: color-mix(in oklab, var(--text) 86%, var(--text-muted)) }
+.nn-legend-ball[data-kind="question"] { background: color-mix(in oklab, var(--text) 74%, var(--accent)) }
+.nn-legend-ball[data-kind="thing"] { background: color-mix(in oklab, var(--text) 68%, var(--text-muted)) }
+.nn-legend-ball[data-kind="preference"] { background: var(--text-muted) }
+.nn-legend-ball[data-kind="system"] { background: color-mix(in oklab, var(--text-muted) 78%, var(--accent)) }
+.nn-legend-ball[data-kind="source"] { background: var(--text-muted) }
+.nn-legend-ball[data-kind="lesson"] { background: color-mix(in oklab, var(--text-muted) 65%, var(--text-subtle)) }
+.nn-legend-ball[data-kind="none"] { background: var(--text-subtle) }
+.nn-map-error { position: absolute; inset-block-start: var(--sp-2); inset-inline: var(--sp-3); margin: 0 }
+.nn-legend-near { flex: none; padding-inline-start: var(--sp-2); color: var(--text-subtle); font-size: var(--text-xs); white-space: nowrap }
+.nn-map-hint-phone { margin: 0; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere }

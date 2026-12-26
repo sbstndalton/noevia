@@ -3,6 +3,12 @@
 .nn-bar { display: flex; align-items: center; gap: var(--sp-3); flex: none; padding: var(--sp-3) var(--sp-5); border-bottom: 1px solid var(--border) }
 .nn-bar h1 { font-size: var(--text-lg); font-weight: 600; line-height: 1.25; margin: 0 }
 .nn-talk-back { flex: none }
+.nn-view-switch { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--bg); flex: none }
+.nn-view-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 0 var(--sp-3); border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-xs); font-weight: 500; cursor: pointer }
+.nn-view-btn[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 600 }
+.nn-view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+@media (pointer: coarse) { .nn-view-btn { min-height: 44px; padding-inline: var(--sp-4) } }
+.nn-mobile-switch { display: flex; justify-content: flex-end; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg); flex: none }
 
 .nn-layout { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; overflow: hidden }
 @media (max-width: 767px) {

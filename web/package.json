@@ -25,6 +25,8 @@
     "@xterm/xterm": "6.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "d3-force": "3.0.1",
+    "d3-zoom": "3.0.1",
     "katex": "0.16.22",
     "lucide-react": "^1.83.0",
     "radix-ui": "^1.8.1",
@@ -36,6 +38,8 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/d3-force": "3.0.10",
+    "@types/d3-zoom": "3.0.9",
     "@types/katex": "0.16.7",
     "@types/node": "^26.4.1",
     "@types/react": "^19.1.0",

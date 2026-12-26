@@ -19,6 +19,9 @@ export const NOTICES: readonly Notice[] = [
   { name: 'class-variance-authority', license: 'Apache-2.0', holder: 'Joe Bell' },
   { name: 'clsx', license: 'MIT', holder: 'Luke Edwards' },
   { name: 'tailwind-merge', license: 'MIT', holder: 'Dany Castillo' },
+  { name: 'd3-force', license: 'ISC', holder: 'Mike Bostock' },
+  { name: 'd3-zoom', license: 'ISC', holder: 'Mike Bostock' },
+  { name: 'd3-dispatch, d3-quadtree, d3-timer, d3-color, d3-drag, d3-ease, d3-interpolate, d3-selection, d3-transition', license: 'ISC', holder: 'Mike Bostock' },
 ];
 
 export const T3_NOTICE = { name: 'T3 Code', license: 'MIT', holder: 'T3 Tools Inc.', year: '2026' };

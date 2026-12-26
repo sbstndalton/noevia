@@ -1,6 +1,11 @@
-// Deterministic d3-force layout for "Her notes" map (`NovieNotesMap.tsx`).
+// Deterministic d3-force layout + neighbourhood + keyboard helpers for "Her notes" map (`NovieNotesMap.tsx`).
 // Pure module (no React, no DOM, no Math.random): same notes always produce the same places.
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
+
+export const MAX_WHOLE_MAP_NOTES = 150;
+export const DEFAULT_NEIGHBOURHOOD_LIMIT = 60;
+export const NEIGHBOURHOOD_STEP = 30;
+export const HUB_DEGREE_MIN = 5;
 
 export interface MapNoteInput {
   id: string;
@@ -65,7 +70,7 @@ export function seedFromId(id: string): number {
 /**
  * Planet radius scaled by square root of link count (both directions):
  * - Computer: 4 px (no links) up to 26 px (most linked)
- * - Phone (< 500 px wide): 3 px (no links) up to 20 px (most linked)
+ * - Phone (< 500 px wide): 3 px (no links) up to 20 px (most linked); hubs (>=5 links) >= 11 px so they carry their sign.
  */
 export function planetRadius(degree: number, maxDegree = 12, compact = false): number {
   const minR = compact ? 3 : 4;
@@ -74,7 +79,9 @@ export function planetRadius(degree: number, maxDegree = 12, compact = false): n
   if (d === 0) return minR;
   const denom = Math.max(1, maxDegree);
   const t = Math.min(1, Math.sqrt(d / denom));
-  return Math.round((minR + t * (maxR - minR)) * 10) / 10;
+  const raw = minR + t * (maxR - minR);
+  const floored = compact && d >= HUB_DEGREE_MIN ? Math.max(11, raw) : raw;
+  return Math.round(floored * 10) / 10;
 }
 
 /** Build deduplicated undirected edges ONLY where a real link exists between known notes. */
@@ -119,9 +126,89 @@ export function buildMapGraph(notes: readonly MapNoteInput[]): {
   return { sorted, edges, degrees, maxDegree };
 }
 
+/** Pick a deterministic initial centre note for >150-note neighbourhoods (laid first, else biggest hub). */
+export function pickDefaultCenter(notes: readonly MapNoteInput[], laidIds?: ReadonlySet<string>): string | null {
+  if (!notes.length) return null;
+  if (laidIds && laidIds.size > 0) {
+    for (const n of notes) {
+      if (laidIds.has(n.id)) return n.id;
+    }
+  }
+  const { sorted, degrees } = buildMapGraph(notes);
+  let bestIdx = 0;
+  for (let i = 1; i < sorted.length; i += 1) {
+    if ((degrees[i] ?? 0) > (degrees[bestIdx] ?? 0)) bestIdx = i;
+  }
+  return sorted[bestIdx]!.id;
+}
+
+/**
+ * Extract a deterministic BFS neighbourhood up to `depth` steps around `centerId`,
+ * considering links in both directions and capping at `limit` notes.
+ */
+export function buildNeighbourhood(
+  allNotes: readonly MapNoteInput[],
+  centerId: string,
+  depth = 2,
+  limit = DEFAULT_NEIGHBOURHOOD_LIMIT,
+): { notes: MapNoteInput[]; hasMore: boolean; total: number } {
+  const total = allNotes.length;
+  if (total <= MAX_WHOLE_MAP_NOTES) {
+    return { notes: [...allNotes], hasMore: false, total };
+  }
+  const byId = new Map<string, MapNoteInput>();
+  const adj = new Map<string, Set<string>>();
+  for (const n of allNotes) {
+    byId.set(n.id, n);
+    adj.set(n.id, new Set());
+  }
+  for (const n of allNotes) {
+    const out = adj.get(n.id)!;
+    for (const target of n.links) {
+      if (target === n.id || !byId.has(target)) continue;
+      out.add(target);
+      adj.get(target)!.add(n.id);
+    }
+  }
+  const start = byId.has(centerId) ? centerId : allNotes[0]?.id;
+  if (!start) return { notes: [], hasMore: false, total };
+
+  const visited = new Set<string>([start]);
+  const chosen: MapNoteInput[] = [byId.get(start)!];
+  let frontier: string[] = [start];
+  let hasMore = false;
+
+  for (let d = 0; d < depth && frontier.length > 0; d += 1) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      const nbrs = [...(adj.get(id) ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      for (const nb of nbrs) {
+        if (visited.has(nb)) continue;
+        if (chosen.length >= limit) {
+          hasMore = true;
+          continue;
+        }
+        visited.add(nb);
+        chosen.push(byId.get(nb)!);
+        next.push(nb);
+      }
+    }
+    frontier = next;
+  }
+  if (!hasMore && chosen.length < total) {
+    // Check whether any chosen node still has unshown neighbours beyond `depth` or `limit`.
+    outer: for (const n of chosen) {
+      for (const nb of adj.get(n.id) ?? []) {
+        if (!visited.has(nb)) { hasMore = true; break outer; }
+      }
+    }
+  }
+  return { notes: chosen, hasMore, total };
+}
+
 /** Custom deterministic force pushing major hubs farther apart so separate solar systems breathe. */
 function forceHubSeparation(nodes: MapNode[], minDist: number, strength: number) {
-  const hubs = nodes.filter((n) => n.degree >= 5);
+  const hubs = nodes.filter((n) => n.degree >= HUB_DEGREE_MIN);
   return (alpha: number) => {
     for (let i = 0; i < hubs.length; i += 1) {
       const a = hubs[i]!;
@@ -130,11 +217,7 @@ function forceHubSeparation(nodes: MapNode[], minDist: number, strength: number)
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let dist = Math.hypot(dx, dy);
-        if (dist < 0.01) {
-          dx = 1;
-          dy = 0;
-          dist = 1;
-        }
+        if (dist < 0.01) { dx = 1; dy = 0; dist = 1; }
         const need = minDist + a.radius + b.radius;
         if (dist < need) {
           const push = ((need - dist) / need) * strength * alpha;
@@ -144,6 +227,50 @@ function forceHubSeparation(nodes: MapNode[], minDist: number, strength: number)
           a.vy -= oy;
           b.vx += ox;
           b.vy += oy;
+        }
+      }
+    }
+  };
+}
+
+/**
+ * Reserve the label box directly BELOW each sun inside the physics simulation
+ * so moons stay out of the sun's own name box (no drifting names beside foreign moons).
+ */
+function forceReserveHubLabels(nodes: MapNode[], compact: boolean) {
+  const hubs = nodes.filter((n) => n.degree >= HUB_DEGREE_MIN);
+  const moons = nodes.filter((n) => n.degree < HUB_DEGREE_MIN);
+  if (!hubs.length || !moons.length) return () => {};
+  const labelBoxes = hubs.map((h) => {
+    const estW = Math.min(compact ? 116 : 148, Math.max(54, h.title.length * (compact ? 6.6 : 7.4)));
+    return {
+      hub: h,
+      halfW: estW / 2 + 8,
+      topOff: h.radius + 3,
+      botOff: h.radius + (compact ? 25 : 28),
+    };
+  });
+  return (alpha: number) => {
+    const k = 1.65 * Math.max(0.2, alpha);
+    for (const box of labelBoxes) {
+      const h = box.hub;
+      const x1 = h.x - box.halfW;
+      const x2 = h.x + box.halfW;
+      const y1 = h.y + box.topOff;
+      const y2 = h.y + box.botOff;
+      for (const m of moons) {
+        const pad = m.radius + 7;
+        if (m.x + pad < x1 || m.x - pad > x2 || m.y + pad < y1 || m.y - pad > y2) continue;
+        // Push moon out along shortest exit axis (preferring left/right or down below the label box).
+        const penDown = (y2 + pad) - m.y;
+        const penLeft = m.x - (x1 - pad);
+        const penRight = (x2 + pad) - m.x;
+        if (penDown <= penLeft && penDown <= penRight) {
+          m.vy += Math.min(18, penDown * 0.45) * k;
+        } else if (penLeft < penRight) {
+          m.vx -= Math.min(18, penLeft * 0.45) * k;
+        } else {
+          m.vx += Math.min(18, penRight * 0.45) * k;
         }
       }
     }
@@ -162,9 +289,9 @@ function initialNodes(
   const n = sorted.length;
   const cx = width / 2;
   const cy = height / 2;
-  const spread = Math.min(width, height) * (n <= 24 ? 0.36 : 0.44);
-  const aspectX = width > height ? Math.min(1.75, width / Math.max(1, height)) : 1;
-  const aspectY = height > width ? Math.min(1.65, height / Math.max(1, width)) : 1;
+  const isPortrait = height > width * 1.15;
+  const spreadX = width * (n <= 24 ? 0.34 : 0.38);
+  const spreadY = height * (n <= 24 ? 0.34 : isPortrait ? 0.42 : 0.38);
   const golden = 2.399963229728653;
 
   return sorted.map((note, idx) => {
@@ -173,35 +300,21 @@ function initialNodes(
     const prior = priorPlaces?.get(note.id);
     if (prior) {
       return {
-        id: note.id,
-        title: note.title,
-        kind: note.kind || 'none',
-        line: note.line,
-        replaced: Boolean(note.replaced_by),
-        degree: deg,
-        radius,
-        x: prior.x,
-        y: prior.y,
-        vx: 0,
-        vy: 0,
+        id: note.id, title: note.title, kind: note.kind || 'none', line: note.line,
+        replaced: Boolean(note.replaced_by), degree: deg, radius,
+        x: prior.x, y: prior.y, vx: 0, vy: 0,
       };
     }
     const seed = seedFromId(note.id);
     const slot = ((seed % 997) / 997) * 0.65 + (idx / Math.max(1, n)) * 0.35;
     const angle = idx * golden + (seed % 360) * (Math.PI / 180) * 0.14;
-    const r = Math.sqrt(Math.max(0.03, slot)) * spread;
+    const rr = Math.sqrt(Math.max(0.03, slot));
     return {
-      id: note.id,
-      title: note.title,
-      kind: note.kind || 'none',
-      line: note.line,
-      replaced: Boolean(note.replaced_by),
-      degree: deg,
-      radius,
-      x: cx + Math.cos(angle) * r * aspectX,
-      y: cy + Math.sin(angle) * r * aspectY,
-      vx: 0,
-      vy: 0,
+      id: note.id, title: note.title, kind: note.kind || 'none', line: note.line,
+      replaced: Boolean(note.replaced_by), degree: deg, radius,
+      x: cx + Math.cos(angle) * rr * spreadX,
+      y: cy + Math.sin(angle) * rr * spreadY,
+      vx: 0, vy: 0,
     };
   });
 }
@@ -228,13 +341,12 @@ function createSimulation(
     if (!s || !t) continue;
     const minDeg = Math.max(1, Math.min(s.degree, t.degree));
     const maxDeg = Math.max(1, Math.max(s.degree, t.degree));
-    // Intra-group links pull moons smoothly around their sun; inter-hub bridges stay long and relaxed.
-    const isBridge = s.degree >= 5 && t.degree >= 5;
+    const isBridge = s.degree >= HUB_DEGREE_MIN && t.degree >= HUB_DEGREE_MIN;
     const distance = isBridge
-      ? (compact ? 115 : 175) + s.radius + t.radius
+      ? (compact ? 130 : 185) + s.radius + t.radius
       : sparse
-        ? (compact ? 42 : 68) + s.radius + t.radius + Math.sqrt(maxDeg) * 5
-        : (compact ? 34 : 46) + s.radius + t.radius + Math.sqrt(maxDeg) * 4.5;
+        ? (compact ? 46 : 70) + s.radius + t.radius + Math.sqrt(maxDeg) * 5
+        : (compact ? 36 : 48) + s.radius + t.radius + Math.sqrt(maxDeg) * 4.5;
     const strength = isBridge
       ? 0.08
       : sparse
@@ -243,15 +355,15 @@ function createSimulation(
     forceLinks.push({ source: s, target: t, distance, strength });
   }
 
-  // Spread across the viewport's aspect ratio so systems fill up to the margin.
+  // Pull strongly along the shorter axis and weakly along the longer axis so systems fill the viewport's shape.
   const isWide = width >= height;
-  const xPull = isWide ? 0.032 : 0.095;
-  const yPull = isWide ? 0.095 : 0.032;
-  const charge = sparse ? (compact ? -220 : -340) : (compact ? -145 : -230);
-  const collidePad = sparse ? (compact ? 20 : 28) : (compact ? 12 : 16);
-  const hubGap = sparse ? 110 : compact ? 95 : 150;
+  const xPull = isWide ? 0.028 : 0.13;
+  const yPull = isWide ? 0.11 : 0.022;
+  const charge = sparse ? (compact ? -220 : -340) : (compact ? -155 : -235);
+  const collidePad = sparse ? (compact ? 22 : 28) : (compact ? 14 : 18);
+  const hubGap = sparse ? 115 : compact ? 115 : 160;
 
-  const sim = forceSimulation<MapNode, ForceLink>(connected)
+  return forceSimulation<MapNode, ForceLink>(connected)
     .stop()
     .alpha(1)
     .alphaDecay(1 - Math.pow(0.001, 1 / Math.max(1, ticks)))
@@ -275,34 +387,30 @@ function createSimulation(
         .radius((d) => d.radius + collidePad)
         .iterations(3),
     )
-    .force('hubs', forceHubSeparation(connected, hubGap, sparse ? 18 : 26))
+    .force('hubs', forceHubSeparation(connected, hubGap, sparse ? 18 : 28))
+    .force('hubLabels', forceReserveHubLabels(connected, compact))
     .force('x', forceX<MapNode>(cx).strength(xPull))
     .force('y', forceY<MapNode>(cy).strength(yPull));
-
-  return sim;
 }
 
-/** Place unlinked notes evenly and quietly on a loose ring around the connected systems. */
-function placeOrphansAroundRim(nodes: MapNode[]) {
+/** Place unlinked notes evenly and quietly on a loose ellipse matching the view around connected systems. */
+function placeOrphansAroundRim(nodes: MapNode[], width: number, height: number) {
   const orphans = nodes
     .filter((n) => n.degree === 0)
     .sort((a, b) => (seedFromId(a.id) - seedFromId(b.id)) || (a.id < b.id ? -1 : 1));
   if (!orphans.length) return;
   const connected = nodes.filter((n) => n.degree > 0);
   if (!connected.length) {
-    // All notes isolated: gentle even phyllotaxis disk.
     const golden = 2.399963229728653;
+    const isPortrait = height > width;
     orphans.forEach((n, i) => {
       const r = 42 * Math.sqrt(i + 1);
-      n.x = Math.cos(i * golden) * r;
-      n.y = Math.sin(i * golden) * r;
+      n.x = Math.cos(i * golden) * r * (isPortrait ? 0.78 : 1.15);
+      n.y = Math.sin(i * golden) * r * (isPortrait ? 1.2 : 0.85);
     });
     return;
   }
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const n of connected) {
     if (n.x - n.radius < minX) minX = n.x - n.radius;
     if (n.x + n.radius > maxX) maxX = n.x + n.radius;
@@ -311,8 +419,8 @@ function placeOrphansAroundRim(nodes: MapNode[]) {
   }
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const rx = Math.max(80, (maxX - minX) / 2) + 46;
-  const ry = Math.max(80, (maxY - minY) / 2) + 42;
+  const rx = Math.max(70, (maxX - minX) / 2) + 40;
+  const ry = Math.max(70, (maxY - minY) / 2) + 38;
   orphans.forEach((n, i) => {
     const a = -Math.PI * 0.85 + (i / orphans.length) * Math.PI * 2;
     n.x = cx + Math.cos(a) * rx;
@@ -329,13 +437,10 @@ export function fitBoundsTransform(
 ): MapTransform {
   if (!nodes.length || width <= 0 || height <= 0) return { x: 0, y: 0, k: 1 };
   const m = width < 500 ? 24 : 32;
-  const p = pad ?? { top: m + 8, right: m, bottom: m + 6, left: m };
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  const p = pad ?? { top: m, right: m, bottom: m + 8, left: m };
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const n of nodes) {
-    const r = n.radius + 10;
+    const r = n.radius + 8;
     if (n.x - r < minX) minX = n.x - r;
     if (n.x + r > maxX) maxX = n.x + r;
     if (n.y - r < minY) minY = n.y - r;
@@ -348,11 +453,7 @@ export function fitBoundsTransform(
   const k = Math.max(0.25, Math.min(1.55, Math.min(availW / bw, availH / bh)));
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  return {
-    k,
-    x: p.left + availW / 2 - cx * k,
-    y: p.top + availH / 2 - cy * k,
-  };
+  return { k, x: p.left + availW / 2 - cx * k, y: p.top + availH / 2 - cy * k };
 }
 
 /** Run the full deterministic layout synchronously (fixed ticks, zero timers). */
@@ -369,7 +470,7 @@ export function layoutNotes(
   if (nodes.length > 0) {
     const sim = createSimulation(nodes, edges, width, height, ticks, compact);
     sim.tick(ticks);
-    placeOrphansAroundRim(nodes);
+    placeOrphansAroundRim(nodes, width, height);
   }
   const transform = fitBoundsTransform(nodes, width, height, options.pad);
   return { nodes, edges, transform, ticksRun: ticks };
@@ -394,7 +495,7 @@ export function createSlicedLayout(
     edges,
     step(maxSliceMs = 8): { done: boolean; ticksRun: number; transform: MapTransform } {
       if (!sim || ticksRun >= ticks) {
-        if (!orphansPlaced) { placeOrphansAroundRim(nodes); orphansPlaced = true; }
+        if (!orphansPlaced) { placeOrphansAroundRim(nodes, width, height); orphansPlaced = true; }
         return { done: true, ticksRun, transform: fitBoundsTransform(nodes, width, height, options.pad) };
       }
       const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -405,12 +506,41 @@ export function createSlicedLayout(
         if (now - start >= maxSliceMs) break;
       }
       const done = ticksRun >= ticks;
-      if (done && !orphansPlaced) { placeOrphansAroundRim(nodes); orphansPlaced = true; }
-      return {
-        done,
-        ticksRun,
-        transform: fitBoundsTransform(nodes, width, height, options.pad),
-      };
+      if (done && !orphansPlaced) { placeOrphansAroundRim(nodes, width, height); orphansPlaced = true; }
+      return { done, ticksRun, transform: fitBoundsTransform(nodes, width, height, options.pad) };
     },
   };
+}
+
+/** Find the nearest note in the pressed arrow direction using angular cone weighting. */
+export function findNearestInDirection(
+  nodes: readonly MapNode[],
+  fromId: string | null,
+  dir: 'left' | 'right' | 'up' | 'down',
+): MapNode | null {
+  if (!nodes.length) return null;
+  const from = fromId ? nodes.find((n) => n.id === fromId) : null;
+  if (!from) {
+    // Pick highest-degree hub when nothing is focused yet.
+    return [...nodes].sort((a, b) => (b.degree - a.degree) || (a.id < b.id ? -1 : 1))[0] ?? null;
+  }
+  const vx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
+  const vy = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
+  let best: MapNode | null = null;
+  let bestScore = Infinity;
+  for (const n of nodes) {
+    if (n.id === from.id) continue;
+    const dx = n.x - from.x;
+    const dy = n.y - from.y;
+    const along = dx * vx + dy * vy;
+    if (along <= 1) continue;
+    const perp = Math.abs(dx * -vy + dy * vx);
+    // Favour notes in the direction's forward cone; penalise sideways drift heavily.
+    const score = along + perp * 2.1;
+    if (score < bestScore) {
+      bestScore = score;
+      best = n;
+    }
+  }
+  return best;
 }

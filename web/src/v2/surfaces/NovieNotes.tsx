@@ -1,6 +1,6 @@
 // Her notes (`#/agents/notes` and `#/agents/notes/<id>`): list and one note, behind the same unlock as her talk.
 // Held in memory only (data/novie-tab.ts); gone on lock, sign-out and account change. Read-only: never changes a note.
-import { memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Suspense, lazy, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowLeft, Search, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
@@ -17,6 +17,60 @@ import { Locked, Unreachable } from './NovieChat';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-notes.css';
+
+const NovieNotesMap = lazy(() => import('./NovieNotesMap'));
+
+export const NOTES_VIEW_KEY = 'noevia.v2.notesView';
+export type NotesView = 'list' | 'map';
+
+export function hasCanvas2D(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const c = document.createElement('canvas');
+    return typeof c.getContext === 'function' && c.getContext('2d') !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Resolve initial Map|List view:
+ * - List when canvas is unavailable.
+ * - Remembered word ('map'|'list') when stored on this device.
+ * - List first by default (screen-reader friendly, and when reduced motion is requested).
+ */
+export function resolveInitialNotesView(
+  stored: string | null,
+  reducedMotion: boolean,
+  canvasAvailable: boolean,
+): NotesView {
+  if (!canvasAvailable) return 'list';
+  if (stored === 'map') return 'map';
+  if (stored === 'list') return 'list';
+  if (reducedMotion) return 'list';
+  return 'list';
+}
+
+function readStoredNotesView(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(NOTES_VIEW_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredNotesView(view: NotesView) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(NOTES_VIEW_KEY, view);
+  } catch {
+    /* ignore */
+  }
+}
 
 const WHY = {
   bad_request: 'novie.why.wrong',
@@ -338,6 +392,13 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   const routeNoteId = parts[0] === 'notes' && parts[1] ? parts[1] : null;
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
+  const canDrawMap = useMemo(() => hasCanvas2D(), []);
+  const [view, setViewState] = useState<NotesView>(() => resolveInitialNotesView(readStoredNotesView(), prefersReducedMotion(), canDrawMap));
+  const setView = useCallback((next: NotesView) => {
+    const resolved: NotesView = next === 'map' && !canDrawMap ? 'list' : next;
+    setViewState(resolved);
+    writeStoredNotesView(resolved);
+  }, [canDrawMap]);
   const lastRowRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -563,18 +624,24 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
       if (wasOpenRef.current) {
         const restoreId = wasOpenRef.current;
         wasOpenRef.current = null;
-        if (virtualizeRef.current) {
-          const ord = rowIdxRef.current.get(restoreId);
-          if (ord !== undefined) scrollToRef.current(ord, 'center');
+        if (view === 'map') {
+          requestAnimationFrame(() => {
+            document.querySelector<HTMLElement>('[data-map-stage]')?.focus({ preventScroll: true });
+          });
+        } else {
+          if (virtualizeRef.current) {
+            const ord = rowIdxRef.current.get(restoreId);
+            if (ord !== undefined) scrollToRef.current(ord, 'center');
+          }
+          const safe = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(restoreId) : restoreId.replace(/["\\]/g, '\\$&');
+          requestAnimationFrame(() => {
+            const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-note-row="${safe}"]`);
+            btn?.focus({ preventScroll: false });
+          });
         }
-        const safe = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(restoreId) : restoreId.replace(/["\\]/g, '\\$&');
-        requestAnimationFrame(() => {
-          const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-note-row="${safe}"]`);
-          btn?.focus({ preventScroll: false });
-        });
       }
     }
-  }, [at, routeNoteId, tab]);
+  }, [at, routeNoteId, tab, view]);
 
   // Clear local search text and row refs when locked or when the active account tab changes.
   useEffect(() => {
@@ -711,17 +778,34 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     </div>
   );
 
+  const viewSwitch = canDrawMap ? (
+    <div className="nn-view-switch" role="group" aria-label={t('novie.notes.view.aria')} data-notes-view-switch="">
+      <button type="button" className="nn-view-btn" aria-pressed={view === 'map'} data-notes-view-btn="map" onClick={() => setView('map')}>
+        {t('novie.notes.view.map')}
+      </button>
+      <button type="button" className="nn-view-btn" aria-pressed={view === 'list'} data-notes-view-btn="list" onClick={() => setView('list')}>
+        {t('novie.notes.view.list')}
+      </button>
+    </div>
+  ) : null;
+
   return (
     <SurfaceLayout bare ownHeading calm title={title}>
-      <section className="nn" data-novie-notes={at} aria-label={title}>
+      <section className="nn" data-novie-notes={at} data-notes-view={view} aria-label={title}>
         {isMobile ? (
-          <h1 className="sr-only">{title}</h1>
+          <>
+            <h1 className="sr-only">{title}</h1>
+            {at === 'open' && ns.available !== false && ns.reason === null && viewSwitch && (
+              <div className="nn-mobile-switch">{viewSwitch}</div>
+            )}
+          </>
         ) : (
           <header className="nn-bar">
             <Button type="button" variant="ghost" size="sm" className="nn-talk-back" onClick={() => goPath('agents')}>
               <ArrowLeft aria-hidden className="size-4" /> {t('novie.notes.backToTalk')}
             </Button>
             <h1>{title}</h1>
+            {at === 'open' && ns.available !== false && ns.reason === null && viewSwitch}
           </header>
         )}
         {at === 'checking' ? null
@@ -746,6 +830,43 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
               <p role="alert">{t(WHY[ns.error])}</p>
               <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</Button>
             </div>
+          ) : view === 'map' && canDrawMap ? (
+            <>
+              <Suspense fallback={<div className="nn-state" role="status"><p>{t('novie.notes.loading')}</p></div>}>
+                <NovieNotesMap
+                  notes={ns.notes}
+                  leftOut={ns.leftOut}
+                  loading={ns.loading}
+                  error={ns.error}
+                  laidIds={ns.laidIds}
+                  query={query}
+                  onQueryChange={setQuery}
+                  routeNoteId={routeNoteId}
+                  onSelectNote={selectNote}
+                  notePane={notePaneContent}
+                  isMobile={isMobile}
+                  tab={tab}
+                  at={at}
+                  onFallbackToList={() => setView('list')}
+                />
+              </Suspense>
+              {isMobile && (
+                <Sheet open={!!routeNoteId} onOpenChange={(open) => { if (!open) closeDetail(); }}>
+                  <SheetContent side="right" close={false} className="nn-sheet">
+                    <SheetTitle className="sr-only">{ns.openNote?.title ?? selectedSummary?.title ?? title}</SheetTitle>
+                    <SheetDescription>{t('novie.notes.title')}</SheetDescription>
+                    <div className="nn-sheet-bar z-sticky">
+                      <SheetClose asChild>
+                        <Button type="button" variant="ghost" size="sm" className="nn-sheet-back pointer-coarse:min-h-touch" aria-label={t('novie.notes.back')}>
+                          <ArrowLeft aria-hidden className="size-4" /> {t('novie.notes.back')}
+                        </Button>
+                      </SheetClose>
+                    </div>
+                    {notePaneContent}
+                  </SheetContent>
+                </Sheet>
+              )}
+            </>
           ) : (
             <div className="nn-layout" data-has-open={routeNoteId ? '' : undefined}>
               <div ref={listRef} className="nn-list-pane">

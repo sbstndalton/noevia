@@ -1,0 +1,328 @@
+#!/usr/bin/env node
+// Browser check and screenshots for "Her notes" map (`#/agents/notes`, Map view) behind Novie's unlock.
+// Uses takePort() from qa/ports.cjs. Made-up notes only.
+// Covers: 393x844 phone, 320x640 German, 1280x720 desktop; dark, light, true black; 14, 150, 2,000 notes;
+// ALL 10 theme presets contact sheet; 4x slower CPU perf (150/400 < 1s, drag < 8ms/frame, 2k nb < 300ms);
+// idle rAF check (0 frames at rest); memory-only check (only 'map'|'list' word stored).
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
+
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'ui-novie-notes-map'));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+
+const PRESETS = ['burgundy', 'cobalt', 'espresso', 'graphite', 'matcha', 'pine', 'rose', 'slate', 'terracotta', 'violet'];
+
+let failed = 0, passed = 0;
+const check = (ok, what, seen) => {
+  if (ok) passed += 1;
+  else failed += 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`);
+};
+
+async function stub() {
+  const port = takePort();
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
+    env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: '1' },
+    stdio: 'ignore',
+  });
+  const base = `http://localhost:${port}`;
+  for (let i = 0; i < 100; i += 1) {
+    try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* wait */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill();
+  throw new Error('stub server did not start');
+}
+
+const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}),
+})).json();
+
+async function signIn(page) {
+  await page.locator('.slim-menu, textarea, input[autocomplete^="username"], [data-novie-tab], button[type="button"]:not([disabled])').first().waitFor({ timeout: 30000 });
+  if (await page.locator('.slim-menu, textarea, [data-novie-tab]').count()) return;
+  if (!(await page.locator('input[autocomplete="current-password"]').count())) {
+    const use = page.locator('main button[type="button"], [data-sign-in] button[type="button"], button:has-text("Use a password instead"), button:has-text("Passwort")');
+    for (let i = 0; i < await use.count(); i += 1) {
+      const text = (await use.nth(i).textContent() || '').toLowerCase();
+      if (/password|passwort|mot de passe|contraseña|wachtwoord|passord|lösenord|senha/.test(text)) {
+        await use.nth(i).click();
+        break;
+      }
+    }
+  }
+  await page.locator('input[autocomplete^="username"]').waitFor({ timeout: 10000 });
+  await page.locator('input[autocomplete^="username"]').fill('qa-v2');
+  await page.locator('input[autocomplete="current-password"]').fill('qa-v2-password');
+  await page.locator('button[type=submit]').click();
+  await page.waitForTimeout(800);
+  const later = page.getByRole('button', { name: /Set up later|Später/i });
+  if (await later.count()) await later.click();
+}
+
+async function passkey(ctx, page, base) {
+  const { key } = await door(base);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  await cdp.send('WebAuthn.addCredential', {
+    authenticatorId,
+    credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 },
+  });
+}
+
+async function unlock(ctx, page, base) {
+  await passkey(ctx, page, base);
+  await page.goto(`${base}/#/agents`);
+  await signIn(page);
+  if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
+  await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
+  await page.locator('[data-novie-unlock]').click();
+  await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });
+}
+
+function make150WithLinks(extraLinks = 0) {
+  const hubs = ['Balcony garden', 'Sourdough pantry', 'Reading shelf', 'Home workshop', 'Cycling loops', 'Guitar practice', 'Weekend trips'];
+  const kinds = ['project', 'person', 'decision', 'preference', 'system', 'concept', 'source', 'question', 'idea', 'thing', 'lesson'];
+  const notes = [];
+  let seq = 0;
+  const hubIds = [];
+  for (let h = 0; h < hubs.length; h += 1) {
+    const hubId = `n_${String(seq++).padStart(3, '0')}`;
+    hubIds.push(hubId);
+    const members = Array.from({ length: 19 }, (_, m) => ({ id: `n_${String(seq++).padStart(3, '0')}`, title: `${hubs[h].split(' ')[0]} note ${m + 1}` }));
+    notes.push({
+      id: hubId, title: hubs[h], kind: kinds[h % kinds.length], line: `Summary for ${hubs[h]}.`,
+      changed: '2026-12-20T17:03:00Z', links: members.slice(0, 8).map((m) => m.id), replaced_by: null,
+    });
+    members.forEach((m, mi) => {
+      const links = mi < 10 || mi % 2 === 0 ? [hubId] : [members[mi - 1].id];
+      if (mi > 0 && mi % 3 === 0) links.push(members[mi - 1].id);
+      notes.push({
+        id: m.id, title: m.title, kind: kinds[(h * 3 + mi * 5) % kinds.length],
+        line: `Garden note summary ${mi}.`, changed: '2026-12-20T17:03:00Z', links,
+        replaced_by: mi === 18 && h < 3 ? hubId : null,
+      });
+    });
+  }
+  for (let i = 0; i < hubIds.length; i += 1) notes.find((n) => n.id === hubIds[i]).links.push(hubIds[(i + 1) % hubIds.length]);
+  notes.push({ id: `n_${String(seq++).padStart(3, '0')}`, title: 'Novie', kind: 'person', line: null, changed: '2026-12-20T17:03:00Z', links: [hubIds[0]], replaced_by: null });
+  while (notes.length < 150) {
+    notes.push({ id: `n_${String(seq++).padStart(3, '0')}`, title: `Quiet note ${seq}`, kind: 'none', line: null, changed: '2026-12-20T17:03:00Z', links: [], replaced_by: null });
+  }
+  let added = 0;
+  for (let i = 0; i < notes.length && added < extraLinks; i += 1) {
+    const j = (i * 7 + 13) % notes.length;
+    if (i !== j && !notes[i].links.includes(notes[j].id)) { notes[i].links.push(notes[j].id); added += 1; }
+  }
+  return notes.slice(0, 150);
+}
+
+async function runMain(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark', reducedMotion: 'no-preference', locale: 'en-GB' });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    const page = await ctx.newPage();
+    await door(base, { notes: make150WithLinks(0) });
+    await unlock(ctx, page, base);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-notes-view-btn="map"]').waitFor({ timeout: 20000 });
+    // Default view is list (screen-reader friendly).
+    check((await page.locator('[data-notes-view="list"]').count()) === 1, 'default view is list');
+
+    // Switch to map and verify canvas renders + only word 'map' is stored.
+    await page.locator('[data-notes-view-btn="map"]').click();
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(600);
+    const stored = await page.evaluate(() => localStorage.getItem('noevia.v2.notesView'));
+    check(stored === 'map', 'storage remembers only word "map"', stored);
+    const allStored = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
+    check(!/Balcony garden|Sourdough pantry|Novie/.test(allStored), 'no note titles/ids in browser storage');
+
+    // Idle rAF check: zero running requestAnimationFrame at rest!
+    const idleRafs = await page.evaluate(async () => {
+      const orig = window.requestAnimationFrame;
+      let count = 0;
+      window.requestAnimationFrame = (cb) => { count += 1; return orig.call(window, cb); };
+      await new Promise((r) => setTimeout(r, 300));
+      window.requestAnimationFrame = orig;
+      return count;
+    });
+    check(idleRafs === 0, 'zero requestAnimationFrame calls at rest', { idleRafs });
+
+    // Legend kind filter button works (toggle on/off).
+    await page.locator('[data-map-kind="project"]').click();
+    await page.waitForTimeout(100);
+    check((await page.locator('[data-map-kind="project"]').getAttribute('aria-pressed')) === 'true', 'legend toggles kind filter on');
+    await page.locator('[data-map-kind="project"]').click();
+
+    // Keyboard arrow focuses a note and announces its title, kind and link count.
+    await page.locator('[data-map-stage]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(200);
+    const ann = (await page.locator('[data-map-announce]').textContent() || '').trim();
+    check(ann.length > 0 && /link/i.test(ann), 'keyboard arrow announces note and link count', ann);
+
+    // Search updates match count on map.
+    await page.locator('[data-notes-search]').fill('Balcony');
+    await page.waitForTimeout(150);
+    const matchText = (await page.locator('[data-map-matches]').textContent() || '').trim();
+    check(/\d+ of 150/.test(matchText), 'map search reports matches of total', matchText);
+    await page.locator('[data-notes-search]').fill('');
+    await page.locator('[data-map-whole]').click();
+    await page.waitForTimeout(300);
+
+    // Base desktop dark/light/true black shots.
+    await page.screenshot({ path: path.join(OUT, 'qa-150-1280-dark.png') });
+    await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.setAttribute('data-oled', 'on'); });
+    await page.waitForTimeout(120);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-1280-trueblack.png') });
+    await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'light'); document.documentElement.removeAttribute('data-oled'); });
+    await page.waitForTimeout(120);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-1280-light.png') });
+
+    // All 10 theme presets contact sheet!
+    const presetImgs = [];
+    for (const preset of PRESETS) {
+      await page.evaluate((p) => {
+        const r = document.documentElement;
+        r.setAttribute('data-theme', 'dark');
+        r.removeAttribute('data-oled');
+        r.setAttribute('data-preset', p);
+      }, preset);
+      await page.waitForTimeout(100);
+      const buf = await page.locator('[data-map-stage]').screenshot();
+      presetImgs.push({ preset, b64: buf.toString('base64') });
+    }
+    const sheetCtx = await browser.newContext({ viewport: { width: 1680, height: 1080 }, deviceScaleFactor: 1 });
+    const sp = await sheetCtx.newPage();
+    await sp.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>
+      body{margin:0;padding:20px;background:#111113;color:#f3f3f4;font-family:system-ui,sans-serif}
+      h1{margin:0 0 14px;font-size:18px}
+      .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+      .card{background:#1b1b1f;border:1px solid #2e2e34;border-radius:8px;overflow:hidden}
+      .card img{display:block;width:100%;height:190px;object-fit:cover}
+      .card div{padding:6px 10px;font-size:12px;text-transform:capitalize;color:#e4e4e7}
+    </style></head><body><h1>Her notes map — All 10 theme presets</h1><div class="grid">
+      ${presetImgs.map((p) => `<div class="card"><img src="data:image/png;base64,${p.b64}"/><div>${p.preset}</div></div>`).join('')}
+    </div></body></html>`);
+    await sp.waitForTimeout(150);
+    await sp.screenshot({ path: path.join(OUT, 'all-10-themes.png'), fullPage: true });
+    await sheetCtx.close();
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
+async function runPerfAndPhone(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: 393, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark', locale: 'en-GB' });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; localStorage.setItem('noevia.v2.notesView', 'map'); });
+    const page = await ctx.newPage();
+    // 150 notes with ~400 links under 4x slower CPU.
+    await door(base, { notes: make150WithLinks(210) });
+    await unlock(ctx, page, base);
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    const t0 = Date.now();
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(50);
+    const layoutMs = Date.now() - t0;
+    console.log(`PERF: 150 notes / ~400 links load+layout = ${layoutMs} ms (4x CPU throttle)`);
+    check(layoutMs < 1000, `perf: 150 notes / 400 links < 1000 ms (${layoutMs} ms)`);
+    await page.waitForTimeout(500);
+
+    // Measure drag frame time under 4x CPU throttle (< 8 ms/frame).
+    const dragMs = await page.evaluate(async () => {
+      const c = document.querySelector('[data-map-canvas]');
+      const r = c.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.top + r.height / 2;
+      const samples = [];
+      c.dispatchEvent(new MouseEvent('mousedown', { clientX: x0, clientY: y0, bubbles: true }));
+      for (let i = 1; i <= 10; i += 1) {
+        const s0 = performance.now();
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: x0 + i * 8, clientY: y0 + i * 4, bubbles: true }));
+        samples.push(performance.now() - s0);
+      }
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: x0 + 80, clientY: y0 + 40, bubbles: true }));
+      return Math.round((samples.reduce((a, b) => a + b, 0) / samples.length) * 10) / 10;
+    });
+    console.log(`PERF: drag avg frame = ${dragMs} ms (4x CPU throttle)`);
+    check(dragMs < 8, `perf: drag frame < 8 ms (${dragMs} ms)`);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-393-dark.png') });
+
+    // 2,000-note neighbourhood (< 300 ms) + Showing X of 2000 + Show more.
+    const big = Array.from({ length: 2000 }, (_, i) => ({
+      id: `b_${String(i).padStart(4, '0')}`,
+      title: `Big note ${i}`,
+      kind: i === 0 ? 'project' : 'thing',
+      line: `Summary ${i}`,
+      changed: '2026-12-20T17:03:00Z',
+      links: i === 0 ? Array.from({ length: 12 }, (_, k) => `b_${String(k + 1).padStart(4, '0')}`) : i < 100 ? [`b_${String(Math.floor(i / 2)).padStart(4, '0')}`] : [`b_${String(i - 1).padStart(4, '0')}`],
+      replaced_by: null,
+    }));
+    await door(base, { notes: big });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    const nbStart = Date.now();
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-showing]').waitFor({ timeout: 15000 });
+    const nbMs = Date.now() - nbStart;
+    console.log(`PERF: 2000-note neighbourhood = ${nbMs} ms (4x CPU throttle)`);
+    const showingText = (await page.locator('[data-map-showing]').textContent() || '').trim();
+    check(/Showing \d+ of 2000/.test(showingText), '2000-note map shows "Showing X of 2000"', showingText);
+    check((await page.locator('[data-map-show-more]').count()) === 1, '2000-note map shows "Show more" button');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(OUT, 'qa-2000-393-dark.png') });
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
+async function runDe320(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, colorScheme: 'light', locale: 'de-DE' });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; localStorage.setItem('noevia.v2.notesView', 'map'); });
+    const page = await ctx.newPage();
+    await door(base, { notes: make150WithLinks(0) });
+    await unlock(ctx, page, base);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(450);
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(over <= 1, '320-de-light: no horizontal overflow', { over });
+    const nearText = await page.locator('.nn-legend-near').textContent();
+    check(/verknüpft/i.test(nearText || ''), '320-de-light: "Near means linked" present on phone legend', nearText);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-320-de-light.png') });
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await chromium.launch({ headless: true, ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
+  try {
+    await runMain(browser);
+    await runPerfAndPhone(browser);
+    await runDe320(browser);
+  } finally {
+    await browser.close();
+  }
+  console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((err) => { console.error(err); process.exit(1); });
