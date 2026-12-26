@@ -553,17 +553,18 @@ fn events_path(cli: Cli, id: &str) -> String {
 }
 
 /// One runner connection with its request already sent and its answer read.
-struct Conn {
-    answer: Answer,
-    rest: BufReader<tokio::net::unix::OwnedReadHalf>,
+pub(crate) struct Conn {
+    pub(crate) answer: Answer,
+    pub(crate) raw_first: String,
+    pub(crate) rest: BufReader<tokio::net::unix::OwnedReadHalf>,
 }
 
-enum CallError {
+pub(crate) enum CallError {
     Unavailable,
     Timeout,
 }
 
-async fn call(
+pub(crate) async fn call(
     paths: &RunnerPaths,
     user: &str,
     op: Op,
@@ -573,7 +574,7 @@ async fn call(
     call_within(RUNNER_TIMEOUT, paths, user, op, cli, req).await
 }
 
-async fn call_within(
+pub(crate) async fn call_within(
     limit: Duration,
     paths: &RunnerPaths,
     user: &str,
@@ -633,7 +634,11 @@ async fn call_once(
     }
     let answer: Answer =
         serde_json::from_str(first.trim_end()).map_err(|_| CallError::Unavailable)?;
-    Ok(Conn { answer, rest })
+    Ok(Conn {
+        answer,
+        raw_first: first,
+        rest,
+    })
 }
 
 fn call_failed(e: CallError) -> Response<Body> {
@@ -930,7 +935,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 Ok(m) => m,
                 Err(res) => return *res,
             };
-            turn_stream(&paths, &user, cli, turn, None).await
+            let owner_turn = crate::novie_ask::preempt_for_owner_turn(app, &user).await;
+            turn_stream(&paths, &user, cli, turn, None, Some(owner_turn)).await
         }
         // Answered above, before the runner is needed.
         // Both were answered above.
@@ -961,6 +967,7 @@ async fn turn_stream(
     cli: Cli,
     turn: TurnRequest,
     receipt: Option<Receipt>,
+    owner_turn: Option<crate::novie_ask::OwnerTurnGuard>,
 ) -> Response<Body> {
     let req = RunnerRequest {
         turn: Some(turn),
@@ -975,6 +982,7 @@ async fn turn_stream(
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
     let (paths, user) = (paths.clone(), user.to_owned());
     crate::egress::spawn_in_context(async move {
+        let _owner_turn = owner_turn;
         let mut lines = conn.rest.lines();
         let how = relay(&mut lines, &tx, TURN_LIMITS, receipt).await;
         drop(lines);
@@ -1544,9 +1552,12 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
             answer: String::new(),
             heard: Heard::Running,
         });
-    let mut res =
-        crate::egress::scope_context(ctx, turn_stream(&paths, &b.user_id, cli, turn, receipt))
-            .await;
+    let owner_turn = crate::novie_ask::preempt_for_owner_turn(app, &b.user_id).await;
+    let mut res = crate::egress::scope_context(
+        ctx,
+        turn_stream(&paths, &b.user_id, cli, turn, receipt, Some(owner_turn)),
+    )
+    .await;
     if let (Some(v), true) = (along, res.status() == StatusCode::OK) {
         res.headers_mut().insert(EARLIER_HEADER, v);
     }

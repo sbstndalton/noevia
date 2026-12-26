@@ -265,6 +265,9 @@ pub struct Config {
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
+    /// `NOEVIA_NOVIE_ASK=1` (requires `NOEVIA_NOVIE_DOOR=1`): Novie may ask a bigger model over her door
+    /// (novie_ask.rs). Default off.
+    pub novie_ask: Option<crate::novie_ask::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
@@ -1410,6 +1413,7 @@ impl Config {
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
+        let novie_ask = crate::novie_ask::Settings::read(&get, novie_door.is_some())?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
@@ -1473,6 +1477,7 @@ impl Config {
             novie_screen,
             novie_tab,
             novie_door,
+            novie_ask,
             live_status,
             provider_status_interval_secs,
             chat_executor,

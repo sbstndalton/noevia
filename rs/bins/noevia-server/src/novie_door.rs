@@ -631,7 +631,7 @@ async fn answer(
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     match admitted(app, settings, req).await {
-        Ok(body) => send(StatusCode::OK, &body),
+        Ok((status, body)) => send(status, &body),
         Err(no) => {
             let mut body = json!({"error": no.word()});
             if let (Refusal::Slow(until), Some(o)) = (no, body.as_object_mut()) {
@@ -701,7 +701,7 @@ async fn admitted(
     app: &Arc<App>,
     settings: &Settings,
     req: Request<Incoming>,
-) -> Result<Value, Refusal> {
+) -> Result<(StatusCode, Value), Refusal> {
     let live = &settings.live;
     room(&live.knocks, KNOCKS_A_MINUTE, true).map_err(Refusal::Slow)?;
     room(&live.bad, BAD_A_MINUTE, false).map_err(Refusal::Slow)?;
@@ -712,9 +712,73 @@ async fn admitted(
     ) {
         let _ = room(&live.bad, BAD_A_MINUTE, true);
     }
-    let (parts, number, at, empty) = signed?;
+    let (parts, number, at, body_bytes, token_id) = signed?;
+    let empty = body_bytes.is_empty();
+    let path = parts.uri.path();
+    let is_ask_route = app.config.novie_ask.is_some()
+        && (path == crate::novie_ask::HER_ASK || path.starts_with(crate::novie_ask::HER_ASK_PREFIX));
+    if is_ask_route {
+        // Door's own switch + rate limit + nonce-once still apply in front of ask-bigger.
+        if !live.on() {
+            with_files(app, settings, move |_, numbers| {
+                numbers.refused(&number, at, now_s());
+                Some(())
+            })
+            .await;
+            return Err(Refusal::Off);
+        }
+        if let Err(until) = room(&live.asked, REQUESTS_A_MINUTE, true) {
+            with_files(app, settings, move |_, numbers| {
+                numbers.refused(&number, at, now_s());
+                Some(())
+            })
+            .await;
+            return Err(Refusal::Slow(until));
+        }
+        let once = with_files(app, settings, move |dir, numbers| {
+            numbers.take(dir, &number, at, now_s()).ok()
+        });
+        match once.await {
+            Some(true) => {}
+            Some(false) => return Err(Refusal::Twice),
+            None => return Err(Refusal::Unavailable),
+        }
+        // Ask-bigger runs as the door's own ServiceToken (NOT Unbound), so the account's Diary mark
+        // and this token's own mark still refuse, while her separate Diary token does not.
+        let ctx = EgressContext::for_source_with_scope(
+            Arc::clone(&app.egress_source),
+            Some(settings.account.clone()),
+            CredentialScope::ServiceToken {
+                token_id: token_id.clone(),
+            },
+            LineageHeader::Absent,
+        );
+        let result = egress::scope_context(ctx, async {
+            if path == crate::novie_ask::HER_ASK && parts.method == Method::GET && empty {
+                match crate::novie_ask::her_get_list(app, &settings.account).await {
+                    Ok(v) => (StatusCode::OK, v),
+                    Err(r) => (r.status(), r.json_body()),
+                }
+            } else if path == crate::novie_ask::HER_ASK && parts.method == Method::POST {
+                crate::novie_ask::her_post_ask(app, &settings.account, &token_id, &body_bytes).await
+            } else if let Some(id) = path.strip_prefix(crate::novie_ask::HER_ASK_PREFIX) {
+                if parts.method == Method::GET && empty {
+                    crate::novie_ask::her_get_one(app, &settings.account, id).await
+                } else {
+                    (StatusCode::NOT_FOUND, json!({"error": "missing"}))
+                }
+            } else {
+                (StatusCode::NOT_FOUND, json!({"error": "missing"}))
+            }
+        })
+        .await;
+        if !live.on() {
+            return Err(Refusal::Off);
+        }
+        return Ok(result);
+    }
     // Hers, from here on. What is refused anyway costs no write: its number is only kept in memory.
-    let ask = Ask::of(parts.uri.path()).filter(|_| parts.method == Method::GET && empty);
+    let ask = Ask::of(path).filter(|_| parts.method == Method::GET && empty);
     let kind = ask.as_ref().map_or("other", Ask::kind);
     let refused = if live.on() {
         // A number that comes twice counts here, too.
@@ -755,6 +819,8 @@ async fn admitted(
         project,
         diary,
         result: result.to_owned(),
+        provider: None,
+        size: None,
     };
     if worth_a_row(live, &done)
         && with_files(app, settings, move |dir, _| {
@@ -770,7 +836,7 @@ async fn admitted(
     if !live.on() {
         return Err(Refusal::Off);
     }
-    Ok(body)
+    Ok((StatusCode::OK, body))
 }
 
 fn worth_a_row<T>(live: &Live, done: &Result<T, (Refusal, Option<String>)>) -> bool {
@@ -792,7 +858,7 @@ async fn signed(
     app: &Arc<App>,
     settings: &Settings,
     req: Request<Incoming>,
-) -> Result<(axum::http::request::Parts, String, i64, bool), Refusal> {
+) -> Result<(axum::http::request::Parts, String, i64, Bytes, String), Refusal> {
     let (parts, body) = req.into_parts();
     if forwarded(&parts.headers) {
         return Err(Refusal::Key);
@@ -815,15 +881,19 @@ async fn signed(
         let scope = Scope::WorkspaceNovie;
         let it =
             service::verify_service_bearer(&store, &writer, &token, scope, identity::now_ms())?;
-        Ok(it.user_id == account && it.account_role == Role::Admin && it.scopes == [scope])
+        if it.user_id == account && it.account_role == Role::Admin && it.scopes == [scope] {
+            Ok(Some(it.token_id))
+        } else {
+            Ok(None)
+        }
     })
     .await
     .unwrap_or(Err(ServiceTokenDenied::Unavailable));
-    match known {
-        Ok(true) => {}
+    let token_id = match known {
+        Ok(Some(id)) => id,
         Err(ServiceTokenDenied::Unavailable) => return Err(Refusal::Unavailable),
-        Ok(false) | Err(_) => return Err(Refusal::Key),
-    }
+        Ok(None) | Err(_) => return Err(Refusal::Key),
+    };
     let body = tokio::time::timeout(QUIET, Limited::new(body, BODY).collect())
         .await
         .ok()
@@ -850,7 +920,7 @@ async fn signed(
         sign::Bad::Signature => Refusal::Signature,
         sign::Bad::Late => Refusal::Late,
     })?;
-    Ok((parts, number, at, body.is_empty()))
+    Ok((parts, number, at, body, token_id))
 }
 
 type Done = Result<(Value, Option<String>, bool), (Refusal, Option<String>)>;
@@ -913,7 +983,8 @@ async fn with_files<T: Send + 'static>(
 /// Whether this is a request for his side. Needs only the request.
 pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     app.config.novie_door.as_ref()?;
-    matches!(req.uri().path(), PAGE | PAGE_LAST).then(|| {
+    let path = req.uri().path();
+    (matches!(path, PAGE | PAGE_LAST) || crate::novie_ask::is_page_path(app, path)).then(|| {
         Creds::from_headers(
             req.method().as_str(),
             req.headers()
@@ -954,6 +1025,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(settings) = app.config.novie_door.clone() else {
         return reply::error(StatusCode::NOT_FOUND, "Not found", true);
     };
+    if crate::novie_ask::is_page_path(app, req.uri().path()) {
+        return crate::novie_ask::serve_page(app, req).await;
+    }
     let unavailable = || reply::error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", true);
     // Only the answer to an "off" says it.
     let mut connections = None;
