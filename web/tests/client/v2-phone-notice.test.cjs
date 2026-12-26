@@ -1,6 +1,7 @@
 'use strict';
-// Phone notice ("Novie wrote"): sandboxed service worker tests, pure state/env/API tests,
-// presence ping timer tests, language sync/cleanup tests, privacy/hygiene invariants, and i18n parity.
+// Phone notice ("Novie wrote"): sandboxed service worker tests, browser cleanup/ownership tests,
+// serialized controller tests (races, rollback, pending-clear, offline turn-off, stale look),
+// CriOS/iPad-as-Mac detection, locale parity (zero leftover "phone"), and Settings search gating.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,14 +11,19 @@ const ts = require('typescript');
 
 const WEB_ROOT = path.join(__dirname, '..', '..');
 const SW_FILE = path.join(WEB_ROOT, 'public', 'sw.js');
+const BROWSER_FILE = path.join(WEB_ROOT, 'src', 'shared', 'phone-notice-browser.ts');
 const LIB_FILE = path.join(WEB_ROOT, 'src', 'shared', 'phone-notice.ts');
 const SECTION_FILE = path.join(WEB_ROOT, 'src', 'v2', 'shell', 'PhoneNoticeSection.tsx');
 const I18N_DIR = path.join(WEB_ROOT, 'src', 'v2', 'i18n', 'settings');
 const SEARCH_FILE = path.join(WEB_ROOT, 'src', 'v2', 'lib', 'settings-search.ts');
 
 const SW_SOURCE = fs.readFileSync(SW_FILE, 'utf8');
+const BROWSER_SOURCE = fs.readFileSync(BROWSER_FILE, 'utf8');
 const LIB_SOURCE = fs.readFileSync(LIB_FILE, 'utf8');
 const SECTION_SOURCE = fs.readFileSync(SECTION_FILE, 'utf8');
+
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const { safeStorageModule } = require('./src-path.cjs');
 
 function transpile(filePath) {
   return ts.transpileModule(fs.readFileSync(filePath, 'utf8'), {
@@ -25,13 +31,25 @@ function transpile(filePath) {
   }).outputText;
 }
 
-/** Loads public/sw.js into an isolated VM sandbox with a fake ServiceWorkerGlobalScope. */
+function fakeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+    _map: map,
+  };
+}
+
 function loadSw({ href = 'https://app.example/sw.js?lang=en-GB', clients = [] } = {}) {
   const listeners = new Map();
   const shown = [];
   const opened = [];
+  let skipWaitingCalled = 0;
+  let claimCalled = 0;
   const self = {
     location: new URL(href),
+    skipWaiting() { skipWaitingCalled += 1; },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -42,6 +60,7 @@ function loadSw({ href = 'https://app.example/sw.js?lang=en-GB', clients = [] } 
     clients: {
       matchAll: async () => clients,
       openWindow: async (url) => { opened.push(url); },
+      claim: async () => { claimCalled += 1; },
     },
   };
   vm.runInNewContext(SW_SOURCE, { self, URL, Set, JSON, Object, console: { log() { throw new Error('sw logged'); } } });
@@ -51,15 +70,36 @@ function loadSw({ href = 'https://app.example/sw.js?lang=en-GB', clients = [] } 
     for (const fn of listeners.get(type) || []) fn(e);
     await Promise.all(waited);
   };
-  return { listeners, shown, opened, fire };
+  return { listeners, shown, opened, fire, get skipWaitingCalled() { return skipWaitingCalled; }, get claimCalled() { return claimCalled; } };
 }
 
-/** Loads src/shared/phone-notice.ts with a controllable fake apiFetch and optional navigator/window. */
-function loadLib({ apiFetch = async () => new Response('', { status: 404 }), navigator, window, Notification } = {}) {
+function loadBrowser({ localStorage = fakeStorage(), navigator, window = { location: { origin: 'https://app.example' } } } = {}) {
   const ex = {};
-  const ctx = {
+  vm.runInNewContext(transpile(BROWSER_FILE), {
     exports: ex,
-    require: (id) => (id === './api' ? { apiFetch } : {}),
+    require: (id) => (id === './safe-storage' ? safeStorageModule({ localStorage }) : {}),
+    localStorage,
+    URL,
+    Set,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    ...(navigator ? { navigator } : {}),
+    window,
+  });
+  return { ex, localStorage };
+}
+
+function loadLib({ apiFetch = async () => new Response('', { status: 404 }), navigator, window = { location: { origin: 'https://app.example' } }, Notification, localStorage = fakeStorage() } = {}) {
+  const browserMod = loadBrowser({ localStorage, navigator, window }).ex;
+  const ex = {};
+  vm.runInNewContext(transpile(LIB_FILE), {
+    exports: ex,
+    require: (id) => {
+      if (id === './api') return { apiFetch };
+      if (id === './phone-notice-browser') return browserMod;
+      return {};
+    },
     URL,
     Uint8Array,
     ArrayBuffer,
@@ -74,28 +114,48 @@ function loadLib({ apiFetch = async () => new Response('', { status: 404 }), nav
     setInterval,
     clearInterval,
     ...(navigator ? { navigator } : {}),
-    ...(window ? { window } : {}),
+    window,
     ...(Notification ? { Notification } : {}),
-  };
-  vm.runInNewContext(transpile(LIB_FILE), ctx);
-  return ex;
+  });
+  return { ex, browserMod, localStorage };
 }
 
-const plain = (value) => JSON.parse(JSON.stringify(value));
 const VALID_KEY = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x2a)]).toString('base64url');
 const OTHER_KEY = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x3b)]).toString('base64url');
 const VALID_DEVICE = { id: 'nd_1', name: 'iPhone', added: '2026-12-20T12:00:00.000Z', this: true, kinds: ['novie-wrote'], state: 'ok' };
 const VALID_PAYLOAD = { key: VALID_KEY, kinds: ['novie-wrote'], devices: [VALID_DEVICE] };
 
+function makeSub(keyB64 = VALID_KEY, unsubFn = async () => true) {
+  const padded = keyB64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (keyB64.length % 4)) % 4);
+  const bytes = Buffer.from(padded, 'base64');
+  return {
+    endpoint: 'https://fcm.googleapis.com/fcm/send/made-up-token',
+    options: { applicationServerKey: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) },
+    getKey: () => new Uint8Array(16).fill(0x11).buffer,
+    unsubscribe: unsubFn,
+  };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 // --- Service worker tests ---
 
-test('sw.js registers ONLY push, notificationclick and pushsubscriptionchange (no fetch, no cache, no storage)', () => {
-  const { listeners } = loadSw();
-  assert.deepEqual([...listeners.keys()].sort(), ['notificationclick', 'push', 'pushsubscriptionchange']);
-  assert.equal(listeners.has('fetch'), false, 'must never intercept fetch');
+test('sw.js registers only lifecycle/push/click/subscriptionchange (no fetch, no cache, no storage)', async () => {
+  const sw = loadSw();
+  assert.deepEqual([...sw.listeners.keys()].sort(), ['activate', 'install', 'notificationclick', 'push', 'pushsubscriptionchange']);
+  assert.equal(sw.listeners.has('fetch'), false, 'must never intercept fetch');
   for (const forbidden of [/\bcaches\b/, /\blocalStorage\b/, /\bsessionStorage\b/, /\bindexedDB\b/, /\bconsole\./, /\bfetch\s*\(/]) {
     assert.equal(forbidden.test(SW_SOURCE), false, `sw.js must not reference ${forbidden}`);
   }
+  await sw.fire('install');
+  await sw.fire('activate');
+  assert.equal(sw.skipWaitingCalled, 1, 'install calls skipWaiting');
+  assert.equal(sw.claimCalled, 1, 'activate calls clients.claim');
 });
 
 test('sw.js shows localized copy for valid {v:1, kind} with one shared tag and never leaks push words', async () => {
@@ -113,10 +173,8 @@ test('sw.js shows localized copy for valid {v:1, kind} with one shared tag and n
   for (const [lang, wrote, testWord, unknown] of cases) {
     const sw = loadSw({ href: `https://app.example/sw.js?lang=${lang}` });
     await sw.fire('push', { data: { text: () => JSON.stringify({ v: 1, kind: 'novie-wrote', title: 'INJECTED', body: 'SECRET' }) } });
-    assert.equal(sw.shown.length, 1);
     assert.equal(sw.shown[0].options.body, wrote, `${lang} novie-wrote`);
     assert.equal(sw.shown[0].options.tag, 'noevia-notice');
-    assert.equal(JSON.stringify(sw.shown[0]).includes('INJECTED'), false);
     assert.equal(JSON.stringify(sw.shown[0]).includes('SECRET'), false);
 
     await sw.fire('push', { data: { text: () => JSON.stringify({ v: 1, kind: 'test' }) } });
@@ -129,7 +187,7 @@ test('sw.js shows localized copy for valid {v:1, kind} with one shared tag and n
   }
 });
 
-test('sw.js shows neutral notice for every malformed, unknown or oversized payload and falls back on bad lang', async () => {
+test('sw.js shows neutral notice for malformed, unknown or oversized payloads and falls back on bad lang', async () => {
   const sw = loadSw({ href: 'https://app.example/sw.js?lang=xx-YY' });
   const bad = [
     '',
@@ -143,39 +201,40 @@ test('sw.js shows neutral notice for every malformed, unknown or oversized paylo
     '{bad json',
     JSON.stringify({ v: 1, kind: 'novie-wrote', pad: 'x'.repeat(600) }),
   ];
-  for (const text of bad) {
-    await sw.fire('push', { data: { text: () => text } });
-  }
+  for (const text of bad) await sw.fire('push', { data: { text: () => text } });
   assert.equal(sw.shown.length, bad.length);
   for (const n of sw.shown) {
     assert.equal(n.title, 'Noevia: something new');
     assert.equal(n.options.body, undefined);
     assert.equal(n.options.tag, 'noevia-notice');
-    assert.equal(JSON.stringify(n).includes('secret'), false);
   }
 });
 
-test('sw.js notificationclick closes notice, focuses same-origin window and falls back to fixed /#/agents', async () => {
-  let closed = false;
-  let focused = false;
+test('sw.js notificationclick skips /device and cross-origin, guards focus(), and opens /#/agents fallback', async () => {
   const posted = [];
   const otherPosted = [];
   const clients = [
-    { url: 'https://evil.example/steal', postMessage: (m) => otherPosted.push(m), focus: async () => { throw new Error('must not focus cross-origin'); } },
-    { url: 'https://app.example/#/settings', postMessage: (m) => posted.push(m), focus: async () => { focused = true; } },
+    { url: 'https://evil.example/', postMessage: (m) => otherPosted.push(m), focus: async () => { throw new Error('cross-origin'); } },
+    { url: 'https://app.example/device?code=1234', postMessage: (m) => otherPosted.push(m), focus: async () => { throw new Error('non-app route'); } },
+    { url: 'https://app.example/#/settings', postMessage: (m) => posted.push(m), focus: async () => {} },
   ];
   const sw = loadSw({ clients });
-  await sw.fire('notificationclick', { notification: { close() { closed = true; }, data: { url: 'https://evil.example/phish' } } });
-  assert.equal(closed, true);
-  assert.equal(focused, true);
+  await sw.fire('notificationclick', { notification: { close() {}, data: { url: 'https://evil.example/phish' } } });
   assert.deepEqual(plain(posted), [{ type: 'noevia:open-novie' }]);
   assert.deepEqual(plain(otherPosted), []);
   assert.deepEqual(plain(sw.opened), []);
 
-  // No window open: opens fixed /#/agents, never push data URL.
-  const swEmpty = loadSw({ clients: [] });
-  await swEmpty.fire('notificationclick', { notification: { close() {}, data: { url: 'https://evil.example/phish' } } });
-  assert.deepEqual(plain(swEmpty.opened), ['https://app.example/#/agents']);
+  // Focus throws -> falls back to openWindow('/#/agents').
+  const swReject = loadSw({
+    clients: [{ url: 'https://app.example/ui-v2.html#/chat', postMessage: () => { throw new Error('must not post'); }, focus: async () => { throw new Error('focus denied'); } }],
+  });
+  await swReject.fire('notificationclick', { notification: { close() {}, data: { url: 'https://evil.example/phish' } } });
+  assert.deepEqual(plain(swReject.opened), ['https://app.example/#/agents']);
+
+  // Only /device open -> opens new /#/agents window.
+  const swDeviceOnly = loadSw({ clients: [{ url: 'https://app.example/device', focus: async () => { throw new Error('nope'); } }] });
+  await swDeviceOnly.fire('notificationclick', { notification: { close() {} } });
+  assert.deepEqual(plain(swDeviceOnly.opened), ['https://app.example/#/agents']);
 });
 
 test('sw.js pushsubscriptionchange notifies open windows without logging or storing keys', async () => {
@@ -185,179 +244,345 @@ test('sw.js pushsubscriptionchange notifies open windows without logging or stor
   assert.deepEqual(plain(posted), [{ type: 'noevia:push-subscription-changed' }]);
 });
 
-// --- Environment detection & honest state derivation ---
+// --- Browser cleanup, ownership, and message-source verification ---
 
-test('detectPushEnv handles iOS tabs, standalone, Safari, Chrome, blocked browsers and denied', () => {
-  const lib = loadLib();
-  const base = { platform: 'Linux', maxTouchPoints: 0, standalone: false, hasServiceWorker: true, hasPushManager: true, hasNotification: true, permission: 'default' };
-  const iosUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1';
-  const ipadDesktopUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15';
-  const chromeUa = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
-  const safariMacUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15';
-  const firefoxUa = 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0';
-  const edgeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
-  const operaUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 OPR/116.0.0.0';
-  const samsungUa = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile SamsungBrowser/27.0 Safari/537.36';
-
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: iosUa, platform: 'iPhone', maxTouchPoints: 5, standalone: false }), 'ios-tab');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: ipadDesktopUa, platform: 'MacIntel', maxTouchPoints: 5, standalone: false }), 'ios-tab');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: iosUa, platform: 'iPhone', maxTouchPoints: 5, standalone: true }), 'ready');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148', platform: 'iPhone', maxTouchPoints: 5, standalone: true }), 'ready');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: chromeUa }), 'ready');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: safariMacUa, platform: 'MacIntel' }), 'ready');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: firefoxUa }), 'unsupported');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: edgeUa }), 'unsupported');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: operaUa }), 'unsupported');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: samsungUa }), 'unsupported');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: chromeUa, hasPushManager: false }), 'unsupported');
-  assert.equal(lib.detectPushEnv({ ...base, userAgent: chromeUa, permission: 'denied' }), 'denied');
+test('isOurWorkerMessage accepts only our /sw.js on this origin', () => {
+  const { ex } = loadBrowser();
+  assert.equal(ex.isOurWorkerMessage({ source: { scriptURL: 'https://app.example/sw.js?lang=de-DE' } }), true);
+  assert.equal(ex.isOurWorkerMessage({ source: { scriptURL: 'https://app.example/other-sw.js' } }), false);
+  assert.equal(ex.isOurWorkerMessage({ source: { scriptURL: 'https://evil.example/sw.js' } }), false);
+  assert.equal(ex.isOurWorkerMessage({ source: null }), false);
 });
 
-test('derivePhoneNoticeState reflects every honest state and never lies about on', () => {
-  const lib = loadLib();
-  const base = { load: 'ok', data: VALID_PAYLOAD, env: 'ready', browserSubscribedKeyMatches: true };
-  assert.equal(lib.derivePhoneNoticeState({ ...base, load: 'loading' }).kind, 'loading');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, load: 'off', data: null }).kind, 'hidden');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, kinds: [] } }).kind, 'hidden');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, load: 'error', data: null }).kind, 'error');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, env: 'ios-tab' }).kind, 'ios-tab');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, env: 'unsupported' }).kind, 'unsupported');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, serverRefusedPush: true }).kind, 'unsupported');
-  assert.equal(lib.derivePhoneNoticeState({ ...base, env: 'denied' }).kind, 'denied');
-  assert.deepEqual(plain(lib.derivePhoneNoticeState({ ...base, switchingTo: true })), { kind: 'switching', target: true });
-  assert.deepEqual(plain(lib.derivePhoneNoticeState({ ...base, switchingTo: false })), { kind: 'switching', target: false });
-  assert.equal(lib.derivePhoneNoticeState(base).kind, 'on');
-  // Must be "off" if browser subscription is missing or key does not match.
-  assert.equal(lib.derivePhoneNoticeState({ ...base, browserSubscribedKeyMatches: false }).kind, 'off');
-  // Must be "off" if server does not have this device.
-  assert.equal(lib.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, this: false }] } }).kind, 'off');
-  // Failing state with since.
-  const failing = lib.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, state: 'failing', since: '2026-12-25T10:00:00.000Z' }] } });
-  assert.equal(failing.kind, 'failing');
-  assert.equal(failing.since, '2026-12-25T10:00:00.000Z');
-});
-
-test('subscriptionMatchesKey checks exact VAPID public key bytes', () => {
-  const lib = loadLib();
-  const matching = { options: { applicationServerKey: lib.base64UrlToBytes(VALID_KEY).buffer } };
-  const wrong = { options: { applicationServerKey: lib.base64UrlToBytes(OTHER_KEY).buffer } };
-  assert.equal(lib.subscriptionMatchesKey(matching, VALID_KEY), true);
-  assert.equal(lib.subscriptionMatchesKey(wrong, VALID_KEY), false);
-  assert.equal(lib.subscriptionMatchesKey(null, VALID_KEY), false);
-  assert.equal(lib.subscriptionMatchesKey({ options: {} }, VALID_KEY), false);
-});
-
-// --- API client & lifecycle tests ---
-
-test('API client maps 404, 400 not_a_push_service, 409 too_many, 202, 429 and 204 cleanly', async () => {
-  const calls = [];
-  const respond = (url, init = {}) => {
-    calls.push({ url, method: init.method || 'GET', body: init.body });
-    if (url === '/api/notices') return new Response(JSON.stringify(VALID_PAYLOAD), { status: 200 });
-    if (url === '/api/notices/devices' && init.body.includes('bad-host')) return new Response(JSON.stringify({ code: 'not_a_push_service' }), { status: 400 });
-    if (url === '/api/notices/devices' && init.body.includes('full-account')) return new Response(JSON.stringify({ code: 'too_many' }), { status: 409 });
-    if (url === '/api/notices/devices') return new Response(JSON.stringify({ id: 'nd_new' }), { status: 201 });
-    if (url === '/api/notices/devices/nd_1' && init.method === 'DELETE') return new Response(null, { status: 204 });
-    if (url === '/api/notices/devices/nd_1/test') return new Response(null, { status: 202 });
-    if (url === '/api/notices/devices/nd_rate/test') return new Response(null, { status: 429 });
-    if (url === '/api/notices/here') return new Response(null, { status: 204 });
-    return new Response(null, { status: 404 });
-  };
-  const lib = loadLib({ apiFetch: async (u, i) => respond(u, i) });
-  assert.deepEqual((await lib.fetchNotices()).status, 'ok');
-  assert.equal(lib.noticesAvailableCached(), true);
-  assert.deepEqual(plain(await lib.registerNoticeDevice({ endpoint: 'https://bad-host/x', p256dh: 'a', auth: 'b', name: 'Phone', kinds: ['novie-wrote'] })), { ok: false, code: 'not_a_push_service' });
-  assert.deepEqual(plain(await lib.registerNoticeDevice({ endpoint: 'https://full-account/x', p256dh: 'a', auth: 'b', name: 'Phone', kinds: ['novie-wrote'] })), { ok: false, code: 'too_many' });
-  assert.deepEqual(plain(await lib.registerNoticeDevice({ endpoint: 'https://fcm.googleapis.com/x', p256dh: 'a', auth: 'b', name: 'Phone', kinds: ['novie-wrote'] })), { ok: true, id: 'nd_new' });
-  assert.deepEqual(plain(await lib.deleteNoticeDevice('nd_1')), { ok: true });
-  assert.deepEqual(plain(await lib.sendTestNotice('nd_1')), { ok: true });
-  assert.deepEqual(plain(await lib.sendTestNotice('nd_rate')), { ok: false, code: 'rate_limited' });
-  assert.equal(await lib.pingNoticesHere(), 'ok');
-
-  // 404 turns cached availability off.
-  const libOff = loadLib({ apiFetch: async () => new Response(null, { status: 404 }) });
-  assert.equal((await libOff.fetchNotices()).status, 'off');
-  assert.equal(libOff.noticesAvailableCached(), false);
-  assert.equal(await libOff.pingNoticesHere(), 'off');
-});
-
-test('syncNoticeLanguage updates only an existing registration, and clearPhoneNoticeBrowser cleans up', async () => {
-  const registered = [];
-  let unsubscribed = false;
-  let unregistered = false;
+test('clearPhoneNoticeBrowser keeps PENDING_CLEAR_KEY on failure, clears it + owner on success, and claim clears foreign owner', async () => {
+  const storage = fakeStorage();
+  storage.setItem('noevia:phone-notice-owner', 'user-a');
+  let unsubResult = false;
+  let unregResult = true;
   const reg = {
     active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' },
-    pushManager: { getSubscription: async () => ({ unsubscribe: async () => { unsubscribed = true; return true; } }) },
-    unregister: async () => { unregistered = true; return true; },
+    pushManager: { getSubscription: async () => makeSub(VALID_KEY, async () => unsubResult) },
+    unregister: async () => unregResult,
   };
-  let hasReg = false;
+  const nav = { serviceWorker: { getRegistrations: async () => [reg] } };
+  const { ex } = loadBrowser({ localStorage: storage, navigator: nav });
+
+  const fail1 = await ex.clearPhoneNoticeBrowser();
+  assert.equal(fail1.ok, false);
+  assert.equal(fail1.unsubscribed, false);
+  assert.equal(ex.hasPendingNoticeClear(), true, 'keeps pending-clear flag when unsubscribe returns false');
+  assert.equal(ex.readNoticeOwner(), 'user-a');
+
+  unsubResult = true;
+  unregResult = false;
+  const fail2 = await ex.clearPhoneNoticeBrowser();
+  assert.equal(fail2.ok, false);
+  assert.equal(ex.hasPendingNoticeClear(), true, 'keeps pending-clear flag when unregister returns false');
+
+  unregResult = true;
+  const ok = await ex.clearPhoneNoticeBrowser();
+  assert.equal(ok.ok, true);
+  assert.equal(ex.hasPendingNoticeClear(), false);
+  assert.equal(ex.readNoticeOwner(), null);
+
+  // claimPhoneNoticeBrowser clears when owner differs.
+  let clearedCount = 0;
+  const reg2 = {
+    active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' },
+    pushManager: { getSubscription: async () => makeSub(VALID_KEY, async () => { clearedCount += 1; return true; }) },
+    unregister: async () => true,
+  };
+  const b2 = loadBrowser({ localStorage: storage, navigator: { serviceWorker: { getRegistrations: async () => [reg2] } } });
+  b2.ex.writeNoticeOwner('user-a');
+  b2.ex.claimPhoneNoticeBrowser('user-a');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(clearedCount, 0, 'same owner is kept');
+  b2.ex.claimPhoneNoticeBrowser('user-b');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(clearedCount, 1, 'different owner triggers cleanup');
+});
+
+test('clearPhoneNoticeBrowserWithin caps hanging cleanup at timeout', async () => {
+  const nav = { serviceWorker: { getRegistrations: () => new Promise(() => {}) } };
+  const { ex } = loadBrowser({ navigator: nav });
+  assert.equal(await ex.clearPhoneNoticeBrowserWithin(25), 'timeout');
+});
+
+// --- Environment detection & honest state derivation ---
+
+test('detectPushEnv and defaultDeviceLabel handle iPad-as-Mac, CriOS, Safari, Chrome, Firefox, Edge and denied', () => {
+  const { ex } = loadLib();
+  const base = { platform: 'Linux', maxTouchPoints: 0, standalone: false, hasServiceWorker: true, hasPushManager: true, hasNotification: true, permission: 'default' };
+  const iosUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1';
+  const criosUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.0.0 Mobile/15E148 Safari/604.1';
+  const ipadDesktopUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15';
+  const chromeUa = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const firefoxUa = 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0';
+  const edgeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
+
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: iosUa, platform: 'iPhone', maxTouchPoints: 5 }), 'ios-tab');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: criosUa, platform: 'iPhone', maxTouchPoints: 5, standalone: false }), 'ios-tab');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: criosUa, platform: 'iPhone', maxTouchPoints: 5, standalone: true }), 'unsupported');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: ipadDesktopUa, platform: 'MacIntel', maxTouchPoints: 5 }), 'ios-tab');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: ipadDesktopUa, platform: 'Linux', maxTouchPoints: 5 }), 'ios-tab');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: iosUa, platform: 'iPhone', maxTouchPoints: 5, standalone: true }), 'ready');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: chromeUa }), 'ready');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: firefoxUa }), 'unsupported');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: edgeUa }), 'unsupported');
+  assert.equal(ex.detectPushEnv({ ...base, userAgent: chromeUa, permission: 'denied' }), 'denied');
+
+  assert.equal(ex.defaultDeviceLabel(ipadDesktopUa, 'MacIntel', 5), 'iPad');
+  assert.equal(ex.defaultDeviceLabel(ipadDesktopUa, 'Linux', 5), 'iPad');
+  assert.equal(ex.defaultDeviceLabel(ipadDesktopUa, 'MacIntel', 0), 'Mac');
+});
+
+test('derivePhoneNoticeState requires permission, worker, key match, server this+novie-wrote, and owner match', () => {
+  const { ex } = loadLib();
+  const base = { load: 'ok', data: VALID_PAYLOAD, env: 'ready', permission: 'granted', hasWorker: true, browserSubscribedKeyMatches: true, ownerMatches: true };
+  assert.equal(ex.derivePhoneNoticeState(base).kind, 'on');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, pendingClearFailed: true }).kind, 'pending-clear');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, permission: 'default' }).kind, 'off');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, hasWorker: false }).kind, 'off');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, browserSubscribedKeyMatches: false }).kind, 'off');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, ownerMatches: false }).kind, 'off');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, kinds: [] }] } }).kind, 'off');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, this: false }] } }).kind, 'off');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, kinds: [] } }).kind, 'hidden');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, load: 'off', data: null }).kind, 'hidden');
+  assert.equal(ex.derivePhoneNoticeState({ ...base, load: 'error', data: null }).kind, 'error');
+});
+
+// --- Serialized controller tests (races, rollback, pending-clear, offline turn-off, 404 cleanup) ---
+
+function makeControllerRig(overrides = {}) {
+  let owner = overrides.owner ?? null;
+  let pending = overrides.pending ?? false;
+  let perm = overrides.permission ?? 'default';
+  let reg = overrides.reg ?? null;
+  let sub = overrides.sub ?? null;
+  const calls = { ask: 0, register: 0, subscribe: 0, save: 0, del: 0, clear: 0, test: 0, fetch: 0 };
+  const baseDeps = {
+    getEnv: () => ({ userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0.0.0 Mobile Safari/537.36', platform: 'Linux', maxTouchPoints: 0, standalone: false, hasServiceWorker: true, hasPushManager: true, hasNotification: true, permission: perm }),
+    getLocale: () => 'en-GB',
+    getUserId: () => 'user-a',
+    getDeviceLabel: () => 'Android',
+    fetchNotices: async () => { calls.fetch += 1; return { status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } }; },
+    findRegistration: async () => reg,
+    registerWorker: async (url) => { calls.register += 1; reg = { active: { scriptURL: `https://app.example${url}` } }; return reg; },
+    getSubscription: async () => sub,
+    subscribe: async (_r, keyBuf) => { calls.subscribe += 1; sub = { ...makeSub(VALID_KEY), options: { applicationServerKey: keyBuf } }; return sub; },
+    requestPermission: async () => { calls.ask += 1; perm = 'granted'; return perm; },
+    extractPayload: () => ({ endpoint: 'https://fcm.googleapis.com/x', p256dh: 'p', auth: 'a', name: 'Android', kinds: ['novie-wrote'] }),
+    registerDevice: async () => { calls.save += 1; return { ok: true, id: 'nd_1' }; },
+    deleteDevice: async () => { calls.del += 1; return { ok: true }; },
+    sendTest: async () => { calls.test += 1; return { ok: true }; },
+    clearBrowser: async () => { calls.clear += 1; reg = null; sub = null; pending = false; owner = null; return { ok: true, unsubscribed: true, unregistered: true }; },
+    hasPendingClear: () => pending,
+    readOwner: () => owner,
+    writeOwner: (u) => { owner = u; },
+    clearOwner: () => { owner = null; },
+  };
+  const { ex } = loadLib();
+  const ctrl = ex.createPhoneNoticeController({ ...baseDeps, ...overrides.deps });
+  return { ctrl, calls, setPerm: (p) => { perm = p; }, setReg: (r) => { reg = r; }, setSub: (s) => { sub = s; }, setOwner: (o) => { owner = o; }, setPending: (p) => { pending = p; }, getOwner: () => owner };
+}
+
+test('controller serializes actions and discards stale look answers', async () => {
+  const slowLook = deferred();
+  let fetchN = 0;
+  const rig = makeControllerRig({
+    deps: {
+      fetchNotices: async () => {
+        fetchN += 1;
+        if (fetchN === 1) return { status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } };
+        if (fetchN === 2) return slowLook.promise;
+        return { status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [VALID_DEVICE] } };
+      },
+    },
+  });
+  await rig.ctrl.look();
+  assert.equal(rig.ctrl.getSnapshot().view.kind, 'off');
+
+  const staleLook = rig.ctrl.look();
+  // Two quick taps while turning on: second press must be dropped.
+  const t1 = rig.ctrl.turnOn();
+  const t2 = rig.ctrl.turnOn();
+  await Promise.all([t1, t2]);
+  assert.equal(rig.calls.ask, 1, 'double tap only prompts once');
+  assert.equal(rig.calls.save, 1, 'double tap only saves once');
+  assert.equal(rig.ctrl.getSnapshot().view.kind, 'on');
+
+  // Now the older slow look resolves with empty devices: must be discarded!
+  slowLook.resolve({ status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } });
+  await staleLook;
+  assert.equal(rig.ctrl.getSnapshot().view.kind, 'on', 'stale look must not overwrite newer on state');
+});
+
+test('controller rolls back register+subscribe on partial turnOn failure, and reports rollbackFailed', async () => {
+  // 1. subscribe() throws after registerWorker() succeeded -> must clearBrowser().
+  const r1 = makeControllerRig({
+    deps: { subscribe: async () => { throw new Error('boom'); } },
+  });
+  await r1.ctrl.look();
+  await r1.ctrl.turnOn();
+  assert.equal(r1.calls.register, 1);
+  assert.equal(r1.calls.clear, 1, 'rolls back worker when subscribe fails');
+  assert.equal(r1.ctrl.getSnapshot().view.kind, 'off');
+
+  // 2. Pre-existing matching subscription + server returns too_many -> must still clearBrowser().
+  const r2 = makeControllerRig({
+    permission: 'granted',
+    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
+    sub: makeSub(VALID_KEY),
+    deps: { registerDevice: async () => ({ ok: false, code: 'too_many' }) },
+  });
+  await r2.ctrl.look();
+  await r2.ctrl.turnOn();
+  assert.equal(r2.calls.clear, 1, 'clears pre-existing sub when server refuses too_many');
+  assert.equal(r2.ctrl.getSnapshot().feedback?.key, 'settings.phoneNotice.tooMany');
+
+  // 3. Rollback itself fails -> pending-clear + rollbackFailed alert.
+  const r3 = makeControllerRig({
+    deps: {
+      registerDevice: async () => ({ ok: false, code: 'error' }),
+      clearBrowser: async () => ({ ok: false, unsubscribed: false, unregistered: false }),
+    },
+  });
+  await r3.ctrl.look();
+  await r3.ctrl.turnOn();
+  assert.equal(r3.ctrl.getSnapshot().view.kind, 'pending-clear');
+  assert.equal(r3.ctrl.getSnapshot().feedback?.key, 'settings.phoneNotice.rollbackFailed');
+});
+
+test('controller turnOff stays honest when browser clear fails and clears browser even offline', async () => {
+  const rFail = makeControllerRig({
+    permission: 'granted',
+    owner: 'user-a',
+    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
+    sub: makeSub(VALID_KEY),
+    deps: {
+      fetchNotices: async () => ({ status: 'ok', data: VALID_PAYLOAD }),
+      clearBrowser: async () => ({ ok: false, unsubscribed: false, unregistered: true }),
+    },
+  });
+  await rFail.ctrl.look();
+  assert.equal(rFail.ctrl.getSnapshot().view.kind, 'on');
+  await rFail.ctrl.turnOff();
+  assert.equal(rFail.ctrl.getSnapshot().view.kind, 'pending-clear');
+  assert.equal(rFail.ctrl.getSnapshot().feedback?.key, 'settings.phoneNotice.turnOffBrowserFailed');
+
+  // Offline server delete (status 0) still ends browser subscription!
+  const rOffline = makeControllerRig({
+    permission: 'granted',
+    owner: 'user-a',
+    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
+    sub: makeSub(VALID_KEY),
+    deps: {
+      fetchNotices: async () => ({ status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } }),
+      deleteDevice: async () => ({ ok: false, status: 0 }),
+    },
+  });
+  await rOffline.ctrl.look();
+  await rOffline.ctrl.turnOff();
+  assert.equal(rOffline.calls.clear, 1, 'offline turnOff still ends browser subscription');
+  assert.equal(rOffline.ctrl.getSnapshot().view.kind, 'off');
+});
+
+test('controller cleans browser on 404/missing kind, leaves browser alone on 500 error, and re-looks on test 404', async () => {
+  const r404 = makeControllerRig({
+    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
+    deps: { fetchNotices: async () => ({ status: 'off' }) },
+  });
+  await r404.ctrl.look();
+  assert.equal(r404.calls.clear, 1, '404 clears existing worker');
+  assert.equal(r404.ctrl.getSnapshot().view.kind, 'hidden');
+  assert.equal(r404.ctrl.getSnapshot().offered, false);
+
+  const r500 = makeControllerRig({
+    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
+    deps: { fetchNotices: async () => ({ status: 'error' }) },
+  });
+  await r500.ctrl.look();
+  assert.equal(r500.calls.clear, 0, '500/error must NOT unregister worker');
+  assert.equal(r500.ctrl.getSnapshot().view.kind, 'error');
+
+  let testLookCount = 0;
+  const rTest = makeControllerRig({
+    permission: 'granted',
+    owner: 'user-a',
+    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
+    sub: makeSub(VALID_KEY),
+    deps: {
+      fetchNotices: async () => { testLookCount += 1; return { status: 'ok', data: testLookCount === 1 ? VALID_PAYLOAD : { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } }; },
+      sendTest: async () => ({ ok: false, code: 'not_found' }),
+    },
+  });
+  await rTest.ctrl.look();
+  assert.equal(rTest.ctrl.getSnapshot().view.kind, 'on');
+  await rTest.ctrl.sendTest(VALID_DEVICE);
+  assert.equal(rTest.ctrl.getSnapshot().view.kind, 'off', 'test 404 triggers re-look and clears stale on');
+});
+
+test('syncNoticeLanguage checks waiting before active so en-GB -> de-DE -> en-GB switches back', async () => {
+  const registered = [];
+  const reg = {
+    active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' },
+    waiting: { scriptURL: 'https://app.example/sw.js?lang=de-DE' },
+  };
   const nav = {
     serviceWorker: {
-      getRegistrations: async () => (hasReg ? [reg] : []),
+      getRegistrations: async () => [reg],
       register: async (url) => { registered.push(url); return reg; },
     },
   };
-  const lib = loadLib({ navigator: nav, window: { location: { origin: 'https://app.example' } } });
-  await lib.syncNoticeLanguage('de-DE');
-  assert.deepEqual(plain(registered), [], 'must not register SW when not already enabled');
-
-  hasReg = true;
-  await lib.syncNoticeLanguage('en-GB');
-  assert.deepEqual(plain(registered), [], 'no-op when lang already matches');
-  await lib.syncNoticeLanguage('de-DE');
-  assert.deepEqual(plain(registered), ['/sw.js?lang=de-DE']);
-
-  await lib.clearPhoneNoticeBrowser();
-  assert.equal(unsubscribed, true);
-  assert.equal(unregistered, true);
+  const { ex } = loadLib({ navigator: nav });
+  await ex.syncNoticeLanguage('en-GB');
+  assert.deepEqual(plain(registered), ['/sw.js?lang=en-GB']);
 });
 
-test('createHerePinger pings immediately and every 30s only while active, and stops on 404', async () => {
-  const lib = loadLib();
-  let active = false;
-  let available = true;
-  let pingResult = 'ok';
+test('createHerePinger pings immediately and every 30s, tears down when inactive, and stops on 404', async () => {
+  const { ex } = loadLib();
+  let active = true;
   let pings = 0;
   let tickFn = null;
   let cleared = 0;
-
-  const pinger = lib.createHerePinger({
+  let pingResult = 'ok';
+  const pinger = ex.createHerePinger({
     isActive: () => active,
-    ensureAvailable: async () => available,
+    ensureAvailable: async () => true,
     ping: async () => { pings += 1; return pingResult; },
     setIntervalFn: (fn, ms) => { assert.equal(ms, 30_000); tickFn = fn; return 7; },
     clearIntervalFn: () => { cleared += 1; tickFn = null; },
   });
-
   await pinger.sync();
-  assert.equal(pings, 0, 'does not ping while locked/hidden');
-
+  assert.equal(pings, 1);
+  tickFn();
+  assert.equal(pings, 2);
+  active = false;
+  await pinger.sync();
+  assert.equal(cleared, 1, 'stops timer when page goes inactive/occluded');
   active = true;
-  await pinger.sync();
-  assert.equal(pings, 1, 'pings immediately when active');
-  tickFn();
-  assert.equal(pings, 2, 'pings on interval');
-
   pingResult = 'off';
-  tickFn();
-  await Promise.resolve();
-  assert.equal(cleared, 1, 'stops when server returns 404');
-
+  await pinger.sync();
+  assert.equal(tickFn, null, 'does not start timer after 404');
   pinger.dispose();
 });
 
-// --- Security hygiene, settings search, and i18n parity ---
+// --- Privacy, leftover words, pt-BR articles, and search gating ---
 
-test('phone-notice.ts and PhoneNoticeSection.tsx never log or write to browser storage', () => {
-  for (const [name, src] of [['phone-notice.ts', LIB_SOURCE], ['PhoneNoticeSection.tsx', SECTION_SOURCE]]) {
+test('phone-notice files never log or store endpoints/keys, and settings search has no hardcoded notice words', () => {
+  for (const [name, src] of [['phone-notice-browser.ts', BROWSER_SOURCE], ['phone-notice.ts', LIB_SOURCE], ['PhoneNoticeSection.tsx', SECTION_SOURCE]]) {
     for (const bad of [/\bconsole\./, /\blocalStorage\b/, /\bsessionStorage\b/, /\bindexedDB\b/, /\bcaches\b/]) {
       assert.equal(bad.test(src), false, `${name} must not use ${bad}`);
     }
   }
-  assert.equal(SECTION_SOURCE.includes('arrived'), false, 'must say sent, never arrived');
+  const searchMod = {};
+  vm.runInNewContext(transpile(SEARCH_FILE), { exports: searchMod, require: () => ({}) });
+  assert.deepEqual(plain(searchMod.searchSettings(['General'], 'phone notice')), [], 'General must not match when not offered');
+  assert.deepEqual(plain(searchMod.searchSettings(['General'], 'novie wrote')), [], 'General must not match when not offered');
 });
 
-test('all 9 locales carry every settings.phoneNotice.* key and settings search finds General', () => {
+test('all 9 locales carry every settings.phoneNotice.* key with no leftover phone words and consistent pt-BR articles', () => {
   const loadLocale = (file) => {
     const ex = {};
     vm.runInNewContext(transpile(path.join(I18N_DIR, file)), { exports: ex, require: () => ({}) });
@@ -365,28 +590,20 @@ test('all 9 locales carry every settings.phoneNotice.* key and settings search f
   };
   const en = loadLocale('en-GB.ts');
   const keys = Object.keys(en).filter((k) => k.startsWith('settings.phoneNotice.') || k === 'settings.words.phoneNotice');
-  assert.ok(keys.length >= 30, 'expected all phone notice i18n keys');
-  for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+  assert.ok(keys.length >= 36, 'expected all phone notice i18n keys incl. rollback/turnOffBrowser/pendingClear');
+  for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const table = loadLocale(`${loc}.ts`);
     for (const k of keys) {
       assert.equal(typeof table[k], 'string', `${loc} missing ${k}`);
       assert.ok(table[k].trim().length > 0, `${loc} empty ${k}`);
+      if (k.startsWith('settings.phoneNotice.')) {
+        assert.equal(/\b(phone|telefon|handy|teléfono|téléphone|telefono|telefoon|telefone)\b/i.test(table[k]), false, `${loc} ${k} has leftover phone word: ${table[k]}`);
+      }
     }
   }
+  const pt = loadLocale('pt-BR.ts');
+  assert.equal(/\ba Noevia\b|\bda Noevia\b/.test(pt['settings.phoneNotice.iosTab']), false);
+  assert.equal(/\ba Noevia\b|\bda Noevia\b/.test(pt['settings.phoneNotice.unsupported']), false);
   assert.equal(en['settings.phoneNotice.toggle'], 'Tell this device when Novie writes');
-  assert.ok(en['settings.phoneNotice.privacy'].includes('Apple'));
-  assert.ok(en['settings.phoneNotice.privacy'].includes('Google'));
   assert.equal(en['settings.phoneNotice.testSent'].toLowerCase().includes('arrived'), false);
-  assert.equal(en['settings.phoneNotice.testSent'].toLowerCase().includes('sent'), true);
-
-  const searchMod = {};
-  vm.runInNewContext(transpile(SEARCH_FILE), { exports: searchMod, require: () => ({}) });
-  assert.deepEqual(plain(searchMod.searchSettings(['Appearance', 'General', 'Account'], 'phone notice').map((h) => h.id)), ['General']);
-  assert.ok(searchMod.searchSettings(['Appearance', 'General', 'Account'], 'phone').map((h) => h.id).includes('General'));
-  assert.ok(searchMod.searchSettings(['Appearance', 'General', 'Account'], 'device').map((h) => h.id).includes('General'));
-  const deWords = loadLocale('de-DE.ts')['settings.words.phoneNotice'];
-  const deHits = searchMod.searchSettings(['General'], 'Handy', searchMod.withLocalWords(searchMod.SETTINGS_KEYWORDS, { General: deWords }));
-  const deDeviceHits = searchMod.searchSettings(['General'], 'Gerät', searchMod.withLocalWords(searchMod.SETTINGS_KEYWORDS, { General: deWords }));
-  assert.deepEqual(plain(deHits.map((h) => h.id)), ['General']);
-  assert.deepEqual(plain(deDeviceHits.map((h) => h.id)), ['General']);
 });

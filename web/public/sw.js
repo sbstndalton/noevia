@@ -1,11 +1,13 @@
 'use strict';
 // Service worker for phone notices ("Novie wrote").
-// Only push, notificationclick and pushsubscriptionchange. No fetch handler, no cache, no storage.
+// Only install/activate (skipWaiting + clients.claim), push, notificationclick and pushsubscriptionchange.
+// No fetch handler, no cache, no storage.
 // Words come strictly from the closed kind list and the ?lang= parameter in this worker's URL.
 
 const NOTICE_TAG = 'noevia-notice';
 const NOTICE_ICON = '/icon-192.png';
 const NOVIE_HASH = '/#/agents';
+const APP_PATHS = new Set(['/', '/ui-v2.html', '/index.html']);
 
 const COPY = {
   'en-GB': { title: 'Noevia', 'novie-wrote': 'Novie wrote to you.', test: 'Test notice from Noevia.', unknown: 'Noevia: something new' },
@@ -48,6 +50,28 @@ function noticeForPayload(rawText) {
   return { title: words.title, options: { body: words[kind], tag: NOTICE_TAG, icon: NOTICE_ICON } };
 }
 
+function canShowNovie(clientUrl) {
+  try {
+    const u = new URL(clientUrl);
+    return u.origin === self.location.origin && APP_PATHS.has(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+// Activate updates and language changes immediately so controlled tabs do not stay on a stale worker.
+self.addEventListener('install', () => {
+  if (typeof self.skipWaiting === 'function') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('activate', (event) => {
+  if (self.clients && typeof self.clients.claim === 'function') {
+    event.waitUntil(self.clients.claim());
+  }
+});
+
 self.addEventListener('push', (event) => {
   let raw = '';
   try {
@@ -67,19 +91,17 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil((async () => {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of list) {
-      let sameOrigin = false;
-      try {
-        sameOrigin = new URL(client.url).origin === self.location.origin;
-      } catch {
-        sameOrigin = false;
-      }
-      if (!sameOrigin) continue;
-      if (typeof client.postMessage === 'function') {
-        try { client.postMessage({ type: 'noevia:open-novie' }); } catch { /* ignore */ }
-      }
+      if (!canShowNovie(client.url)) continue;
       if (typeof client.focus === 'function') {
-        await client.focus();
-        return;
+        try {
+          await client.focus();
+          if (typeof client.postMessage === 'function') {
+            try { client.postMessage({ type: 'noevia:open-novie' }); } catch { /* ignore */ }
+          }
+          return;
+        } catch {
+          // Focus failed for this window; try another or open a new window.
+        }
       }
     }
     if (typeof self.clients.openWindow === 'function') {

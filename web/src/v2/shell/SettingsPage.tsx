@@ -50,6 +50,7 @@ import { useSession } from '../data/session';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useFeature } from '../data/features';
+import { usePhoneNoticeOffered } from './PhoneNoticeSection';
 import { switchName, useServerSwitches } from '../data/server-switches';
 import { isFeaturePlace, switchSection, switchesFor } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
@@ -481,10 +482,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const groupHit = (group: SettingsGroupId, section: string | null) =>
     hitSection(SETTINGS_CONSOLIDATED_GROUPS.find((g) => g.id === group)?.sections.find((s) => s.slug === section)?.page) ?? section;
   // The words of the interface language: "Animation", "Schrift", "Ecken" lead where "animation", "font" and "corners" do.
+  const phoneNoticeOffered = usePhoneNoticeOffered();
   const localWords: Record<AppearanceGroup, string> = { themes: t('settings.words.themes'), colors: t('settings.words.colors'), fonts: t('settings.words.fonts'), shape: t('settings.words.shape'), transparency: t('settings.words.transparency') };
+  const generalLocalWords = phoneNoticeOffered ? `${t('settings.words.motion')} ${t('settings.words.phoneNotice')}` : t('settings.words.motion');
   const keywords = withLocalWords(isAdmin
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
-    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: `${t('settings.words.motion')} ${t('settings.words.phoneNotice')}` });
+    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: generalLocalWords });
   queryNow.current = { q: query, words: localWords };
   const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);

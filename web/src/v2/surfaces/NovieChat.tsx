@@ -15,6 +15,7 @@ import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
+import { useSurfaceOccluded } from '../shell/surface-occluded';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
@@ -45,7 +46,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const [state, tab] = useNovieTab(user?.id ?? '', given);
   const isMobile = useIsMobile();
   const { at } = state;
-  useNovieHerePing(at === 'open');
+  const occluded = useSurfaceOccluded();
+  useNovieHerePing(at === 'open' && !occluded);
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')

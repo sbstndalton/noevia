@@ -78,6 +78,11 @@ async function openContext(browser, size, theme, initExtra = {}) {
     if (extra.platform) Object.defineProperty(navigator, 'platform', { get: () => extra.platform, configurable: true });
     if (typeof extra.maxTouchPoints === 'number') Object.defineProperty(navigator, 'maxTouchPoints', { get: () => extra.maxTouchPoints, configurable: true });
     if (typeof extra.standalone === 'boolean') Object.defineProperty(navigator, 'standalone', { get: () => extra.standalone, configurable: true });
+    if (extra.ownerUserId) {
+      try { localStorage.setItem('noevia:phone-notice-owner', extra.ownerUserId); } catch { /* ignore */ }
+    } else {
+      try { localStorage.removeItem('noevia:phone-notice-owner'); localStorage.removeItem('noevia:phone-notice-clear-pending'); } catch { /* ignore */ }
+    }
     if (extra.fakePush) {
       const keyBytes = new Uint8Array(65);
       keyBytes[0] = 0x04;
@@ -354,15 +359,20 @@ async function verifyRealServiceWorker(browser, base) {
     const readyStatus = await page.evaluate(async () => (await fetch('/api/ready')).status);
     check(readyStatus < 500, 'real-sw: network fetch bypasses worker cleanly', readyStatus);
 
-    // 2. Switch to German ?lang=de-DE and deliver a real push message.
-    await page.evaluate(async () => {
+    // 2. Switch to German ?lang=de-DE while the tab IS controlled (after reload) — skipWaiting + clients.claim activates immediately.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(300);
+    const controlledBefore = await page.evaluate(() => Boolean(navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('lang=en-GB')));
+    check(controlledBefore, 'real-sw: tab is controlled by en-GB after reload');
+    const switchedNow = await page.evaluate(async () => {
       const reg = await navigator.serviceWorker.register('/sw.js?lang=de-DE', { scope: '/' });
-      await new Promise((resolve) => {
-        const w = reg.installing || reg.waiting || reg.active;
-        if (!w || w.state === 'activated') return resolve();
-        w.addEventListener('statechange', () => { if (w.state === 'activated') resolve(); });
-      });
+      for (let i = 0; i < 40; i += 1) {
+        if (navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('lang=de-DE')) return true;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return Boolean(reg.active && reg.active.scriptURL.includes('lang=de-DE'));
     });
+    check(switchedNow, 'real-sw: de-DE activates and claims controlled tab immediately (skipWaiting + clients.claim)');
     const deVersion = await waitForVersion('lang=de-DE');
     const deTarget = await attachSw('lang=de-DE');
     await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: deVersion.registrationId, data: JSON.stringify({ v: 1, kind: 'novie-wrote' }) });
@@ -371,11 +381,13 @@ async function verifyRealServiceWorker(browser, base) {
     const deShown = JSON.parse(deRes.result.value || '[]');
     check(deShown[0]?.options?.body === 'Novie hat dir geschrieben.', 'real-sw: German push shows German words', deShown[0]);
 
-    // Clean up registration.
+    // 3. Sign out clears the real browser SW registration so nothing stays behind.
     await page.evaluate(async () => {
       const regs = await navigator.serviceWorker.getRegistrations();
       await Promise.all(regs.map((r) => r.unregister()));
     });
+    const regsAfter = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+    check(regsAfter === 0, 'real-sw: registration removed after cleanup', regsAfter);
     await browserCdp.detach().catch(() => {});
   } finally {
     await ctx.close();
@@ -446,6 +458,20 @@ async function verifyRealServiceWorker(browser, base) {
       await ctx.close();
     }
 
+    // Fetch stub session user id so the failing-state fixture matches the real owner key.
+    let qaUserId = 'qa-v2';
+    {
+      const tmpCtx = await browser.newContext();
+      const tmpPage = await tmpCtx.newPage();
+      await signInAndOpenGeneral(tmpPage, base);
+      qaUserId = await tmpPage.evaluate(async () => {
+        const r = await fetch('/api/auth/session');
+        const b = await r.json().catch(() => ({}));
+        return b?.user?.id || 'qa-v2';
+      });
+      await tmpCtx.close();
+    }
+
     // 3. Failing state across 393, 320-de, 1280 light + true-black.
     await setStub(base, { mode: 'failing' });
     for (const size of SIZES) {
@@ -453,6 +479,7 @@ async function verifyRealServiceWorker(browser, base) {
         const { ctx, page } = await openContext(browser, size, theme, {
           fakePush: true,
           initialSub: true,
+          ownerUserId: qaUserId,
           permission: 'granted',
           ua: CHROME_UA,
         });
@@ -563,25 +590,30 @@ async function verifyRealServiceWorker(browser, base) {
       await ctx.close();
     }
 
-    // 11. Server 404 and missing novie-wrote: nothing rendered at all.
+    // 11. Server 404 and missing novie-wrote: nothing rendered at all, and no Settings search hit.
     for (const hiddenMode of ['off', 'nokind']) {
       await setStub(base, { mode: hiddenMode });
-      const { ctx, page } = await openContext(browser, SIZES[0], THEMES[0], { fakePush: true, ua: CHROME_UA });
+      const { ctx, page } = await openContext(browser, SIZES[2], THEMES[0], { fakePush: true, ua: CHROME_UA });
       await signInAndOpenGeneral(page, base);
       await page.waitForTimeout(350);
       check((await page.locator('[data-phone-notice-section]').count()) === 0, `${hiddenMode}: nothing rendered`);
+      await page.locator('[data-settings-search]').fill('novie wrote');
+      await page.waitForTimeout(200);
+      check((await page.locator('[data-settings-page-btn="general"]').count()) === 0, `${hiddenMode}: Settings search hides General`);
       await ctx.close();
     }
 
-    // 12. Settings search finds General for "phone notice".
+    // 12. Settings search finds General for "phone notice" and "device".
     await setStub(base, { mode: '1' });
     {
       const { ctx, page } = await openContext(browser, SIZES[2], THEMES[0], { fakePush: true, ua: CHROME_UA });
       await signInAndOpenGeneral(page, base);
       await page.locator('[data-settings-search]').fill('phone notice');
       await page.waitForTimeout(200);
-      const hit = await page.locator('[data-settings-page-btn="general"]').count();
-      check(hit > 0, 'search: "phone notice" finds General');
+      check((await page.locator('[data-settings-page-btn="general"]').count()) > 0, 'search: "phone notice" finds General when offered');
+      await page.locator('[data-settings-search]').fill('device');
+      await page.waitForTimeout(200);
+      check((await page.locator('[data-settings-page-btn="general"]').count()) > 0, 'search: "device" finds General when offered');
       await ctx.close();
     }
 

@@ -1,6 +1,6 @@
 'use strict';
 // Phone notice ("Novie wrote") UI tests rendered in jsdom via Vite SSR (v2-dom-harness.cjs).
-// Checks every honest state in PhoneNoticeSection and ensures Notification.requestPermission is only called on tap.
+// Drives PhoneNoticeSection through the real phoneNoticeController and verifies focus, search gating, and honest states.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -86,12 +86,19 @@ function setupBrowser(d, { ua = CHROME_UA, platform = 'Linux', maxTouchPoints = 
   };
 }
 
-async function mountSection(d) {
-  const { resetNoticesAvailability } = await d.ssr('/src/shared/phone-notice.ts');
-  resetNoticesAvailability();
+async function mountSection(d, { userId = 'qa-user', owner = null } = {}) {
+  const mod = await d.ssr('/src/shared/phone-notice.ts');
+  mod.resetNoticesAvailability();
+  if (owner) d.w.localStorage.setItem(mod.NOTICE_OWNER_KEY, owner);
+  else d.w.localStorage.removeItem(mod.NOTICE_OWNER_KEY);
+  d.w.localStorage.removeItem(mod.NOTICE_PENDING_CLEAR_KEY);
+  mod.setPhoneNoticeContext({ locale: 'en-GB', userId });
+  mod.phoneNoticeController.reset();
+  const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
   const { PhoneNoticeSection } = await d.ssr('/src/v2/shell/PhoneNoticeSection.tsx');
-  await d.mount(d.React.createElement(PhoneNoticeSection));
-  await d.settle(80);
+  const session = { user: { id: userId, username: 'qa', displayName: 'QA', role: 'admin', diaryEnabled: false }, signOut: async () => {}, setDiaryEnabled() {} };
+  await d.mount(d.React.createElement(SessionContext.Provider, { value: session }, d.React.createElement(PhoneNoticeSection)));
+  await d.settle(120);
 }
 
 test('404 and missing novie-wrote render nothing at all', async () => {
@@ -142,12 +149,15 @@ test('ios-tab, unsupported, denied and error show their own sentence and no swit
   });
 });
 
-test('off -> tap asks permission once, registers /sw.js, turns on, sends test ("sent"), never arrived', async () => {
+test('off -> tap asks permission once, keeps focus with aria-disabled while switching, turns on, sends test ("sent")', async () => {
   const devices = [{ id: 'nd_other', name: 'Tablet', added: '2026-12-20T12:00:00.000Z', this: false, kinds: ['novie-wrote'], state: 'ok' }];
+  let releaseSave;
+  const saveHeld = new Promise((r) => { releaseSave = r; });
   await withDom(server, {
-    handler: (rel, method) => {
+    handler: async (rel, method) => {
       if (rel === '/api/notices' && method === 'GET') return { key: KEY_B64, kinds: ['novie-wrote'], devices };
       if (rel === '/api/notices/devices' && method === 'POST') {
+        await saveHeld;
         devices.unshift({ id: 'nd_me', name: 'Android', added: '2026-12-26T00:00:00.000Z', this: true, kinds: ['novie-wrote'], state: 'ok' });
         return json({ id: 'nd_me' }, 201);
       }
@@ -162,7 +172,16 @@ test('off -> tap asks permission once, registers /sw.js, turns on, sends test ("
     assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'off');
     assert.match(d.q('[data-phone-notice-section]').textContent, /Apple.*Google/);
 
-    await d.click(d.q('[data-phone-notice-switch]'));
+    const sw = d.q('[data-phone-notice-switch]');
+    sw.focus();
+    await d.click(sw);
+    await d.settle(40);
+    assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'switching');
+    assert.equal(d.q('[data-phone-notice-switch]').getAttribute('aria-disabled'), 'true');
+    assert.equal(d.q('[data-phone-notice-switch]').disabled, false, 'uses aria-disabled to keep keyboard focus');
+    assert.equal(d.w.document.activeElement, d.q('[data-phone-notice-switch]'));
+
+    releaseSave();
     await d.settle(120);
     assert.equal(env.asked, 1, 'asks permission only after tap');
     assert.equal(env.registered, '/sw.js?lang=en-GB');
@@ -176,20 +195,24 @@ test('off -> tap asks permission once, registers /sw.js, turns on, sends test ("
   });
 });
 
-test('server this:true with mismatched key stays honestly off; failing shows since date; too_many shows sentence', async () => {
-  await withDom(server, {
-    handler: (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [{ id: 'nd_1', name: 'Phone', added: '2026-12-20T12:00:00.000Z', this: true, kinds: ['novie-wrote'], state: 'ok' }] } : undefined),
-  }, async (d) => {
+test('server this:true with mismatched key or wrong owner stays off; failing shows since date; too_many rolls back', async () => {
+  const oneThis = (state = 'ok', since) => (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [{ id: 'nd_1', name: 'Device', added: '2026-12-20T12:00:00.000Z', this: true, kinds: ['novie-wrote'], state, ...(since ? { since } : {}) }] } : undefined);
+
+  await withDom(server, { handler: oneThis() }, async (d) => {
     setupBrowser(d, { permission: 'granted', subKeyBytes: OTHER_BYTES });
-    await mountSection(d);
+    await mountSection(d, { userId: 'qa-user', owner: 'qa-user' });
     assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'off');
   });
 
-  await withDom(server, {
-    handler: (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [{ id: 'nd_1', name: 'Phone', added: '2026-12-20T12:00:00.000Z', this: true, kinds: ['novie-wrote'], state: 'failing', since: '2026-12-25T10:00:00.000Z' }] } : undefined),
-  }, async (d) => {
+  await withDom(server, { handler: oneThis() }, async (d) => {
     setupBrowser(d, { permission: 'granted', subKeyBytes: KEY_BYTES });
-    await mountSection(d);
+    await mountSection(d, { userId: 'user-b', owner: 'user-a' });
+    assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'off', 'wrong account owner never sees on');
+  });
+
+  await withDom(server, { handler: oneThis('failing', '2026-12-25T10:00:00.000Z') }, async (d) => {
+    setupBrowser(d, { permission: 'granted', subKeyBytes: KEY_BYTES });
+    await mountSection(d, { userId: 'qa-user', owner: 'qa-user' });
     assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'failing');
     assert.match(d.q('[data-phone-notice-section]').textContent, /failing since/i);
   });
@@ -209,5 +232,39 @@ test('server this:true with mismatched key stays honestly off; failing shows sin
     assert.match(d.q('[data-phone-notice-feedback]').textContent, /10 devices/);
     assert.equal(env.unsubscribed, 1);
     assert.equal(env.unregistered, 1);
+  });
+});
+
+test('SettingsPage hides phone-notice search hits when server returns 404 and shows them when offered', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: () => json({}, 404) }, async (d) => {
+    setupBrowser(d);
+    const mod = await d.ssr('/src/shared/phone-notice.ts');
+    mod.resetNoticesAvailability();
+    mod.phoneNoticeController.reset();
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    await d.mount(d.React.createElement(Host));
+    await d.settle(100);
+    await d.setValue(d.q('[data-settings-search]'), 'novie wrote');
+    await d.settle(60);
+    assert.equal(d.q('[data-settings-page-btn="general"]'), null, '404 must leave no trace in Settings search');
+  });
+
+  await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [] } : json({}, 404)) }, async (d) => {
+    setupBrowser(d);
+    const mod = await d.ssr('/src/shared/phone-notice.ts');
+    mod.resetNoticesAvailability();
+    mod.phoneNoticeController.reset();
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    await d.mount(d.React.createElement(Host));
+    await d.settle(120);
+    await d.setValue(d.q('[data-settings-search]'), 'novie wrote');
+    await d.settle(60);
+    assert.ok(d.q('[data-settings-page-btn="general"]'), 'offered account finds General in Settings search');
   });
 });

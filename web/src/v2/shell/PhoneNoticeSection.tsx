@@ -1,32 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useSyncExternalStore } from 'react';
 import {
   NOTICE_KIND_NOVIE_WROTE,
-  base64UrlToBytes,
-  clearPhoneNoticeBrowser,
-  currentBrowserSubscription,
-  defaultDeviceLabel,
-  deleteNoticeDevice,
-  derivePhoneNoticeState,
-  detectPushEnv,
-  extractSubscriptionPayload,
-  fetchNotices,
-  registerNoticeDevice,
-  sendTestNotice,
-  subscriptionMatchesKey,
-  swUrl,
+  isOurWorkerMessage,
+  phoneNoticeController,
+  setPhoneNoticeContext,
   type NoticeDevice,
-  type NoticesPayload,
 } from '../../shared/phone-notice';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
+import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
 import { formatDateTime, formatDay } from '../i18n/format';
 import '../i18n/settings';
 import { Row, Section } from './settings-ui';
-
-type Feedback =
-  | { tone: 'status'; key: 'settings.phoneNotice.testSent' | 'settings.phoneNotice.removed' }
-  | { tone: 'alert'; key: 'settings.phoneNotice.tooMany' | 'settings.phoneNotice.turnOnFailed' | 'settings.phoneNotice.turnOffFailed' | 'settings.phoneNotice.removeFailed' | 'settings.phoneNotice.testWait' | 'settings.phoneNotice.testFailed' };
 
 function formatSince(value: string | null | undefined, locale: string): string | null {
   if (!value) return null;
@@ -41,189 +27,78 @@ function formatAdded(value: string, locale: string): string {
   return formatDay(parsed, locale);
 }
 
+const subscribe = (fn: () => void) => phoneNoticeController.subscribe(fn);
+const getSnapshot = () => phoneNoticeController.getSnapshot();
+
+/** True only when the server offers `novie-wrote` for this account (drives Settings search words). */
+export function usePhoneNoticeOffered(): boolean {
+  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  useEffect(() => {
+    if (snap.view.kind === 'loading') void phoneNoticeController.look();
+  }, [snap.view.kind]);
+  return snap.offered;
+}
+
 /** Phone notice switch ("Novie wrote") and registered devices under Settings > General > Notifications.
- *  Renders nothing when the server returns 404 or does not offer `novie-wrote` for this account. */
+ *  Thin view over `phoneNoticeController`: renders nothing when off or missing `novie-wrote`. */
 export function PhoneNoticeSection() {
   const t = useT();
-  const [load, setLoad] = useState<'loading' | 'off' | 'error' | 'ok'>('loading');
-  const [data, setData] = useState<NoticesPayload | null>(null);
-  const [subMatches, setSubMatches] = useState(false);
-  const [serverRefusedPush, setServerRefusedPush] = useState(false);
-  const [switchingTo, setSwitchingTo] = useState<boolean | null>(null);
-  const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const [env, setEnv] = useState(() => detectPushEnv());
-  const mounted = useRef(true);
+  const userId = useContext(SessionContext)?.user.id ?? '';
+  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-
-  /** Re-reads BOTH the server state and the browser's live subscription; never trusts a click. */
-  const refresh = useCallback(async () => {
-    const [result, sub] = await Promise.all([fetchNotices(), currentBrowserSubscription()]);
-    if (!mounted.current) return;
-    setEnv(detectPushEnv());
-    if (result.status === 'off') {
-      setData(null);
-      setSubMatches(false);
-      setLoad('off');
-      return;
-    }
-    if (result.status === 'error') {
-      setData(null);
-      setSubMatches(false);
-      setLoad('error');
-      return;
-    }
-    setData(result.data);
-    setSubMatches(subscriptionMatchesKey(sub, result.data.key));
-    setLoad('ok');
-  }, []);
-
-  useEffect(() => { void refresh(); }, [refresh]);
+    setPhoneNoticeContext({ locale: t.locale, userId });
+  }, [t.locale, userId]);
 
   useEffect(() => {
-    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
-    if (!sw || typeof sw.addEventListener !== 'function') return;
-    const onMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'noevia:push-subscription-changed') {
-        void refresh();
+    void phoneNoticeController.look();
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void phoneNoticeController.look();
       }
     };
-    sw.addEventListener('message', onMessage);
-    return () => sw.removeEventListener('message', onMessage);
-  }, [refresh]);
+    const onMessage = (event: MessageEvent) => {
+      if (isOurWorkerMessage(event) && event.data && event.data.type === 'noevia:push-subscription-changed') {
+        void phoneNoticeController.look();
+      }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (sw && typeof sw.addEventListener === 'function') sw.addEventListener('message', onMessage);
 
-  const view = derivePhoneNoticeState({
-    load,
-    data,
-    env,
-    serverRefusedPush,
-    switchingTo,
-    browserSubscribedKeyMatches: subMatches,
-  });
+    let permStatus: PermissionStatus | null = null;
+    const onPermChange = () => { void phoneNoticeController.look(); };
+    let live = true;
+    const perms = typeof navigator !== 'undefined' ? (navigator as Navigator & { permissions?: Permissions }).permissions : undefined;
+    if (perms && typeof perms.query === 'function') {
+      perms.query({ name: 'notifications' as PermissionName }).then((status) => {
+        if (!live) return;
+        permStatus = status;
+        if (typeof status.addEventListener === 'function') status.addEventListener('change', onPermChange);
+      }).catch(() => { /* unsupported query */ });
+    }
 
+    return () => {
+      live = false;
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+      if (sw && typeof sw.removeEventListener === 'function') sw.removeEventListener('message', onMessage);
+      if (permStatus && typeof permStatus.removeEventListener === 'function') permStatus.removeEventListener('change', onPermChange);
+    };
+  }, []);
+
+  const { view, data, busy, busyDeviceId, testing, feedback } = snap;
   if (view.kind === 'loading' || view.kind === 'hidden') return null;
 
-  const turnOn = async () => {
-    if (!data || switchingTo !== null) return;
-    setFeedback(null);
-    setSwitchingTo(true);
-    let createdSub: PushSubscription | null = null;
-    try {
-      // Browser permission prompt happens only here, directly after the user's tap.
-      const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-      if (!mounted.current) return;
-      if (permission !== 'granted') {
-        setEnv(detectPushEnv());
-        return;
-      }
-      const reg = await navigator.serviceWorker.register(swUrl(t.locale), { scope: '/' });
-      const ready = navigator.serviceWorker.ready ? await navigator.serviceWorker.ready : reg;
-      const existing = await ready.pushManager.getSubscription();
-      const serverKeyBytes = base64UrlToBytes(data.key);
-      let sub = existing && subscriptionMatchesKey(existing, data.key) ? existing : null;
-      if (!sub) {
-        if (existing) {
-          try { await existing.unsubscribe(); } catch { /* ignore */ }
-        }
-        const keyBuffer = new ArrayBuffer(serverKeyBytes.byteLength);
-        new Uint8Array(keyBuffer).set(serverKeyBytes);
-        sub = await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBuffer });
-        createdSub = sub;
-      }
-      const payload = extractSubscriptionPayload(sub, defaultDeviceLabel());
-      if (!payload) {
-        if (createdSub) await clearPhoneNoticeBrowser();
-        if (mounted.current) setFeedback({ tone: 'alert', key: 'settings.phoneNotice.turnOnFailed' });
-        return;
-      }
-      const saved = await registerNoticeDevice(payload);
-      if (!mounted.current) return;
-      if (!saved.ok) {
-        if (createdSub || saved.code === 'not_a_push_service') await clearPhoneNoticeBrowser();
-        if (saved.code === 'not_a_push_service') {
-          setServerRefusedPush(true);
-        } else if (saved.code === 'too_many') {
-          setFeedback({ tone: 'alert', key: 'settings.phoneNotice.tooMany' });
-        } else {
-          setFeedback({ tone: 'alert', key: 'settings.phoneNotice.turnOnFailed' });
-        }
-      }
-    } catch {
-      if (createdSub) await clearPhoneNoticeBrowser();
-      if (mounted.current) setFeedback({ tone: 'alert', key: 'settings.phoneNotice.turnOnFailed' });
-    } finally {
-      await refresh();
-      if (mounted.current) setSwitchingTo(null);
-    }
-  };
-
-  const turnOff = async () => {
-    if (switchingTo !== null) return;
-    setFeedback(null);
-    setSwitchingTo(false);
-    try {
-      const mine = data?.devices.find((d) => d.this);
-      if (mine) {
-        const res = await deleteNoticeDevice(mine.id);
-        if (!res.ok && res.status !== 404) {
-          if (mounted.current) setFeedback({ tone: 'alert', key: 'settings.phoneNotice.turnOffFailed' });
-          return;
-        }
-      }
-      await clearPhoneNoticeBrowser();
-    } catch {
-      if (mounted.current) setFeedback({ tone: 'alert', key: 'settings.phoneNotice.turnOffFailed' });
-    } finally {
-      await refresh();
-      if (mounted.current) setSwitchingTo(null);
-    }
-  };
+  const isSwitching = view.kind === 'switching';
+  const checked = view.kind === 'on' || view.kind === 'failing' || (view.kind === 'switching' && view.target);
+  const canShowDevices = data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
 
   const onToggle = (next: boolean) => {
-    if (next) void turnOn();
-    else void turnOff();
+    if (isSwitching || busy) return;
+    if (next) void phoneNoticeController.turnOn();
+    else void phoneNoticeController.turnOff();
   };
 
-  const removeDevice = async (device: NoticeDevice) => {
-    if (busyDeviceId) return;
-    setFeedback(null);
-    setBusyDeviceId(device.id);
-    try {
-      const res = await deleteNoticeDevice(device.id);
-      if (!mounted.current) return;
-      if (!res.ok && res.status !== 404) {
-        setFeedback({ tone: 'alert', key: 'settings.phoneNotice.removeFailed' });
-        return;
-      }
-      if (device.this) await clearPhoneNoticeBrowser();
-      setFeedback({ tone: 'status', key: 'settings.phoneNotice.removed' });
-    } finally {
-      await refresh();
-      if (mounted.current) setBusyDeviceId(null);
-    }
-  };
-
-  const sendTest = async (device: NoticeDevice) => {
-    if (testing) return;
-    setFeedback(null);
-    setTesting(true);
-    try {
-      const res = await sendTestNotice(device.id);
-      if (!mounted.current) return;
-      if (res.ok) setFeedback({ tone: 'status', key: 'settings.phoneNotice.testSent' });
-      else if (res.code === 'rate_limited') setFeedback({ tone: 'alert', key: 'settings.phoneNotice.testWait' });
-      else setFeedback({ tone: 'alert', key: 'settings.phoneNotice.testFailed' });
-    } finally {
-      if (mounted.current) setTesting(false);
-    }
-  };
-
-  const canShowDevices = data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
   const stateHint = (() => {
     if (view.kind === 'switching') return t(view.target ? 'settings.phoneNotice.stateSwitchingOn' : 'settings.phoneNotice.stateSwitchingOff');
     if (view.kind === 'failing') {
@@ -234,12 +109,26 @@ export function PhoneNoticeSection() {
     return t('settings.phoneNotice.stateOff');
   })();
 
+  const removeDevice = (device: NoticeDevice) => {
+    void phoneNoticeController.remove(device);
+  };
+
+  const sendTest = (device: NoticeDevice) => {
+    void phoneNoticeController.sendTest(device);
+  };
+
   return (
     <div data-phone-notice-section="" data-phone-notice-state={view.kind} className="flex flex-col gap-3">
       <Section title={t('settings.phoneNotice.title')} hint={view.kind === 'off' || view.kind === 'on' || view.kind === 'failing' || view.kind === 'switching' ? t('settings.phoneNotice.privacy') : undefined}>
-        {view.kind === 'error' ? (
+        {view.kind === 'pending-clear' ? (
+          <Row label={t('settings.phoneNotice.pendingClearFailed')}>
+            <Button variant="outline" size="sm" className="pointer-coarse:min-h-touch" data-phone-notice-retry="" onClick={() => void phoneNoticeController.look()}>
+              {t('settings.phoneNotice.retry')}
+            </Button>
+          </Row>
+        ) : view.kind === 'error' ? (
           <Row label={t('settings.phoneNotice.stateError')}>
-            <Button variant="outline" size="sm" className="pointer-coarse:min-h-touch" data-phone-notice-retry="" onClick={() => void refresh()}>
+            <Button variant="outline" size="sm" className="pointer-coarse:min-h-touch" data-phone-notice-retry="" onClick={() => void phoneNoticeController.look()}>
               {t('settings.phoneNotice.retry')}
             </Button>
           </Row>
@@ -259,9 +148,9 @@ export function PhoneNoticeSection() {
           <Row label={t('settings.phoneNotice.toggle')} hint={stateHint}>
             <Switch
               aria-label={t('settings.phoneNotice.toggle')}
+              aria-disabled={isSwitching || undefined}
               data-phone-notice-switch=""
-              checked={view.kind === 'on' || view.kind === 'failing' || (view.kind === 'switching' && view.target)}
-              disabled={view.kind === 'switching'}
+              checked={checked}
               onCheckedChange={onToggle}
             />
           </Row>
@@ -303,8 +192,8 @@ export function PhoneNoticeSection() {
                           size="sm"
                           className="pointer-coarse:min-h-touch"
                           data-phone-notice-test=""
-                          disabled={testing || busyDeviceId !== null}
-                          onClick={() => void sendTest(device)}
+                          disabled={testing || busyDeviceId !== null || isSwitching}
+                          onClick={() => sendTest(device)}
                         >
                           {t('settings.phoneNotice.test')}
                         </Button>
@@ -315,8 +204,8 @@ export function PhoneNoticeSection() {
                         className="pointer-coarse:min-h-touch"
                         data-phone-notice-remove={device.id}
                         aria-label={t('settings.phoneNotice.removeAria', { name: device.name })}
-                        disabled={busyDeviceId !== null || switchingTo !== null}
-                        onClick={() => void removeDevice(device)}
+                        disabled={busyDeviceId !== null || isSwitching}
+                        onClick={() => removeDevice(device)}
                       >
                         {t('settings.phoneNotice.remove')}
                       </Button>
