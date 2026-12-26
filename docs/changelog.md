@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+The Diary opens with today's writing box; the calendar stands below it (#4724). A half-made change to a note is offered again after a reload, a change of day or leaving the Diary: it stays in this browser tab only, is never saved by itself, and never replaces a note that has changed meanwhile. Sign-out clears it, and a sign-in keeps only the own account's (#4841).
+
 Novie can write first. What she begins herself stands in the talk on her page at once, with a dot until its end was really in view or an answer was written, and a dot at her name in the menu says that something is unread. This needs a door on her side that tells it; with an older one the page is as before. While the page is hidden, no time counts toward "seen", also on cards that ask for a yes (#4834).
 
 Text typed to Novie and not sent yet survives a reload: on this device, for this account, for a day, and only shown while her page is unlocked. It is never sent by itself, and is removed once she has it, at sign-out, and when another account signs in (#4707).
