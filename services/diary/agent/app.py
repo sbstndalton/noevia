@@ -1659,7 +1659,7 @@ def _talks(request: Request) -> None:
 
 
 # Another write of the account (an edit the Rust half does not answer, say) may hold its lock for half a minute.
-TALK_PATIENCE_S = 2.5
+TALK_PATIENCE_S = tenant_writer.TALK_PATIENCE_S
 # The vector for his question; then the talk goes on without the search.
 TALK_QUERY_PATIENCE_S = 15.0
 # One answer in all, a busy engine's other work included, and how long it may give no sign before the page is told.

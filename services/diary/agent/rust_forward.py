@@ -77,6 +77,7 @@ import weakref
 from typing import Callable, Optional
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from . import rust_answer, tenant_assertion, tenant_writer, workspace_export_native
 from .diary_migration import SETTING_KEYS
@@ -106,6 +107,9 @@ UNCERTAIN = b'{"detail":"The Diary did not confirm this save. Reload before tryi
 TOO_LARGE = b'{"detail":"request body too large"}'
 RESTARTING = b'{"detail":"Diary saving is restarting. Try again in a moment."}'
 BUSY = b'{"detail":"Diary is saving another change. Try again in a moment."}'
+# A message on its way: its sender is told soon, in the words the talk's own addresses use (app._talk_busy).
+TALK_ROUTES = frozenset({"/api/entries/words", "/api/entries/answer", "/api/entries/summary"})
+TALK_BUSY = b'{"error":"The Diary is busy with this account; nothing was done yet.","code":"busy"}'
 BODY_TIMEOUT = b'{"detail":"The request body did not arrive in time."}'
 # D8: a delegated read whose forward ended without an answer while the child had not exited: it may
 # have been accepted there, so it is neither served nor verified again here.
@@ -526,7 +530,6 @@ class ForwardMiddleware:
 
     @staticmethod
     async def _verify_here(scope, body: bytes, owner=None) -> Optional[str]:
-        from starlette.concurrency import run_in_threadpool
         from starlette.datastructures import Headers
         headers = Headers(scope=scope)
         key = tenant_assertion.tenant_key()
@@ -538,8 +541,15 @@ class ForwardMiddleware:
                                        tenant_assertion.wire_path(scope), query=scope.get("query_string", b""),
                                        body_hash=body_hash, owner=owner)
 
-    async def _refuse_effect_blocked(self, scope, receive, send):
-        """A mutation while the tenant's backup effect is unsettled: 503 (backup_effect.MESSAGE). A
+    @staticmethod
+    def _effect_blocked(user, path):
+        if path in TALK_ROUTES:
+            tenant_writer.PATIENCE_S.set(tenant_writer.TALK_PATIENCE_S)  # this call's own context
+        return tenant_writer.effect_blocked(user)
+
+    async def _refuse_effect_blocked(self, scope, receive, send, busy=False):
+        """A mutation while the tenant's backup effect is unsettled: 503 (backup_effect.MESSAGE), or while its storage was
+        written the whole time, so that nobody could tell (`busy`: 503 BUSY, the same request may come again). A
         request delegated to the Rust verifier is verified here first, exactly as `_serve_here`
         would, so an unverified caller gets the 401 and never learns the tenant's backup state."""
         from .backup_effect import MESSAGE
@@ -564,6 +574,10 @@ class ForwardMiddleware:
                 await self._reply(send, 401, UNVERIFIED)
                 return
             state["tenant_asserted"] = True
+        if busy:
+            talk = scope.get("path", "") in TALK_ROUTES
+            await self._reply(send, 503, TALK_BUSY if talk else BUSY, [(b"retry-after", b"1")])
+            return
         await self._reply(send, 503, json.dumps({"detail": MESSAGE}, separators=(",", ":")).encode())
 
     async def _after_decline(self, scope, receive, send, body: bytes = b""):
@@ -633,9 +647,15 @@ class ForwardMiddleware:
 
     async def _call(self, scope, receive, send):
         user = (self._user(scope) or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower()
-        if scope.get("type") == "http" and scope.get("method") not in ("GET", "HEAD", "OPTIONS") and tenant_writer.effect_blocked(user):
-            await self._refuse_effect_blocked(scope, receive, send)
-            return
+        if scope.get("type") == "http" and scope.get("method") not in ("GET", "HEAD", "OPTIONS") and user:
+            # In a worker thread: a storage that is just being written is waited for.
+            try:
+                if await run_in_threadpool(self._effect_blocked, user, scope.get("path", "")):
+                    await self._refuse_effect_blocked(scope, receive, send)
+                    return
+            except tenant_writer.StorageLocked:
+                await self._refuse_effect_blocked(scope, receive, send, busy=True)
+                return
         server = self.server or current()
         writer = self._writer_tenant(scope)
         if writer:

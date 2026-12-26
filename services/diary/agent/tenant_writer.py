@@ -53,6 +53,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
@@ -63,6 +64,7 @@ DEADLINE_S = 30.0
 # How long this context (one request, one thread) waits instead: a person who sends a message is told soon that the
 # account is busy, and the message is sent again with the same id.
 PATIENCE_S: contextvars.ContextVar = contextvars.ContextVar("writer_patience", default=None)
+TALK_PATIENCE_S = 2.5  # words, answer and summary of a talk
 ALL = "*"
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _GUARDED_FILES = ("managed-diary.db", "managed-index.db")
@@ -76,9 +78,35 @@ def configure_data_root(root):
     _data_root = Path(root) if root is not None else None
 
 
-def effect_blocked(uid):
+def patience() -> float:
+    return PATIENCE_S.get() or DEADLINE_S
+
+
+def effect_blocked(uid, wait_s: Optional[float] = None):
+    """Is a backup of this account unsettled (its writes stay closed)? StorageLocked when its storage was being written the
+    whole time (`wait_s`, else this context's patience): nobody knows then, and nothing may be written either."""
+    known = _intent_in_hand(uid)
+    return _ask_storage(uid, wait_s) if known is None else known
+
+
+def _ask_storage(uid, wait_s: Optional[float] = None) -> bool:
     from .backup_effect import pending
-    return bool(_data_root is not None and uid and _UUID_RE.fullmatch(uid) and pending(_data_root / 'users' / uid))
+    return bool(_data_root is not None and uid and _UUID_RE.fullmatch(uid)
+                and pending(_data_root / 'users' / uid, patience() if wait_s is None else wait_s))
+
+
+def _intent_in_hand(uid, conn=None) -> Optional[bool]:
+    """The same question, asked through a transaction this context has open on the account's storage (or `conn`): nobody can
+    leave an intent while it is open, and a large one shuts out every other connection, our own question included.
+    None: there is no such transaction, or it cannot say."""
+    if conn is None:
+        conn = next((c for name, c in reversed(_primary_scopes.get()) if tenant_of(name) == uid), None)
+    try:
+        if conn is None or not conn.in_transaction:
+            return None
+        return bool(sqlite3.Connection.execute(conn, "SELECT 1 FROM meta WHERE key='backup_effect_pending'").fetchone())
+    except sqlite3.Error:
+        return None
 
 
 
@@ -89,6 +117,14 @@ class WriterBusy(Exception):
     def __init__(self, uid: str, reason: Optional[str] = None):
         super().__init__(uid)
         self.reason = reason
+
+
+class StorageLocked(WriterBusy, sqlite3.OperationalError):
+    """The account's storage was being written the whole time, so whether a backup is unsettled could not be read. Busy, and
+    nothing else: nothing was written, the same request may come again."""
+
+    def __str__(self) -> str:
+        return "the account's storage is busy"
 
 
 class LockOrderError(RuntimeError):
@@ -238,8 +274,11 @@ def _check_order(uid: str) -> None:
 
 def _try(uid: str, token) -> Optional[str]:
     """Caller holds _cond. None when acquired, else why not ("busy" or a barrier's reason)."""
-    if effect_blocked(uid):
-        return "backup settlement uncertain"
+    try:
+        if effect_blocked(uid, 0.0):  # never waited for under _cond: every other account waits there too
+            return "backup settlement uncertain"
+    except StorageLocked:
+        return "busy"
     reason = _blocked()
     if reason:
         return reason
@@ -342,9 +381,9 @@ _NOOP = Hold("", None, None)
 _NOOP._done = True
 
 
-def _enter(uid: str) -> Optional[Hold]:
-    """A no-op or joined hold, or None when the caller must acquire."""
-    if effect_blocked(uid):
+def _enter(uid: str, wait_s: float) -> Optional[Hold]:
+    """A no-op or joined hold, or None when the caller must acquire. StorageLocked after `wait_s`."""
+    if effect_blocked(uid, wait_s):
         raise WriterBusy(uid, "backup settlement uncertain")
     if not is_writer(uid):
         return _NOOP
@@ -357,12 +396,12 @@ def _enter(uid: str) -> Optional[Hold]:
 
 def acquire(uid: Optional[str], deadline_s: Optional[float] = None) -> Hold:
     uid = (uid or "").lower()
-    deadline_s = (PATIENCE_S.get() or DEADLINE_S) if deadline_s is None else deadline_s
-    hold_ = _enter(uid)
+    deadline_s = patience() if deadline_s is None else deadline_s
+    until = time.monotonic() + deadline_s
+    hold_ = _enter(uid, deadline_s)
     if hold_ is not None:
         return hold_
     token = object()
-    until = time.monotonic() + deadline_s
     with _cond:
         while True:
             reason = _try(uid, token)
@@ -384,7 +423,16 @@ def acquire(uid: Optional[str], deadline_s: Optional[float] = None) -> Hold:
 async def acquire_async(uid: str, until: float) -> Hold:
     """acquire() for the event loop: never blocks it; `until` is a time.monotonic() deadline."""
     uid = (uid or "").lower()
-    hold_ = _enter(uid)
+    pause = 0.002
+    while True:
+        try:
+            hold_ = _enter(uid, 0.0)
+            break
+        except StorageLocked:
+            if time.monotonic() >= until:
+                raise
+        await asyncio.sleep(pause)
+        pause = min(pause * 2, 0.05)
     if hold_ is not None:
         return hold_
     token, pause = object(), 0.002
@@ -562,14 +610,57 @@ _ATTACH = frozenset(getattr(sqlite3, n) for n in ("SQLITE_ATTACH", "SQLITE_DETAC
 denials: list = []
 
 
-def _authorizer(uid: Optional[str]):
+class _Guarded(sqlite3.Connection):
+    """A connection to an account's managed database. The authorizer can only refuse, which SQLite reports as "not
+    authorized"; when it refused because the storage stayed busy, that is what the caller hears (StorageLocked)."""
+    uid = known = None
+    primary = busy = False
+
+    def _run(self, call, *args):
+        self.busy = False
+        if self.in_transaction or _primary_scopes.get():
+            # Asked here, since a statement cannot be run on this connection inside its own authorizer.
+            self.known = _intent_in_hand(self.uid, self if self.primary and self.in_transaction else None)
+        try:
+            return call(self, *args)
+        except sqlite3.DatabaseError:
+            if self.busy:
+                raise StorageLocked(self.uid) from None
+            raise
+        finally:
+            self.known = None
+
+    def execute(self, *args):
+        return self._run(sqlite3.Connection.execute, *args)
+
+    def executemany(self, *args):
+        return self._run(sqlite3.Connection.executemany, *args)
+
+    def executescript(self, *args):
+        self.commit()  # as SQLite's own does first; what was asked inside that transaction no longer counts
+        return self._run(sqlite3.Connection.executescript, *args)
+
+    def closed_to_writes(self) -> bool:
+        if self.known is not None:
+            return self.known
+        try:
+            return _ask_storage(self.uid)
+        except StorageLocked:
+            self.busy = True
+            return True
+
+
+def _authorizer(uid: Optional[str], conn=None):
+    # Weak: a connection holds its authorizer, and would otherwise hold itself.
+    guarded = weakref.ref(conn) if uid is not None else None
+
     def authorize(action, arg1, arg2, dbname, trigger):
         if action in _ATTACH:
             # Nothing here attaches databases; refusing it keeps every write on the connection
             # opened for that file, where its tenant's guard applies.
             denials.append((uid, action, arg1))
             return sqlite3.SQLITE_DENY
-        if uid is not None and action in _WRITE_ACTIONS and effect_blocked(uid):
+        if uid is not None and action in _WRITE_ACTIONS and guarded().closed_to_writes():
             return sqlite3.SQLITE_DENY
         if uid is not None and action in _WRITE_ACTIONS and dbname != "temp" and is_writer(uid) \
                 and not held(uid) and not any(e[0] == uid for e in _exempt.get()):
@@ -585,9 +676,11 @@ def connect(database, **kwargs) -> sqlite3.Connection:
     statement cache (every execution is authorized again); every connection refuses ATTACH."""
     uid = tenant_of(database)
     if uid is not None:
-        kwargs["cached_statements"] = 0
+        kwargs.update(cached_statements=0, factory=_Guarded)
     conn = sqlite3.connect(database, **kwargs)
-    conn.set_authorizer(_authorizer(uid))
+    if uid is not None:
+        conn.uid, conn.primary = uid, Path(str(database).split("?", 1)[0]).name == _GUARDED_FILES[0]
+    conn.set_authorizer(_authorizer(uid, conn))
     return conn
 
 
