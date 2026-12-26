@@ -218,6 +218,16 @@ test('hostile foreign note text renders no HTML, no script, no image, no javascr
   });
 });
 
+test('MarkdownPreview leaves strikethrough and wikilinks untouched by default (Chat unchanged)', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat' }, async (d) => {
+    const { MarkdownPreview } = await d.ssr('/src/shared/markdown-preview.tsx');
+    await d.mount(d.React.createElement(MarkdownPreview, { text: '~~kept~~ and [[page]]', autolink: true }));
+    assert.equal(d.q('del'), null);
+    assert.equal(d.q('button'), null);
+    assert.equal(d.text(), '~~kept~~ and [[page]]');
+  });
+});
+
 test('mark is sent again on reopen, not_found refreshes without mark, and Back restores focus to row', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
     const { tab, calls } = await mountNotes(d);

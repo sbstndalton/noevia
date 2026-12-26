@@ -209,12 +209,14 @@ function ScrollTable({ children }: { children: ReactNode }) {
     aria-label={more ? t('diary.markdown.tableScroll') : undefined} data-more={more || undefined}>{children}</div></div>;
 }
 
-export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = false, inlineImages = true, properties = false, autolink = false }: {
+export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = false, inlineImages = true, strikethrough = false, properties = false, autolink = false }: {
   text: string;
   /** #1474: chat replies link a bare http(s) URL; the Diary renders its text exactly as before. */
   autolink?: boolean;
   /** False for foreign note text: never auto-render even inline `data:` images. */
   inlineImages?: boolean;
+  /** Opt-in `~~crossed out~~` rendering for surfaces that need it (e.g. Her notes); off by default so Chat and Diary stay unchanged. */
+  strikethrough?: boolean;
   internalLink?: (href: string) => (() => void) | undefined;
   /** Obsidian-style `[[links]]`. Parsed only where a surface knows how to open one, so text
    *  that merely contains double brackets keeps rendering exactly as it did. */
@@ -233,9 +235,12 @@ export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = 
   // ")" and truncated the href mid-URL.
   // The inline tokens, as one capture group so split() keeps each match. A bare URL is one more
   // alternative, added only where autolinking is on (chat replies).
-  const INLINE_TOKENS = wikiLink
-    ? /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|`[^`]+`|\[\[[^\[\]\n]*\]\]|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g
-    : /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+  const baseTokens = wikiLink
+    ? /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[\[[^\[\]\n]*\]\]|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g
+    : /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+  const INLINE_TOKENS = strikethrough
+    ? new RegExp(baseTokens.source.replace(/\)$/, () => '|~~[^~\\n]+~~)'), 'g')
+    : baseTokens;
   const splitter = autolink ? new RegExp(INLINE_TOKENS.source.replace(/\)$/, () => `|${BARE_URL})`), 'g') : INLINE_TOKENS;
   const inline = (line: string, inCell = false) =>
     line.split(splitter).map((part, i) => {
@@ -252,7 +257,7 @@ export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = 
       if (part.startsWith('\\*\\*')) return '**' + part.slice(4);
       if (part === '<\\!--') return '<!--';
       if (part.startsWith('**')) return <strong key={i}>{inCellBreaks(unescapeOpener(part.slice(2, -2)), i, inCell)}</strong>;
-      if (part.length > 4 && part.startsWith('~~') && part.endsWith('~~')) return <del key={i}>{inline(part.slice(2, -2), inCell)}</del>;
+      if (strikethrough && part.length > 4 && part.startsWith('~~') && part.endsWith('~~')) return <del key={i}>{inline(part.slice(2, -2), inCell)}</del>;
       // Checked before the plain-link branch below: `![alt](src)` contains `[alt](src)` as a
       // substring, so without its own branch the leading "!" leaked as stray text while the rest
       // was treated as a link (#390).

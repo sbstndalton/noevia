@@ -1,7 +1,7 @@
 /* Her notes (`surfaces/NovieNotes.tsx`): list + one note, using v2 tokens only (true black, dark, light). */
 .nn { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); color: var(--text) }
 .nn-bar { display: flex; align-items: center; gap: var(--sp-3); flex: none; padding: var(--sp-3) var(--sp-5); border-bottom: 1px solid var(--border) }
-.nn-bar h1 { font-size: 18px; font-weight: 600; line-height: 1.25; margin: 0 }
+.nn-bar h1 { font-size: var(--text-lg); font-weight: 600; line-height: 1.25; margin: 0 }
 .nn-talk-back { flex: none }
 
 .nn-layout { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0 }
@@ -50,8 +50,8 @@
 .nn-detail-pane { min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-5) var(--sp-6) var(--sp-8) }
 .nn-pick { display: flex; align-items: center; justify-content: center; min-height: 60%; color: var(--text-muted); font-size: 15px; text-align: center; padding: var(--sp-6) }
 
-.nn-sheet { width: 100% !important; max-width: 100% !important; padding: 0; background: var(--bg) }
-.nn-sheet-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg) }
+.nn-sheet[data-slot="sheet-content"] { width: 100%; max-width: none; padding: 0; background: var(--bg) }
+.nn-sheet-bar { position: sticky; top: 0; display: flex; align-items: center; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg) }
 .nn-sheet-back { flex: none }
 .nn-sheet .nn-note { padding: var(--sp-4) var(--sp-4) var(--sp-8) }
 

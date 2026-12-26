@@ -10,26 +10,67 @@ import { useIsMobile } from '../lib/use-mobile';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
-import { useT } from '../i18n';
+import { useT, type V2Key } from '../i18n';
 import { formatLongDay } from '../i18n/format';
 import { Locked, Unreachable } from './NovieChat';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-notes.css';
 
-const WHY: Partial<Record<Code, string>> = {
+const WHY = {
   bad_request: 'novie.why.wrong',
   door_failed: 'novie.why.wrong',
   not_found: 'novie.notes.notFound',
+  already_sent: 'novie.why.wrong',
+  too_large: 'novie.why.tooLarge',
   locked: 'novie.why.locked',
+  touch_refused: 'novie.why.refused',
+  challenge_over: 'novie.why.late',
+  approval_over: 'novie.why.over',
   too_many: 'novie.why.tooMany',
   away: 'novie.why.away',
   lost: 'novie.why.lost',
   update: 'novie.why.update',
-};
+  cancelled: 'novie.why.cancelled',
+  no_passkey: 'novie.why.noPasskey',
+  not_now: 'novie.why.cancelled',
+  full: 'novie.why.full',
+  not_read: 'novie.why.notRead',
+  no_older: 'novie.why.noOlder',
+} satisfies Record<Code, V2Key>;
 
 type GroupKey = NoteKind | 'none';
 const GROUP_ORDER: readonly GroupKey[] = [...NOTE_KINDS, 'none'];
+
+const KIND_GROUP_KEY = {
+  project: 'novie.notes.kind.project',
+  person: 'novie.notes.kind.person',
+  decision: 'novie.notes.kind.decision',
+  preference: 'novie.notes.kind.preference',
+  system: 'novie.notes.kind.system',
+  concept: 'novie.notes.kind.concept',
+  source: 'novie.notes.kind.source',
+  question: 'novie.notes.kind.question',
+  idea: 'novie.notes.kind.idea',
+  thing: 'novie.notes.kind.thing',
+  lesson: 'novie.notes.kind.lesson',
+  none: 'novie.notes.kind.none',
+} satisfies Record<GroupKey, V2Key>;
+
+const KIND_ONE_KEY = {
+  project: 'novie.notes.kindOne.project',
+  person: 'novie.notes.kindOne.person',
+  decision: 'novie.notes.kindOne.decision',
+  preference: 'novie.notes.kindOne.preference',
+  system: 'novie.notes.kindOne.system',
+  concept: 'novie.notes.kindOne.concept',
+  source: 'novie.notes.kindOne.source',
+  question: 'novie.notes.kindOne.question',
+  idea: 'novie.notes.kindOne.idea',
+  thing: 'novie.notes.kindOne.thing',
+  lesson: 'novie.notes.kindOne.lesson',
+  none: 'novie.notes.kindOne.none',
+} satisfies Record<GroupKey, V2Key>;
 
 /** Distinct geometric mark per kind (shape + tone, never colour alone). */
 function KindMark({ kind }: { kind: GroupKey }) {
@@ -104,9 +145,18 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     }
   }, [at, routeNoteId, tab]);
 
-  // Clear local search text when locked or closed.
+  // Clear local search text and row refs when locked or when the active account tab changes.
   useEffect(() => {
-    if (at === 'locked') setQuery('');
+    setQuery('');
+    lastRowRef.current = null;
+    wasOpenRef.current = null;
+  }, [tab]);
+  useEffect(() => {
+    if (at === 'locked') {
+      setQuery('');
+      lastRowRef.current = null;
+      wasOpenRef.current = null;
+    }
   }, [at]);
 
   const byId = useMemo(() => new Map(ns.notes.map((n) => [n.id, n])), [ns.notes]);
@@ -253,7 +303,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                   </div>
                 ) : ns.error && !ns.notes.length ? (
                   <div className="nn-state" data-novie-notes-state="error">
-                    <p role="alert">{t(WHY[ns.error] ?? 'novie.why.wrong')}</p>
+                    <p role="alert">{t(WHY[ns.error])}</p>
                     <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</Button>
                   </div>
                 ) : ns.loading && !ns.notes.length ? (
@@ -269,7 +319,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                     </p>
                     {ns.error && (
                       <p role="alert" className="nn-inline-error">
-                        {t(WHY[ns.error] ?? 'novie.why.wrong')}{' '}
+                        {t(WHY[ns.error])}{' '}
                         <button type="button" className="nn-inline-retry" onClick={() => void tab.loadNotes()}>{t('common.tryAgain')}</button>
                       </p>
                     )}
@@ -282,7 +332,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                         <section key={kind} className="nn-group" aria-labelledby={`nn-g-${kind}`} data-note-group={kind}>
                           <h2 id={`nn-g-${kind}`} className="nn-group-head">
                             <KindMark kind={kind} />
-                            <span>{t(`novie.notes.kind.${kind}`)}</span>
+                            <span>{t(KIND_GROUP_KEY[kind])}</span>
                             <span className="nn-group-num">{items.length}</span>
                           </h2>
                           <ul className="nn-rows">
@@ -329,7 +379,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                   <SheetContent side="right" close={false} className="nn-sheet">
                     <SheetTitle className="sr-only">{ns.openNote?.title ?? selectedSummary?.title ?? title}</SheetTitle>
                     <SheetDescription>{t('novie.notes.title')}</SheetDescription>
-                    <div className="nn-sheet-bar">
+                    <div className="nn-sheet-bar z-sticky">
                       <SheetClose asChild>
                         <Button type="button" variant="ghost" size="sm" className="nn-sheet-back pointer-coarse:min-h-touch" aria-label={t('novie.notes.back')}>
                           <ArrowLeft aria-hidden className="size-4" /> {t('novie.notes.back')}
@@ -394,7 +444,7 @@ function NoteBody({
         <header className="nn-note-head">
           <p className="nn-note-kind">
             <KindMark kind={kind} />
-            <span>{t(`novie.notes.kindOne.${kind}`)}</span>
+            <span>{t(KIND_ONE_KEY[kind])}</span>
           </p>
           <h2 dir="auto">{heading}</h2>
           {(date || linkText) && (
@@ -422,7 +472,7 @@ function NoteBody({
         <p role="status" className="nn-note-status">{t('novie.notes.loadingOne')}</p>
       ) : error ? (
         <div className="nn-note-status" role="alert" data-note-error={error}>
-          <p>{t(WHY[error] ?? 'novie.why.wrong')}</p>
+          <p>{t(WHY[error])}</p>
           {error !== 'not_found' && (
             <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" onClick={onRetry}>{t('common.tryAgain')}</Button>
           )}
@@ -433,6 +483,7 @@ function NoteBody({
             text={detail.text}
             inlineImages={false}
             autolink={false}
+            strikethrough
             wikiLinkPlain
             wikiLink={resolveWikiLink}
           />
