@@ -16,7 +16,7 @@ use cli_runner_proto::{
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
@@ -57,6 +57,18 @@ fn gone_within(pid: u32, d: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(50));
     }
     !alive(pid)
+}
+
+/// How a child ended; `None` when it still runs after `d`.
+fn ended_within(child: &mut Child, d: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + d;
+    loop {
+        let ended = child.try_wait().unwrap();
+        if ended.is_some() || Instant::now() >= deadline {
+            return ended;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// SIGKILLs the recorded pids that are still alive when dropped, so a test that fails half way (a
@@ -405,8 +417,8 @@ fn a_runner_stopped_at_once_leaves_no_socket() {
             rustix::process::Pid::from_child(&child),
             rustix::process::Signal::TERM,
         );
-        let ended = child.wait().unwrap();
-        assert!(ended.success(), "{ended}");
+        let ended = ended_within(&mut child, Duration::from_secs(10));
+        assert!(ended.is_some_and(|e| e.success()), "{ended:?}");
         assert!(!sock.exists(), "the socket was left");
     }
 }
@@ -2409,8 +2421,8 @@ fn a_stopped_runner_leaves_no_turn_and_no_short_run_behind() {
         };
         let _cleanup = KillOnDrop(group(leader));
         let _ = kill_process(Pid::from_child(&r.child), signal);
-        let ended = r.child.wait().unwrap();
-        assert!(ended.success(), "{ended}");
+        let ended = ended_within(&mut r.child, Duration::from_secs(10));
+        assert!(ended.is_some_and(|e| e.success()), "{signal:?}: {ended:?}");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !group(leader).is_empty() {
             assert!(Instant::now() < deadline, "{cli:?} {op:?} outlived it");
