@@ -125,7 +125,10 @@ pub enum ReplyBody {
     Full(Full<Bytes>),
     /// The frames, and why the reply was cut, if it was. The reason has its own channel: behind a reader that stopped
     /// reading the frames' queue is full, and a cut that finds no room there would end the reply as if it were whole.
-    Stream(mpsc::Receiver<Frame<Bytes>>, oneshot::Receiver<&'static str>),
+    Stream(
+        mpsc::Receiver<Frame<Bytes>>,
+        oneshot::Receiver<&'static str>,
+    ),
 }
 
 impl Body for ReplyBody {
