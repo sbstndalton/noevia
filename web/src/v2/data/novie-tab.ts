@@ -110,10 +110,11 @@ export interface NotesState {
   openNote: NoteDetail | null;
   openLoading: boolean;
   openError: Code | null;
+  laidIds: string[];
 }
 export const EMPTY_NOTES: NotesState = {
   available: null, loading: false, error: null, reason: null, mark: null, notes: [], leftOut: 0,
-  openId: null, openNote: null, openLoading: false, openError: null,
+  openId: null, openNote: null, openLoading: false, openError: null, laidIds: [],
 };
 
 export interface Card { run: string; request: string; generation: number; command: string; reason: string; choices: ('once' | 'deny')[]; expires: string }
@@ -506,10 +507,18 @@ export class NovieTab {
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
       if (status.laid !== undefined) this.laidLatest = statusLaid;
+      const nextLaidIds = this.laidLatest ? this.laidLatest.ids : [];
+      const curLaidIds = this.state.notes.laidIds;
+      const laidChanged = nextLaidIds.length !== curLaidIds.length || nextLaidIds.some((id, idx) => id !== curLaidIds[idx]);
       const nextLines = fresh
         ? this.withLaid(this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))))
         : this.withLaid(this.state.lines);
-      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: nextLines, older, begins: !older && this.deep } : nextLines !== this.state.lines ? { lines: nextLines } : {}) });
+      this.set({
+        at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true,
+        ...(quiet || this.state.note?.cameBack ? {} : { note: null }),
+        ...(fresh ? { lines: nextLines, older, begins: !older && this.deep } : nextLines !== this.state.lines ? { lines: nextLines } : {}),
+        ...(laidChanged ? { notes: { ...this.state.notes, laidIds: [...nextLaidIds] } } : {}),
+      });
       this.drawn = `${!!this.doing()} ${this.sure()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
