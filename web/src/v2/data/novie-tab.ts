@@ -18,7 +18,7 @@
 // words are somewhere he sees them: in the talk, among what waits, or in the box again.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
-import { dropHint, keepDraft, keepHint, keptDraft, keptHints, watchDraft, type KeptDraft } from '../../shared/novie-hints';
+import { dropHint, keepDraft, keepHint, keptDraft, keptHints, leftDraft, thisTab, type KeptDraft } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
 import type { Heard, HearWhy } from './hearing';
 import { registerNovieClearer } from './streaming-state';
@@ -139,6 +139,8 @@ export interface Deps {
   /** Opens the passkey window. */
   touch: (options: unknown) => Promise<unknown>;
   uuid: () => string;
+  /** The name of this browser tab, the same after a reload. */
+  tab: () => string;
   now: () => number;
   later: (fn: () => void, ms: number) => () => void;
   visible: () => boolean;
@@ -150,6 +152,7 @@ const realDeps: Deps = {
   fetch: (path, init) => apiFetch(path, init),
   touch: async (options) => (await import('@simplewebauthn/browser')).startAuthentication({ optionsJSON: options as never }),
   uuid: () => crypto.randomUUID(),
+  tab: thisTab,
   now: () => Date.now(),
   later: (fn, ms) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); },
   visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -258,13 +261,24 @@ export class NovieTab {
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now();
     this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
-    const draft = unsent ? null : keptDraft(userId, now);
-    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; this.keepWords(); }
-    if (draft) {
-      this.state = { ...START, draft: draft.text };
-      this.written = JSON.stringify([draft.text, draft.sent?.id]);
-      if (draft.sent) { const { id, text, since } = draft.sent; this.kept = { id, text, since }; this.unknown = { id, text, since, back: true }; }
-    }
+    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; this.keepWords(); return; }
+    const draft = keptDraft(userId, deps.tab(), now);
+    if (draft) this.takeDraft(draft); else void this.takeLeft();
+  }
+
+  private takeDraft(draft: KeptDraft): void {
+    this.state = { ...this.state, draft: draft.text };
+    this.written = JSON.stringify([draft.text, draft.sent?.id]);
+    if (draft.sent) { const { id, text, since } = draft.sent; this.kept = { id, text, since }; this.unknown = { id, text, since, back: true }; }
+  }
+  /** What he left in a tab that is gone. Never over anything that stands here already. */
+  private async takeLeft(): Promise<void> {
+    const draft = await leftDraft(this.userId, this.deps.tab(), this.deps.now(), () => !this.closed && !this.state.draft && !this.kept && !this.going().length);
+    if (!draft) return;
+    this.takeDraft(draft);
+    this.set({});
+    // The page is open already: does she have it?
+    if (draft.sent && this.state.at === 'open' && !this.asking) void this.refresh(true);
   }
 
   /** What he wrote and she does not have: the box, and a message that was on its way. */
@@ -295,17 +309,7 @@ export class NovieTab {
     if (now === this.written || (!text && !this.written)) return;
     this.written = text ? now : '';
     const since = first?.since ?? back?.since ?? this.deps.now() + this.skew;
-    keepDraft(this.userId, text ? { text, at: this.deps.now(), ...(id ? { sent: { id, text: first?.text ?? back!.text, since } } : {}) } : null);
-  }
-  /** His other tab has written: both show the one draft, with the number of a message that is on its way there, so that neither says it again. Not while this box holds something else. */
-  otherTab(was: KeptDraft | null, now: KeptDraft | null): void {
-    const here = this.written ? (JSON.parse(this.written) as [string])[0] : '';
-    if (this.closed || here !== (was?.text ?? '') || this.going().some((t) => !t.run)) return;
-    this.written = now ? JSON.stringify([now.text, now.sent?.id]) : '';
-    this.kept = now?.sent ? { ...now.sent } : null;
-    if (this.unknown?.back) this.unknown = null;
-    this.cameBack = [];
-    this.set({ draft: now?.text ?? '' });
+    keepDraft(this.userId, this.deps.tab(), text ? { text, at: this.deps.now(), ...(id ? { sent: { id, text: first?.text ?? back!.text, since } } : {}) } : null);
   }
   /** What the menus may know: only what is really known. */
   private tell(): void {
@@ -322,7 +326,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, null); this.closed = true; this.written = ''; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.written = ''; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -1235,7 +1239,6 @@ const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: 
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;
-let watching = false;
 /** What he had written when his session ran out, until he is signed in again: in this page's memory only, and for him only. */
 let unsent: Unsent | null = null;
 /** The one chat of this account in this tab. It stays when he looks at another page, and goes with the account. */
@@ -1247,8 +1250,6 @@ export function novieTabOf(userId: string): NovieTab {
     // Also while he is on another page: her sign in the menus says how she is.
     looking ??= setInterval(() => { void current?.glance(); }, GLANCE_MS);
     (looking as { unref?: () => void }).unref?.();
-    if (!watching) watchDraft(() => current?.userId, (was, now) => current?.otherTab(was, now));
-    watching = true;
   }
   return current;
 }

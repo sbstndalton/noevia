@@ -3,7 +3,7 @@
 // it, it has become a message of its own, or it is back in his box; for his account only, and gone with a sign-out.
 // Second, his draft: what stands in her box, and a message of which nobody knows yet whether it has arrived. What he typed is never lost with a reload. It goes
 // once it is sent, a day after he last wrote, with a sign-out and with another account. A locked page says nothing about it.
-import { safeLocal } from './safe-storage';
+import { safeLocal, safeSession } from './safe-storage';
 
 const KEY = 'noevia.v2.novieTab.hints';
 /** Her door takes five for one answer; a few more in case two answers are under way. */
@@ -44,41 +44,64 @@ export function dropHint(user: string, id: string): void { const all = of(user);
 export function claimNovieHints(user: string): void {
   const kept = safeLocal.get(KEY);
   if (kept !== null && read()?.user !== user) safeLocal.remove(KEY);
-  if (safeLocal.get(DRAFT) !== null && readDraft()?.user !== user) safeLocal.remove(DRAFT);
+  for (const key of drafts()) if (readDraft(key)?.user !== user) safeLocal.remove(key);
 }
-export function clearNovieHints(): void { safeLocal.remove(KEY); safeLocal.remove(DRAFT); }
+export function clearNovieHints(): void { safeLocal.remove(KEY); for (const key of drafts()) safeLocal.remove(key); }
 
-const DRAFT = 'noevia.v2.novieTab.draft';
+/** One for each of his tabs, under the tab's name: none ever writes into another's box or takes anything away there. */
+const DRAFT = 'noevia.v2.novieTab.draft:';
+const TAB = 'noevia.v2.novieTab.tab';
+const drafts = (): string[] => safeLocal.keys().filter((k) => k.startsWith(DRAFT));
 /** Five messages that wait and what he types behind them (64 KB is the most she takes of one). Longer than that is not written down: the browser gives all of Noevia about 5 MB. */
 export const MOST_DRAFT = 400_000;
 /** `sent`: the message at its beginning that may have arrived. Its number goes along, so that it can't be said twice. `since` is on the server's clock. */
 export interface KeptDraft { text: string; at: number; sent?: { id: string; text: string; since: number } }
-function readDraft(raw = safeLocal.get(DRAFT)): (KeptDraft & { user: string }) | null {
+
+let name: string | null = null;
+/** This tab's name. It stays over a reload: the tab's own storage has it while no page is open here, and only then, so that a tab he duplicates gets one of its own. For as long as the
+ *  page is open a lock of that name says so to the others. */
+export function thisTab(): string {
+  if (name) return name;
+  const was = safeSession.get(TAB), mine = name = was && /^[a-z0-9]{8,40}$/.test(was) ? was : `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  safeSession.remove(TAB);
+  window.addEventListener('pagehide', () => { safeSession.set(TAB, mine); });
+  window.addEventListener('pageshow', () => { safeSession.remove(TAB); });
+  try { void globalThis.navigator.locks?.request(DRAFT + mine, () => new Promise(() => undefined)).catch(() => undefined); } catch { /* without locks there is only this tab to think of */ }
+  return mine;
+}
+
+function readDraft(key: string): (KeptDraft & { user: string }) | null {
   try {
-    const kept = JSON.parse(raw ?? 'null') as (KeptDraft & { user?: unknown }) | null;
+    const kept = JSON.parse(safeLocal.get(key) ?? 'null') as (KeptDraft & { user?: unknown }) | null;
     if (typeof kept?.user !== 'string' || typeof kept.text !== 'string' || typeof kept.at !== 'number') return null;
     const { user, text, at, sent } = kept;
     const good = typeof sent?.id === 'string' && typeof sent.text === 'string' && typeof sent.since === 'number';
     return { user, text, at, ...(good ? { sent } : {}) };
   } catch { return null; }
 }
-export function keptDraft(user: string, now: number): KeptDraft | null {
-  const kept = readDraft();
+/** This tab's draft, after a reload. */
+export function keptDraft(user: string, tab: string, now: number): KeptDraft | null {
+  const kept = readDraft(DRAFT + tab);
   if (kept?.user !== user) return null;
   if (Math.abs(now - kept.at) < OLDEST_MS) return kept;
-  safeLocal.remove(DRAFT);
+  safeLocal.remove(DRAFT + tab);
   return null;
 }
-/** null: there is nothing any more. */
-export function keepDraft(user: string, draft: KeptDraft | null): void {
-  if (blocked()) return;
-  if (draft && draft.text.length <= MOST_DRAFT) store(DRAFT, JSON.stringify({ user, ...draft })); else if (readDraft()?.user === user) safeLocal.remove(DRAFT);
+/** The newest draft of a tab that is gone (closed, or ended by the phone) becomes this one's, if its box is still `free` by then. One of a tab that is open is left alone. */
+export async function leftDraft(user: string, tab: string, now: number, free: () => boolean): Promise<KeptDraft | null> {
+  if (!drafts().length) return null;
+  let open: (string | undefined)[] = [];
+  try { open = (await globalThis.navigator.locks?.query())?.held?.map((l) => l.name) ?? []; } catch { /* as without locks */ }
+  if (blocked() || !free()) return null;
+  const [left] = drafts().filter((k) => k !== DRAFT + tab && !open.includes(k)).map((k) => ({ k, kept: readDraft(k) }))
+    .filter(({ k, kept }) => { const good = kept?.user === user && Math.abs(now - kept.at) < OLDEST_MS; if (!good) safeLocal.remove(k); return good; }).sort((a, b) => b.kept!.at - a.kept!.at);
+  if (!left) return null;
+  safeLocal.remove(left.k);
+  store(DRAFT + tab, JSON.stringify(left.kept));
+  return left.kept;
 }
-/** Another tab of this browser has written his draft down, or it is gone there: what stood there, and what stands there now. Only his own, never another account's. */
-export function watchDraft(user: () => string | undefined, changed: (was: KeptDraft | null, now: KeptDraft | null) => void): void {
-  window.addEventListener('storage', (e) => {
-    if (e.key !== DRAFT || blocked()) return;
-    const [was, now] = [e.oldValue, e.newValue].map((raw) => (raw === null ? null : readDraft(raw))), me = user();
-    if (me && [was, now].every((x) => !x || x.user === me)) changed(was ?? null, now ?? null);
-  });
+/** null: there is nothing any more. */
+export function keepDraft(user: string, tab: string, draft: KeptDraft | null): void {
+  if (blocked()) return;
+  if (draft && draft.text.length <= MOST_DRAFT) store(DRAFT + tab, JSON.stringify({ user, ...draft })); else if (readDraft(DRAFT + tab)?.user === user) safeLocal.remove(DRAFT + tab);
 }
