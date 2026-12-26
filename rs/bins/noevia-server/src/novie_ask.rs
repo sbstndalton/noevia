@@ -19,7 +19,7 @@ pub mod store;
 pub mod types;
 
 use crate::egress::{self, CredentialScope, EgressContext};
-use crate::hermes_diary_bridge::{chat_record, LineageHeader};
+use crate::hermes_diary_bridge::{chats_never_read_diary, LineageHeader};
 use crate::{identity, reply, App};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Response, StatusCode};
@@ -59,6 +59,7 @@ const PAGE_SIZE: usize = 50;
 #[derive(Clone)]
 pub struct Settings {
     pub live: Arc<Live>,
+    previous_key_env: Option<zeroize::Zeroizing<String>>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -82,8 +83,12 @@ impl Settings {
         if !door_enabled {
             return Err(format!("{ENABLE_ENV}=1 requires NOEVIA_NOVIE_DOOR=1"));
         }
+        let previous_key_env = get("SECRETS_KEY_PREVIOUS")
+            .filter(|v| !v.is_empty())
+            .map(zeroize::Zeroizing::new);
         Ok(Some(Settings {
             live: Arc::new(Live::new()),
+            previous_key_env,
         }))
     }
 }
@@ -151,7 +156,11 @@ impl Live {
             return Some(Arc::clone(k));
         }
         let data_dir = app.config.data_dir.as_deref()?;
-        let prev = app.config.previous_key_env.0.as_deref();
+        let prev = app
+            .config
+            .novie_ask
+            .as_ref()
+            .and_then(|s| s.previous_key_env.as_deref().map(String::as_str));
         let loaded = server_auth::secrets::load_existing(data_dir, prev).ok()?;
         Some(Arc::clone(self.keys.get_or_init(|| Arc::new(loaded))))
     }
@@ -601,7 +610,7 @@ pub async fn her_post_ask(
     }
     let clean = {
         let (app, account, chats) = (Arc::clone(app), account.to_owned(), req.chats.clone());
-        tokio::task::spawn_blocking(move || chat_record::chats_never_read_diary(&app, &account, &chats))
+        tokio::task::spawn_blocking(move || chats_never_read_diary(&app, &account, &chats))
             .await
             .unwrap_or(false)
     };
@@ -739,7 +748,7 @@ pub async fn her_post_ask(
     // Last-moment re-check of 5 (chat record).
     let still_clean = {
         let (app, account, chats) = (Arc::clone(app), account.to_owned(), req.chats.clone());
-        tokio::task::spawn_blocking(move || chat_record::chats_never_read_diary(&app, &account, &chats))
+        tokio::task::spawn_blocking(move || chats_never_read_diary(&app, &account, &chats))
             .await
             .unwrap_or(false)
     };
@@ -1030,7 +1039,9 @@ pub async fn serve_page(app: &Arc<App>, req: axum::http::Request<Body>) -> Respo
                 },
                 None => 0,
             };
-            let slice = &all[start..all.len().min(start + PAGE_SIZE)];
+            let slice = all
+                .get(start..all.len().min(start + PAGE_SIZE))
+                .unwrap_or(&[]);
             let next = if start + PAGE_SIZE < all.len() {
                 slice.last().map(|a| a.id.clone())
             } else {
@@ -1051,7 +1062,9 @@ pub async fn serve_page(app: &Arc<App>, req: axum::http::Request<Body>) -> Respo
             res
         }
         _ if path.starts_with(PAGE_ASKS_PREFIX) => {
-            let rest = &path[PAGE_ASKS_PREFIX.len()..];
+            let Some(rest) = path.strip_prefix(PAGE_ASKS_PREFIX) else {
+                return reply::error(StatusCode::NOT_FOUND, "Not found", true);
+            };
             if let Some(id) = rest.strip_suffix("/stop") {
                 if method != "POST" || !is_ask_id(id) {
                     return reply::error(StatusCode::NOT_FOUND, "Not found", true);

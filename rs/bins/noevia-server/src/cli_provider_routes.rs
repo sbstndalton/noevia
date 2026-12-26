@@ -555,6 +555,7 @@ fn events_path(cli: Cli, id: &str) -> String {
 /// One runner connection with its request already sent and its answer read.
 pub(crate) struct Conn {
     pub(crate) answer: Answer,
+    pub(crate) raw_first: String,
     pub(crate) rest: BufReader<tokio::net::unix::OwnedReadHalf>,
 }
 
@@ -633,7 +634,11 @@ async fn call_once(
     }
     let answer: Answer =
         serde_json::from_str(first.trim_end()).map_err(|_| CallError::Unavailable)?;
-    Ok(Conn { answer, rest })
+    Ok(Conn {
+        answer,
+        raw_first: first,
+        rest,
+    })
 }
 
 fn call_failed(e: CallError) -> Response<Body> {

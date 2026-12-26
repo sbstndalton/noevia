@@ -70,7 +70,20 @@ pub async fn runner_readiness(paths: &RunnerPaths, account: &str, provider: AskP
     else {
         return Readiness::Unavailable;
     };
-    if !facts.installed || !facts.turns || !facts.pinned {
+    // Read `pinned` from the raw JSON line so this server builds independently of the runner PR
+    // while still failing closed (older runners omit `pinned` -> None -> WrongVersion).
+    let pinned = serde_json::from_str::<Value>(conn.raw_first.trim_end())
+        .ok()
+        .and_then(|v| {
+            v.get("providers")?
+                .as_array()?
+                .iter()
+                .find(|p| p.get("cli").and_then(Value::as_str) == Some(cli.as_str()))?
+                .get("pinned")?
+                .as_bool()
+        })
+        .unwrap_or(false);
+    if !facts.installed || !facts.turns || !pinned {
         return Readiness::WrongVersion;
     }
     if facts.state != "signed_in" {
@@ -176,7 +189,9 @@ fn classify_turn_event(ev: &Value, text: &mut String, cut: &mut bool) -> EventSt
                     while !chunk.is_char_boundary(end) {
                         end -= 1;
                     }
-                    text.push_str(&chunk[..end]);
+                    if let Some(head) = chunk.get(..end) {
+                        text.push_str(head);
+                    }
                     *cut = true;
                 }
             }
