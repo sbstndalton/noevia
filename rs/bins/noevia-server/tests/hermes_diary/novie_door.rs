@@ -1225,7 +1225,11 @@ async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_n
         );
     };
     let new = away.path().join("new");
-    refused("00000000-0000-4000-8000-00000000dead", &new, "is no active administrator");
+    refused(
+        "00000000-0000-4000-8000-00000000dead",
+        &new,
+        "is no active administrator",
+    );
     refused("", &new, "have to be set here");
     for spoil in ["role='member'", "disabled_at=1"] {
         db.execute(
@@ -1241,12 +1245,28 @@ async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_n
         .unwrap();
     }
     refused(OWNER_A, away.path(), "has to be new");
-    refused(OWNER_A, &away.path().join("no/such"), "want an absolute path of a new folder");
-    refused(OWNER_A, Path::new("relative"), "want an absolute path of a new folder");
-    refused(OWNER_A, &d.path().join("in-the-data"), "want an absolute path of a new folder");
+    refused(
+        OWNER_A,
+        &away.path().join("no/such"),
+        "want an absolute path of a new folder",
+    );
+    refused(
+        OWNER_A,
+        Path::new("relative"),
+        "want an absolute path of a new folder",
+    );
+    refused(
+        OWNER_A,
+        &d.path().join("in-the-data"),
+        "want an absolute path of a new folder",
+    );
     let link = away.path().join("link");
     std::os::unix::fs::symlink(d.path(), &link).unwrap();
-    refused(OWNER_A, &link.join("in-the-data"), "want an absolute path of a new folder");
+    refused(
+        OWNER_A,
+        &link.join("in-the-data"),
+        "want an absolute path of a new folder",
+    );
     assert_eq!(
         door.get("/projects").await.status,
         200,
