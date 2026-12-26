@@ -13,9 +13,10 @@ import { useHeldPlace } from '../lib/held-place';
 import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
-import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NoteSummary, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { goPath } from '../shell/routes';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -90,7 +91,7 @@ function Middle({ title, children }: { title?: string; children: ReactNode }) {
 }
 
 /** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */
-function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
+export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
   return (
@@ -111,7 +112,7 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   );
 }
 
-function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
+export function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   return (
@@ -306,6 +307,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (scroll.current) atEnd.current = stillBelow(scroll.current) < 48;
   };
 
+  const notesById = useMemo(() => new Map(state.notes.notes.map((n) => [n.id, n])), [state.notes.notes]);
+  const showLaid = state.notes.available !== false;
   return (
     <>
       <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
@@ -313,7 +316,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} />)}
+          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} notesById={showLaid ? notesById : undefined} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -454,16 +457,34 @@ function Began({ id, saw, children }: { id: string; /** Only while it is unread.
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void }) {
+const Said = memo(function Said({ line, when, next, saw, notesById }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; notesById?: Map<string, NoteSummary> }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>;
   const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
+  const laidNotes = line.who === 'him' && line.laid?.length && notesById
+    ? line.laid.map((id) => notesById.get(id)).filter((n): n is NoteSummary => !!n)
+    : [];
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
+        ? (
+          <>
+            <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
+            {laidNotes.length > 0 && (
+              <p className="nt-laid" data-novie-laid="">
+                <span>{t('novie.laid')}</span>{' '}
+                {laidNotes.map((n, idx) => (
+                  <Fragment key={n.id}>
+                    {idx > 0 && ', '}
+                    <button type="button" className="nt-laid-link" onClick={() => goPath('agents', 'notes', n.id)}>{n.title}</button>
+                  </Fragment>
+                ))}
+              </p>
+            )}
+          </>
+        )
         : (
           <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
             {line.began ? <Began id={line.id} saw={saw}>{words}{over}</Began> : words}

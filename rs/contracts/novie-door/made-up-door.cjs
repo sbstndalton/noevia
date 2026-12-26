@@ -28,7 +28,7 @@ const whole = (low, high) => (v) => Number.isInteger(v) && v >= low && v <= high
 const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const fits = (body, must, may = {}) => Object.entries(must).every(([k, good]) => k in body && good(body[k]))
   && Object.keys(body).every((k) => k in must || (k in may && may[k](body[k])));
-const anId = text(64), piece = text(4096, 0);
+const anId = text(64), aNoteId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v), piece = text(4096, 0);
 const credential = (v) => plain(v)
   && fits(v, { id: piece, rawId: piece, type: piece, response: plain }, { clientExtensionResults: plain, authenticatorAttachment: (x) => x === null || piece(x) })
   && fits(v.response, { clientDataJSON: piece, authenticatorData: piece, signature: piece }, { userHandle: (x) => x === null || piece(x) });
@@ -43,6 +43,8 @@ const SHAPES = {
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
+  notes: [[{}, { mark: aNoteId, ...pass }]],
+  note: [[{ note: aNoteId }, pass]],
 };
 
 /** A passkey that exists only while this door runs. */
@@ -66,15 +68,58 @@ const COMMAND = 'rm -rf /tmp/made-up-folder';
 const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
 const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
 
+/** Made-up notebook for section 12 tests and screenshots. No real notes. */
+function defaultNotebook() {
+  const entries = [
+    { id: '0b7d4e1f22aa', title: 'Balcony', kind: null, line: null, changed: '2026-08-01T08:00:00Z', links: ['5f0c2a9b71de', '1a2b3c4d5e6f'], replaced_by: null,
+      text: '- Narrow south-facing ledge with warm terracotta tiles.\n- Holds the [[Lemon tree|lemon tree]] and [[Herbs]].\n  about:: [[Window light]]\n' },
+    { id: '7a8b9c0d1e2f', title: 'Drip timer', kind: 'system', line: 'Simple battery valve on the terrace tap.', changed: '2026-11-05T09:15:00Z', links: ['2b3c4d5e6f7a'], replaced_by: null,
+      text: '- Set to six minutes at dawn.\n  source:: [[Watering routine]]\n- Battery lasts from April to October.\n' },
+    { id: '1a2b3c4d5e6f', title: 'Herbs', kind: 'project', line: 'Basil, rosemary, and thyme along the south rail.', changed: '2026-12-12T11:30:00Z', links: ['0b7d4e1f22aa', '2b3c4d5e6f7a', '5e6f7a8b9c0d'], replaced_by: null,
+      text: '- Planted fresh basil seedlings in May.\n  about:: [[Balcony]]\n- Rosemary likes [[Window light#afternoon]] and dry roots.\n- Follows the [[Watering routine]].\n' },
+    { id: '5f0c2a9b71de', title: 'Lemon tree', kind: 'thing', line: 'Moved into the blue pot, with fresh soil.', changed: '2026-12-20T17:03:00Z', links: ['0b7d4e1f22aa', '2b3c4d5e6f7a', 'cf3a4b5c6d7e'], replaced_by: null,
+      text: '- Moved into the blue pot, with fresh soil. See [[Balcony]].\n  noted:: [[Dec 20th, 2026]]\n- Prefers collected rainwater (secret-body-only-word).\n  because:: Tap water leaves pale salt marks.\n- ~~Stands in the red pot.~~\n  noted:: [[Dec 3rd, 2026]]\n  replaced:: [[Dec 20th, 2026]]\n- Formerly in [[Old pot]]. Follow [[Watering routine]].\n' },
+    { id: 'cf3a4b5c6d7e', title: 'Old pot', kind: 'thing', line: 'Red clay pot that cracked during winter.', changed: '2026-12-03T16:40:00Z', links: ['5f0c2a9b71de'], replaced_by: null,
+      text: '- Held the [[Lemon tree]] before the blue pot.\n- Cracked after a sudden frost night.\n' },
+    { id: '3c4d5e6f7a8b', title: 'Old watering plan', kind: 'decision', line: 'Water every day regardless of soil.', changed: '2026-06-14T07:20:00Z', links: ['5f0c2a9b71de'], replaced_by: '2b3c4d5e6f7a',
+      text: '- ~~Water the [[Lemon tree]] every morning.~~\n  replaced:: [[Watering routine]]\n' },
+    { id: '8b9c0d1e2f3a', title: 'Plant book', kind: 'source', line: 'Short handbook on potted citrus care.', changed: '2026-09-18T19:00:00Z', links: ['5f0c2a9b71de'], replaced_by: null,
+      text: '- Useful chapter on overwintering a [[Lemon tree]].\n' },
+    { id: '6f7a8b9c0d1e', title: 'Quiet mornings', kind: 'preference', line: 'Keep reminders gentle before nine o’clock.', changed: '2026-10-02T08:10:00Z', links: ['2b3c4d5e6f7a'], replaced_by: null,
+      text: '- Check the [[Watering routine]] after coffee.\n' },
+    { id: '4d5e6f7a8b9c', title: 'Sam', kind: 'person', line: 'Neighbour who lent the watering can last spring.', changed: '2026-05-22T18:05:00Z', links: ['0b7d4e1f22aa'], replaced_by: null,
+      text: '- Kindly watered the [[Balcony]] during the trip in July.\n' },
+    { id: 'be2f3a4b5c6d', title: 'Soil drainage', kind: 'lesson', line: 'Clay pebbles stopped root rot after the wet autumn.', changed: '2026-11-28T13:50:00Z', links: ['5f0c2a9b71de', 'cf3a4b5c6d7e'], replaced_by: null,
+      text: '- Added a layer of clay pebbles beneath the [[Lemon tree]].\n- Learned after losing herbs in [[Old pot]].\n' },
+    { id: 'ad1e2f3a4b5c', title: 'Terrace bench', kind: 'idea', line: 'Cedar bench with hidden storage for soil bags.', changed: '2026-10-30T20:12:00Z', links: ['0b7d4e1f22aa'], replaced_by: null,
+      text: '- Could fit along the west wall of the [[Balcony]].\n' },
+    { id: '2b3c4d5e6f7a', title: 'Watering routine', kind: 'decision', line: 'Twice a week in summer, once every ten days in winter.', changed: '2026-12-18T10:00:00Z', links: ['5f0c2a9b71de', '1a2b3c4d5e6f', '3c4d5e6f7a8b'], replaced_by: null,
+      text: '- Water [[Lemon tree]] and [[Herbs]] deeply when the top inch is dry.\n- Replaces [[Old watering plan]].\n  noted:: [[Dec 18th, 2026]]\n' },
+    { id: '5e6f7a8b9c0d', title: 'Window light', kind: 'concept', line: 'South-facing glass gives six hours of direct sun.', changed: '2026-07-11T14:25:00Z', links: ['0b7d4e1f22aa', '1a2b3c4d5e6f'], replaced_by: null,
+      text: '- Afternoon light reaches the [[Balcony]] and keeps [[Herbs]] compact.\n' },
+    { id: '9c0d1e2f3a4b', title: 'Winter shelter', kind: 'question', line: 'Should the pot move indoors before frost?', changed: '2026-12-22T21:15:00Z', links: ['5f0c2a9b71de', '0b7d4e1f22aa'], replaced_by: null,
+      text: '- Check forecast nights below 2 C for the [[Lemon tree]] on the [[Balcony]].\n' },
+  ];
+  const list = entries.map(({ text: _, ...meta }) => meta).sort((a, b) => a.title.localeCompare(b.title));
+  const texts = new Map(entries.map((e) => [e.id, { title: e.title, text: e.text, cut: false }]));
+  return { list, texts };
+}
+
+function noteMark(list, leftOut) {
+  return `n_${sha(JSON.stringify([list, leftOut])).toString('base64url').slice(0, 22)}`;
+}
+
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000' };
+  const nb = defaultNotebook();
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000',
+    notes: nb.list, noteTexts: nb.texts, notebook: 'ok', leftOut: 0, laidOverride: undefined };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   let refused = 0;
   let news = 0;
   /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
-   *  and can't be told anything in the middle of an answer, 'silent' the last one before she could write first. */
-  const lacks = (what) => door.older === true || (what === 'began' && !!door.older) || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
+   *  and can't be told anything in the middle of an answer, 'silent' the last one before she could write first, 'notes' the one before section 12. */
+  const lacks = (what) => door.older === true || (what === 'notes' && !!door.older) || (what === 'began' && !!door.older && door.older !== 'notes') || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
@@ -153,7 +198,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       return;
     }
     run.begun = !has('asleep');
-    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0 });
+    const hisLaid = /lemon/i.test(his) && !lacks('notes') && door.notebook === 'ok' ? ['5f0c2a9b71de', '0b7d4e1f22aa'] : undefined;
+    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0, ...(hisLaid ? { laid: hisLaid } : {}) });
     door.seenTo = String(Date.now()); // his own message says that he has seen what she began before it
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); while (has('night') && !run.stopped && door.novie === 'asleep') await wait(stepMs); run.begun = true; }
     if (has('cut')) run.hangUp();
@@ -222,7 +268,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
       let older = null;
       if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map(({ began, ...m }) => ({ event: 'message', ...m, ...(began && !lacks('began') ? { began } : {}) })), { event: 'page', older }];
+      return [...door.history.slice(start, end).map(({ began, laid, ...m }) => ({ event: 'message', ...m, ...(began && !lacks('began') ? { began } : {}), ...(laid && m.who === 'him' && !lacks('notes') ? { laid } : {}) })), { event: 'page', older }];
     },
     seen(body) {
       needPass(body);
@@ -231,11 +277,49 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (upTo > door.seenTo) door.seenTo = upTo;
       return [{ event: 'seen', mark: door.seenTo }];
     },
+    notes(body) {
+      needPass(body);
+      if (door.notebook === 'missing') return [{ event: 'notes', mark: null, notes: [], left_out: 0, reason: 'no_notebook' }];
+      if (door.notebook === 'unreadable') return [{ event: 'notes', mark: null, notes: [], left_out: 0, reason: 'unreadable' }];
+      const mark = noteMark(door.notes, door.leftOut);
+      if (body.mark && body.mark === mark) return [{ event: 'notes', mark, same: true }];
+      return [{ event: 'notes', mark, notes: door.notes, left_out: door.leftOut, reason: null }];
+    },
+    note(body) {
+      needPass(body);
+      if (door.notebook !== 'ok') throw new Problem('not_found');
+      const found = door.noteTexts instanceof Map ? door.noteTexts.get(body.note) : door.noteTexts?.[body.note];
+      if (!found) throw new Problem('not_found');
+      const names = {};
+      if (door.older !== 'notes_no_names') {
+        if (plain(found.names)) {
+          for (const [k, v] of Object.entries(found.names)) {
+            if (Object.keys(names).length >= 100) break;
+            if (k && k.length <= 120 && aNoteId(v)) names[k] = v;
+          }
+        } else {
+          const byTitle = new Map();
+          for (const n of door.notes) {
+            const k = n.title.toLowerCase();
+            byTitle.set(k, byTitle.has(k) ? null : n.id);
+          }
+          for (const m of String(found.text || '').matchAll(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g)) {
+            const key = m[1].trim();
+            if (!key || key.length > 120 || Object.hasOwn(names, key)) continue;
+            const target = byTitle.get(key.toLowerCase());
+            if (target && Object.keys(names).length < 100) names[key] = target;
+          }
+        }
+      }
+      return [{ event: 'note', note: body.note, title: found.title, text: found.text, cut: !!found.cut, ...(door.older === 'notes_no_names' ? {} : { names }) }];
+    },
     status(body) {
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), approval: open.map(card).find(Boolean) ?? null }];
+      const lastHis = door.history.findLast((m) => m.who === 'him');
+      const laid = door.laidOverride !== undefined ? door.laidOverride : (lastHis?.laid?.length ? { ids: lastHis.laid, at: lastHis.at } : null);
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...(lacks('notes') ? {} : { laid }), approval: open.map(card).find(Boolean) ?? null }];
     },
   };
 
@@ -258,7 +342,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || ((what === 'notes' || what === 'note') && lacks('notes')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
@@ -305,7 +389,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     door.history.push(m);
     door.begun = { message: m.message, at: m.at, mark: String(news) };
   };
-  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; if ('noteTexts' in what) door.noteTexts = what.noteTexts instanceof Map ? what.noteTexts : new Map(Object.entries(what.noteTexts || {})); for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'notes', 'notebook', 'leftOut', 'laidOverride']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 

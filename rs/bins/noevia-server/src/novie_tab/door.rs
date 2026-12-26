@@ -11,6 +11,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -21,8 +22,10 @@ use tokio::time::timeout;
 pub const SILENCE: Duration = Duration::from_secs(45);
 /// A short request is over by then or not at all.
 const SHORT: Duration = Duration::from_secs(30);
-/// The longest line: 512 KiB of her text with every byte escaped.
+/// The longest line for ordinary events: 4 MiB.
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
+/// Headroom above 4 MiB solely for `do: "notes"` (JSON envelope + metadata around a 4 MiB `notes` payload).
+const LONGEST_NOTES_LINE: usize = LONGEST_LINE + 64 * 1024;
 /// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
 const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
 /// The name the pinned host key is filed under, so it does not depend on the address.
@@ -271,6 +274,192 @@ where
     T: serde::de::DeserializeOwned,
 {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// A short line of foreign words: at most `MOST` characters, none invisible, no newlines.
+pub const MAX_NOTES: usize = 2000;
+pub const MAX_NOTE_LINKS: usize = 100;
+pub const MAX_NOTE_NAMES: usize = 100;
+pub const MAX_NOTE_NAME_CHARS: usize = 120;
+pub const MAX_NOTE_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_LAID: usize = 5;
+
+/// Parsed entries from a `notes` response; damaged entries are dropped and counted rather than emptying the list.
+#[derive(Default)]
+pub struct NotesBatch {
+    pub items: Vec<NoteSummary>,
+    pub dropped: u64,
+}
+
+/// Deserializes the `notes` array, leaving out damaged entries and counting them in `dropped`.
+fn note_summaries<'de, D>(d: D) -> Result<NotesBatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Value::Array(raw) = Value::deserialize(d)? else {
+        return Err(serde::de::Error::custom("notes must be an array"));
+    };
+    let mut items = Vec::with_capacity(raw.len().min(MAX_NOTES));
+    let mut dropped = 0u64;
+    for entry in raw {
+        if items.len() >= MAX_NOTES {
+            dropped = dropped.saturating_add(1);
+            continue;
+        }
+        match serde_json::from_value::<NoteSummary>(entry) {
+            Ok(summary) => items.push(summary),
+            Err(_) => dropped = dropped.saturating_add(1),
+        }
+    }
+    Ok(NotesBatch { items, dropped })
+}
+
+/// Deserializes the closed `names` map on `note`: exact link text (1..=120 chars, no control/invisible) to valid `Id`, capped at 100.
+fn note_names<'de, D>(d: D) -> Result<BTreeMap<String, Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Ok(Value::Object(raw)) = Value::deserialize(d) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        if out.len() >= MAX_NOTE_NAMES {
+            break;
+        }
+        let len = k.chars().count();
+        if len == 0
+            || len > MAX_NOTE_NAME_CHARS
+            || k.chars().any(|c| c.is_control() || is_invisible(c))
+        {
+            continue;
+        }
+        if let Ok(id) = serde_json::from_value::<Id>(v) {
+            out.insert(k, id);
+        }
+    }
+    Ok(out)
+}
+
+/// Deduplicates `ids` while preserving order and enforcing `max`.
+pub fn clean_ids(ids: Vec<Id>, max: usize) -> Vec<Id> {
+    let mut out = Vec::with_capacity(ids.len().min(max));
+    for id in ids {
+        if out.len() >= max {
+            break;
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Truncates `s` to at most `max_bytes` on a UTF-8 character boundary.
+pub fn truncate_utf8(mut s: String, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    (s, true)
+}
+
+/// Deserializes a closed note kind; any unknown or malformed value becomes `None` (`null`).
+fn note_kind<'de, D>(d: D) -> Result<Option<NoteKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// Deserializes a list of ids, keeping only valid ones, deduplicated and capped at `MAX_NOTE_LINKS`.
+fn note_links<'de, D>(d: D) -> Result<Vec<Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    let parsed = items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Id>(v).ok())
+        .collect();
+    Ok(clean_ids(parsed, MAX_NOTE_LINKS))
+}
+
+/// Deserializes `laid` ids: 1..=5 valid unique ids.
+fn laid_ids<'de, D>(d: D) -> Result<Vec<Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items: Vec<Id> = Vec::deserialize(d)?;
+    let cleaned = clean_ids(items, MAX_LAID);
+    if cleaned.is_empty() {
+        return Err(serde::de::Error::custom("empty laid"));
+    }
+    Ok(cleaned)
+}
+
+/// Closed list of shared notebook note kinds. Unknown kinds become `null`.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Project,
+    Person,
+    Decision,
+    Preference,
+    System,
+    Concept,
+    Source,
+    Question,
+    Idea,
+    Thing,
+    Lesson,
+}
+
+/// Why a notebook list is empty instead of showing notes.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteReason {
+    NoNotebook,
+    Unreadable,
+}
+
+/// One entry in the shared notebook list. Does not implement `Debug` so note titles/lines never hit logs.
+#[derive(Serialize, Deserialize)]
+pub struct NoteSummary {
+    pub id: Id,
+    pub title: Words<120>,
+    #[serde(default, deserialize_with = "note_kind")]
+    pub kind: Option<NoteKind>,
+    #[serde(default, deserialize_with = "if_good")]
+    pub line: Option<Words<160>>,
+    pub changed: Time,
+    #[serde(default, deserialize_with = "note_links")]
+    pub links: Vec<Id>,
+    #[serde(default, deserialize_with = "if_good")]
+    pub replaced_by: Option<Id>,
+}
+
+impl NoteSummary {
+    /// Normalises optional text and caps/deduplicates links before emitting to the page.
+    pub fn clean(mut self) -> Self {
+        self.line = self.line.filter(|w| !w.0.trim().is_empty());
+        self.links = clean_ids(self.links, MAX_NOTE_LINKS);
+        self
+    }
+}
+
+/// Shared notes laid beside his newest message in `status`. Does not implement `Debug`.
+#[derive(Serialize, Deserialize)]
+pub struct LaidStatus {
+    #[serde(deserialize_with = "laid_ids")]
+    pub ids: Vec<Id>,
+    pub at: Time,
 }
 
 /// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
@@ -614,9 +803,32 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        /// Shared notes laid beside his message. Only for `who: him`.
+        #[serde(default, deserialize_with = "if_good")]
+        laid: Option<Vec<Id>>,
     },
     Page {
         older: Option<Id>,
+    },
+    Notes {
+        #[serde(default, deserialize_with = "if_good")]
+        mark: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        same: Option<bool>,
+        #[serde(default, deserialize_with = "note_summaries")]
+        notes: NotesBatch,
+        #[serde(default)]
+        left_out: u64,
+        #[serde(default, deserialize_with = "if_good")]
+        reason: Option<NoteReason>,
+    },
+    Note {
+        note: Id,
+        title: Words<120>,
+        text: String,
+        cut: bool,
+        #[serde(default, deserialize_with = "note_names")]
+        names: BTreeMap<String, Id>,
     },
     State {
         unlocked: bool,
@@ -641,6 +853,9 @@ pub enum Event {
         /// The open chat, for `seen`. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat: Option<Id>,
+        /// Shared notes laid beside his newest message. Missing: older door or unknown; null: none.
+        #[serde(default, deserialize_with = "if_said")]
+        laid: Option<Option<Box<LaidStatus>>>,
         approval: Option<Card>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
@@ -724,6 +939,8 @@ impl Event {
             | Event::Answered { .. }
             | Event::Message { .. }
             | Event::Page { .. }
+            | Event::Notes { .. }
+            | Event::Note { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::Unknown => return None,
@@ -788,6 +1005,7 @@ impl Refusal {
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,
+    max_line: usize,
 }
 
 impl Ask {
@@ -805,7 +1023,12 @@ impl Ask {
         }
         let mut line = Value::Object(body).to_string().into_bytes();
         line.push(b'\n');
-        Ask { id, line }
+        let max_line = if what == "notes" {
+            LONGEST_NOTES_LINE
+        } else {
+            LONGEST_LINE
+        };
+        Ask { id, line, max_line }
     }
 
     #[cfg(test)]
@@ -927,7 +1150,7 @@ pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
     let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
         return Err(Refusal::Lost);
     };
-    let Ask { id, line } = ask;
+    let Ask { id, line, max_line } = ask;
     let said = timeout(SHORT, async {
         say.write_all(&line).await?;
         say.shutdown().await
@@ -937,7 +1160,7 @@ pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
     drop(say);
     Ok(Answer {
         _ssh: ssh,
-        lines: Lines::new(BufReader::new(hear), id),
+        lines: Lines::with_limit(BufReader::new(hear), id, max_line),
     })
 }
 
@@ -985,17 +1208,23 @@ pub struct Lines<R> {
     n: u64,
     over: bool,
     read: usize,
+    max_line: usize,
     line: Vec<u8>,
 }
 
 impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
     pub fn new(from: R, id: String) -> Self {
+        Lines::with_limit(from, id, LONGEST_LINE)
+    }
+
+    pub fn with_limit(from: R, id: String, max_line: usize) -> Self {
         Lines {
             from,
             id,
             n: 0,
             over: false,
             read: 0,
+            max_line,
             line: Vec::new(),
         }
     }
@@ -1046,7 +1275,12 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
                 .extend_from_slice(piece.get(..taken).unwrap_or_default());
             self.from.consume(taken);
             self.read += taken;
-            if self.line.len() > LONGEST_LINE {
+            let content_len = if end.is_some() {
+                self.line.len().saturating_sub(1)
+            } else {
+                self.line.len()
+            };
+            if content_len > self.max_line {
                 return Err(Refusal::Odd);
             }
             if end.is_some() {

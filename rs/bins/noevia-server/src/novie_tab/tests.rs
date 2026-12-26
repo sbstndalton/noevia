@@ -2,7 +2,7 @@
 //! page. The rest is in tests/suite_2/novie_tab.rs, against the made-up door.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::door::{ssh_arguments, Code, Event, Lines, Options, Purpose};
+use super::door::{ssh_arguments, Code, Event, Lines, Options, Purpose, MAX_NOTE_NAMES};
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -255,6 +255,8 @@ async fn the_examples_of_the_format_are_understood() {
             "approval" => "approval",
             "history" => "history",
             "seen" => "seen",
+            "notes" => "notes",
+            "note" => "note",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -754,4 +756,295 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
     for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }
+}
+
+/// Shared notebook entries: closed kind list (unknown -> null), lengths enforced, extra fields dropped, UTF-8 safe cut.
+#[test]
+fn notes_closed_list_unknown_kind_and_lengths() {
+    use super::door::{clean_ids, truncate_utf8, NoteSummary, MAX_NOTE_LINKS, MAX_NOTE_TEXT_BYTES};
+    let links: Vec<String> = (0..120).map(|i| format!("n{i}")).collect();
+    let mut dup_links = links.clone();
+    dup_links.insert(0, "n0".into());
+    dup_links.insert(1, "bad id!".into());
+    let summary: NoteSummary = serde_json::from_value(json!({
+        "id": "5f0c2a9b71de",
+        "title": format!("A\u{202e}\n{}", "ü".repeat(150)),
+        "kind": "diary",
+        "line": format!("   \u{200b}{}", "x".repeat(200)),
+        "changed": "2026-12-20T17:03:00Z",
+        "links": dup_links,
+        "replaced_by": "0b7d4e1f22aa",
+        "secret": "MARKER"
+    }))
+    .unwrap();
+    let cleaned = json!(summary.clean());
+    assert_eq!(cleaned["kind"], Value::Null);
+    assert_eq!(cleaned["title"].as_str().unwrap().chars().count(), 120);
+    assert!(!cleaned["title"].as_str().unwrap().contains('\u{202e}'));
+    assert!(!cleaned["title"].as_str().unwrap().contains('\n'));
+    assert_eq!(cleaned["line"].as_str().unwrap().chars().count(), 160);
+    assert_eq!(cleaned["links"].as_array().unwrap().len(), MAX_NOTE_LINKS);
+    assert_eq!(cleaned["links"][0], json!("n0"));
+    assert!(cleaned.get("secret").is_none());
+
+    // Whitespace-only line becomes null; non-string kind becomes null; valid kind stays.
+    let blank: NoteSummary = serde_json::from_value(json!({
+        "id": "0b7d4e1f22aa",
+        "title": "Balcony",
+        "kind": 42,
+        "line": "  \u{200b}\n ",
+        "changed": "2026-08-01T08:00:00Z",
+        "links": [],
+        "replaced_by": null
+    }))
+    .unwrap();
+    let blank = json!(blank.clean());
+    assert_eq!(blank["kind"], Value::Null);
+    assert_eq!(blank["line"], Value::Null);
+
+    let known: NoteSummary = serde_json::from_value(json!({
+        "id": "1a2b3c4d5e6f",
+        "title": "Herbs",
+        "kind": "project",
+        "line": "Basil",
+        "changed": "2026-12-12T11:30:00Z"
+    }))
+    .unwrap();
+    assert_eq!(json!(known.clean())["kind"], json!("project"));
+
+    // UTF-8 safe truncation at 64 KiB.
+    let multi = "ä".repeat(MAX_NOTE_TEXT_BYTES);
+    let (cut_text, was_cut) = truncate_utf8(multi, MAX_NOTE_TEXT_BYTES);
+    assert!(was_cut);
+    assert!(cut_text.len() <= MAX_NOTE_TEXT_BYTES);
+    let (same_text, not_cut) = truncate_utf8("hello".into(), MAX_NOTE_TEXT_BYTES);
+    assert!(!not_cut && same_text == "hello");
+
+    // clean_ids deduplicates and enforces cap.
+    let ids = ["a", "b", "a", "c", "d", "e", "f"]
+        .into_iter()
+        .map(|s| Id::try_from(s.to_owned()).unwrap())
+        .collect();
+    assert_eq!(clean_ids(ids, 4).len(), 4);
+}
+
+/// `laid` in `status`: missing -> omitted, null -> null, valid -> kept (capped at 5), malformed -> omitted.
+#[test]
+fn laid_in_status_and_history_is_closed() {
+    let state = |more: Value| {
+        let mut line = json!({"event": "state", "unlocked": true});
+        for (k, v) in more.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        let Event::State { laid, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        laid.map(|l| json!(l))
+    };
+    assert_eq!(state(json!({})), None);
+    assert_eq!(state(json!({"laid": null})), Some(Value::Null));
+    let good = json!({"ids": ["5f0c2a9b71de", "0b7d4e1f22aa"], "at": "2026-12-31T09:12:07Z"});
+    assert_eq!(state(json!({"laid": good})), Some(good.clone()));
+    let too_many = json!({
+        "ids": ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
+        "at": "2026-12-31T09:12:07Z"
+    });
+    assert_eq!(
+        state(json!({"laid": too_many})).unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    for bad in [
+        json!({"ids": [], "at": "2026-12-31T09:12:07Z"}),
+        json!({"ids": ["bad id"], "at": "2026-12-31T09:12:07Z"}),
+        json!({"ids": ["5f0c2a9b71de"], "at": "yesterday"}),
+        json!("5f0c2a9b71de"),
+    ] {
+        assert_eq!(state(json!({"laid": bad})), None);
+    }
+
+    // Event::Notes and Event::Note never pass through `for_page`.
+    let notes_ev: Event = serde_json::from_value(json!({
+        "event": "notes", "mark": "n_1", "same": true
+    }))
+    .unwrap();
+    assert!(notes_ev.for_page().is_none());
+    let note_ev: Event = serde_json::from_value(json!({
+        "event": "note", "note": "5f0c2a9b71de", "title": "Lemon tree", "text": "hi", "cut": false
+    }))
+    .unwrap();
+    assert!(note_ev.for_page().is_none());
+}
+
+/// One damaged note inside `notes` is dropped and counted in `dropped` instead of emptying the list.
+#[test]
+fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
+    let ev: Event = serde_json::from_value(json!({
+        "event": "notes",
+        "mark": "n_mix",
+        "left_out": 2,
+        "notes": [
+            {
+                "id": "5f0c2a9b71de",
+                "title": "Lemon tree",
+                "kind": "thing",
+                "line": "Blue pot",
+                "changed": "2026-12-20T17:03:00Z",
+                "links": [],
+                "replaced_by": null
+            },
+            { "id": "bad id!", "title": "Bad", "changed": "2026-12-20T17:03:00Z" },
+            { "id": "no_title", "changed": "2026-12-20T17:03:00Z" },
+            { "id": "bad_time", "title": "Bad time", "changed": "not-a-date" },
+            42
+        ]
+    }))
+    .unwrap();
+    let Event::Notes {
+        notes, left_out, ..
+    } = ev
+    else {
+        unreachable!()
+    };
+    assert_eq!(notes.items.len(), 1);
+    assert_eq!(json!(notes.items[0].title), json!("Lemon tree"));
+    assert_eq!(notes.dropped, 4);
+    assert_eq!(left_out.saturating_add(notes.dropped), 6);
+
+    // Closed `names` map on `note`: drops empty, >120 chars, invisible/control, bad id, caps at 100.
+    let mut bad_names = serde_json::Map::new();
+    let long_key = "x".repeat(121);
+    bad_names.insert("Balcony".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert("".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert(long_key.clone(), json!("0b7d4e1f22aa"));
+    bad_names.insert("Bad\u{202e}name".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert("Ctrl\nname".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert("BadId".into(), json!("not an id"));
+    for i in 0..10 {
+        bad_names.insert(format!("Note {i}"), json!(format!("id_{i}")));
+    }
+    let Event::Note {
+        names: filtered, ..
+    } = serde_json::from_value(json!({
+        "event": "note",
+        "note": "5f0c2a9b71de",
+        "title": "Lemon tree",
+        "text": "See [[Balcony]].",
+        "cut": false,
+        "names": bad_names
+    }))
+    .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(filtered.len(), 11);
+    assert_eq!(
+        filtered.get("Balcony").map(|v| json!(v)),
+        Some(json!("0b7d4e1f22aa"))
+    );
+    assert!(!filtered.contains_key(""));
+    assert!(!filtered.contains_key(&long_key));
+    assert!(!filtered.contains_key("Bad\u{202e}name"));
+    assert!(!filtered.contains_key("Ctrl\nname"));
+    assert!(!filtered.contains_key("BadId"));
+
+    // Cap at MAX_NOTE_NAMES (100).
+    let mut many_names = serde_json::Map::new();
+    for i in 0..105 {
+        many_names.insert(format!("Note {i:03}"), json!(format!("id_{i}")));
+    }
+    let Event::Note { names, .. } = serde_json::from_value(json!({
+        "event": "note",
+        "note": "5f0c2a9b71de",
+        "title": "Lemon tree",
+        "text": "See [[Balcony]].",
+        "cut": false,
+        "names": many_names
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(names.len(), MAX_NOTE_NAMES);
+
+    // Older door without `names` yields empty map.
+    let Event::Note { names: empty, .. } = serde_json::from_value(json!({
+        "event": "note",
+        "note": "5f0c2a9b71de",
+        "title": "Lemon tree",
+        "text": "See [[Balcony]].",
+        "cut": false
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    assert!(empty.is_empty());
+}
+
+/// Ordinary lines allow exactly 4 MiB (+ `\n`) and refuse 4 MiB + 1; `notes` gets envelope headroom and refuses 1 over.
+#[tokio::test]
+async fn line_limits_allow_exact_boundary_and_extra_headroom_for_notes_only() {
+    let base = 4 * 1024 * 1024;
+    let notes_max = base + 64 * 1024;
+
+    let make_text_line = |total_no_nl: usize| {
+        let prefix = r#"{"v":1,"id":"me","n":0,"event":"text","add":""#;
+        let suffix = r#""}"#;
+        let pad = total_no_nl - prefix.len() - suffix.len();
+        format!("{prefix}{}{suffix}\n", "a".repeat(pad))
+    };
+    let make_notes_line = |total_no_nl: usize| {
+        let prefix = r#"{"v":1,"id":"me","n":0,"event":"notes","mark":"n_1","notes":[],"left_out":0,"reason":null,"pad":""#;
+        let suffix = r#""}"#;
+        let pad = total_no_nl - prefix.len() - suffix.len();
+        format!("{prefix}{}{suffix}\n", "a".repeat(pad))
+    };
+
+    // Ordinary line: exactly 4 MiB + \n passes; 4 MiB + 1 + \n is refused.
+    let exact = make_text_line(base);
+    assert_eq!(exact.len(), base + 1);
+    let mut lines = Lines::new(exact.as_bytes(), "me".into());
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Ok(Event::Text { .. })
+    ));
+
+    let over = make_text_line(base + 1);
+    assert_eq!(over.len(), base + 2);
+    let mut lines = Lines::new(over.as_bytes(), "me".into());
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Err(door::Refusal::Odd)
+    ));
+
+    // A 4 MiB + 100 byte `notes` line passes with the notes limit (and fails with the ordinary limit).
+    let big_notes = make_notes_line(base + 100);
+    let mut lines = Lines::new(big_notes.as_bytes(), "me".into());
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Err(door::Refusal::Odd)
+    ));
+    let mut lines = Lines::with_limit(big_notes.as_bytes(), "me".into(), notes_max);
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Ok(Event::Notes { .. })
+    ));
+
+    // Notes line: exactly notes_max + \n passes; notes_max + 1 + \n is refused.
+    let notes_exact = make_notes_line(notes_max);
+    assert_eq!(notes_exact.len(), notes_max + 1);
+    let mut lines = Lines::with_limit(notes_exact.as_bytes(), "me".into(), notes_max);
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Ok(Event::Notes { .. })
+    ));
+
+    let notes_over = make_notes_line(notes_max + 1);
+    assert_eq!(notes_over.len(), notes_max + 2);
+    let mut lines = Lines::with_limit(notes_over.as_bytes(), "me".into(), notes_max);
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Err(door::Refusal::Odd)
+    ));
 }

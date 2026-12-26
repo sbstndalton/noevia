@@ -318,6 +318,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.waiting.old": "Ce qui en est affiché n’est peut-être plus à jour.",
   "shell.waiting.locked": "{place} : non affiché tant que le verrou de lecture du Journal est actif.",
   "rail.hers.talk": "Notre conversation",
+  "rail.hers.notes": "Ses notes",
   "rail.hers.earlier": "Tâches précédentes",
   "rail.hers.stop": "Arrêter les tâches précédentes",
   "rail.hers.resume": "Reprendre les tâches",

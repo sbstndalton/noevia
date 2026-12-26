@@ -15,13 +15,15 @@ export interface Her {
   asleepOver: boolean;
   /** She has written to him first, and he hasn't seen it yet. */
   wrote: boolean;
+  /** True only when unlocked and her door supports shared notes (false on older doors or when locked). */
+  notes: boolean;
   /** Stops what she is doing, and says whether that worked. */
   stop: (() => Promise<boolean>) | null;
 }
 /** Older than this, nobody knows any more how she is: the page asks every minute or two. */
 const STALE_MS = 180_000;
 let stale: ReturnType<typeof setTimeout> | undefined;
-const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, stop: null };
+const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, notes: false, stop: null };
 let her = NOBODY;
 const readers = new Set<() => void>();
 
@@ -34,7 +36,7 @@ export function tellHer(next: Her | null): void {
   put(next ?? NOBODY);
 }
 function put(to: Her): void {
-  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.stop === her.stop) return;
+  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.notes === her.notes && to.stop === her.stop) return;
   her = to;
   for (const fn of [...readers]) fn();
 }

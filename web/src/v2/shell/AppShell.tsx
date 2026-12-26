@@ -57,6 +57,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NovieNotes = lazyNamed(() => import('../surfaces/NovieNotes'), 'NovieNotes');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -99,11 +100,14 @@ function AgentsRoute() {
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
+  const sub = useSubroute();
   const novie = useNovieHome();
   const plain = useSubroute() === '';
   if (novie.on && plain) return <NovieChat />;
+  const notes = sub === 'notes';
+  if (novie.on && notes) return <NovieNotes />;
   // The old page is not drawn first and then taken away again.
-  if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
+  if (!novie.known && (plain || notes)) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
   // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
   if (failed) return <AgentsUnreachable />;
@@ -240,7 +244,7 @@ function Shell() {
   const pageSub = useSubroute();
   /** On the talk with her itself, not on the earlier tasks beside it. */
   const withHer = novie.on && !activeApp && surface === 'agents' && !pageSub;
-  const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
+  const herClosed = novie.on && !activeApp && pageSurface === 'agents' && (() => { const s = overlaid ? parseHash(beneath).rest[0] : pageSub; return !s || s === 'notes'; })() && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();

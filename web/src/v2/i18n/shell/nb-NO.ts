@@ -318,6 +318,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.waiting.old": "Det som vises derfra, kan være utdatert.",
   "shell.waiting.locked": "{place}: vises ikke mens Dagbok-leselåsen er på.",
   "rail.hers.talk": "Samtalen vår",
+  "rail.hers.notes": "Notatene hennes",
   "rail.hers.earlier": "Tidligere oppgaver",
   "rail.hers.stop": "Stopp tidligere oppgaver",
   "rail.hers.resume": "Gjenoppta oppgavene",

@@ -318,6 +318,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.waiting.old": "Quello che vedi da lì potrebbe non essere aggiornato.",
   "shell.waiting.locked": "{place}: non viene mostrato finché il blocco di lettura del Diario è attivo.",
   "rail.hers.talk": "La nostra conversazione",
+  "rail.hers.notes": "Le sue note",
   "rail.hers.earlier": "Attività precedenti",
   "rail.hers.stop": "Ferma le attività precedenti",
   "rail.hers.resume": "Riprendi le attività",

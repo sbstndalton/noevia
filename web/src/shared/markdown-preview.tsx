@@ -47,10 +47,10 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
  *  the reason it exists. So a remote source instead opens as a real link, in a new tab, only on
  *  request; anything this renderer has no sanitiser for falls back to plain text, exactly like the
  *  link branch above it. */
-function MarkdownImage({ alt, src }: { alt: string; src: string }) {
+function MarkdownImage({ alt, src, inlineImages = true }: { alt: string; src: string; inlineImages?: boolean }) {
   const t = useT();
   const kind = classifyImageSrc(src);
-  if (kind === 'unsafe') return <span>{alt || src} ({src})</span>;
+  if (kind === 'unsafe' || (kind === 'inline' && !inlineImages)) return <span>{alt || src} ({src})</span>;
   if (kind === 'inline') return <img className="md-image" src={src} alt={alt} loading="lazy" />;
   const host = imageHost(src);
   const label = alt || t('diary.markdown.image.alt');
@@ -209,14 +209,20 @@ function ScrollTable({ children }: { children: ReactNode }) {
     aria-label={more ? t('diary.markdown.tableScroll') : undefined} data-more={more || undefined}>{children}</div></div>;
 }
 
-export function MarkdownPreview({ text, internalLink, wikiLink, properties = false, autolink = false }: {
+export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = false, inlineImages = true, strikethrough = false, properties = false, autolink = false }: {
   text: string;
   /** #1474: chat replies link a bare http(s) URL; the Diary renders its text exactly as before. */
   autolink?: boolean;
+  /** False for foreign note text: never auto-render even inline `data:` images. */
+  inlineImages?: boolean;
+  /** Opt-in `~~crossed out~~` rendering for surfaces that need it (e.g. Her notes); off by default so Chat and Diary stay unchanged. */
+  strikethrough?: boolean;
   internalLink?: (href: string) => (() => void) | undefined;
   /** Obsidian-style `[[links]]`. Parsed only where a surface knows how to open one, so text
    *  that merely contains double brackets keeps rendering exactly as it did. */
   wikiLink?: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | undefined;
+  /** When true, unresolved `[[links]]` render as plain text without a "no file of that name" tooltip (e.g. ambiguous titles). */
+  wikiLinkPlain?: boolean;
   /** Show a leading YAML block as properties instead of as body text. Off by default: a chat
    *  message that opens with three dashes is not a note with properties. */
   properties?: boolean;
@@ -229,9 +235,12 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
   // ")" and truncated the href mid-URL.
   // The inline tokens, as one capture group so split() keeps each match. A bare URL is one more
   // alternative, added only where autolinking is on (chat replies).
-  const INLINE_TOKENS = wikiLink
+  const baseTokens = wikiLink
     ? /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[\[[^\[\]\n]*\]\]|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g
     : /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+  const INLINE_TOKENS = strikethrough
+    ? new RegExp(baseTokens.source.replace(/\)$/, () => '|~~[^~\\n]+~~)'), 'g')
+    : baseTokens;
   const splitter = autolink ? new RegExp(INLINE_TOKENS.source.replace(/\)$/, () => `|${BARE_URL})`), 'g') : INLINE_TOKENS;
   // Code inside bold: the model writes **`name()`**. Only the backticks are read there; everything else in bold stays the text it is.
   const bold = (body: string, inCell: boolean) => body.split(/(`[^`]+`)/).map((part, i) =>
@@ -251,13 +260,14 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
       if (part.startsWith('\\*\\*')) return '**' + part.slice(4);
       if (part === '<\\!--') return '<!--';
       if (part.startsWith('**')) return <strong key={i}>{bold(unescapeOpener(part.slice(2, -2)), inCell)}</strong>;
+      if (strikethrough && part.length > 4 && part.startsWith('~~') && part.endsWith('~~')) return <del key={i}>{inline(part.slice(2, -2), inCell)}</del>;
       // Checked before the plain-link branch below: `![alt](src)` contains `[alt](src)` as a
       // substring, so without its own branch the leading "!" leaked as stray text while the rest
       // was treated as a link (#390).
       if (part.startsWith('![')) {
         const split = part.indexOf('](');
         if (split !== -1 && part.endsWith(')')) {
-          return <MarkdownImage key={i} alt={part.slice(2, split)} src={part.slice(split + 2, -1)} />;
+          return <MarkdownImage key={i} alt={part.slice(2, split)} src={part.slice(split + 2, -1)} inlineImages={inlineImages} />;
         }
       }
       if (wikiLink && part.startsWith('[[') && part.endsWith(']]')) {
@@ -271,8 +281,10 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
         const label = alias || (heading && !target ? heading : target) || part;
         const open = wikiLink({ target, heading, alias });
         return open
-          ? <button key={i} className="diary-markdown-link" onClick={open}>{label}</button>
-          : <span key={i} className="diary-markdown-link-missing" title={t('diary.markdown.noFileOfThatName')}>{label}</span>;
+          ? <button key={i} type="button" className="diary-markdown-link" onClick={open}>{label}</button>
+          : wikiLinkPlain
+            ? <span key={i} className="md-wikilink-plain">{label}</span>
+            : <span key={i} className="diary-markdown-link-missing" title={t('diary.markdown.noFileOfThatName')}>{label}</span>;
       }
       if (part.startsWith('`')) return <code key={i}>{part.slice(1, -1)}</code>;
       if (part.startsWith('[')) {

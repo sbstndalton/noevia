@@ -318,6 +318,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.waiting.old": "Wat hier daarvan staat, is misschien niet meer actueel.",
   "shell.waiting.locked": "{place}: wordt niet getoond zolang de Dagboek-leesvergrendeling aanstaat.",
   "rail.hers.talk": "Ons gesprek",
+  "rail.hers.notes": "Haar notities",
   "rail.hers.earlier": "Eerdere taken",
   "rail.hers.stop": "Eerdere taken stoppen",
   "rail.hers.resume": "Taken hervatten",
