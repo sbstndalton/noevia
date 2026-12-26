@@ -3,6 +3,7 @@
 "use strict";
 const fs = require("fs");
 const zlib = require("zlib");
+const { createTracker, request: lineRequest, openStream } = require("./line-retry.cjs");
 
 function loadEnv(accountsEnv) {
   if (!accountsEnv) throw new Error("missing accounts env file path (set NOEVIA_QA_ACCOUNTS_ENV or pass accountsEnv)");
@@ -20,8 +21,9 @@ function getBaseUrl(baseUrl) {
   return b;
 }
 
-const session = (baseUrl) => {
+const session = (baseUrl, opts = {}) => {
   const B = getBaseUrl(baseUrl);
+  const tracker = opts.tracker || createTracker();
   let jar = "";
   const hd = () => {
     const m = /cowork_csrf=([^;]+)/.exec(jar);
@@ -44,40 +46,51 @@ const session = (baseUrl) => {
     }
   };
   const call = async (m, p, b, ms = 30000) => {
-    const r = await fetch(B + p, {
+    const r = await lineRequest(B + p, {
       method: m,
       headers: hd(),
       body: b === undefined ? undefined : JSON.stringify(b),
-      signal: AbortSignal.timeout(ms),
+      timeoutMs: ms,
+      tracker,
     });
     keep(r);
-    const t = await r.text();
-    let j = null;
-    try { j = JSON.parse(t); } catch {}
-    return { st: r.status, j, t };
+    return { st: r.status, j: r.json, t: r.text, lineRetries: r.lineRetries, retryMs: r.retryMs };
   };
   const turn = async (body, ms = 180000) => {
-    const t0 = Date.now();
     const out = { types: {}, text: {}, samples: {}, toolResults: [], ms: 0 };
-    const r = await fetch(B + "/api/chat", {
+    const r = await openStream(B + "/api/chat", {
       method: "POST",
       headers: hd(),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(ms),
+      timeoutMs: ms,
+      tracker,
     });
+    const t0 = r.attemptStartMs;
+    if (r.lineRetries) {
+      out.lineRetries = r.lineRetries;
+      out.retryMs = r.retryMs;
+    }
     keep(r);
     out.st = r.status;
     if (r.status !== 200) {
-      out.body = (await r.text()).slice(0, 300);
+      const chunks = [];
+      for await (const c of r.res) chunks.push(c);
+      out.body = Buffer.concat(chunks).toString("utf8").slice(0, 300);
+      out.ms = Date.now() - t0;
       return out;
     }
-    const rd = r.body.getReader();
     let buf = "";
+    let timedOut = false;
+    const remaining = ms > 0 ? Math.max(1000, ms - (Date.now() - t0)) : 0;
+    const deadline = remaining > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          r.res.destroy(new Error("turn stream timed out"));
+        }, remaining)
+      : null;
     try {
-      for (;;) {
-        const x = await rd.read();
-        if (x.done) break;
-        buf += Buffer.from(x.value).toString("utf8");
+      for await (const value of r.res) {
+        buf += Buffer.from(value).toString("utf8");
         let k;
         while ((k = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, k).trim();
@@ -96,7 +109,9 @@ const session = (baseUrl) => {
         }
       }
     } catch (e) {
-      out.err = String(e.message || e);
+      out.err = timedOut ? "turn stream timed out" : String(e.message || e);
+    } finally {
+      if (deadline) clearTimeout(deadline);
     }
     out.ms = Date.now() - t0;
     return out;
@@ -107,7 +122,7 @@ const session = (baseUrl) => {
 const login = async (opts = {}) => {
   const baseUrl = getBaseUrl(opts.baseUrl);
   const env = loadEnv(opts.accountsEnv || process.env.NOEVIA_QA_ACCOUNTS_ENV);
-  const s = session(baseUrl);
+  const s = session(baseUrl, { tracker: opts.tracker });
   const r = await s.call("POST", "/api/auth/login/password", {
     username: env.QA_MEMBER_USER,
     password: env.QA_MEMBER_PASSWORD,

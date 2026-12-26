@@ -3,6 +3,7 @@
 // verifies egress proxy ready + grant/revoke, sandbox worktree execution, and code-verify.
 "use strict";
 const fs = require("fs");
+const { createTracker, request: lineRequest } = require("./line-retry.cjs");
 
 function usage() {
   console.log([
@@ -89,6 +90,7 @@ if (require.main === module) {
   const B = opts.baseUrl;
   const PID = opts.projectId;
 
+  const tracker = createTracker();
   (async () => {
     let jar = "";
     const hd = () => {
@@ -112,21 +114,22 @@ if (require.main === module) {
       }
     };
     const call = async (m, p, b, ms = 30000) => {
-      const r = await fetch(B + p, {
+      const r = await lineRequest(B + p, {
         method: m,
         headers: hd(),
         body: b === undefined ? undefined : JSON.stringify(b),
-        signal: AbortSignal.timeout(ms),
+        timeoutMs: ms,
+        tracker,
       });
       keep(r);
-      const t = await r.text();
-      let j = null;
-      try { j = JSON.parse(t); } catch {}
-      return { st: r.status, j, t };
+      return { st: r.status, j: r.json, t: r.text };
     };
     const check = (c, msg) => {
       console.log((c ? "PASS: " : "FAIL: ") + msg);
-      if (!c) process.exit(1);
+      if (!c) {
+        tracker.printSummary();
+        process.exit(1);
+      }
     };
 
     const lg = await call("POST", "/api/auth/login/password", {
@@ -211,8 +214,10 @@ if (require.main === module) {
     const ch = await call("GET", `/api/projects/${PID}/code/${encodeURIComponent(tid)}/changes`);
     const problems = emptyTaskProblems(finalTask, ch.st === 200 ? ch.j : null, SMOKE_FILE);
     check(problems.length === 0, `Code task did its work (changes st=${ch.st})${problems.length ? ": " + problems.join("; ") : ""}`);
+    tracker.printSummary();
     console.log("VERIFY_CODE_MODE_E2E_PASS");
   })().catch((e) => {
+    tracker.printSummary();
     console.error("FAIL:", e.message || e);
     process.exit(1);
   });
