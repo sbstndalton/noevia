@@ -33,11 +33,12 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
       if (p === '/stop') return ok({ stopping: true });
+      if (p === '/seen') { if (she.began && she.began.mark <= body.mark) she.began = { ...she.began, seen: true }; return ok({ mark: body.mark }); }
       if (p === '/send') {
         if (she.send) return she.send(body);
         const stream = new ReadableStream({ start(c) { line = c; } }), mine = line;
@@ -2497,4 +2498,90 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
   assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
+});
+
+/** She writes first: the words stand in the history, and the status names the newest. */
+const wrote = (m, n, text = `Hers ${n}`) => { const id = `m_b${n}`; m.she.messages = [...m.she.messages, { ...line(id, 'novie', text), began: true }]; m.she.began = { message: id, at: soon(), mark: String(1_798_000_000_000 + n), seen: false }; m.she.chat = 't_1'; };
+const toldSeen = (m) => m.asked.filter((a) => a.p === '/seen').map((a) => a.body);
+const unread = (tab) => tab.snapshot().unread;
+
+test('she writes first: it is there with the next look, unread until he has seen it, and her door is told once, with the mark and the chat', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+    let shown = true; m.deps.visible = () => shown;
+    m.she.messages = many(100, 104); m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+    await tab.open();
+    assert.deepEqual(unread(tab), []);
+    wrote(m, 1); await look();
+    assert.deepEqual([tab.snapshot().lines.at(-1).text, tab.snapshot().lines.at(-1).began, unread(tab)], ['Hers 1', true, ['m_b1']]);
+    shown = false; tab.saw('m_b1'); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'a page that nobody sees has shown him nothing');
+    shown = true; tab.saw('m_b9'); tab.saw('m_b1'); await tick(); tab.saw('m_b1'); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m)], [[], [{ mark: '1798000000001', chat: 't_1' }]]);
+    await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [[], 1], 'and not again');
+    // Seen on his other device.
+    wrote(m, 2); await look(); assert.deepEqual(unread(tab), ['m_b2']);
+    m.she.began.seen = true; await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [[], 1]);
+    // Nobody can say just now: what the page knows stays. "There is none" is an answer.
+    wrote(m, 3); await look(); const { began } = m.she; m.she.began = undefined; await look(); assert.deepEqual(unread(tab), ['m_b3']);
+    m.she.began = null; await look(); assert.deepEqual(unread(tab), []);
+    // He writes to her: her door counts what came before as seen, and so does the page.
+    m.she.began = began; await look(); assert.deepEqual(unread(tab), ['m_b3']);
+    tab.type('Hello'); void tab.send(); await tick(); assert.deepEqual(unread(tab), []);
+    tab.close();
+  });
+});
+
+test('two of hers: seen goes up to the last one before the first he has not seen; what does not arrive is told with the next look; locked, nothing is told and nothing said', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+    m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+    await tab.open(); wrote(m, 1); await look(); wrote(m, 2); await look();
+    assert.deepEqual(unread(tab), ['m_b1', 'm_b2']);
+    tab.saw('m_b2'); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'the one before it he has not seen, and "up to here" would say so');
+    m.she.answer['/seen'] = () => refuse('away', 503);
+    tab.saw('m_b1'); await tick(); assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], ['1798000000002']]);
+    delete m.she.answer['/seen']; await look();
+    assert.deepEqual([unread(tab), toldSeen(m).length, m.she.began.seen], [[], 2, true], 'told again, and he sees no mark for it');
+    // Another chat is open there now.
+    wrote(m, 3); await look(); m.she.answer['/seen'] = () => refuse('not_found'); tab.saw('m_b3'); await tick(); await look();
+    // One that the history doesn't have is not looked for again and again.
+    delete m.she.answer['/seen']; m.she.began = { message: 'm_gone', at: soon(), mark: '1798000000009', seen: false };
+    const pagesAsked = () => m.asked.filter((a) => a.p.startsWith('/history')).length;
+    await look(); const was = pagesAsked(); await look(); await look(); assert.equal(pagesAsked(), was);
+    const before = toldSeen(m).length; m.she.unlocked = false; await look();
+    assert.deepEqual([tab.snapshot().at, unread(tab)], ['locked', []]);
+    tab.saw('m_gone'); await tick(); assert.equal(toldSeen(m).length, before);
+    tab.close();
+  });
+});
+
+test('on the page: a dot beside it and a word for a screen reader, its time above it, and it goes when its beginning and its end were in view; the sign in the menus says it too', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = [line('m_1', 'him', 'Hello'), line('m_2', 'novie', 'Hi.')]; wrote(m, 1, 'Bertha has **her first bud**.');
+    const { NovieSign, NovieSays } = await d.ssr('/src/v2/components/NovieSign.tsx');
+    const { tab } = await page(d, m);
+    const dot = () => d.q('[data-novie-new]'), of = (x) => d.q(`[data-novie-began-${x}]`);
+    assert.ok(dot().closest('[data-novie-began]').textContent.includes('Bertha has her first bud.'));
+    assert.match(dot().textContent, /^New$/);
+    assert.equal(d.q('[data-novie-wrote-said]').textContent, 'Novie has written to you.');
+    assert.equal(d.qa('[data-novie-began]').length, 1);
+    assert.match(d.q('[data-novie-began]').previousElementSibling.textContent, /^Today, /, 'when that was');
+    assert.ok(of('start').compareDocumentPosition(of('end')) & 4);
+    assert.deepEqual(toldSeen(m), []);
+    const words = d.q('[data-novie-began] strong');
+    await d.act(async () => { tab.saw('m_b1'); await tick(); });
+    assert.deepEqual([dot(), d.q('[data-novie-wrote-said]').textContent, toldSeen(m).length], [null, '', 1]);
+    assert.equal(d.q('[data-novie-began] strong'), words, 'nothing is drawn anew when the dot goes');
+    wrote(m, 2); await d.act(async () => { await tab.open(); });
+    await d.mount(d.React.createElement('div', null, d.React.createElement(NovieSign), d.React.createElement(NovieSays)));
+    assert.ok(d.q('[data-novie-wrote]')); assert.equal(d.text(), ', awake, has written to you');
+    await d.act(async () => { tab.saw('m_b2'); await tick(); });
+    assert.equal(d.q('[data-novie-wrote]'), null); assert.equal(d.text(), ', awake');
+    tab.close();
+  });
 });

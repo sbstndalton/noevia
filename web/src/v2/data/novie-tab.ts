@@ -79,7 +79,7 @@ export interface Card { run: string; request: string; generation: number; comman
 /** All of what is asked. Other words are another question, also under the same number. */
 export const questionOf = (c: Card): string => JSON.stringify([c.run, c.request, c.generation, c.command, c.reason, c.choices]);
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
@@ -117,6 +117,8 @@ export interface NovieState {
   waiting: Waiting[];
   /** What he took back last without wanting it in the box: one press still brings it there. */
   tookBack: string | null;
+  /** What she wrote first and he hasn't seen, by id. */
+  unread: string[];
   /** How many more of his wait that this page doesn't have the words of: it was opened after he sent them, and an older door doesn't tell. */
   more: number;
   /** The message he sent last, so that the page goes to it once and not to an old one that is found again. */
@@ -192,7 +194,7 @@ interface Hint { id: string; text: string; line: Said; since: number; run: strin
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -279,7 +281,7 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -390,7 +392,7 @@ export class NovieTab {
       this.adopt(status.waiting ?? []);
       const live = this.state.live;
       const followed = !!live && !run;
-      const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
+      const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
       if (late()) return;
       // A question of hers doesn't wait for more pages.
       if (page && status.approval && this.state.at === 'open') this.show(status.approval);
@@ -406,6 +408,7 @@ export class NovieTab {
       this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
+      this.wroteFirst(status);
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
@@ -580,7 +583,67 @@ export class NovieTab {
     this.hush();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
-    this.set({ at: 'locked', doing: null, note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+    this.set({ at: 'locked', doing: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+  }
+
+  // ── What she writes first ────────────────────────────────────────────────────────────────
+
+  /** Messages of hers that answer nothing and that he hasn't seen, as far as this page knows, with the mark that says which is newer. */
+  private news = new Map<string, string>();
+  /** Those he has had before him here. Her door is told, and it may not know yet. */
+  private viewed = new Set<string>();
+  private chat: string | null = null;
+  /** Looked for in the history already, so that one that isn't there is not looked for with every glance. */
+  private sought: string | null = null;
+  private telling = false;
+
+  /** She has written something that this page doesn't have. */
+  private isNew({ began }: Status): boolean {
+    if (!began || began.message === this.sought || this.known.some((l) => l.id === began.message)) return false;
+    this.sought = began.message;
+    return true;
+  }
+  /** Without the field nobody can say just now: what the page knows stays. */
+  private wroteFirst({ began, chat }: Status): void {
+    if (began === undefined) return;
+    if ((chat ?? null) !== this.chat) { this.news.clear(); this.viewed.clear(); this.chat = chat ?? null; }
+    if (!began) this.news.clear();
+    else if (began.seen) this.forget(began.mark);
+    else this.news.set(began.message, began.mark);
+    this.tellUnread();
+    void this.tellSeen();
+  }
+  /** Seen up to here, the older ones too. */
+  private forget(upTo: string): void { for (const [id, mark] of this.news) if (mark <= upTo) { this.news.delete(id); this.viewed.delete(id); } }
+  private tellUnread(): void {
+    const unread = [...this.news.keys()].filter((id) => !this.viewed.has(id));
+    if (unread.join() !== this.state.unread.join()) this.set({ unread });
+  }
+  /** One of them was really before him, from its beginning to its end (use-seen.ts). Never on a page that is hidden, or locked. */
+  saw(id: string): void {
+    if (this.state.at !== 'open' || !this.deps.visible() || !this.news.has(id) || this.viewed.has(id)) return;
+    this.viewed.add(id);
+    this.tellUnread();
+    void this.tellSeen();
+  }
+  /** Her door is told how far he has seen: up to the last one before the first that he hasn't. When that doesn't arrive, it is told with the next look at her. */
+  private async tellSeen(): Promise<void> {
+    if (this.telling || this.closed) return;
+    let mark: string | null = null;
+    for (const [id, m] of [...this.news].sort(([, a], [, b]) => (a < b ? -1 : 1))) { if (!this.viewed.has(id)) break; mark = m; }
+    if (!mark) return;
+    this.telling = true;
+    try {
+      const { mark: upTo } = await this.ask<{ mark: string }>('POST', '/seen', { mark, ...(this.chat ? { chat: this.chat } : {}) });
+      if (this.closed) return;
+      this.forget(upTo);
+      this.tellUnread();
+    } catch (e) {
+      const { code } = codeOf(e);
+      if (code === 'locked' && this.state.at === 'open') this.lock();
+      // Another chat is open there, or the door knows no such thing: nothing to tell any more.
+      if (code === 'not_found' || code === 'bad_request') this.forget(mark);
+    } finally { this.telling = false; }
   }
 
   async loadOlder(): Promise<void> {
@@ -669,7 +732,8 @@ export class NovieTab {
     const id = this.kept?.text === text ? this.kept.id : this.deps.uuid();
     const at = this.deps.now();
     const talk = aTalk(id, text, at, at + this.skew);
-    this.set({ draft: '', note: null, tookBack: null });
+    this.news.clear(); // her door counts it the same way: with a message of his he has seen what she wrote before it
+    this.set({ draft: '', note: null, tookBack: null, unread: [] });
     this.cameBack = [];
     if (first) {
       // What is being asked just now would be older than this message, so it is dropped and made up for afterwards.
@@ -1163,10 +1227,10 @@ export class NovieTab {
   }
 }
 
-interface Status { doing?: Doing | null; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
+interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; doing?: Doing | null; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
-interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number }[]; older: string | null }
+interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; began?: boolean }[]; older: string | null }
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */
 function allAnswered(history: Said[], at: number): boolean {
   let from = at, to = at, hers = 0;
@@ -1196,7 +1260,7 @@ const isIt = (l: Line, mine: { id: string; text: string; since: number }): boole
 /** Where this message stands in the history. After a restart of her door it can have another id. */
 const indexOf = (history: Said[], one: Said): number => history.findIndex((l) => l.id === one.id || (l.at === one.at && l.who === one.who && l.text === one.text));
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
-const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
+const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}) });
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;
