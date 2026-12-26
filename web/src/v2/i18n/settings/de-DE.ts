@@ -870,4 +870,5 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.end.service": "Der Mail-Dienst hat nicht geantwortet. Es hat sich nichts geändert: Es ist noch verbunden.",
   "settings.mail.end.unsure": "Es kam keine klare Antwort. Es ist nicht sicher, dass es getrennt ist.",
   "settings.mail.otherRights": "Google hat andere Rechte vergeben als vorgesehen. Bitte trenne es und verbinde es neu.",
+  "settings.mail.short.otherRights": "Andere Rechte als vorgesehen",
 };

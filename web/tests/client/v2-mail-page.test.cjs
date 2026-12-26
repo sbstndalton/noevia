@@ -80,6 +80,20 @@ test('the search of the whole app and of a phone names it only when it is there,
   assert.equal(s.resolveSettingsPage('accounts-ai', false, 'mail').canonical, '#/settings/mail');
 });
 
+test('a phone’s closed section says the state in one short line', async () => {
+  await withService(service([]), async (d) => {
+    const { mailSummary } = await d.ssr('/src/v2/shell/MailPane.tsx'); const { useT } = await d.ssr('/src/v2/i18n/index.ts'); const { parseMailAccount } = await d.ssr('/src/shared/mail-api.ts');
+    let t; const Get = () => { t = useT(); return null; };
+    await d.mount(d.React.createElement(Get));
+    const say = (...rows) => mailSummary(t, { kind: 'accounts', accounts: rows.map((r) => parseMailAccount(r)) });
+    const hers = { id: 'novie', state: 'connected', rights: ['modify'] };
+    assert.equal(say(row(ON)), 'Connected'); assert.equal(say(row(ON), row(hers)), 'Connected');
+    assert.equal(say(row(), row(hers)), 'Your Gmail: Not connected');
+    assert.equal(say(row({ ...ON, rights: [] })), 'Other rights than planned');
+    assert.equal(mailSummary(t, { kind: 'failed' }), 'Can’t be checked just now'); assert.equal(mailSummary(t, { kind: 'hidden' }), '');
+  });
+});
+
 test('before the first Connect the four sentences stand there in one size; one press opens Google once, a double press too', async () => {
   let open; const gate = new Promise((r) => { open = r; });
   await withService(service([row()], { connect: async () => { await gate; return { url: GOOGLE }; } }), async (d) => {

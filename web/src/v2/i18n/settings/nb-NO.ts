@@ -870,4 +870,5 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.end.service": "E-posttjenesten svarte ikke. Ingenting er endret: det er fortsatt tilkoblet.",
   "settings.mail.end.unsure": "Det kom ikke noe klart svar. Det er ikke sikkert at det er koblet fra.",
   "settings.mail.otherRights": "Google ga andre rettigheter enn planlagt. Koble fra og koble til på nytt.",
+  "settings.mail.short.otherRights": "Andre rettigheter enn planlagt",
 };

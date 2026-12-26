@@ -869,5 +869,6 @@ export const EN_GB_SETTINGS = {
   "settings.mail.end.service": "The mail service didn’t answer. Nothing has changed: it is still connected.",
   "settings.mail.end.unsure": "No clear answer came. It isn’t certain that it is disconnected.",
   "settings.mail.otherRights": "Google gave other rights than planned. Please disconnect and connect again.",
+  "settings.mail.short.otherRights": "Other rights than planned",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

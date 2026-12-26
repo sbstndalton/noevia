@@ -870,4 +870,5 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.end.service": "O serviço de e-mail não respondeu. Nada mudou: ainda está conectado.",
   "settings.mail.end.unsure": "Não veio uma resposta clara. Não é certo que esteja desconectado.",
   "settings.mail.otherRights": "O Google deu permissões diferentes das planejadas. Desconecte e conecte de novo.",
+  "settings.mail.short.otherRights": "Permissões diferentes das planejadas",
 };

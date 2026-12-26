@@ -115,10 +115,13 @@ export function mailSummary(t: Translate, read: MailRead | null): string {
   if (!read) return t('common.loading');
   if (read.kind === 'hidden') return '';
   if (read.kind === 'failed') return t('settings.mail.unknown').replace(/\.$/, '');
-  const word = (a: MailAccount) => t(a.state === 'connected' ? 'settings.mail.connected' : a.state === 'waiting' ? 'settings.mail.short.waiting' : a.state === 'ended' ? 'settings.mail.short.ended' : a.state === 'other_rights' ? 'settings.mail.otherRights' : a.state === 'unknown' ? 'settings.mail.unknown' : 'settings.mail.none');
+  const word = (a: MailAccount) => t(a.state === 'connected' ? 'settings.mail.connected' : a.state === 'waiting' ? 'settings.mail.short.waiting' : a.state === 'ended' ? 'settings.mail.short.ended' : a.state === 'other_rights' ? 'settings.mail.short.otherRights' : a.state === 'unknown' ? 'settings.mail.unknown' : 'settings.mail.none');
   // One line, like the other sections': no full stop at its end.
   const short = (a: MailAccount) => word(a).replace(/\.$/, '');
-  return read.accounts.length === 1 ? short(read.accounts[0]!) : read.accounts.map((a) => `${t(`settings.mail.name.${a.id}`)}: ${short(a)}`).join(' · ');
+  // The same for all of them is said once. Otherwise only those that are not connected are named: that is what there is to see to, and both would not fit on a phone.
+  const words = new Set(read.accounts.map(short));
+  if (words.size <= 1) return [...words].join('');
+  return read.accounts.filter((a) => a.state !== 'connected').map((a) => `${t(`settings.mail.name.${a.id}`)}: ${short(a)}`).join(' · ');
 }
 
 const BEFORE = ['settings.mail.before.who', 'settings.mail.before.chat', 'settings.mail.before.open', 'settings.mail.before.end'] as const;
