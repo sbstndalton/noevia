@@ -285,6 +285,7 @@ impl Front {
             ("UI_DATA_DIR", data.display().to_string()),
             ("NOEVIA_WEB_DIST", data.join("dist").display().to_string()),
             ("LEGACY_AUTH_COMPAT", "true".into()),
+            ("TRUST_PROXY", "true".into()),
             ("UI_AUTH_TOKEN", SHARED.replace("Bearer ", "")),
             ("NOEVIA_NOVIE_TAB_ACCOUNT", A.into()),
             ("NOEVIA_START_ID", start_id),
@@ -327,7 +328,7 @@ impl Front {
                 restart: [false, false],
                 browser: BrowserFact::Available,
                 code: false,
-                trust_proxy: false,
+                trust_proxy: app.config.trust_proxy,
             };
             let cancel = Cancellation::default();
             let control = Control {
