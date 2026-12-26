@@ -724,7 +724,7 @@ check "Sign-in history: one front row and one config.rs code row" '[ "$(grep -cx
 setup sh1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_SIGN_IN_HISTORY 1 -
 check "Sign-in history: switch.sh refuses it while turns are off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_SIGN_IN_HISTORY>NOEVIA_FEATURE_CLI_TURNS" <<<"$out"'
 # Answers of other models for a sign-in: never on without its earlier messages.
-check "Other answers: one front row and one config.rs code row" '[ "$(grep -cxF "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS " "$kit/switch-code.txt")" = 1 ]'
+check "Other answers: one row for both sides and one config.rs code row" '[ "$(grep -cxF "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS ^1\$ both" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS " "$kit/switch-code.txt")" = 1 ]'
 setup oa1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS 1 -
 check "Other answers: switch.sh refuses it while earlier messages are off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS>NOEVIA_FEATURE_SIGN_IN_HISTORY" <<<"$out"'
 for k in NOEVIA_RUST_BROWSER; do
