@@ -6,9 +6,9 @@
 // Back + focus return, memory only (no storage leak), hit targets >= 44px on touch, no horizontal overflow.
 'use strict';
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'ui-novie-notes'));
@@ -22,7 +22,7 @@ const check = (ok, what, seen) => {
 };
 
 async function stub() {
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: '1' },
     stdio: 'ignore',

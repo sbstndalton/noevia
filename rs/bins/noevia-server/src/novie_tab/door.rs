@@ -791,7 +791,7 @@ pub enum Event {
         chat: Option<Id>,
         /// Shared notes laid beside his newest message. Missing: older door or unknown; null: none.
         #[serde(default, deserialize_with = "if_said")]
-        laid: Option<Option<LaidStatus>>,
+        laid: Option<Option<Box<LaidStatus>>>,
         approval: Option<Card>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.

@@ -301,6 +301,55 @@ test('laid on his message says "Laid beside your message", never "remembered"/"r
   });
 });
 
+test('laid appears after a live send when status.laid arrives with second precision', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const timers = [];
+    let laid = null;
+    const nowMs = Date.parse('2026-12-31T09:12:07.456Z');
+    const tab = new NovieTab('u1', {
+      fetch: async (url) => {
+        const p = url.replace('/api/novie-tab', '');
+        if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid });
+        if (p.startsWith('/history')) return ok({ messages: [], older: null });
+        if (p.startsWith('/notes')) return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+        if (p === '/send') {
+          laid = { ids: ['n_lemon', 'n_balcony'], at: '2026-12-31T09:12:07Z' };
+          const stream = new ReadableStream({
+            start(c) {
+              const enc = new TextEncoder();
+              c.enqueue(enc.encode(`data: ${JSON.stringify({ event: 'accepted', run: 'r1' })}\n\n`));
+              c.enqueue(enc.encode(`data: ${JSON.stringify({ event: 'reply', run: 'r1', result: 'completed', code: null, text: 'Bertha, of course.', cut: false, pictures: 0, steps: 0, seconds: 1 })}\n\n`));
+              c.enqueue(enc.encode(`data: ${JSON.stringify({ event: 'end' })}\n\n`));
+              c.close();
+            },
+          });
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        return refuse('not_found', 404);
+      },
+      touch: async () => ({}),
+      uuid: () => 'u-live-1',
+      tab: () => 'tab-1',
+      now: () => nowMs,
+      later: (fn, ms) => { const item = { fn, ms, off: false }; timers.push(item); return () => { item.off = true; }; },
+      visible: () => true,
+      opening: { take: () => false, still: () => false },
+    }, null, 'press');
+    await d.mount(d.React.createElement(NovieChat, { tab }));
+    await d.waitFor(() => d.q('[data-novie-box]'), { what: 'composer' });
+    await d.act(async () => { tab.type('How is the lemon tree?'); await tab.send(); await tick(30); });
+    const nextLook = timers.find((x) => !x.off && x.ms <= 2000);
+    assert.ok(nextLook, 'expected refresh scheduled after reply for laid');
+    await d.act(async () => { await nextLook.fn(); await tick(30); });
+    await d.waitFor(() => d.q('[data-novie-laid]'), { what: 'laid line after send' });
+    assert.match(d.q('[data-novie-laid]').textContent, /Lemon tree/);
+    assert.match(d.q('[data-novie-laid]').textContent, /Balcony/);
+    tab.close();
+  });
+});
+
 test('older door hides Her notes in the side list and does not probe /notes', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');

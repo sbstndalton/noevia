@@ -8,6 +8,26 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Novie can write first. What she begins herself stands in the talk on her page at once, with a dot until its end was really in view or an answer was written, and a dot at her name in the menu says that something is unread. This needs a door on her side that tells it; with an older one the page is as before. While the page is hidden, no time counts toward "seen", also on cards that ask for a yes (#4834).
+
+Text typed to Novie and not sent yet survives a reload: on this device, for this account, for a day, and only shown while her page is unlocked. It is never sent by itself, and is removed once she has it, at sign-out, and when another account signs in (#4707).
+
+On a low view, a phone on its side or with the keyboard open, one line stands for the messages that wait for Novie and opens the list; the message box stays whole. The talk no longer stops following her when the box or the keyboard changes while it scrolls (#4811).
+
+The start page's own code comes along with the app, so Novie's page and Code open a little faster the first time after an update (#4833).
+
+An answer that was cut off on its way through the Hermes gateway or the sandbox's model proxy ends with the error, also when the reader is slow, and no longer looks complete (#4784).
+
+There is one logo, the planet. The choice in Settings, Appearance is gone; whoever had chosen the other one sees the planet in the app, on the sign-in page, in the tab and in notices. An icon already on a home screen can keep the old picture until Noevia is added again.
+
+Signed-in devices: "Signed out that device." stands there only once the server has said yes and the device is gone from the list; otherwise the page says what is so. While one is being signed out, the other buttons wait.
+
+A change to a chat's name, pin, place or model that could not be saved has a Try again that saves that change, as long as nothing else in the chat has changed since. A sheet that slides up gives the focus back to what opened it, on a touch device never to a text field. Search rows are 44 px high on a phone.
+
+Files whose name carries a hash of their content are kept by the browser for a year, on both servers, so an update loads only what has changed (#4832).
+
+For developers: the browser checks run side by side (`node qa/run.cjs <names>`), each with ports of its own from `qa/ports.cjs` (#4645).
+
 Settings, Appearance: True black and Transparency visibly work. With True black on, the page, bars, side list and menus are pure black, and cards keep the theme's tint; with it off, every dark theme has a dark colour of its own. It can't be switched in light mode, and says so. Only colours somebody picked are stored as theirs, so changing the accent alone no longer keeps the page black. Transparency is an extra on a solid page and off until it is chosen: bars, menus, windows and the message box let the page through, a little or more, without moving anything. While something asks for a yes, everything around it is solid. A browser that can't blur says so there (#4819).
 
 One chat open in two tabs, or on a phone and a computer: nothing written or answered is lost or stands twice, and each answer stands under its question (#4678). When two devices send the same text at the same moment, a reply the server keeps goes behind its own message (#4815).

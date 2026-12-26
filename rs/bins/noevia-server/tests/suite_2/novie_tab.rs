@@ -1646,7 +1646,8 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 12, "{keys:?}");
+    assert_eq!(keys.len(), 13, "{keys:?}");
+    assert!(keys.iter().any(|k| *k == "laid"), "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2379,10 +2380,7 @@ async fn notes_and_note_follow_section_12_and_leak_nothing() {
     door.set(json!({"notebook": "ok"}));
     let _ = him.say("How is the lemon tree?").await;
     let st = him.get("/status").await.json();
-    assert_eq!(
-        st["laid"]["ids"],
-        json!(["5f0c2a9b71de", "0b7d4e1f22aa"])
-    );
+    assert_eq!(st["laid"]["ids"], json!(["5f0c2a9b71de", "0b7d4e1f22aa"]));
     let hist = him.get("/history?limit=10").await.json();
     let msgs = hist["messages"].as_array().unwrap();
     let his = msgs.iter().find(|m| m["who"] == "him").unwrap();
@@ -2405,7 +2403,11 @@ async fn notes_and_note_follow_section_12_and_leak_nothing() {
     }
 
     // Nothing of note titles/lines/text is stored in the server's data directory.
-    for word in ["Lemon tree", "Moved into the blue pot", "secret-body-only-word"] {
+    for word in [
+        "Lemon tree",
+        "Moved into the blue pot",
+        "secret-body-only-word",
+    ] {
         let found = files_with(data.path().to_owned(), word);
         assert!(found.is_empty(), "{word}: {found:?}");
     }

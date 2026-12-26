@@ -496,7 +496,10 @@ export class NovieTab {
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
       if (status.laid !== undefined) this.laidLatest = status.laid && Array.isArray(status.laid.ids) && status.laid.ids.length ? { ids: status.laid.ids.slice(0, 5), at: status.laid.at } : null;
-      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.withLaid(this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away')))), older, begins: !older && this.deep } : {}) });
+      const nextLines = fresh
+        ? this.withLaid(this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))))
+        : this.withLaid(this.state.lines);
+      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: nextLines, older, begins: !older && this.deep } : nextLines !== this.state.lines ? { lines: nextLines } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
@@ -625,7 +628,9 @@ export class NovieTab {
     if (at === -1) return lines;
     const idx = lines.length - 1 - at;
     const target = lines[idx]!;
-    if (target.kind !== 'said' || target.laid?.length || target.at !== latest.at) return lines;
+    if (target.kind !== 'said' || target.laid?.length) return lines;
+    const targetMs = Date.parse(target.at), latestMs = Date.parse(latest.at);
+    if (target.at !== latest.at && (Number.isNaN(targetMs) || Number.isNaN(latestMs) || Math.abs(targetMs - latestMs) > 60_000)) return lines;
     const next = [...lines];
     next[idx] = { ...target, laid: latest.ids };
     return next;
@@ -1198,7 +1203,7 @@ export class NovieTab {
     this.now = null;
     this.set({ live: null, card: null, doing: null });
     if (await this.next()) return;
-    const ms = Math.min(this.owedMs(), this.gap ? 2000 : Infinity);
+    const ms = Math.min(this.owedMs(), this.gap ? 2000 : Infinity, this.notesProbed ? 1200 : Infinity);
     if (ms === 0) await this.refresh(true); else if (ms < Infinity) this.again(ms);
   }
   /** The next one that waits, if there is one. */
