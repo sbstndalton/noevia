@@ -4,10 +4,10 @@
 // One check, [fold], [keyboard], … each; the runs that must fail (each rule taken out of a build of its own) name theirs with QA_ONLY.
 //   npm run build && node qa/v2-real-gate.cjs
 'use strict';
-const net = require('node:net');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const ONLY = process.env.QA_ONLY || '';
@@ -18,7 +18,7 @@ const lines = (n) => Array.from({ length: n }, (_, i) => `Line ${i + 1} of the n
 const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 'computer', width: 1280, height: 800 }];
 
 (async () => {
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -196,6 +196,22 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         r.asked = true; await r.card.waitFor({ state: 'attached', timeout: 9000 }); await r.p.waitForTimeout(900);
         const is = await box.evaluate((e) => Math.round(e.getBoundingClientRect().top));
         check(Math.abs(is - was) <= 1 && !(await r.on(0)), `${at} he reads further up: nothing moves, and it stays off`, { was, is });
+        // He goes to its end by himself, and then something small changes in the talk: he stays there, with the answers under his finger.
+        const ways = {
+          'by the line': (g2) => g2.card.locator('[data-question-more]').evaluate((b) => b.click()),
+          'by hand': (g2) => g2.end.evaluate(async (e) => { let b = e.parentElement; while (b && !/(auto|scroll)/.test(getComputedStyle(b).overflowY)) b = b.parentElement; for (let i = 0; i < 99 && b.scrollHeight - b.scrollTop - b.clientHeight > 1; i += 1) { b.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true, cancelable: true })); b.scrollTop += 300; await new Promise((done) => setTimeout(done, 20)); } }),
+          'with "Jump to latest"': (g2) => g2.p.locator('[aria-label="Jump to latest"]').evaluate((b) => b.click()),
+        };
+        for (const [i, [how, go]] of Object.entries(ways).entries()) {
+          const g2 = i ? await open(size, 70, false, 30, true) : r;
+          if (i) { await g2.p.getByText('Something said before, number 5.').first().evaluate((e) => { let b = e.parentElement; while (b && !/(auto|scroll)/.test(getComputedStyle(b).overflowY)) b = b.parentElement; b.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true })); b.scrollTop += e.getBoundingClientRect().top - b.getBoundingClientRect().top - 40; }); await g2.p.waitForTimeout(400); g2.asked = true; await g2.card.waitFor({ state: 'attached', timeout: 9000 }); await g2.p.waitForTimeout(500); }
+          await go(g2); await g2.p.waitForTimeout(1500);
+          const there = await g2.live(), before = await g2.where();
+          for (let n = 0; n < 3; n += 1) { await g2.end.evaluate((e) => { let b = e.parentElement; while (b && !/(auto|scroll)/.test(getComputedStyle(b).overflowY)) b = b.parentElement; const more = document.createElement('div'); more.style.height = '6px'; b.firstElementChild.append(more); }); await g2.p.waitForTimeout(200); }
+          const after = await g2.where();
+          check(there.inside && (await g2.live()).inside && Math.abs(after.top - before.top) <= 40, `${at} he goes to its end ${how}, and something changes in the talk: he stays there`, { before, after });
+          if (i) await g2.ctx.close();
+        }
         return r;
       },
     };
