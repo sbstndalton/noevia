@@ -12,6 +12,7 @@ pub mod embedding_owner;
 pub mod exchange;
 pub mod front;
 pub mod health;
+mod held_lock;
 pub mod index_support;
 pub mod lease;
 pub mod legacy_storage;
