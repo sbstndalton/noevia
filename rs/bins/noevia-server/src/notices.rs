@@ -63,8 +63,14 @@ pub const DOOR_BACKOFF_INITIAL: Duration = Duration::from_secs(5);
 pub const DOOR_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// Minimum pause between consecutive door `news` calls so a fast-returning door never spins.
 pub const DOOR_MIN_LOOP_GAP: Duration = Duration::from_secs(2);
+/// Pause between door `news` calls when the door reported no proactive message yet (`mark: null`,
+/// so no `after` parameter is sent and the door replies immediately).
+pub const DOOR_NONE_RECHECK: Duration = Duration::from_secs(30);
 /// Periodic recheck while idle (no device wants `novie-wrote`) in case sessions expire silently.
 const DOOR_IDLE_RECHECK: Duration = Duration::from_secs(60);
+/// Per-device backoff after delivery failure (ms), doubling up to [`DEVICE_BACKOFF_MAX_MS`].
+pub const DEVICE_BACKOFF_INITIAL_MS: i64 = 60_000;
+pub const DEVICE_BACKOFF_MAX_MS: i64 = 30 * 60_000;
 
 /// Notice kinds this server can send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -194,6 +200,8 @@ struct Presence {
     here: HashMap<(String, Kind), i64>,
     /// Last sent timestamp (ms) per `(account, kind)`; cleared when `here` arrives.
     last_sent: HashMap<(String, Kind), i64>,
+    /// Per-device failure backoff: `(consecutive_failures, retry_at_ms)`.
+    device_backoff: HashMap<String, (u32, i64)>,
 }
 
 /// Outcome of attempting to deliver a notice to one device.
@@ -202,6 +210,7 @@ pub enum SendOutcome {
     Ok,
     Gone,
     BadEndpoint,
+    Tainted,
     Failed,
 }
 
@@ -212,6 +221,7 @@ pub struct DoorTiming {
     pub backoff_initial: Duration,
     pub backoff_max: Duration,
     pub min_loop_gap: Duration,
+    pub none_recheck: Duration,
     pub idle_recheck: Duration,
 }
 
@@ -222,6 +232,7 @@ impl Default for DoorTiming {
             backoff_initial: DOOR_BACKOFF_INITIAL,
             backoff_max: DOOR_BACKOFF_MAX,
             min_loop_gap: DOOR_MIN_LOOP_GAP,
+            none_recheck: DOOR_NONE_RECHECK,
             idle_recheck: DOOR_IDLE_RECHECK,
         }
     }
@@ -237,6 +248,8 @@ pub struct Service {
     queue_rx: Mutex<Option<mpsc::Receiver<Job>>>,
     wake_door: Arc<Notify>,
     retry_delay: Duration,
+    #[cfg(test)]
+    test_logs: Mutex<Vec<String>>,
 }
 
 static GLOBAL_SERVICE: OnceLock<RwLock<Option<Weak<Service>>>> = OnceLock::new();
@@ -286,6 +299,8 @@ impl Service {
             queue_rx: Mutex::new(Some(queue_rx)),
             wake_door: Arc::new(Notify::new()),
             retry_delay,
+            #[cfg(test)]
+            test_logs: Mutex::new(Vec::new()),
         });
         Ok(svc)
     }
@@ -348,6 +363,26 @@ impl Service {
         }
     }
 
+    /// Run a synchronous [`Store`] call off Tokio's async worker threads.
+    pub(crate) async fn store_op<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Store) -> Result<T, StoreErr> + Send + 'static,
+    ) -> Result<T, StoreErr> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || f(store))
+            .await
+            .unwrap_or(Err(StoreErr::Unavailable))
+    }
+
+    fn emit_log(&self, kind: Kind, outcome: &str, devices: usize) {
+        let line = format_log_line(kind, outcome, devices);
+        #[cfg(test)]
+        if let Ok(mut logs) = self.test_logs.lock() {
+            logs.push(line.clone());
+        }
+        eprintln!("{line}");
+    }
+
     /// Record that the owner is currently looking at `kind` (quiet for 60 s and resets the
     /// 10-minute cooldown).
     pub fn mark_here(&self, account: &str, kind: Kind, now_ms: i64) {
@@ -358,25 +393,70 @@ impl Service {
         }
     }
 
-    fn should_suppress(&self, account: &str, kind: Kind, now_ms: i64) -> Option<&'static str> {
-        let Ok(mut p) = self.presence.lock() else {
-            return None;
+    /// Read-only suppression check: never stamps `last_sent` before a push actually succeeds.
+    fn check_suppressed(&self, account: &str, kind: Kind, now_ms: i64) -> (Option<&'static str>, Option<i64>) {
+        let Ok(p) = self.presence.lock() else {
+            return (None, None);
         };
         let key = (account.to_owned(), kind);
-        if let Some(&here_at) = p.here.get(&key) {
-            if now_ms.saturating_sub(here_at) < QUIET_AFTER_HERE_MS {
-                return Some("quiet");
+        let here_at = p.here.get(&key).copied();
+        if let Some(h) = here_at {
+            if now_ms.saturating_sub(h) < QUIET_AFTER_HERE_MS {
+                return (Some("quiet"), here_at);
             }
         }
         if kind != Kind::Test {
             if let Some(&sent_at) = p.last_sent.get(&key) {
                 if now_ms.saturating_sub(sent_at) < COOLDOWN_MS {
-                    return Some("cooldown");
+                    return (Some("cooldown"), here_at);
                 }
             }
-            p.last_sent.insert(key, now_ms);
         }
-        None
+        (None, here_at)
+    }
+
+    /// Stamp `last_sent` only after at least one push service accepted the notice, and only if
+    /// `mark_here` did not arrive while sending was in flight.
+    fn record_sent_if_unchanged(&self, account: &str, kind: Kind, now_ms: i64, here_before: Option<i64>) {
+        if kind == Kind::Test {
+            return;
+        }
+        if let Ok(mut p) = self.presence.lock() {
+            let key = (account.to_owned(), kind);
+            if p.here.get(&key).copied() == here_before {
+                p.last_sent.insert(key, now_ms);
+            }
+        }
+    }
+
+    fn device_in_backoff(&self, device_id: &str, now_ms: i64) -> bool {
+        self.presence
+            .lock()
+            .ok()
+            .and_then(|p| p.device_backoff.get(device_id).copied())
+            .is_some_and(|(_, retry_at_ms)| now_ms < retry_at_ms)
+    }
+
+    fn clear_device_backoff(&self, device_id: &str) {
+        if let Ok(mut p) = self.presence.lock() {
+            p.device_backoff.remove(device_id);
+        }
+    }
+
+    fn record_device_failure(&self, device_id: &str, now_ms: i64) {
+        if let Ok(mut p) = self.presence.lock() {
+            let prev = p
+                .device_backoff
+                .get(device_id)
+                .map_or(0, |(count, _)| *count);
+            let failures = prev.saturating_add(1);
+            let shift = prev.min(10);
+            let delay = DEVICE_BACKOFF_INITIAL_MS
+                .saturating_mul(1i64 << shift)
+                .min(DEVICE_BACKOFF_MAX_MS);
+            p.device_backoff
+                .insert(device_id.to_owned(), (failures, now_ms.saturating_add(delay)));
+        }
     }
 
     /// Run the worker loop until the sender channel is dropped.
@@ -389,45 +469,92 @@ impl Service {
     /// Process a single queued job (exposed for deterministic tests with explicit `now_ms`).
     pub(crate) async fn process_job(&self, job: Job, now_ms: i64) {
         let _ = job.at_ms;
-        if let Some(reason) = self.should_suppress(&job.account, job.kind, now_ms) {
-            note_log(job.kind, reason, 0);
+        let (suppressed, here_before) = self.check_suppressed(&job.account, job.kind, now_ms);
+        if let Some(reason) = suppressed {
+            self.emit_log(job.kind, reason, 0);
             return;
         }
+        let account = job.account.clone();
+        let kind_str = job.kind.as_str().to_owned();
         let devices = match self
-            .store
-            .active_for_kind(&job.account, job.kind.as_str(), now_ms)
+            .store_op(move |s| s.active_for_kind(&account, &kind_str, now_ms))
+            .await
         {
             Ok(list) => list,
             Err(_) => {
-                note_log(job.kind, "store_error", 0);
+                self.emit_log(job.kind, "store_error", 0);
                 return;
             }
         };
         if devices.is_empty() {
             return;
         }
-        let total = devices.len();
-        let (mut ok, mut gone, mut failing, mut bad_ep) = (0usize, 0usize, 0usize, 0usize);
+        let (mut ok, mut gone, mut failing, mut bad_ep, mut tainted, mut backed_off) =
+            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut attempted = 0usize;
         for device in &devices {
+            if job.kind != Kind::Test && self.device_in_backoff(&device.id, now_ms) {
+                backed_off += 1;
+                continue;
+            }
+            attempted += 1;
             match self.send_to_device(device, job.kind, now_ms).await {
-                SendOutcome::Ok => ok += 1,
-                SendOutcome::Gone => gone += 1,
-                SendOutcome::BadEndpoint => bad_ep += 1,
-                SendOutcome::Failed => failing += 1,
+                SendOutcome::Ok => {
+                    self.clear_device_backoff(&device.id);
+                    ok += 1;
+                }
+                SendOutcome::Gone => {
+                    self.clear_device_backoff(&device.id);
+                    gone += 1;
+                }
+                SendOutcome::BadEndpoint => {
+                    self.record_device_failure(&device.id, now_ms);
+                    bad_ep += 1;
+                }
+                SendOutcome::Tainted => {
+                    // Own Diary taint refusal: never mark device failing or advance backoff.
+                    tainted += 1;
+                }
+                SendOutcome::Failed => {
+                    self.record_device_failure(&device.id, now_ms);
+                    failing += 1;
+                }
             }
         }
-        let outcome = if bad_ep == total {
+        if ok > 0 {
+            self.record_sent_if_unchanged(&job.account, job.kind, now_ms, here_before);
+        }
+        let outcome = if attempted == 0 && backed_off > 0 {
+            "backoff"
+        } else if tainted == attempted && attempted > 0 {
+            "tainted"
+        } else if bad_ep == attempted && attempted > 0 {
             "bad_endpoint"
-        } else if ok == total {
+        } else if ok == attempted && backed_off == 0 {
             "ok"
-        } else if gone == total {
+        } else if gone == attempted && backed_off == 0 {
             "gone"
-        } else if failing + bad_ep == total {
+        } else if failing + bad_ep == attempted && attempted > 0 {
             "failing"
         } else {
             "partial"
         };
-        note_log(job.kind, outcome, total);
+        self.emit_log(job.kind, outcome, attempted);
+    }
+
+    async fn mark_failing_async(&self, device_id: &str, now_ms: i64) {
+        let id = device_id.to_owned();
+        let _ = self.store_op(move |s| s.mark_failing(&id, now_ms)).await;
+    }
+
+    async fn mark_ok_async(&self, device_id: &str) {
+        let id = device_id.to_owned();
+        let _ = self.store_op(move |s| s.mark_ok(&id)).await;
+    }
+
+    async fn delete_by_id_async(&self, device_id: &str) {
+        let id = device_id.to_owned();
+        let _ = self.store_op(move |s| s.delete_by_id(&id)).await;
     }
 
     /// Deliver one notice to one device: validate endpoint, resolve ONCE and pin checked address,
@@ -440,34 +567,38 @@ impl Service {
         now_ms: i64,
     ) -> SendOutcome {
         let Ok(url) = self.policy.parse(&device.endpoint) else {
-            let _ = self.store.mark_failing(&device.id, now_ms);
+            self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::BadEndpoint;
         };
         let host = match url.host_str() {
             Some(h) => h.trim_start_matches('[').trim_end_matches(']').to_owned(),
             None => {
-                let _ = self.store.mark_failing(&device.id, now_ms);
+                self.mark_failing_async(&device.id, now_ms).await;
                 return SendOutcome::BadEndpoint;
             }
         };
-        let Ok(addrs) = self.policy.resolve_checked(&url).await else {
-            let _ = self.store.mark_failing(&device.id, now_ms);
-            return SendOutcome::BadEndpoint;
+        let addrs = match self.policy.resolve_checked(&url).await {
+            Ok(a) => a,
+            Err(endpoint::ResolveErr::Tainted) => return SendOutcome::Tainted,
+            Err(endpoint::ResolveErr::Refused) => {
+                self.mark_failing_async(&device.id, now_ms).await;
+                return SendOutcome::BadEndpoint;
+            }
         };
         let Ok(client) = self.policy.client_pinned(&host, &addrs) else {
-            let _ = self.store.mark_failing(&device.id, now_ms);
+            self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::Failed;
         };
         let (Ok(ua_pub), Ok(auth)) = (
             crypto::decode_p256dh(&device.p256dh),
             crypto::decode_auth(&device.auth),
         ) else {
-            let _ = self.store.mark_failing(&device.id, now_ms);
+            self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::Failed;
         };
         let payload = kind.payload_json();
         let Ok(body) = crypto::encrypt_aes128gcm(&ua_pub, &auth, payload.as_bytes()) else {
-            let _ = self.store.mark_failing(&device.id, now_ms);
+            self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::Failed;
         };
         let audience = endpoint::audience_of(&url);
@@ -492,35 +623,50 @@ impl Service {
                 Ok(res) => {
                     let status = res.status().as_u16();
                     if (200..300).contains(&status) {
-                        let _ = self.store.mark_ok(&device.id);
+                        self.mark_ok_async(&device.id).await;
                         return SendOutcome::Ok;
                     }
                     if status == 404 || status == 410 {
-                        let _ = self.store.delete_by_id(&device.id);
+                        self.delete_by_id_async(&device.id).await;
                         self.wake_door();
                         return SendOutcome::Gone;
                     }
                     // Redirects are never followed; 3xx and non-429 4xx are not retried.
                     if (300..500).contains(&status) && status != 429 {
-                        let _ = self.store.mark_failing(&device.id, now_ms);
+                        self.mark_failing_async(&device.id, now_ms).await;
                         return SendOutcome::Failed;
                     }
                 }
-                Err(_) => {}
+                Err(err) => {
+                    if crate::egress::is_diary_tainted_error(&err) {
+                        return SendOutcome::Tainted;
+                    }
+                }
             }
             if attempt + 1 < MAX_ATTEMPTS {
                 tokio::time::sleep(self.retry_delay).await;
             }
         }
-        let _ = self.store.mark_failing(&device.id, now_ms);
+        self.mark_failing_async(&device.id, now_ms).await;
         SendOutcome::Failed
     }
+}
+
+/// Separate "never asked yet" from "asked, she has no proactive message yet (`mark: null`)".
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DoorMark {
+    Unasked,
+    NoneYet,
+    At(crate::novie_tab::door::Id),
 }
 
 /// One sequential `news` listener against her door.
 ///
 /// - Idle (zero lines open) whenever no live device wants `novie-wrote`.
-/// - First answer after start/resume only records `mark`, never emits a notice.
+/// - First answer after start/resume only records `Unasked -> NoneYet | At(mark)`, never sends.
+/// - `NoneYet -> At(mark)` and `At(prev) -> At(next)` (where `prev != next`) notify him.
+/// - While `NoneYet`, the door answers immediately (no `after`), so sleep `timing.none_recheck`
+///   (30 s default) instead of `timing.min_loop_gap` (2 s).
 /// - Exponential backoff up to `timing.backoff_max` on errors, logging only state transitions.
 pub async fn run_door_listener<F, Fut>(
     svc: Arc<Service>,
@@ -531,18 +677,19 @@ pub async fn run_door_listener<F, Fut>(
     F: FnMut(Option<crate::novie_tab::door::Id>) -> Fut,
     Fut: Future<Output = Result<(Option<crate::novie_tab::door::Id>, Option<i64>), crate::novie_tab::door::Refusal>>,
 {
-    let mut mark: Option<crate::novie_tab::door::Id> = None;
+    let mut state = DoorMark::Unasked;
     let mut door_down = false;
     let mut backoff_step: u32 = 0;
 
     loop {
         let now_ms = identity::now_ms();
+        let acc = account.clone();
         let wanted = svc
-            .store
-            .has_any_for_kind(&account, Kind::NovieWrote.as_str(), now_ms)
+            .store_op(move |s| s.has_any_for_kind(&acc, Kind::NovieWrote.as_str(), now_ms))
+            .await
             .unwrap_or(false);
         if !wanted {
-            mark = None;
+            state = DoorMark::Unasked;
             backoff_step = 0;
             if door_down {
                 eprintln!("[notices] door idle");
@@ -555,37 +702,64 @@ pub async fn run_door_listener<F, Fut>(
             continue;
         }
 
+        let after = match &state {
+            DoorMark::At(id) => Some(id.clone()),
+            DoorMark::Unasked | DoorMark::NoneYet => None,
+        };
         let started = Instant::now();
-        match ask_news(mark.clone()).await {
+        match ask_news(after).await {
             Ok((new_mark, at_ms)) => {
                 if door_down {
                     eprintln!("[notices] door up");
                     door_down = false;
                 }
                 backoff_step = 0;
-                match (&mark, &new_mark) {
-                    // First answer after start/resume: only record mark, never send.
-                    (None, Some(m)) => {
-                        mark = Some(m.clone());
+                let should_tell = match (&state, &new_mark) {
+                    // First answer after start/resume: only record state, never send.
+                    (DoorMark::Unasked, Some(m)) => {
+                        state = DoorMark::At(m.clone());
+                        false
                     }
-                    (None, None) => {}
-                    // Subsequent answer with a new mark: tell!
-                    (Some(prev), Some(next)) if prev != next => {
-                        mark = Some(next.clone());
-                        let still_wanted = svc
-                            .store
-                            .has_any_for_kind(&account, Kind::NovieWrote.as_str(), identity::now_ms())
-                            .unwrap_or(false);
-                        if still_wanted {
-                            svc.tell_now(&account, Kind::NovieWrote, at_ms.unwrap_or_else(identity::now_ms));
-                        }
+                    (DoorMark::Unasked, None) => {
+                        state = DoorMark::NoneYet;
+                        false
                     }
-                    // Same mark (50 s timeout heartbeat) or no mark yet.
-                    _ => {}
+                    // Known "none", then a mark appears: tell him!
+                    (DoorMark::NoneYet, Some(m)) => {
+                        state = DoorMark::At(m.clone());
+                        true
+                    }
+                    // Subsequent answer with a different mark: tell him!
+                    (DoorMark::At(prev), Some(next)) if prev != next => {
+                        state = DoorMark::At(next.clone());
+                        true
+                    }
+                    // Same mark (50 s timeout heartbeat), still none, or mark cleared.
+                    _ => false,
+                };
+                if should_tell {
+                    let acc = account.clone();
+                    let now = identity::now_ms();
+                    let still_wanted = svc
+                        .store_op(move |s| s.has_any_for_kind(&acc, Kind::NovieWrote.as_str(), now))
+                        .await
+                        .unwrap_or(false);
+                    if still_wanted {
+                        svc.tell_now(
+                            &account,
+                            Kind::NovieWrote,
+                            at_ms.unwrap_or_else(identity::now_ms),
+                        );
+                    }
                 }
+                let min_gap = if matches!(state, DoorMark::NoneYet) {
+                    timing.none_recheck
+                } else {
+                    timing.min_loop_gap
+                };
                 let elapsed = started.elapsed();
-                if elapsed < timing.min_loop_gap {
-                    tokio::time::sleep(timing.min_loop_gap - elapsed).await;
+                if elapsed < min_gap {
+                    tokio::time::sleep(min_gap - elapsed).await;
                 }
             }
             Err(_) => {
@@ -751,7 +925,8 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
 
     match (method.as_str(), sub) {
         ("GET", "" | "/") => {
-            let devices = match svc.store.list_devices(&user_id, now_ms) {
+            let uid = user_id.clone();
+            let devices = match svc.store_op(move |s| s.list_devices(&uid, now_ms)).await {
                 Ok(d) => d,
                 Err(_) => return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Store error", true),
             };
@@ -816,20 +991,39 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             }
             let url = match svc.policy.check_for_save(&input.endpoint).await {
                 Ok(u) => u,
-                Err(_) => return reply::error(StatusCode::BAD_REQUEST, "not_a_push_service", true),
+                Err(endpoint::ResolveErr::Tainted) => {
+                    return reply::error(
+                        StatusCode::FORBIDDEN,
+                        crate::egress::TAINTED_ERR_CODE,
+                        true,
+                    );
+                }
+                Err(endpoint::ResolveErr::Refused) => {
+                    return reply::error(StatusCode::BAD_REQUEST, "not_a_push_service", true);
+                }
             };
             let normalized_endpoint = url.to_string();
-            match svc.store.upsert_device(
-                &user_id,
-                &session_hash,
-                &normalized_endpoint,
-                &input.p256dh,
-                &input.auth,
-                &name,
-                &clean_kinds,
-                now_ms,
-            ) {
+            let uid = user_id.clone();
+            let sh = session_hash.clone();
+            let p256dh = input.p256dh;
+            let auth = input.auth;
+            match svc
+                .store_op(move |s| {
+                    s.upsert_device(
+                        &uid,
+                        &sh,
+                        &normalized_endpoint,
+                        &p256dh,
+                        &auth,
+                        &name,
+                        &clean_kinds,
+                        now_ms,
+                    )
+                })
+                .await
+            {
                 Ok(id) => {
+                    svc.clear_device_backoff(&id);
                     svc.wake_door();
                     reply::json(StatusCode::CREATED, &json!({"id": id}), true)
                 }
@@ -856,8 +1050,14 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             if !is_valid_device_id(id) {
                 return reply::error(StatusCode::NOT_FOUND, "not_found", true);
             }
-            match svc.store.delete_device(&user_id, id) {
+            let uid = user_id.clone();
+            let id_owned = id.to_owned();
+            match svc
+                .store_op(move |s| s.delete_device(&uid, &id_owned))
+                .await
+            {
                 Ok(true) => {
+                    svc.clear_device_backoff(id);
                     svc.wake_door();
                     empty(StatusCode::NO_CONTENT)
                 }
@@ -870,18 +1070,30 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             if !is_valid_device_id(id) {
                 return reply::error(StatusCode::NOT_FOUND, "not_found", true);
             }
-            match svc.store.claim_test_send(&user_id, id, now_ms) {
+            let uid = user_id.clone();
+            let id_owned = id.to_owned();
+            match svc
+                .store_op(move |s| s.claim_test_send(&uid, &id_owned, now_ms))
+                .await
+            {
                 Ok(device) => {
                     let svc_bg = Arc::clone(&svc);
                     crate::egress::spawn_in_context(async move {
                         let outcome = svc_bg.send_to_device(&device, Kind::Test, now_ms).await;
                         let code = match outcome {
-                            SendOutcome::Ok => "ok",
-                            SendOutcome::Gone => "gone",
+                            SendOutcome::Ok => {
+                                svc_bg.clear_device_backoff(&device.id);
+                                "ok"
+                            }
+                            SendOutcome::Gone => {
+                                svc_bg.clear_device_backoff(&device.id);
+                                "gone"
+                            }
                             SendOutcome::BadEndpoint => "bad_endpoint",
+                            SendOutcome::Tainted => "tainted",
                             SendOutcome::Failed => "failing",
                         };
-                        note_log(Kind::Test, code, 1);
+                        svc_bg.emit_log(Kind::Test, code, 1);
                     });
                     empty(StatusCode::ACCEPTED)
                 }
@@ -913,6 +1125,20 @@ pub fn on_session_ended(app: &App, session_hash: &str) {
     }
 }
 
+/// Async version of [`on_session_ended`] for async handlers (runs SQLite on `spawn_blocking`).
+pub async fn on_session_ended_async(app: &App, session_hash: String) {
+    if let Some(svc) = app.notices.as_ref() {
+        if svc
+            .store_op(move |s| s.delete_by_session(&session_hash))
+            .await
+            .unwrap_or(0)
+            > 0
+        {
+            svc.wake_door();
+        }
+    }
+}
+
 /// Remove all subscriptions of `user_id` (called on account disable or delete).
 pub fn on_user_ended(app: &App, user_id: &str) {
     if let Some(svc) = app.notices.as_ref() {
@@ -922,10 +1148,33 @@ pub fn on_user_ended(app: &App, user_id: &str) {
     }
 }
 
+/// Async version of [`on_user_ended`] for async handlers (runs SQLite on `spawn_blocking`).
+pub async fn on_user_ended_async(app: &App, user_id: String) {
+    if let Some(svc) = app.notices.as_ref() {
+        if svc
+            .store_op(move |s| s.delete_by_user(&user_id))
+            .await
+            .unwrap_or(0)
+            > 0
+        {
+            svc.wake_door();
+        }
+    }
+}
+
 /// Sweep dead subscriptions (called after password recovery completes).
 pub fn sweep_dead(app: &App, now_ms: i64) {
     if let Some(svc) = app.notices.as_ref() {
         if svc.store.sweep(now_ms).unwrap_or(0) > 0 {
+            svc.wake_door();
+        }
+    }
+}
+
+/// Async version of [`sweep_dead`] for async handlers (runs SQLite on `spawn_blocking`).
+pub async fn sweep_dead_async(app: &App, now_ms: i64) {
+    if let Some(svc) = app.notices.as_ref() {
+        if svc.store_op(move |s| s.sweep(now_ms)).await.unwrap_or(0) > 0 {
             svc.wake_door();
         }
     }

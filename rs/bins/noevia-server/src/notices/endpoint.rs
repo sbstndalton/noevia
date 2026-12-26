@@ -27,8 +27,23 @@ pub const MAX_ENDPOINT_BYTES: usize = 2048;
 /// Deadline for resolving a push service hostname before refusing the save or send.
 pub const LOOKUP_DEADLINE: Duration = Duration::from_secs(5);
 
-/// Exact fixed host allowlist, in one place.
-pub const ALLOWED_HOSTS: &[&str] = &["web.push.apple.com", "fcm.googleapis.com"];
+/// Host allowlist rule. Single source of truth for which push service hostnames are accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostRule {
+    Exact(&'static str),
+    /// Matches one or more lowercase ASCII DNS labels directly before `suffix` (e.g.
+    /// `.push.apple.com`), never the bare domain itself.
+    #[allow(dead_code)]
+    SubdomainOf(&'static str),
+}
+
+/// Fixed push host allowlist, in one place.
+/// To widen Apple to `*.push.apple.com` if Security approves it, change the Apple entry below
+/// to `HostRule::SubdomainOf(".push.apple.com")` and update the allowlist test.
+pub const ALLOWED_HOST_RULES: &[HostRule] = &[
+    HostRule::Exact("web.push.apple.com"),
+    HostRule::Exact("fcm.googleapis.com"),
+];
 
 /// Policy controlling which push endpoint URLs are allowed and how they resolve.
 ///
@@ -56,7 +71,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    /// Production policy: HTTPS port 443, exact host in [`ALLOWED_HOSTS`], public DNS only.
+    /// Production policy: HTTPS port 443, exact host in [`ALLOWED_HOST_RULES`], public DNS only.
     pub fn standard() -> Self {
         Policy {
             allow_loopback_http: false,
@@ -115,23 +130,26 @@ impl Policy {
     /// workspace's existing `ssrf_policy::addresses_public` and `egress::lookup_host`).
     ///
     /// Returns the exact checked `SocketAddr`s (with port 443, or the test loopback port).
-    pub async fn resolve_checked(&self, url: &Url) -> Result<Vec<SocketAddr>, Refused> {
-        let port = url.port_or_known_default().ok_or(Refused)?;
+    /// Distinguishes [`ResolveErr::Tainted`] (our own Diary taint refusal) from
+    /// [`ResolveErr::Refused`] (bad host / private IP / DNS failure).
+    pub async fn resolve_checked(&self, url: &Url) -> Result<Vec<SocketAddr>, ResolveErr> {
+        let port = url.port_or_known_default().ok_or(ResolveErr::Refused)?;
         match url.host() {
             Some(Host::Ipv4(ip)) if self.allow_loopback_http && ip.is_loopback() => {
                 return Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]);
             }
             Some(Host::Domain(host)) => {
                 if !is_allowed_host(host) {
-                    return Err(Refused);
+                    return Err(ResolveErr::Refused);
                 }
                 let raw_addrs: Vec<SocketAddr> = match &self.resolver {
                     Some(resolver) => {
-                        let name: reqwest::dns::Name = host.parse().map_err(|_| Refused)?;
+                        let name: reqwest::dns::Name =
+                            host.parse().map_err(|_| ResolveErr::Refused)?;
                         tokio::time::timeout(LOOKUP_DEADLINE, resolver.resolve(name))
                             .await
-                            .map_err(|_| Refused)?
-                            .map_err(|_| Refused)?
+                            .map_err(|_| ResolveErr::Refused)?
+                            .map_err(|_| ResolveErr::Refused)?
                             .collect()
                     }
                     None => tokio::time::timeout(
@@ -139,22 +157,28 @@ impl Policy {
                         crate::egress::lookup_host(host, port),
                     )
                     .await
-                    .map_err(|_| Refused)?
-                    .map_err(|_| Refused)?,
+                    .map_err(|_| ResolveErr::Refused)?
+                    .map_err(|e| {
+                        if crate::egress::is_diary_tainted_error(&e) {
+                            ResolveErr::Tainted
+                        } else {
+                            ResolveErr::Refused
+                        }
+                    })?,
                 };
                 if raw_addrs.is_empty() {
-                    return Err(Refused);
+                    return Err(ResolveErr::Refused);
                 }
                 let ips: Vec<String> = raw_addrs.iter().map(|a| a.ip().to_string()).collect();
                 if !ssrf_policy::addresses_public(&ips) {
-                    return Err(Refused);
+                    return Err(ResolveErr::Refused);
                 }
                 Ok(raw_addrs
                     .into_iter()
                     .map(|a| SocketAddr::new(a.ip(), port))
                     .collect())
             }
-            _ => Err(Refused),
+            _ => Err(ResolveErr::Refused),
         }
     }
 
@@ -191,16 +215,21 @@ impl Policy {
     }
 
     /// Validate `raw` and verify that it resolves only to public addresses (used at save time).
-    pub async fn check_for_save(&self, raw: &str) -> Result<Url, Refused> {
-        let url = self.parse(raw)?;
+    pub async fn check_for_save(&self, raw: &str) -> Result<Url, ResolveErr> {
+        let url = self.parse(raw).map_err(|_| ResolveErr::Refused)?;
         let _addrs = self.resolve_checked(&url).await?;
         Ok(url)
     }
 }
 
-/// Returns true only when `host` is an exact ASCII lowercase match for [`ALLOWED_HOSTS`] (no
-/// trailing dot, no IDN/punycode, no subdomains).
+/// Returns true only when `host` is a strict ASCII lowercase DNS hostname matching one entry in
+/// [`ALLOWED_HOST_RULES`] (no trailing dot, no IDN/punycode, no underscores).
 pub fn is_allowed_host(host: &str) -> bool {
+    is_allowed_host_by(ALLOWED_HOST_RULES, host)
+}
+
+/// Match `host` against an explicit slice of [`HostRule`] entries.
+pub fn is_allowed_host_by(rules: &[HostRule], host: &str) -> bool {
     if host.is_empty() || !host.is_ascii() || host.ends_with('.') {
         return false;
     }
@@ -210,7 +239,26 @@ pub fn is_allowed_host(host: &str) -> bool {
     {
         return false;
     }
-    ALLOWED_HOSTS.iter().any(|allowed| *allowed == host)
+    rules.iter().any(|rule| matches_rule(*rule, host))
+}
+
+fn valid_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn matches_rule(rule: HostRule, host: &str) -> bool {
+    match rule {
+        HostRule::Exact(allowed) => allowed == host,
+        HostRule::SubdomainOf(suffix) => host
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| !prefix.is_empty() && prefix.split('.').all(valid_dns_label)),
+    }
 }
 
 /// The VAPID JWT `aud` claim (RFC 8292 Section 2): scheme and authority without default port.
@@ -227,6 +275,15 @@ pub fn audience_of(url: &Url) -> String {
 /// Error returned when a push endpoint is refused. Carries no input bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refused;
+
+/// Error returned when resolving a push endpoint fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveErr {
+    /// Host invalid, non-public address, or DNS lookup failed.
+    Refused,
+    /// Blocked by our own Diary egress taint gate (not a fault of the device or push service).
+    Tainted,
+}
 
 /// A resolver bound to ONE host and its already-verified public addresses. Any lookup for a
 /// different host fails closed; the bound host returns the exact checked addresses without

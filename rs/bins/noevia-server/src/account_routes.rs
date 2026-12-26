@@ -431,7 +431,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
-                app.config.notices.is_some(),
+                app.notices.is_some(),
                 &request.method,
                 &request.path,
                 crate::notices::FLAG,
@@ -445,12 +445,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             if signed_out {
                 if request.path == crate::novie_tab::SIGN_OUT && request.method == "POST" {
                     if let Some(hash) = ending_session_hash {
-                        crate::notices::on_session_ended(app, &hash);
+                        crate::notices::on_session_ended_async(app, hash).await;
                     }
                 } else if notices_check_dead {
                     // Sessions ended from another device, account disabled, or password recovered:
                     // sweep removes every subscription whose session/user is no longer live.
-                    crate::notices::sweep_dead(app, crate::identity::now_ms());
+                    crate::notices::sweep_dead_async(app, crate::identity::now_ms()).await;
                 }
             }
             res

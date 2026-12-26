@@ -199,7 +199,7 @@ impl Work {
             }
             Ok(Ok(Some(Deleted::LastAdmin))) => return bad(LAST_ADMIN),
             Ok(Ok(Some(Deleted::Done))) => {
-                crate::notices::on_user_ended(&self.app, &target);
+                crate::notices::on_user_ended_async(&self.app, target.clone()).await;
             }
         }
         let left = cleanup(&self.app, &self.data_dir, &target).await;

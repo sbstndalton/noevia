@@ -92,10 +92,11 @@ impl VapidKey {
         }
     }
 
-    /// Load an existing raw 32-byte VAPID private key from a plain, non-symlink file that is not
-    /// readable or writable by group or others (`mode & 0o077 == 0`).
+    /// Load an existing raw 32-byte VAPID private key from a plain, non-symlink, single-link file
+    /// that is not readable or writable by group or others (`mode & 0o077 == 0`), matching
+    /// `server_auth::secrets::read_existing_key`.
     pub fn load_from_file(path: &Path) -> Result<Self, &'static str> {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
         if !path.is_absolute() {
             return Err("key file path must be absolute");
         }
@@ -105,17 +106,33 @@ impl VapidKey {
             .custom_flags(flags.bits() as i32)
             .open(path)
             .map_err(|_| "cannot open VAPID key file")?;
-        let meta = file.metadata().map_err(|_| "cannot stat VAPID key file")?;
-        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
-            return Err("VAPID key file must be a plain file with mode 0600 or 0400");
+        let before = file.metadata().map_err(|_| "cannot stat VAPID key file")?;
+        let want = SECRET_KEY_BYTES as u64;
+        if !before.is_file() || before.nlink() != 1 || before.permissions().mode() & 0o077 != 0 {
+            return Err("VAPID key file must be a plain file with one link and mode 0600 or 0400");
+        }
+        if before.len() != want {
+            return Err("VAPID key file must contain exactly 32 raw bytes");
         }
         let mut buf = Zeroizing::new(Vec::with_capacity(SECRET_KEY_BYTES + 1));
         std::io::Read::by_ref(&mut file)
-            .take((SECRET_KEY_BYTES + 1) as u64)
+            .take(want + 1)
             .read_to_end(&mut buf)
             .map_err(|_| "cannot read VAPID key file")?;
+        let after = file.metadata().map_err(|_| "cannot stat VAPID key file")?;
         if buf.len() != SECRET_KEY_BYTES {
             return Err("VAPID key file must contain exactly 32 raw bytes");
+        }
+        if before.dev() != after.dev()
+            || before.ino() != after.ino()
+            || after.nlink() != 1
+            || after.len() != want
+            || before.mtime() != after.mtime()
+            || before.mtime_nsec() != after.mtime_nsec()
+            || before.ctime() != after.ctime()
+            || before.ctime_nsec() != after.ctime_nsec()
+        {
+            return Err("VAPID key file changed while being read");
         }
         let secret =
             SecretKey::from_slice(buf.as_slice()).map_err(|_| "invalid P-256 VAPID key")?;
@@ -171,34 +188,77 @@ pub enum Ensured {
 }
 
 /// Create `path` atomically with mode `0600` holding a new random 32-byte P-256 scalar if it does
-/// not already exist. An existing valid file is left untouched; a symlink, loose permissions, or
-/// invalid content returns an error. Never prints private key material.
+/// not already exist, following `server_auth::secrets::ensure_key`: write and sync to a `0600`
+/// `O_CREAT|O_EXCL|O_NOFOLLOW` temp file beside it, publish via hard link (`linkat`), unlink the
+/// temp file, and `fsync` the parent directory.
+///
+/// Two concurrent callers both finish with `Ok` and the same winning key. An existing symlink,
+/// hard-linked file, loose-mode file, or empty/partial/invalid file is refused with a plain error
+/// and NEVER replaced silently. Never prints private key material.
 pub fn ensure_key_file(path: &Path) -> Result<Ensured, &'static str> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use rustix::fs::{linkat, open, openat, unlinkat, AtFlags, Mode, OFlags};
     if !path.is_absolute() {
         return Err("key file path must be absolute");
     }
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if !meta.is_file() {
-            return Err("VAPID key path exists and is not a plain file");
+    let parent = path.parent().ok_or("key file path has no parent directory")?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or("key file name must be valid UTF-8")?;
+    let check_existing = || match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => Err("VAPID key path exists and is not a plain file"),
+        Ok(_) => {
+            VapidKey::load_from_file(path)?;
+            Ok(Ensured::Existed)
         }
-        VapidKey::load_from_file(path)?;
-        return Ok(Ensured::Existed);
+        Err(_) => Err("cannot stat VAPID key file"),
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return check_existing(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("cannot stat VAPID key file"),
     }
     let key = VapidKey::generate();
     let raw: Zeroizing<[u8; SECRET_KEY_BYTES]> = Zeroizing::new(key.secret.to_bytes().into());
-    let flags = rustix::fs::OFlags::NOFOLLOW;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
-        .map_err(|_| "cannot create VAPID key file")?;
-    file.write_all(raw.as_slice())
-        .and_then(|()| file.sync_all())
-        .map_err(|_| "cannot write VAPID key file")?;
-    Ok(Ensured::Created)
+    let dir = open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| "cannot open VAPID key directory")?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut rand_tail = [0u8; 4];
+    OsRng.fill_bytes(&mut rand_tail);
+    let rand_hex: String = rand_tail.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = format!("{file_name}.{}.{nanos}.{rand_hex}.tmp", std::process::id());
+    let fd = openat(
+        &dir,
+        tmp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|_| "cannot create temporary VAPID key file")?;
+    let mut out = std::fs::File::from(fd);
+    let written = out
+        .write_all(raw.as_slice())
+        .and_then(|()| out.sync_all())
+        .map_err(|_| "cannot write VAPID key file");
+    let published = written.and_then(|()| {
+        match linkat(&dir, tmp.as_str(), &dir, file_name, AtFlags::empty()) {
+            Ok(()) => Ok(Ensured::Created),
+            // Another process published a key first: validate and keep theirs.
+            Err(rustix::io::Errno::EXIST) => check_existing(),
+            Err(_) => Err("cannot publish VAPID key file"),
+        }
+    });
+    let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
+    if published == Ok(Ensured::Created) {
+        rustix::fs::fsync(&dir).map_err(|_| "cannot sync VAPID key directory")?;
+    }
+    published
 }
 
 /// Decode and validate a browser's `p256dh` value (65-byte uncompressed P-256 public key).

@@ -10,7 +10,9 @@ use super::crypto::{
     ensure_key_file, Ensured, VapidKey, AUTH_BYTES, ENCRYPTED_BODY_BYTES, PUBLIC_KEY_BYTES,
     SALT_BYTES,
 };
-use super::endpoint::{audience_of, Policy, ALLOWED_HOSTS};
+use super::endpoint::{
+    audience_of, is_allowed_host_by, HostRule, Policy, ResolveErr, ALLOWED_HOST_RULES,
+};
 use super::store::{DeviceState, Store, StoreErr, MAX_DEVICES_PER_ACCOUNT};
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -195,11 +197,54 @@ fn vapid_key_file_permissions_symlink_and_idempotence() {
     assert!(VapidKey::load_from_file(&link).is_err());
     assert!(ensure_key_file(&link).is_err());
 
+    // Hard link (nlink == 2) refused by both load_from_file and ensure_key_file.
+    let hard = dir.path().join("hard.key");
+    std::fs::hard_link(&p, &hard).unwrap();
+    assert!(VapidKey::load_from_file(&p).is_err());
+    assert!(VapidKey::load_from_file(&hard).is_err());
+    assert!(ensure_key_file(&p).is_err());
+    std::fs::remove_file(&hard).unwrap();
+    assert_eq!(VapidKey::load_from_file(&p).unwrap().fingerprint(), first_fp);
+
     // Loose permissions refused.
     let loose = dir.path().join("loose.key");
     assert_eq!(ensure_key_file(&loose).unwrap(), Ensured::Created);
     std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(VapidKey::load_from_file(&loose).is_err());
+
+    // Empty and partial files refused with plain error and NEVER replaced silently.
+    for (name, content) in [("empty.key", &[][..]), ("partial.key", &[1u8; 10][..])] {
+        let bad = dir.path().join(name);
+        std::fs::write(&bad, content).unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let err = ensure_key_file(&bad).unwrap_err();
+        assert!(err.contains("32 raw bytes"), "unexpected err: {err}");
+        assert_eq!(std::fs::read(&bad).unwrap(), content, "{name} must not be replaced");
+    }
+
+    // Concurrent ensure_key_file calls both succeed with the exact same winning key.
+    let race_dir = tempfile::tempdir().unwrap();
+    let race_path = race_dir.path().join("race.key");
+    let barrier = Arc::new(std::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let rp = race_path.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            let res = ensure_key_file(&rp).unwrap();
+            let fp = VapidKey::load_from_file(&rp).unwrap().fingerprint().to_owned();
+            (res, fp)
+        }));
+    }
+    let outcomes: Vec<(Ensured, String)> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let created = outcomes.iter().filter(|(r, _)| *r == Ensured::Created).count();
+    let existed = outcomes.iter().filter(|(r, _)| *r == Ensured::Existed).count();
+    assert_eq!(created, 1);
+    assert_eq!(existed, 3);
+    assert!(outcomes.iter().all(|(_, fp)| fp == &outcomes[0].1));
+    let entries: Vec<_> = std::fs::read_dir(race_dir.path()).unwrap().collect();
+    assert_eq!(entries.len(), 1, "no temporary key files may remain");
 
     // Settings off by default and fail closed on bad value.
     assert!(Settings::read(|_| None, Some(dir.path())).unwrap().is_none());
@@ -213,7 +258,13 @@ fn vapid_key_file_permissions_symlink_and_idempotence() {
 
 #[test]
 fn endpoint_allowlist_accepts_only_apple_and_fcm() {
-    assert_eq!(ALLOWED_HOSTS, ["web.push.apple.com", "fcm.googleapis.com"]);
+    assert_eq!(
+        ALLOWED_HOST_RULES,
+        [
+            HostRule::Exact("web.push.apple.com"),
+            HostRule::Exact("fcm.googleapis.com"),
+        ]
+    );
     let policy = Policy::standard();
     for good in [
         "https://web.push.apple.com/QHb3m...",
@@ -244,6 +295,31 @@ fn endpoint_allowlist_accepts_only_apple_and_fcm() {
         "",
     ] {
         assert!(policy.parse(bad).is_err(), "should refuse {bad}");
+    }
+
+    // Verify HostRule::SubdomainOf matches strict lowercase DNS labels (ready for one-line switch
+    // if Security approves *.push.apple.com).
+    let apple_wild = [HostRule::SubdomainOf(".push.apple.com")];
+    for good in [
+        "web.push.apple.com",
+        "api.push.apple.com",
+        "a1.region-2.push.apple.com",
+    ] {
+        assert!(is_allowed_host_by(&apple_wild, good), "wildcard should allow {good}");
+    }
+    for bad in [
+        "push.apple.com",
+        ".push.apple.com",
+        "evilpush.apple.com",
+        "web.push.apple.com.",
+        "WEB.push.apple.com",
+        "a_b.push.apple.com",
+        "-bad.push.apple.com",
+        "bad-.push.apple.com",
+        "xn--abc.push.apple.com",
+        "fcm.googleapis.com",
+    ] {
+        assert!(!is_allowed_host_by(&apple_wild, bad), "wildcard should refuse {bad}");
     }
 }
 
@@ -283,13 +359,28 @@ async fn dns_resolution_refuses_private_or_mixed_and_pins_checked_address() {
     let url = mixed.parse("https://fcm.googleapis.com/fcm/send/x").unwrap();
     assert!(mixed.resolve_checked(&url).await.is_err());
 
-    // Private-only must be refused.
-    let priv_policy = Policy::with_resolver(Arc::new(FlipResolver {
-        calls: Arc::new(AtomicUsize::new(0)),
-        first: vec![private_ip],
-        second: vec![private_ip],
-    }));
-    assert!(priv_policy.resolve_checked(&url).await.is_err());
+    // Private-only must be refused (IPv4, IPv6, and IPv4-mapped IPv6).
+    for bad_ip_str in [
+        "127.0.0.1",
+        "::1",
+        "fe80::1", // host-hygiene: allow link-local-ula -- synthetic test fixture verifying IPv6 link-local refusal
+        "fc00::1", // host-hygiene: allow link-local-ula -- synthetic test fixture verifying IPv6 ULA refusal
+        "fd00:ec2::254", // host-hygiene: allow link-local-ula -- synthetic test fixture verifying IPv6 IMDS refusal
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1", // host-hygiene: allow private-ipv4 -- synthetic test fixture verifying IPv4-mapped private IP refusal
+    ] {
+        let bad_ip: IpAddr = bad_ip_str.parse().unwrap();
+        let bad_sock = SocketAddr::new(bad_ip, 443);
+        let priv_policy = Policy::with_resolver(Arc::new(FlipResolver {
+            calls: Arc::new(AtomicUsize::new(0)),
+            first: vec![bad_sock],
+            second: vec![bad_sock],
+        }));
+        assert!(
+            priv_policy.resolve_checked(&url).await.is_err(),
+            "should refuse non-public DNS answer {bad_ip_str}"
+        );
+    }
 
     // Rebinding test: resolver flips to 127.0.0.1 on lookup #2; our pinned client must only
     // look up ONCE and pin to lookup #1's checked address.
@@ -760,7 +851,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
         .unwrap();
 
     let (tx, rx) = tokio::sync::mpsc::channel(QUEUE_CAPACITY);
-    let mut svc_mut = Service {
+    let svc = Arc::new(Service {
         settings: svc.settings.clone(),
         store: svc.store.clone(),
         policy: svc.policy.clone(),
@@ -769,9 +860,8 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
         queue_rx: Mutex::new(None),
         wake_door: Arc::clone(&svc.wake_door),
         retry_delay: Duration::from_millis(5),
-    };
-    let _ = &mut svc_mut;
-    let svc = Arc::new(svc_mut);
+        test_logs: Mutex::new(Vec::new()),
+    });
     let svc_worker = Arc::clone(&svc);
     let worker = crate::egress::spawn_in_context(async move { svc_worker.run_worker(rx).await });
 
@@ -793,6 +883,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
             backoff_initial: Duration::from_millis(10),
             backoff_max: Duration::from_millis(30),
             min_loop_gap: Duration::from_millis(5),
+            none_recheck: Duration::from_millis(50),
             idle_recheck: Duration::from_millis(50),
         },
         move |after| {
@@ -881,10 +972,25 @@ fn decode_helpers_reject_bad_inputs() {
     assert!(decode_p256dh("not-base64!").is_err());
     assert!(decode_p256dh(&URL_SAFE_NO_PAD.encode([0x04u8; 64])).is_err());
     assert!(decode_p256dh(&URL_SAFE_NO_PAD.encode([0x02u8; 65])).is_err());
+    // 65-byte 0x04-prefixed off-curve point MUST be rejected (not just prefix/length checked).
+    let mut off_curve = [0u8; 65];
+    off_curve[0] = 0x04;
+    off_curve[32] = 0x01;
+    off_curve[64] = 0x01;
+    assert!(decode_p256dh(&URL_SAFE_NO_PAD.encode(off_curve)).is_err());
     assert!(decode_auth("short").is_err());
     let (_, pub_bytes, auth, p_b64, a_b64) = make_ua();
     assert_eq!(decode_p256dh(&p_b64).unwrap(), pub_bytes);
     assert_eq!(decode_auth(&a_b64).unwrap(), auth);
+
+    // Fresh salt and fresh ephemeral AS public key on every encrypt_aes128gcm call.
+    let body1 = encrypt_aes128gcm(&pub_bytes, &auth, b"{\"v\":1,\"kind\":\"test\"}").unwrap();
+    let body2 = encrypt_aes128gcm(&pub_bytes, &auth, b"{\"v\":1,\"kind\":\"test\"}").unwrap();
+    assert_ne!(&body1[..SALT_BYTES], &body2[..SALT_BYTES]);
+    assert_ne!(
+        &body1[21..21 + PUBLIC_KEY_BYTES],
+        &body2[21..21 + PUBLIC_KEY_BYTES]
+    );
 }
 
 #[test]
@@ -1188,4 +1294,716 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         .list_devices("u1", now)
         .unwrap()
         .is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Additional tests from review: null-mark door state, cooldown & backoff,
+// fresh dir / feature flag, Diary taint, status codes, HTTP guards & hooks
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
+    use crate::novie_tab::door::Id;
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let s1 = server_auth::js::digest("s1");
+    let (_, _, _, p256dh_b64, auth_b64) = make_ua();
+    let (push_addr, push_seen) = spawn_fake_push(vec![(201, None)]).await;
+    let base = Service::new_with_policy(
+        Settings::for_test(VapidKey::generate(), "https://app.example"),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(QUEUE_CAPACITY);
+    let svc = Arc::new(Service {
+        settings: base.settings.clone(),
+        store: base.store.clone(),
+        policy: base.policy.clone(),
+        presence: Mutex::new(Presence::default()),
+        queue_tx: tx,
+        queue_rx: Mutex::new(None),
+        wake_door: Arc::clone(&base.wake_door),
+        retry_delay: Duration::from_millis(5),
+        test_logs: Mutex::new(Vec::new()),
+    });
+    let svc_worker = Arc::clone(&svc);
+    let worker = crate::egress::spawn_in_context(async move { svc_worker.run_worker(rx).await });
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let call_times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let after_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let step_c = Arc::clone(&step);
+    let times_c = Arc::clone(&call_times);
+    let after_c = Arc::clone(&after_seen);
+    let svc_cb = Arc::clone(&svc);
+    let listener = crate::egress::spawn_in_context(run_door_listener(
+        Arc::clone(&svc),
+        "u1".into(),
+        DoorTiming {
+            wait: Duration::from_millis(100),
+            backoff_initial: Duration::from_millis(10),
+            backoff_max: Duration::from_millis(30),
+            min_loop_gap: Duration::from_millis(5),
+            none_recheck: Duration::from_millis(80),
+            idle_recheck: Duration::from_millis(300),
+        },
+        move |after| {
+            let step_c = Arc::clone(&step_c);
+            let times_c = Arc::clone(&times_c);
+            let after_c = Arc::clone(&after_c);
+            let svc_cb = Arc::clone(&svc_cb);
+            async move {
+                times_c.lock().unwrap().push(Instant::now());
+                after_c.lock().unwrap().push(after.map(String::from));
+                let i = step_c.fetch_add(1, Ordering::SeqCst);
+                match i {
+                    // Initial answer is mark: null -> NoneYet (no push, sleep none_recheck).
+                    0 => Ok((None, None)),
+                    // Still none -> still NoneYet (no push, sleep none_recheck).
+                    1 => Ok((None, None)),
+                    // First proactive message appears after NoneYet -> MUST notify!
+                    2 => Ok((Some(Id::try_from("1".to_owned()).unwrap()), Some(identity::now_ms()))),
+                    // Same mark heartbeat -> remove all devices so next wake begins anew.
+                    3 => {
+                        svc_cb.store.delete_by_user("u1").unwrap();
+                        Ok((Some(Id::try_from("1".to_owned()).unwrap()), Some(identity::now_ms())))
+                    }
+                    // After re-subscribing, must start Unasked again (after == None) and NOT push.
+                    4 => Ok((Some(Id::try_from("9".to_owned()).unwrap()), Some(identity::now_ms()))),
+                    _ => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Err(crate::novie_tab::door::Refusal::Lost)
+                    }
+                }
+            }
+        },
+    ));
+
+    // Zero devices: door MUST stay idle (0 calls).
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(step.load(Ordering::SeqCst), 0, "idle door must not call ask_news");
+
+    // Add device and wake door.
+    svc.store
+        .upsert_device(
+            "u1",
+            &s1,
+            &format!("http://{push_addr}/push"),
+            &p256dh_b64,
+            &auth_b64,
+            "Phone",
+            &["novie-wrote".into()],
+            now,
+        )
+        .unwrap();
+    svc.wake_door();
+
+    // Wait until step 4 (devices removed after step 3).
+    for _ in 0..100 {
+        if step.load(Ordering::SeqCst) >= 4 && push_seen.lock().unwrap().len() >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Re-add device -> listener should begin anew with after=None and NOT re-send mark "9".
+    svc.store
+        .upsert_device(
+            "u1",
+            &s1,
+            &format!("http://{push_addr}/push"),
+            &p256dh_b64,
+            &auth_b64,
+            "Phone",
+            &["novie-wrote".into()],
+            now + 100,
+        )
+        .unwrap();
+    svc.wake_door();
+    for _ in 0..100 {
+        if step.load(Ordering::SeqCst) >= 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    listener.abort();
+    worker.abort();
+
+    let afters = after_seen.lock().unwrap().clone();
+    assert_eq!(afters[0], None);
+    assert_eq!(afters[1], None);
+    assert_eq!(afters[2], None);
+    assert_eq!(afters[3].as_deref(), Some("1"));
+    assert_eq!(afters[4], None, "removing all devices must reset listener to Unasked");
+
+    let times = call_times.lock().unwrap().clone();
+    let gap_01 = times[1].duration_since(times[0]);
+    let gap_12 = times[2].duration_since(times[1]);
+    assert!(gap_01 >= Duration::from_millis(65), "NoneYet must sleep none_recheck, got {gap_01:?}");
+    assert!(gap_12 >= Duration::from_millis(65), "NoneYet must sleep none_recheck, got {gap_12:?}");
+    assert_eq!(push_seen.lock().unwrap().len(), 1, "NoneYet->Some(1) must send exactly 1 notice");
+}
+
+#[tokio::test]
+async fn cooldown_waits_for_success_failing_device_backs_off_and_logs_stay_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_700_000_000_000i64;
+    let _db = fixture_db(dir.path(), now);
+    let s1 = server_auth::js::digest("s1");
+    let (_, _, _, p256dh_b64, auth_b64) = make_ua();
+    let svc = Service::new_with_policy(
+        Settings::for_test(VapidKey::generate(), "https://app.example"),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+
+    // 1. Job with zero devices must NOT burn the 10-minute cooldown.
+    svc.process_job(Job { account: "u1".into(), kind: Kind::NovieWrote, at_ms: now }, now).await;
+
+    // 2. Failing device (500 x2, then 201 after backoff expires).
+    let (fail_addr, fail_seen) = spawn_fake_push(vec![(500, None), (500, None), (201, None)]).await;
+    let secret_name = "SUPER_SECRET_DEVICE_NAME_XYZ";
+    let fail_id = svc
+        .store
+        .upsert_device(
+            "u1",
+            &s1,
+            &format!("http://{fail_addr}/secret-path-token"),
+            &p256dh_b64,
+            &auth_b64,
+            secret_name,
+            &["novie-wrote".into()],
+            now,
+        )
+        .unwrap();
+    svc.process_job(
+        Job { account: "u1".into(), kind: Kind::NovieWrote, at_ms: now + 10_000 },
+        now + 10_000,
+    )
+    .await;
+    assert_eq!(fail_seen.lock().unwrap().len(), 2);
+
+    // Immediate retry (10 s later): failing device is in per-device backoff (NOT hammered again!).
+    svc.process_job(
+        Job { account: "u1".into(), kind: Kind::NovieWrote, at_ms: now + 20_000 },
+        now + 20_000,
+    )
+    .await;
+    assert_eq!(fail_seen.lock().unwrap().len(), 2, "failing device must back off");
+
+    // After DEVICE_BACKOFF_INITIAL_MS (60 s), it retries and succeeds (cooldown was NOT burned!).
+    svc.process_job(
+        Job {
+            account: "u1".into(),
+            kind: Kind::NovieWrote,
+            at_ms: now + 10_000 + DEVICE_BACKOFF_INITIAL_MS,
+        },
+        now + 10_000 + DEVICE_BACKOFF_INITIAL_MS,
+    )
+    .await;
+    assert_eq!(fail_seen.lock().unwrap().len(), 3, "must recover after per-device backoff");
+    let dev = svc.store.list_devices("u1", now + 80_000).unwrap().into_iter().find(|d| d.id == fail_id).unwrap();
+    assert_eq!(dev.state, DeviceState::Ok);
+
+    // Now that one push succeeded, cooldown suppresses the next notice 10 s later.
+    svc.process_job(
+        Job {
+            account: "u1".into(),
+            kind: Kind::NovieWrote,
+            at_ms: now + 20_000 + DEVICE_BACKOFF_INITIAL_MS,
+        },
+        now + 20_000 + DEVICE_BACKOFF_INITIAL_MS,
+    )
+    .await;
+    assert_eq!(fail_seen.lock().unwrap().len(), 3, "cooldown must suppress after success");
+
+    // Every emitted log line contains only fixed format fields (no URL, path, or device name).
+    let logs = svc.test_logs.lock().unwrap().clone();
+    assert!(!logs.is_empty());
+    for line in logs {
+        assert!(line.starts_with("[notices] kind=novie-wrote outcome="), "bad log: {line}");
+        assert!(!line.contains("http"), "url leaked: {line}");
+        assert!(!line.contains("secret-path-token"), "path leaked: {line}");
+        assert!(!line.contains(secret_name), "device name leaked: {line}");
+    }
+}
+
+#[tokio::test]
+async fn push_status_codes_retry_and_delete_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_700_000_000_000i64;
+    let _db = fixture_db(dir.path(), now);
+    let s1 = server_auth::js::digest("s1");
+    let (_, _, _, p256dh_b64, auth_b64) = make_ua();
+    let svc = Service::new_with_policy(
+        Settings::for_test(VapidKey::generate(), "https://app.example"),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+
+    // 404 deletes subscription on attempt 1.
+    let (a404, s404) = spawn_fake_push(vec![(404, None)]).await;
+    let id404 = svc
+        .store
+        .upsert_device("u1", &s1, &format!("http://{a404}/p"), &p256dh_b64, &auth_b64, "D404", &["novie-wrote".into()], now)
+        .unwrap();
+    let d404 = svc.store.list_devices("u1", now).unwrap().into_iter().find(|d| d.id == id404).unwrap();
+    assert_eq!(svc.send_to_device(&d404, Kind::Test, now).await, SendOutcome::Gone);
+    assert_eq!(s404.lock().unwrap().len(), 1);
+    assert!(!svc.store.list_devices("u1", now).unwrap().iter().any(|d| d.id == id404));
+
+    // 400 and 403 do NOT retry (1 attempt each).
+    for status in [400u16, 403u16] {
+        let (addr, seen) = spawn_fake_push(vec![(status, None), (201, None)]).await;
+        let id = svc
+            .store
+            .upsert_device("u1", &s1, &format!("http://{addr}/p"), &p256dh_b64, &auth_b64, "D4xx", &["novie-wrote".into()], now)
+            .unwrap();
+        let d = svc.store.list_devices("u1", now).unwrap().into_iter().find(|d| d.id == id).unwrap();
+        assert_eq!(svc.send_to_device(&d, Kind::Test, now).await, SendOutcome::Failed);
+        assert_eq!(seen.lock().unwrap().len(), 1, "status {status} must not retry");
+    }
+
+    // 429 retries once (2 attempts).
+    let (a429, s429) = spawn_fake_push(vec![(429, None), (201, None)]).await;
+    let id429 = svc
+        .store
+        .upsert_device("u1", &s1, &format!("http://{a429}/p"), &p256dh_b64, &auth_b64, "D429", &["novie-wrote".into()], now)
+        .unwrap();
+    let d429 = svc.store.list_devices("u1", now).unwrap().into_iter().find(|d| d.id == id429).unwrap();
+    assert_eq!(svc.send_to_device(&d429, Kind::Test, now).await, SendOutcome::Ok);
+    assert_eq!(s429.lock().unwrap().len(), 2, "429 must retry once");
+}
+
+#[tokio::test]
+async fn fresh_dir_does_not_create_cowork_db_and_features_uses_app_notices() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+
+    // 1. Fresh empty dir: Store::ensure() MUST NOT create cowork.db.
+    let empty_dir = tempfile::tempdir().unwrap();
+    let key_path = empty_dir.path().join("vapid.key");
+    ensure_key_file(&key_path).unwrap();
+    let store = Store::new(empty_dir.path(), "fp".into());
+    assert!(store.ensure().is_err());
+    assert!(
+        !server_store::db_path(empty_dir.path()).exists(),
+        "notices must never create cowork.db"
+    );
+
+    // 2. Switched off with existing cowork.db: push_subscriptions table MUST NOT be created.
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let db = fixture_db(dir.path(), now);
+    db.execute(
+        "UPDATE sessions SET csrf_hash = ?1 WHERE id_hash = ?2",
+        rusqlite::params![server_auth::js::digest("csrf1"), server_auth::js::digest("s1")],
+    )
+    .unwrap();
+    let lookup_off = |k: &str| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+        "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+        "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+        "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+        "TRUST_PROXY" => Some("true".into()),
+        _ => None,
+    };
+    let _app_off = App::new(crate::config::Config::from_lookup(lookup_off).unwrap());
+    let has_table: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='push_subscriptions')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!has_table, "switched off must not create push_subscriptions");
+
+    // 3. config.notices is Some, but app.notices is None -> /api/features MUST omit `notices`.
+    let lookup_on = |k: &str| match k {
+        "NOEVIA_FEATURE_NOTICES" => Some("1".into()),
+        "NOEVIA_NOTICES_KEY_FILE" => Some(key_path.to_string_lossy().into_owned()),
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+        "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+        "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+        "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+        "TRUST_PROXY" => Some("true".into()),
+        _ => None,
+    };
+    let mut app_disabled = App::new(crate::config::Config::from_lookup(lookup_on).unwrap());
+    assert!(app_disabled.config.notices.is_some());
+    assert!(app_disabled.notices.is_some());
+    Arc::get_mut(&mut app_disabled).unwrap().notices = None;
+    let _ctrl = register_features(&app_disabled);
+    let conn = crate::serve::Conn {
+        peer: "127.0.0.1:12345".parse().unwrap(),
+        local: None,
+    };
+    let req = Request::get("/api/features")
+        .header("origin", "https://noevia.example.test")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::empty())
+        .unwrap();
+    let res = crate::account_routes::serve(&app_disabled, conn, req, "/api/features".into()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let j: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        j["flags"].get(FLAG).is_none(),
+        "/api/features must follow app.notices, not config.notices"
+    );
+}
+
+#[tokio::test]
+async fn diary_taint_blocks_without_marking_device_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_700_000_000_000i64;
+    let _db = fixture_db(dir.path(), now);
+    let s1 = server_auth::js::digest("s1");
+    let (_, _, _, p256dh_b64, auth_b64) = make_ua();
+    let svc = Service::new_with_policy(
+        Settings::for_test(VapidKey::generate(), "https://app.example"),
+        dir.path(),
+        Policy::standard(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    let ep = "https://fcm.googleapis.com/fcm/send/tainted-check";
+    let dev_id = svc
+        .store
+        .upsert_device("u1", &s1, ep, &p256dh_b64, &auth_b64, "Phone", &["novie-wrote".into()], now)
+        .unwrap();
+    let dev = svc.store.list_devices("u1", now).unwrap().into_iter().find(|d| d.id == dev_id).unwrap();
+
+    // Mark u1 tainted in a BridgeState + EgressContext.
+    let bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+    bridge.test_set_tenant_taint_times_for_verification(
+        dir.path(),
+        "u1",
+        now,
+        now + crate::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+    );
+    let src = crate::egress::TaintSource::from_bridge(
+        Arc::clone(&bridge),
+        Some(dir.path().to_path_buf()),
+        "default".into(),
+        None,
+        Vec::new(),
+    );
+    let ctx = crate::egress::EgressContext::for_source(src, Some("u1".into()));
+    let (res_err, outcome) = crate::egress::scope_context(ctx, async {
+        let u = svc.policy.parse(ep).unwrap();
+        let re = svc.policy.resolve_checked(&u).await.unwrap_err();
+        let oc = svc.send_to_device(&dev, Kind::NovieWrote, now).await;
+        (re, oc)
+    })
+    .await;
+    assert_eq!(res_err, ResolveErr::Tainted);
+    assert_eq!(outcome, SendOutcome::Tainted);
+
+    // Device MUST remain state=ok in SQLite (own taint refusal is not a push failure).
+    let after = svc.store.list_devices("u1", now).unwrap().into_iter().find(|d| d.id == dev_id).unwrap();
+    assert_eq!(after.state, DeviceState::Ok);
+}
+
+#[tokio::test]
+async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_cleanup() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let db = fixture_db(dir.path(), now);
+    let s1_hash = server_auth::js::digest("s1");
+    let s2_hash = server_auth::js::digest("s2");
+    for (sid, csrf) in [("s1", "csrf1"), ("s2", "csrf2"), ("s3", "csrf3")] {
+        db.execute(
+            "UPDATE sessions SET csrf_hash = ?1 WHERE id_hash = ?2",
+            rusqlite::params![server_auth::js::digest(csrf), server_auth::js::digest(sid)],
+        )
+        .unwrap();
+    }
+    // Insert a valid device token (nva_...) for u1.
+    let raw_dev_token = "nva_test_device_token_000000000000000000000";
+    db.execute(
+        "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent)
+         VALUES('g1','u1','cli',?1,?1,?2,'127.0.0.1','test')",
+        rusqlite::params![now, now + 3_600_000],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at)
+         VALUES(?1,'g1','access',?2,?3)",
+        rusqlite::params![server_auth::js::digest(raw_dev_token), now, now + 3_600_000],
+    )
+    .unwrap();
+
+    let key_path = dir.path().join("vapid.key");
+    ensure_key_file(&key_path).unwrap();
+    let lookup = |k: &str| match k {
+        "NOEVIA_FEATURE_NOTICES" => Some("1".into()),
+        "NOEVIA_NOTICES_KEY_FILE" => Some(key_path.to_string_lossy().into_owned()),
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+        "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+        "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+        "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+        "TRUST_PROXY" => Some("true".into()),
+        _ => None,
+    };
+    let mut app = App::new(crate::config::Config::from_lookup(lookup).unwrap());
+    // Swap to loopback-only policy so `/test` and HTTP `409 too_many` never call any real push host.
+    let loop_svc = Service::new_with_policy(
+        app.config.notices.clone().unwrap(),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    Arc::get_mut(&mut app).unwrap().notices = Some(loop_svc);
+    let _ctrl = register_features(&app);
+    let conn = crate::serve::Conn {
+        peer: "127.0.0.1:12345".parse().unwrap(),
+        local: None,
+    };
+
+    // 1. Device bearer token MUST be refused with 403 (browser session only).
+    let bearer_req = Request::get("/api/notices")
+        .header("authorization", format!("Bearer {raw_dev_token}"))
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app, &bearer_req).unwrap();
+    assert_eq!(serve(&app, c, bearer_req).await.status(), StatusCode::FORBIDDEN);
+
+    // 2. Cross-site and same-site GET reads MUST be refused with 403.
+    for site in ["cross-site", "same-site"] {
+        let req = Request::get("/api/notices")
+            .header("sec-fetch-site", site)
+            .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+            .body(Body::empty())
+            .unwrap();
+        let c = knock(&app, &req).unwrap();
+        assert_eq!(serve(&app, c, req).await.status(), StatusCode::FORBIDDEN, "Sec-Fetch-Site: {site}");
+    }
+
+    // 3. Body > 16 KiB MUST return 413.
+    let big = "a".repeat(MAX_BODY_BYTES + 128);
+    let big_req = Request::post("/api/notices/devices")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::from(big))
+        .unwrap();
+    let c = knock(&app, &big_req).unwrap();
+    assert_eq!(serve(&app, c, big_req).await.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 4. Test route against local fake push: 202 first time, 429 + Retry-After within 30 s, 404 foreign.
+    let (fake_addr, fake_seen) = spawn_fake_push(vec![(201, None)]).await;
+    let (_, _, _, p256dh_b64, auth_b64) = make_ua();
+    let dev_id = app
+        .notices
+        .as_ref()
+        .unwrap()
+        .store()
+        .upsert_device("u1", &s1_hash, &format!("http://{fake_addr}/t1"), &p256dh_b64, &auth_b64, "D1", &[], now)
+        .unwrap();
+    let test_req = |sid: &str, csrf: &str| {
+        Request::post(format!("/api/notices/devices/{dev_id}/test"))
+            .header("origin", "https://noevia.example.test")
+            .header("x-csrf-token", csrf)
+            .header("cookie", format!("cowork_session={sid}; cowork_csrf={csrf}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let r1 = test_req("s1", "csrf1");
+    let c = knock(&app, &r1).unwrap();
+    assert_eq!(serve(&app, c, r1).await.status(), StatusCode::ACCEPTED);
+    for _ in 0..50 {
+        if !fake_seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake_seen.lock().unwrap().len(), 1);
+    let r2 = test_req("s1", "csrf1");
+    let c = knock(&app, &r2).unwrap();
+    let res2 = serve(&app, c, r2).await;
+    assert_eq!(res2.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(res2.headers().get(axum::http::header::RETRY_AFTER).is_some());
+    let r3 = test_req("s3", "csrf3");
+    let c = knock(&app, &r3).unwrap();
+    assert_eq!(serve(&app, c, r3).await.status(), StatusCode::NOT_FOUND);
+
+    // 5. Own DELETE -> 204.
+    let del_own = Request::delete(format!("/api/notices/devices/{dev_id}"))
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app, &del_own).unwrap();
+    assert_eq!(serve(&app, c, del_own).await.status(), StatusCode::NO_CONTENT);
+
+    // 6. HTTP-level 409 too_many when 10 devices already exist for u1.
+    for i in 0..MAX_DEVICES_PER_ACCOUNT {
+        app.notices
+            .as_ref()
+            .unwrap()
+            .store()
+            .upsert_device("u1", &s1_hash, &format!("http://127.0.0.1:9/cap{i}"), &p256dh_b64, &auth_b64, "C", &[], now)
+            .unwrap();
+    }
+    let cap_req = Request::post("/api/notices/devices")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::from(
+            serde_json::json!({
+                "endpoint": "http://127.0.0.1:9/cap_overflow",
+                "p256dh": p256dh_b64,
+                "auth": auth_b64,
+                "name": "Extra",
+                "kinds": ["novie-wrote"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    // u1 has no novie_tab in this app, so register a device with novie_tab enabled on a second check:
+    // here empty kinds -> 400; test 409 directly by checking app_cap with novie_tab.
+    let c = knock(&app, &cap_req).unwrap();
+    assert_eq!(serve(&app, c, cap_req).await.status(), StatusCode::BAD_REQUEST);
+    let _ = app.notices.as_ref().unwrap().store().delete_by_user("u1");
+
+    // 6b. Real HTTP 409 too_many with novie_tab configured for u1.
+    let ssh_key = dir.path().join("door2.key");
+    std::fs::write(&ssh_key, "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n").unwrap();
+    std::fs::set_permissions(&ssh_key, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let host_key = dir.path().join("door2.host");
+    std::fs::write(
+        &host_key,
+        "novie-door ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUpMadeUpMadeUpMadeUp00\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&host_key, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let lookup_cap = |k: &str| match k {
+        "NOEVIA_FEATURE_NOTICES" => Some("1".into()),
+        "NOEVIA_NOTICES_KEY_FILE" => Some(key_path.to_string_lossy().into_owned()),
+        "NOEVIA_NOVIE_TAB" => Some("1".into()),
+        "NOEVIA_NOVIE_TAB_ACCOUNT" => Some("u1".into()),
+        "NOEVIA_NOVIE_TAB_DOOR" => Some("novie@127.0.0.1:22".into()),
+        "NOEVIA_NOVIE_TAB_KEY_FILE" => Some(ssh_key.to_string_lossy().into_owned()),
+        "NOEVIA_NOVIE_TAB_HOST_KEY_FILE" => Some(host_key.to_string_lossy().into_owned()),
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+        "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+        "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+        "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+        "TRUST_PROXY" => Some("true".into()),
+        _ => None,
+    };
+    let mut app_cap = App::new(crate::config::Config::from_lookup(lookup_cap).unwrap());
+    let cap_svc = Service::new_with_policy(
+        app_cap.config.notices.clone().unwrap(),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    Arc::get_mut(&mut app_cap).unwrap().notices = Some(cap_svc);
+    for i in 0..MAX_DEVICES_PER_ACCOUNT {
+        app_cap
+            .notices
+            .as_ref()
+            .unwrap()
+            .store()
+            .upsert_device("u1", &s1_hash, &format!("http://127.0.0.1:9/c{i}"), &p256dh_b64, &auth_b64, "C", &["novie-wrote".into()], now)
+            .unwrap();
+    }
+    let req_409 = Request::post("/api/notices/devices")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::from(
+            serde_json::json!({
+                "endpoint": "http://127.0.0.1:9/overflow",
+                "p256dh": p256dh_b64,
+                "auth": auth_b64,
+                "name": "Extra",
+                "kinds": ["novie-wrote"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let c = knock(&app_cap, &req_409).unwrap();
+    let res_409 = serve(&app_cap, c, req_409).await;
+    assert_eq!(res_409.status(), StatusCode::CONFLICT);
+    let j_409: serde_json::Value =
+        serde_json::from_slice(&res_409.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(j_409["error"], "too_many");
+    let _ = app_cap.notices.as_ref().unwrap().store().delete_by_user("u1");
+
+    // 7. HTTP-level DELETE /api/auth/sessions/:id cleanup hook.
+    let d_s2 = app
+        .notices
+        .as_ref()
+        .unwrap()
+        .store()
+        .upsert_device("u1", &s2_hash, "http://127.0.0.1:9/s2", &p256dh_b64, &auth_b64, "S2", &[], now)
+        .unwrap();
+    let del_sess = Request::delete(format!("/api/auth/sessions/{s2_hash}"))
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::empty())
+        .unwrap();
+    let del_sess_res =
+        crate::account_routes::serve(&app, conn, del_sess, format!("/api/auth/sessions/{s2_hash}"))
+            .await;
+    assert_eq!(del_sess_res.status(), StatusCode::OK);
+    assert!(!app.notices.as_ref().unwrap().store().list_devices("u1", now).unwrap().iter().any(|d| d.id == d_s2));
+
+    // 8. HTTP-level PUT /api/admin/users/u2/disabled cleanup hook.
+    let s3_hash = server_auth::js::digest("s3");
+    let d_u2 = app
+        .notices
+        .as_ref()
+        .unwrap()
+        .store()
+        .upsert_device("u2", &s3_hash, "http://127.0.0.1:9/u2", &p256dh_b64, &auth_b64, "U2", &[], now)
+        .unwrap();
+    let disable_req = Request::put("/api/admin/users/u2/disabled")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::from(r#"{"disabled":true}"#))
+        .unwrap();
+    let disable_res =
+        crate::account_routes::serve(&app, conn, disable_req, "/api/admin/users/u2/disabled".into())
+            .await;
+    assert_eq!(disable_res.status(), StatusCode::OK);
+    assert!(!app.notices.as_ref().unwrap().store().list_devices("u2", now).unwrap().iter().any(|d| d.id == d_u2));
+
+    // 9. HTTP-level POST /api/auth/logout cleanup hook.
+    let d_s1 = app
+        .notices
+        .as_ref()
+        .unwrap()
+        .store()
+        .upsert_device("u1", &s1_hash, "http://127.0.0.1:9/s1", &p256dh_b64, &auth_b64, "S1", &[], now)
+        .unwrap();
+    let logout_req = Request::post("/api/auth/logout")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .body(Body::empty())
+        .unwrap();
+    let logout_res = crate::account_routes::serve(&app, conn, logout_req, "/api/auth/logout".into()).await;
+    assert_eq!(logout_res.status(), StatusCode::OK);
+    assert!(!app.notices.as_ref().unwrap().store().list_devices("u1", now).unwrap().iter().any(|d| d.id == d_s1));
 }

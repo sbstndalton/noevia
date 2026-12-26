@@ -10,7 +10,7 @@
 //! - Stores NO notice history.
 
 use rand_core::{OsRng, RngCore};
-use server_store::rusqlite::{self, params, Connection, OptionalExtension, TransactionBehavior};
+use server_store::rusqlite::{self, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use server_auth::identity::IDLE_MS;
 use std::path::{Path, PathBuf};
 
@@ -101,8 +101,10 @@ impl Store {
         Ok(())
     }
 
+    /// Open the EXISTING `cowork.db` read/write (never `SQLITE_OPEN_CREATE`: only
+    /// `--ensure-schema`/Node may create `cowork.db`).
     fn open(&self) -> Result<Connection, StoreErr> {
-        let conn = Connection::open(&self.db_path)?;
+        let conn = Connection::open_with_flags(&self.db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.busy_timeout(server_store::BUSY_TIMEOUT)?;
         Ok(conn)
     }
