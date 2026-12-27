@@ -716,4 +716,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.notWhole": "Questa domanda non mostra tutto ciò che consentirebbe, quindi non si può consentire. Rifiutala o ferma l’attività.",
   "projects.code.answer.later": "L’attività non può ricevere la tua risposta in questo momento. La domanda aspetta ancora; riprova tra poco.",
   "projects.code.q.emptyNot": "Questo lascerebbe il file vuoto, e qui non si può ancora consentire. Puoi solo rifiutare; l’assistente poi continua.",
+  "projects.code.noted.title": "La risposta è no.",
+  "projects.code.noted.detail": "È annotata. L’attività andrà avanti senza questo quando premi «Continua».",
+  "projects.code.noted.go": "Continua",
 };

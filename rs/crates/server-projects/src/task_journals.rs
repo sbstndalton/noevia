@@ -101,6 +101,9 @@ pub struct Parked {
     row: JValue,
     /// What the person answered (`approve`, `approve_all`, `deny`; `aborted` on a stop).
     pub decision: Option<String>,
+    /// A "no" that was written down while nothing may start (`approval.noted`). The question still
+    /// waits: the task goes on with that no when the person says so, and never with a yes.
+    pub noted: bool,
 }
 
 impl Parked {
@@ -127,6 +130,9 @@ impl Parked {
         let mut card = vec![("id".to_owned(), s(self.id()))];
         if let JValue::Obj(items) = &self.row {
             card.extend(items.iter().filter(|(k, _)| k != "parked").cloned());
+        }
+        if self.noted {
+            card.push(("noted".to_owned(), s("deny")));
         }
         JValue::Obj(card)
     }
@@ -1018,7 +1024,16 @@ pub fn derive(rows: &[JValue]) -> Job {
                 job.parked = own.then(|| Parked {
                     row: d.clone(),
                     decision: None,
+                    noted: false,
                 });
+            }
+            // The wait goes on, and the state with it.
+            "approval.noted" => {
+                if let Some(parked) = job.parked.as_mut().filter(|p| p.decision.is_none()) {
+                    parked.noted |= parked.asleep()
+                        && parked.answered_by(d)
+                        && d.get("decision").as_str() == Some("deny");
+                }
             }
             "approval.decided" => {
                 if let Some(parked) = job.parked.as_mut().filter(|p| p.decision.is_none()) {

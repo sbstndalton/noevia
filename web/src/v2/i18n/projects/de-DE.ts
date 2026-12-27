@@ -716,4 +716,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.notWhole": "Diese Frage zeigt nicht alles, was sie erlauben würde, darum lässt sie sich nicht erlauben. Lehne sie ab oder stoppe die Aufgabe.",
   "projects.code.answer.later": "Die Aufgabe kann deine Antwort gerade nicht annehmen. Die Frage wartet weiter; versuche es gleich noch einmal.",
   "projects.code.q.emptyNot": "Das würde die Datei leeren, und das lässt sich hier noch nicht erlauben. Du kannst es nur ablehnen; der Assistent macht dann weiter.",
+  "projects.code.noted.title": "Die Antwort ist Nein.",
+  "projects.code.noted.detail": "Sie ist notiert. Die Aufgabe macht ohne das weiter, wenn du auf „Weitermachen“ drückst.",
+  "projects.code.noted.go": "Weitermachen",
 };

@@ -122,3 +122,31 @@ test('TaskCard and Agents TasksTab render verify-before-retrying guidance', asyn
     assert.equal(d.qa('[data-interrupted-reason]').length, 1, 'plain interrupted run has no reconcile warning');
   });
 });
+
+test('TaskCard keeps what it shows when a stop answers with the id and state alone', async () => {
+  const shown = {
+    id: 't1', status: 'running', stage: 'Testing', error: null, createdAt: 1, updatedAt: 2, task: 'Deploy', branch: 'task/x', capabilities: [],
+    steps: [{ id: 's1', title: 'Read the notes', status: 'completed' }], plan: null, assistantOutput: { text: 'Two files changed.' },
+    approval: null, meta: null, identityHash: null, result: null,
+  };
+  for (const answer of [{ id: 't1', status: 'cancelled' }, { ...shown, status: 'cancelled', stage: null }]) {
+    await withDom(server, {
+      handler: (rel, method) => {
+        if (rel === '/api/projects/p1/code/t1') return shown;
+        if (rel === '/api/projects/p1/code/t1/cancel' && method === 'POST') return answer;
+        return { ok: true };
+      },
+    }, async (d) => {
+      const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+      const { TaskCard } = await d.ssr('/src/v2/components/TaskCard.tsx');
+      const card = d.React.createElement(TaskCard, { task: { projectId: 'p1', taskId: 't1', repository: 'api' }, onRetry: () => {}, disabled: false });
+      await d.mount(d.React.createElement(ActiveTasksProvider, { enabled: false }, card));
+      const stop = await d.waitFor(() => d.qa('button').find((b) => b.textContent.trim() === 'Cancel task'), { what: 'the Cancel button' });
+      await d.click(stop);
+      await d.waitFor(() => d.q('[role="status"][data-status="cancelled"]'), { what: 'the stopped state' });
+      const text = d.q('section').textContent;
+      for (const kept of ['Read the notes', 'Two files changed.', 'task/x']) assert.ok(text.includes(kept), `${kept} is gone`);
+      assert.equal(d.q('section [role="alert"]'), null);
+    });
+  }
+});

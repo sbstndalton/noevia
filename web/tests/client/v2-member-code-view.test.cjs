@@ -102,7 +102,7 @@ test('the request helpers refuse start, approve and cancel for anyone but an adm
   const handler = (rel, method) => { sent.push(`${method} ${rel}`); return { taskId: 't1', branch: 'b', ok: true, id: 't1' }; };
   await withDom(server, { role: 'member', handler }, async (d) => {
     const api = await d.ssr('/src/shared/code/api.ts');
-    for (const call of [() => api.startTask('p1', { repository: 'api', prompt: 'x', capabilities: [], domains: [] }), () => api.decideTask('p1', 't1', 'a1', 'approve'), () => api.decideTask('p1', 't1', 'a1', 'deny'), () => api.cancelTask('p1', 't1')]) {
+    for (const call of [() => api.startTask('p1', { repository: 'api', prompt: 'x', capabilities: [], domains: [] }), () => api.decideTask('p1', 't1', { id: 'a1' }, 'approve'), () => api.decideTask('p1', 't1', { id: 'a1' }, 'deny'), () => api.cancelTask('p1', 't1')]) {
       await assert.rejects(call, (e) => e.status === 403 && e.message === LINE);
     }
     assert.deepEqual(sent, [], 'not one request left the page');

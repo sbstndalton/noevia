@@ -237,11 +237,11 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {task && !empty && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval, empty).title}</p>}
             {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}>{!lined && beginMark}<ActionWords approval={approval} empty={empty} /></div>)}
-            {approval?.asleep && canAct && <p data-asleep="" className="code-quiet">{t('projects.code.asleep')}</p>}
+            {approval?.asleep && !approval.noted && canAct && <p data-asleep="" className="code-quiet">{t('projects.code.asleep')}</p>}
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
-            {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
+            {task && <div className="code-foot">{approval && !approval.noted && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <MemberStart state={state} />}
           </div>
         </div>
@@ -293,7 +293,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
     <div ref={here} className="code-act">
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
-        ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
+        ? <Question id={approval.noted ? `${approval.id}:noted` : approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
             unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: lines === 'reading' ? '' : seen === 'below' ? t.plural('projects.code.q.goesOn', length) : seen === 'above' ? t('common.beginsAbove') : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
             again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}

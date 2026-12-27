@@ -1667,6 +1667,108 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
     .await;
 }
 
+/// The account is locked while a card waits: only the plain "no" and the stop get through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_account_may_say_no_to_a_card_and_stop_its_task_and_nothing_else() {
+    within(async {
+        let r = rig(Opts {
+            review: true,
+            ..Opts::default()
+        })
+        .await;
+        let ask = json!({"repository": "qa-repo", "prompt": GREET, "capabilities": ["read_repository", "edit_file"]});
+        let (status, started) = r.start(ask.clone()).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "review_change").await["id"].clone();
+        let answer = r.code(&format!("/{task}/approve"));
+        let now = noevia_server::identity::now_ms();
+        r.app
+            .hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(&r.data, OWNER, now, now + 86_400_000);
+        let refused = |what: String, got: (u16, Value)| {
+            assert_eq!(got.0, 403, "{what}: {}", got.1);
+            assert_eq!(got.1["code"], "diary_tainted_external_refused", "{what}");
+        };
+        for body in [
+            json!({"decision": "approve", "approvalId": card}),
+            json!({"decision": "approve_all", "approvalId": card}),
+            json!({"decision": "deny"}),
+            json!({"decision": "deny", "approvalId": ""}),
+            json!({"decision": "deny", "approvalId": [card]}),
+            json!({"decision": ["deny"], "approvalId": card}),
+            json!({"decision": "deny", "approvalId": card, "remember": true}),
+            json!(["deny", card]),
+        ] {
+            let got = r.call(OWNER, "POST", &answer, Some(body.clone())).await;
+            refused(body.to_string(), got);
+        }
+        let no = json!({"decision": "deny", "approvalId": card});
+        for (method, path) in [
+            ("POST", r.code("")),
+            ("POST", r.code("/approve")),
+            ("POST", r.code("/cancel")),
+            ("POST", format!("{answer}/")),
+            ("PUT", answer.clone()),
+            ("GET", r.code(&format!("/{task}"))),
+        ] {
+            let got = r.call(OWNER, method, &path, Some(no.clone())).await;
+            refused(format!("{method} {path}"), got);
+        }
+        // Somebody else's "no", and one without the CSRF pair, change nothing.
+        let (status, _) = r.call(OTHER, "POST", &answer, Some(no.clone())).await;
+        assert_eq!(status, 404);
+        let (status, _) = r
+            .call_guarded(OWNER, "POST", &answer, Some(no.clone()), "")
+            .await;
+        assert_eq!(status, 403);
+        let decided = |task: &str| r.journal(task).iter().any(|j| j["type"] == "approval.decided");
+        assert!(!decided(&task), "the card still waits");
+
+        let got = r.call(OWNER, "POST", &answer, Some(no)).await;
+        assert_eq!(got, (200, json!({"ok": true})));
+        let deadline = Instant::now() + DEADLINE;
+        while !r.journal(&task).iter().any(|j| j["type"] == "job.completed") {
+            assert!(Instant::now() < deadline, "the denied task never ended");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let review = r.last(&task, "job.completed")["result"]["review"].clone();
+        assert_eq!(review["accepted"], false, "{review}");
+        r.quiet().await;
+        // A stop of one that ended long ago stops nothing, and says no more than that.
+        let stop = r.code(&format!("/{task}/cancel"));
+        let got = r.call(OWNER, "POST", &stop, None).await;
+        assert_eq!(got, (200, json!({"id": task, "status": "completed"})));
+
+        // The stop, while a card waits.
+        let r = rig(Opts {
+            review: true,
+            ..Opts::default()
+        })
+        .await;
+        let (status, started) = r.start(ask).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        r.card(&task, "review_change").await;
+        r.app
+            .hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(&r.data, OWNER, now, now + 86_400_000);
+        let (status, v) = r
+            .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
+            .await;
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v, json!({"id": task, "status": v["status"]}), "its id and state alone");
+        assert!(v["status"].is_string(), "{v}");
+        let deadline = Instant::now() + DEADLINE;
+        while !r.journal(&task).iter().any(|j| j["type"] == "job.cancelled") {
+            assert!(Instant::now() < deadline, "the task was not stopped");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        r.quiet().await;
+    })
+    .await;
+}
+
 /// The tests above restart a server with the steps of a real start only while that is what a real
 /// start does.
 #[test]
@@ -1818,6 +1920,122 @@ async fn a_question_in_the_middle_sleeps_over_a_restart_and_the_answer_goes_on()
         let (status, _) = r.call(OWNER, "POST", &path, Some(yes)).await;
         assert_eq!(status, 409, "answered once");
         r.quiet().await;
+    })
+    .await;
+}
+
+impl Rig {
+    /// A task that sleeps while its question waits, as in a deployment. Its id and the card.
+    async fn sleeper() -> (Rig, String, Value) {
+        use std::os::unix::fs::MetadataExt;
+        let mut r = rig(Opts {
+            env: &[("CODE_APPROVAL_TIMEOUT_MS", "500")],
+            ..Opts::default()
+        })
+        .await;
+        let me = std::fs::metadata(&r.data).unwrap();
+        r.env
+            .insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.restart().await;
+        *r.agent.lock().unwrap() = Agent::Edit;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let asleep = |v: &Value| v["approval"]["asleep"] == true;
+        let card = r.until(&task, "the sleep", asleep).await["approval"].clone();
+        r.quiet().await;
+        (r, task, card)
+    }
+
+    fn lock_account(&self) {
+        let now = noevia_server::identity::now_ms();
+        self.app
+            .hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(
+                &self.data,
+                OWNER,
+                now,
+                now + 86_400_000,
+            );
+    }
+
+    async fn say(&self, task: &str, card: &Value, decision: &str) -> (u16, Value) {
+        let path = self.code(&format!("/{task}/approve"));
+        let body = json!({"decision": decision, "approvalId": card["id"]});
+        self.call(OWNER, "POST", &path, Some(body)).await
+    }
+
+    fn prompts(&self) -> usize {
+        self.sandbox.lock().unwrap().prompts
+    }
+}
+
+/// A sleeping task's question while the account is locked: a "no" is written down and wakes nothing, any other answer
+/// stays shut, and the stop gets through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn while_locked_a_no_wakes_no_sleeping_task_and_the_stop_ends_it() {
+    within(async {
+        let (r, task, card) = Rig::sleeper().await;
+        let written = r.journal(&task).len();
+        r.lock_account();
+        for _ in 0..2 {
+            let said = r.say(&task, &card, "deny").await;
+            assert_eq!(said, (200, json!({"ok": true, "noted": true})));
+        }
+        let (status, v) = r.say(&task, &card, "approve").await;
+        assert_eq!(status, 403, "{v}");
+        assert_eq!(v["code"], "diary_tainted_external_refused");
+        r.quiet().await;
+        assert_eq!(r.prompts(), 1, "no new turn");
+        assert_eq!(r.journal(&task).len(), written + 1, "the no, once");
+        let stop = r.code(&format!("/{task}/cancel"));
+        let got = r.call(OWNER, "POST", &stop, None).await;
+        assert_eq!(got, (200, json!({"id": task, "status": "cancelled"})));
+        assert_eq!(r.prompts(), 1);
+    })
+    .await;
+}
+
+/// The written "no" outlives a restart and the end of the lock without starting anything. "Go on" asks the lock again,
+/// and only a person's own press starts the task, with the no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_said_while_locked_goes_on_only_when_the_person_says_so() {
+    within(async {
+        let (mut r, task, card) = Rig::sleeper().await;
+        r.lock_account();
+        assert_eq!(r.say(&task, &card, "deny").await.1["noted"], true);
+        r.restart().await;
+        let (status, v) = r.say(&task, &card, "deny").await;
+        assert_eq!((status, &v["noted"]), (200, &json!(true)), "still locked");
+        // The lock ends.
+        std::fs::remove_file(
+            r.data
+                .join("users")
+                .join(OWNER)
+                .join("hermes-diary-tainted.json"),
+        )
+        .unwrap();
+        r.restart().await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        r.quiet().await;
+        let (_, view) = r.view(OWNER, &task).await;
+        assert_eq!(view["status"], "waiting_approval", "{view}");
+        assert_eq!(view["approval"]["noted"], "deny", "{view}");
+        assert_eq!(r.prompts(), 1, "nothing goes on by itself");
+        let (status, v) = r.say(&task, &card, "approve").await;
+        assert_eq!((status, &v["code"]), (409, &json!("answered")), "{v}");
+        assert_eq!(r.prompts(), 1);
+        assert_eq!(r.say(&task, &card, "deny").await, (200, json!({"ok": true})));
+        r.until(&task, "the new turn", |_| r.prompts() == 2).await;
+        let decided = |e: &Value| e["type"] == "approval.decided" && e["data"]["id"] == card["id"];
+        let rows = r.journal(&task);
+        let said: Vec<_> = rows.iter().filter(|e| decided(e)).collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0]["data"]["decision"], "deny");
+        let stop = r.code(&format!("/{task}/cancel"));
+        assert_eq!(r.call(OWNER, "POST", &stop, None).await.0, 200);
     })
     .await;
 }

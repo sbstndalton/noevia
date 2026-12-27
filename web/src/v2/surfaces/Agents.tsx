@@ -23,6 +23,7 @@ import { WholeDiff } from '../components/ApprovalCard';
 import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
 import { answerRefused, actionName, engineWords, neverBegan, waitsForEngine } from '../lib/task-model';
+import { codePaused, isPausedRefusal } from '../lib/code-tab-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -395,6 +396,8 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   const [empty, setEmpty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** How many of his answers were refused: each time the reason is brought into view and read out. */
+  const [refusals, setRefusals] = useState(0);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   // `at`: the latest reading, for two can cross. `open`: a question that nobody has answered yet stands here. `failed`: the sentence below is about a reading.
@@ -417,9 +420,21 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   }, [task.id, task.projectId, t]);
   useEffect(() => { void read(); }, [read, task.updatedAt]);
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
+    if (!approval) return;
     setBusy(true); setError(null); now.current.open = false;
-    try { await decideTask(task.projectId, task.id, approvalId, decision); }
-    catch (e) { if (live.current) setError(answerRefused(e)); }
+    try {
+      if ((await decideTask(task.projectId, task.id, { id: approvalId, noted: approval.noted }, decision)).noted) {
+        // Nothing has moved, and while the account is locked the list cannot be read: reading it now would take away the card that says so.
+        now.current.open = true;
+        if (live.current) { setApproval({ ...approval, noted: 'deny' }); setBusy(false); }
+        return;
+      }
+    }
+    catch (e) {
+      if (live.current) { setError(answerRefused(e)); setRefusals((n) => n + 1); }
+      // The lock took nothing and lets nothing be read: the question stays, with the reason.
+      if (isPausedRefusal(e)) { now.current.open = true; if (live.current) setBusy(false); return; }
+    }
     onDone();
     await read();
     if (live.current) setBusy(false);
@@ -428,8 +443,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} refused={error ? { words: error, press: refusals } : undefined} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
     </div>
   );
 }
@@ -437,7 +451,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
 /** The real thing: code tasks the server is running now (GET /api/code/active), with their approval cards and Cancel. */
 function LiveCodeTasks() {
   const t = useT();
-  const { tasks, error, restricted, loaded, refresh } = useActiveTasks();
+  const { tasks, error, restricted, paused, loaded, refresh } = useActiveTasks();
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const waiting = tasks.filter((row) => row.status === 'waiting_approval').length;
@@ -447,11 +461,12 @@ function LiveCodeTasks() {
   };
   return (
     <section aria-label={t('agents.code.title')} className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
-      <h2 className="flex items-center gap-2 text-sm font-medium">{t('agents.code.title')}<span className="ml-auto text-xs font-normal text-fg-subtle">{waiting > 0 ? t('agents.code.runningWaiting', { running: tasks.length - waiting, waiting }) : t('agents.code.running', { running: tasks.length - waiting })}</span></h2>
+      <h2 className="flex items-center gap-2 text-sm font-medium">{t('agents.code.title')}{!paused && <span className="ml-auto text-xs font-normal text-fg-subtle">{waiting > 0 ? t('agents.code.runningWaiting', { running: tasks.length - waiting, waiting }) : t('agents.code.running', { running: tasks.length - waiting })}</span>}</h2>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
       {restricted && <p className="text-sm text-fg-subtle">{t('agents.code.restricted')}</p>}
-      {loaded && !error && !restricted && tasks.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.code.none')}</p>}
+      {paused && <p data-code-paused="" className="text-sm text-fg-subtle">{codePaused()}</p>}
+      {loaded && !error && !restricted && !paused && tasks.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.code.none')}</p>}
       <ul className="flex flex-col">
         {tasks.map((row) => (
           <li key={row.id} className="flex flex-col border-t border-border py-2 first:border-t-0">

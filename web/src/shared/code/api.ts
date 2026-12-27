@@ -26,6 +26,8 @@ export interface CodeApproval {
   id: string; action: CodeAction; title: string; kind: string; command: string; paths: string[];
   /** The assistant's program has ended while the question waits; his answer starts it again (noevia#4711). */
   asleep?: boolean;
+  /** His "no" is written down, for nothing may start while the account is locked: the task still sleeps, and goes on with that no when he says so (the same "deny" again). */
+  noted?: 'deny';
   reason: string; arguments: unknown; diff: { path: string; oldText: string | null; newText: string | null } | null;
   /** Every change of the call, in order, and how many the call holds (noevia#4626). All is here exactly when the numbers agree and nothing is cut. `oldText` null: the
    *  agent gave no old text, for a new file or for one that is written over; which, nobody says. A block that cannot be shown has no path and is cut on both sides. Neither field: a server from before them. */
@@ -175,11 +177,21 @@ export const fetchChanges = async (projectId: string, id: string): Promise<CodeC
 };
 export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => readApiJson<{ taskId: string; branch: string }>(r));
 export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
+/** What a stop answers: the task, or no more than its id and state while the account is locked. */
+export type StoppedTask = Pick<CodeTask, 'id' | 'status'> & Partial<CodeTask>;
 /** Both answers tell the header banner and the sidebar list at once (#2599), so they stop showing the task as waiting. */
-export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
+export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<StoppedTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
 /** Answers one named approval. A 409 means that card is gone: refresh and show what is waiting now. */
-export const decideTask = (projectId: string, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
-  act(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => readApiJson<{ ok: true }>(r)).then(done => { announceCodeTaskAnswer({ taskId: id, answer: decision }); return done; });
+export const decideTask = async (projectId: string, id: string, approval: Pick<CodeApproval, 'id' | 'noted'>, decision: 'approve' | 'approve_all' | 'deny') => {
+  const done = await readApiJson<{ ok: true; noted?: boolean }>(await act(`${base(projectId)}/${id}/approve`, { decision, approvalId: approval.id }));
+  // Only written down: the task sleeps on, so nobody is told that it goes on. "Go on" itself was refused then, by the lock.
+  if (!done.noted) announceCodeTaskAnswer({ taskId: id, answer: decision });
+  else if (approval.noted) throw Object.assign(new Error('diary_tainted_external_refused'), { status: 403 });
+  return done;
+};
+/** The task as it stands once a "no" was only written down; it cannot be read again while the account is locked. */
+export const withNoted = <T extends { approval: CodeApproval | null }>(task: T, approvalId: string): T =>
+  (task.approval?.id === approvalId ? { ...task, approval: { ...task.approval, noted: 'deny' as const } } : task);
 
 /** What a networked task reached through the egress proxy, and what it was refused, by host. */
 export type NetworkActivity = {
