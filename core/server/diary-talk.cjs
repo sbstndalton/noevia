@@ -147,7 +147,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       // From the first byte: whoever ever names this exchange as a chat finds it marked as the Diary (diary-scope.cjs diaryUse).
       require('./diary-scope.cjs').markDiaryTouched(dir, row.id);
       row.state = 'running';
-      if (row.answer.state !== 'complete') Object.assign(row, { answer: { state: 'none' }, content: '' }); // half an answer from before is none
+      if (!['complete', 'waiting'].includes(row.answer.state)) Object.assign(row, { answer: { state: 'none' }, content: '' }); // half an answer from before is none
       save(job);
     } catch (e) { live.delete(file); release(dir, rel); throw e; }
     // An answer goes on when the page is closed, so the engine's maintenance is told of it here and not only by the request.
@@ -168,10 +168,16 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     try {
       if (row.words.state !== 'saved' && !tried) await words(job, BUSY_TRIES);
       if (!['saved', 'queued'].includes(row.words.state) || row.words.code === 'entryGone') return;
+      if (row.answer.state === 'with') return emit(job, { type: 'with', xid: row.answer.id }); // answered with another one while its words were being saved
+      if (job.stopped && row.answer.state !== 'complete') { // Stop came before an answer began
+        box.along(dir, row);
+        row.answer = { state: 'stopped', code: 'stopped' }; save(job);
+        return emit(job, { type: 'answer_failed', code: 'stopped', text: WORDS.stopped });
+      }
       if (row.answer.state !== 'complete') {
         const waited = box.take(dir, row, job.call, job.diagnose);
         if (!waited) { // another answer is being made, or others wait: it is read with them
-          row.answer = { state: 'waiting' }; save(job);
+          row.answer = row.answer.state === 'waiting' ? row.answer : { state: 'waiting' }; save(job); // it may be being read already
           emit(job, { type: 'waiting', xid: row.id });
           return;
         }
@@ -186,7 +192,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       log(`[diary] an exchange stopped early (${e?.code || e?.name || 'error'})`);
       emit(job, { type: row.answer.state === 'complete' ? 'summary_failed' : 'answer_failed', code: 'interrupted', text: WORDS.companionAway });
     } finally {
-      row.state = row.words.state === 'failed' ? 'failed' : row.answer.state === 'waiting' ? 'waiting' : row.answer.state === 'complete' ? 'complete' : 'failed';
+      row.state = row.words.state === 'failed' ? 'failed' : row.answer.state === 'waiting' ? 'waiting' : ['complete', 'with'].includes(row.answer.state) ? 'complete' : 'failed';
       try { save(job); } catch { /* the next start reads it as interrupted */ }
       job.end();
       letGo(job);
@@ -220,6 +226,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     const { status, body } = await post(job, '/api/entries/words', { id: row.id, text: row.message, entryDay: row.day, entryTime: row.entryTime }, 64 * 1024, tries);
     if (status === 404) { row.words = { state: 'failed', code: 'serviceTooOld' }; return; }
     if ((status === 200 || status === 202) && body?.ok === true && body.xid === row.id) {
+      if (!['complete', 'with'].includes(row.answer.state)) box.along(job.dir, row); // before the record says so: killed in between, it still gets its answer
       row.words = { state: body.queued ? 'queued' : 'saved', ...(typeof body.hash === 'string' ? { hash: body.hash } : {}) };
       save(job);
       emit(job, { type: 'saved', part: 'words', xid: row.id, queued: body.queued === true });
@@ -238,7 +245,10 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     const { row } = job;
     const others = job.waited || [];
     /** Changes the record of another message this answer is for. */
-    const write = (other, change) => { const file = fileOf(job.dir, other.day, other.id), its = readRow(file); if (its) atomicJson(file, Object.assign(its, change, { updatedAt: now() })); };
+    const write = (other, change) => {
+      const file = fileOf(job.dir, other.day, other.id), at = live.get(file), its = at ? at.row : readRow(file); // sent again meanwhile: that one must know it too
+      if (its) atomicJson(file, Object.assign(its, change, { updatedAt: now() }));
+    };
     /** It was not read this time. One he had stopped goes along with a later one, and is never answered by itself. */
     const back = (other) => write(other, other.answer.state === 'stopped' ? { answer: other.answer, state: 'failed' } : { answer: { state: 'waiting' }, state: 'waiting' });
     const failed = (code, reason) => {
@@ -253,7 +263,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     limit.unref?.();
     row.answer = { state: 'running', by: 'companion' }; row.content = '';
     save(job);
-    for (const other of others) write(other, { answer: { state: 'waiting', with: row.id }, state: 'waiting' });
+    for (const other of others) write(other, { answer: { state: 'waiting', with: row.id, day: row.day }, state: 'waiting' });
     let stage = 'context', whole = null, error = null;
     try {
       const r = await signed(job, '/api/entries/answer', { id: row.id, text: row.message, talk: soFar(job.dir, row), entryDay: row.day, entryTime: row.entryTime, ...(others.length ? { waiting: others.map((o) => ({ id: o.id, text: o.message, entryDay: o.day, entryTime: o.entryTime })) } : {}) }, { signal: job.stop.signal });

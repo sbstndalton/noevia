@@ -249,3 +249,72 @@ test('asked again for an older one: the answer stands under the newest all the s
   assert.deepEqual([types(r), d.asked().at(-1)], [['saved:words', 'waiting', 'done'], [1, 2]]);
   await d.svc.speak(); assert.deepEqual(d.states(1, 2), ['with', 'complete']);
 });
+
+// What the first review found (#4917).
+const again = (d, t) => diary(t, { dir: d.dir, svc: d.svc, time: d.time }); // the server was started anew
+const mailbox = (d) => path.join(d.dir, 'diary-conversations', 'mailbox.json');
+const alter = (d, n, change, day = DAY) => { const f = path.join(d.dir, 'diary-conversations', day, `${ID(n)}.json`); atomicJson(f, { ...JSON.parse(fs.readFileSync(f, 'utf8')), ...change }); };
+const times = (d, n) => d.asked().filter((ids) => ids.includes(n)).length;
+
+for (const how of ['broken', 'gone', 'empty']) test(`the box file is ${how} at a start: what waits still gets its answer`, async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3);
+  if (how === 'gone') fs.rmSync(mailbox(d)); else fs.writeFileSync(mailbox(d), how === 'broken' ? '{"files":["2030' : '');
+  d.svc.hold = false; d.svc.asked.length = 0; d.time.timers.clear(); const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(30 * 60_000);
+  assert.deepEqual(e.states(2, 3), ['with', 'complete']);
+});
+test('it said "tried again by itself", then the server was started anew: it is', async (t) => {
+  const d = diary(t); d.svc.away = 'busyModel'; await d.send(1); assert.equal(d.row(1).answer.again, true);
+  d.time.timers.clear(); d.svc.away = null; const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(60 * 60_000);
+  assert.deepEqual(e.states(1), ['complete']);
+});
+test('stopped on an older day stays stopped, and the other one is tried again', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1, { day: '2030-05-01' }); await d.stop(1, '2030-05-01'); assert.equal(d.row(1, '2030-05-01').answer.state, 'stopped');
+  d.svc.hold = false; d.svc.away = 'busyModel'; await d.send(2); d.svc.away = null; await d.time.pass(60 * 60_000);
+  assert.deepEqual({ stopped: d.row(1, '2030-05-01').answer.state, other: d.row(2).answer }, { stopped: 'stopped', other: { state: 'complete', by: 'companion', shortened: false } });
+});
+test('sent again while its words wait for the storage, and its answer comes meanwhile: one answer', async (t) => {
+  const d = diary(t); const real = d.svc.call; let slow = null, queued = true;
+  d.svc.call = async (route, body, o) => { if (route.endsWith('/words') && N(body.id) === 2) { if (slow) await slow; return json({ ok: true, xid: body.id, queued, hash: 'h' }, queued ? 202 : 200); } return real(route, body, o); };
+  const e = again(d, t); e.svc.hold = true; await e.send(1); await e.send(2); await e.send(3); await e.svc.speak(); await e.time.pass(21_000); // 2 and 3 are being answered
+  let go; slow = new Promise((r) => { go = r; }); const text = e.row(2); e.ask({ exchangeId: ID(2), entryDay: DAY, entryTime: text.entryTime, message: text.message }); await settle();
+  await e.svc.speak(); queued = false; go(); await settle(); e.svc.hold = false; for (const o of e.svc.open.splice(0)) o(); await e.time.pass(10 * 60_000);
+  assert.deepEqual([times(e, 2), e.row(2).answer.state], [1, 'with']);
+});
+test('killed right after the answer was kept, for one that had waited for days: not answered again', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.stop(1); d.time.timers.clear();
+  // 48 hours later, in the evening in New York; UTC has the next day already
+  d.time.at += 47 * 60 * 60_000; const D6 = '2030-05-06'; const later = again(d, t); later.svc.asked.length = 0; later.svc.open.length = 0;
+  await later.send(3); await later.time.pass(130_000); const f = path.join(d.dir, 'diary-conversations', DAY, `${ID(2)}.json`), before = fs.readFileSync(f), box = fs.readFileSync(mailbox(d));
+  await later.svc.speak(); assert.ok(later.row(3, D6).with.some((x) => x.includes(ID(2)))); fs.writeFileSync(f, before); fs.writeFileSync(mailbox(d), box); // killed right after the answer was kept: the others as they were
+  later.time.timers.clear(); later.svc.hold = false; const n = times(later, 2); const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(30 * 60_000);
+  assert.equal(times(e, 2), n);
+});
+test('Stop while his words are being saved, and another answer is being made: it does not begin by itself', async (t) => {
+  const d = diary(t); const real = d.svc.call; let go; const slow = new Promise((r) => { go = r; });
+  d.svc.call = async (route, body, o) => { if (route.endsWith('/words') && N(body.id) === 2) await slow; return real(route, body, o); };
+  const e = again(d, t); e.svc.hold = true; await e.send(1); await e.send(2); const said = await e.stop(2); go(); await settle(); await e.svc.speak(); e.svc.hold = false; for (const o of e.svc.open.splice(0)) o(); await e.time.pass(10 * 60_000);
+  assert.equal(said.stopped, true); assert.deepEqual([times(e, 2), e.row(2).answer.state], [0, 'stopped']);
+});
+test('killed right after his words were saved: it still gets its answer', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); assert.deepEqual(d.box(), [1, 2]);
+  alter(d, 2, { answer: { state: 'none' }, state: 'running' }); d.time.timers.clear(); d.svc.hold = false;
+  const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(30 * 60_000); assert.deepEqual(e.states(1, 2), ['with', 'complete']);
+});
+test('killed while his words were on their way: nothing is answered that may not be saved, and sent again it is', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); alter(d, 1, { words: { state: 'pending' }, answer: { state: 'none' }, state: 'running' }); d.time.timers.clear(); d.svc.hold = false; d.svc.asked.length = 0;
+  const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(30 * 60_000); assert.deepEqual(e.asked(), []);
+  await e.send(1, { at: e.row(1).entryTime }); assert.deepEqual([e.asked(), e.states(1)], [[[1]], ['complete']]);
+});
+test('his words are in the box before the record calls them saved', async (t) => {
+  const d = diary(t); const real = d.svc.call; const seen = []; d.svc.hold = true;
+  d.svc.call = async (route, body, o) => { if (route.endsWith('/answer')) seen.push(d.box()); return real(route, body, o); };
+  const e = again(d, t); await e.send(1); assert.deepEqual(seen, [[1]]);
+});
+test('thirty-one at the same moment: each saved, each answered once', async (t) => {
+  const d = diary(t); await Promise.all(Array.from({ length: 31 }, (_, i) => d.send(i + 1))); await d.time.pass(20 * 60_000);
+  for (let n = 1; n <= 31; n++) assert.equal(times(d, n), 1, `message ${n}`); assert.ok(d.states(...Array.from({ length: 31 }, (_, i) => i + 1)).every((s) => ['with', 'complete'].includes(s)));
+});
+test('a record that cannot be read stays, and holds nobody up', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3); fs.writeFileSync(path.join(d.dir, 'diary-conversations', DAY, `${ID(2)}.json`), '{'); d.svc.hold = false; await d.svc.speak(); await d.time.pass(5 * 60_000);
+  assert.deepEqual([d.row(3).answer.state, d.box()], ['complete', [2]]);
+});

@@ -33,11 +33,12 @@ def _clock(when: datetime) -> str:
 
 
 def letter(messages: List[Message]) -> str:
-    """The messages in their order, each under a line of its own with number, time and gap."""
+    """The messages in their order, each under a line of its own with number, time and gap. "> " before every line of
+    theirs: nothing they write can pass for one of these lines, or for a note from the app."""
     out, before = [], None
     for n, m in enumerate(messages, 1):
         gap = "" if before is None else f", {_gap(max(0.0, (m.when - before).total_seconds()))}"
-        out.append(f"[Message {n} of {len(messages)}, written {_clock(m.when)}{gap}]\n{m.text.strip()}")
+        out.append(f"[Message {n} of {len(messages)}, written {_clock(m.when)}{gap}]\n" + "\n".join(f"> {line}".rstrip() for line in m.text.strip().splitlines()))
         before = m.when
     return "\n\n".join(out)
 

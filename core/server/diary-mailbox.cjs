@@ -17,6 +17,7 @@ const PASSING_TRIES = 150, OTHER_TRIES = 3;
 /** A message he stopped, or that got no answer, is read with a later one for this long. One that waits is never dropped. */
 const OLD_MS = 36 * 60 * 60_000;
 const MOST = 20;
+const LOOK_BACK = 7; // days
 
 /** `start(dir, row, call, diagnose)` begins the answer of a record; false: not now. */
 function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start }) {
@@ -26,12 +27,25 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
   function boxOf(dir) {
     let box = boxes.get(dir);
     if (!box) {
-      let kept = [];
-      try { kept = JSON.parse(fs.readFileSync(path.join(dir, 'diary-conversations', FILE), 'utf8')).files; } catch { /* nothing has waited yet */ }
+      let kept = null;
+      try { kept = JSON.parse(fs.readFileSync(path.join(dir, 'diary-conversations', FILE), 'utf8')).files; } catch { /* the records say it, below */ }
+      if (!Array.isArray(kept)) kept = found(dir);
       box = { dir, rels: new Set((Array.isArray(kept) ? kept : []).filter((r) => typeof r === 'string' && REL.test(r))), busy: null, timer: null, came: 0, free: 0, typed: 0, now: false, tries: 0, again: 0, tired: false, call: null, diagnose: null, listeners: new Set() };
       boxes.set(dir, box);
     }
     return box;
+  }
+  /** The box file is gone or broken: the records of the last days say themselves that they wait. */
+  function found(dir) {
+    const rels = [];
+    try {
+      for (const day of fs.readdirSync(path.join(dir, 'diary-conversations')).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(-LOOK_BACK))
+        for (const name of fs.readdirSync(path.join(dir, 'diary-conversations', day))) {
+          const rel = `${day}/${name}`;
+          if (REL.test(rel)) try { const { answer } = rowOf(dir, rel) || {}; if (answer?.state === 'waiting' || answer?.again === true) rels.push(rel); } catch { /* cannot be read */ }
+        }
+    } catch { /* no talk yet */ }
+    return rels;
   }
   const keep = (box) => atomicJson(path.join(box.dir, 'diary-conversations', FILE), { files: [...box.rels].sort() });
   function drop(box, rels) { let any = false; for (const rel of rels) any = box.rels.delete(rel) || any; if (any) keep(box); }
@@ -45,6 +59,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
       try { row = rowOf(box.dir, rel); } catch { continue; } // cannot be read now: it stays
       const state = row?.answer?.state;
       if (!row || row.words?.state === 'failed' || row.words?.code === 'entryGone' || ['complete', 'with'].includes(state) || (['stopped', 'failed'].includes(state) && now() - row.startedAt > OLD_MS)) { if (rel !== except) over.push(rel); continue; }
+      if (rel !== except && row.words?.state === 'pending') continue; // cut off before anybody knew that it is saved: the page sends it again
       if (rel !== except && answeredBy(box.dir, row)) { over.push(rel); continue; }
       found.push(row);
     }
@@ -55,7 +70,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
   function answeredBy(dir, row) {
     const id = row.answer?.with;
     if (!id) return false;
-    for (const day of new Set([row.day, new Date(now()).toISOString().slice(0, 10), new Date(Date.parse(`${row.day}T12:00:00Z`) + 24 * 60 * 60_000).toISOString().slice(0, 10)])) {
+    for (const day of new Set([row.day, ...(/^\d{4}-\d{2}-\d{2}$/.test(row.answer.day) ? [row.answer.day] : []), new Date(now()).toISOString().slice(0, 10), new Date(Date.parse(`${row.day}T12:00:00Z`) + 24 * 60 * 60_000).toISOString().slice(0, 10)])) {
       try { const lead = rowOf(dir, `${day}/${id}.json`); if (lead?.answer?.state === 'complete' && Array.isArray(lead.with) && lead.with.includes(relOf(row))) return true; } catch { /* not that day */ }
     }
     return false;
@@ -63,7 +78,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
   /** Written on the day it stands in. One he put on an older day is answered by itself. */
   const ownDay = (row) => String(row.entryTime).slice(0, 10) === row.day;
   /** Asks for an answer by itself: waiting, or cut off by a restart. Stopped and failed ones only go along. */
-  const asks = (row) => !['stopped', 'failed'].includes(row.answer?.state);
+  const asks = (row) => row.answer?.again === true || !['stopped', 'failed'].includes(row.answer?.state);
   const together = (rows, row) => (ownDay(row) ? rows.filter(ownDay) : [row]);
 
   /** His message is saved and wants its answer. The others to answer with it, oldest first; null: it has to wait. */
@@ -110,7 +125,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
     if (box.busy || !box.call || (box.tired && !box.now)) return;
     try {
       const rows = open(box), at = now();
-      const first = rows.find(asks) || (box.again || box.now ? rows[0] : null);
+      const first = rows.find(asks);
       if (!first) return clear(box);
       if (!box.now && box.again > at) return wait(box, box.again - at);
       const group = together(rows, first);
@@ -136,6 +151,8 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
 
   return {
     take, answered, next, begins,
+    /** Its words are saved now, or he stopped it before an answer began: it is in the box, and nothing begins by this. */
+    along: (dir, row) => { const box = boxOf(dir), rel = relOf(row); if (!box.rels.has(rel)) { box.rels.add(rel); keep(box); } },
     /** He asked for it himself: it begins with the next look. */
     now: (dir) => { boxOf(dir).now = true; },
     typing: (dir) => { boxOf(dir).typed = now(); },
