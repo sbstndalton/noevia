@@ -190,7 +190,7 @@ was said comes back as text **in the box**, where it can be changed. Nothing is 
 - **The header.** Every answer of the app carries `Permissions-Policy: microphone=()`. Only the app's own page, for that one account and with this switch on, gets
   `microphone=(self)`. After signing in on a page that was loaded before, it takes one reload; the page says so.
 - **What is kept.** Nothing: no sound, no text, no length of a text, in no file, storage or log. A log line is `[novie-tab] hear`, one word for how it went, and
-  milliseconds.
+  milliseconds. When `NOEVIA_NOVIE_ASK` is enabled, questions Novie asks bigger models and their answers are kept sealed on disk for up to 30 days (at most 500) so the owner can review or delete them on the settings page.
 
 | Setting of `web` | Value |
 |---|---|

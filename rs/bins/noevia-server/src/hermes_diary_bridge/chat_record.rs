@@ -177,9 +177,11 @@ pub(super) fn record_read(
         .ok()
         .flatten()
         .unwrap_or_else(|| ChatRecord::starting(read_at_ms));
+    let server_now_ms = identity::now_ms();
     match chat_id {
         Some(id) => record.mark(id, read_at_ms),
-        None => record.mark_all_until(read_at_ms),
+        // A read without a number (v1) marks up to the server's own time as well, even if read_at_ms was earlier.
+        None => record.mark_all_until(read_at_ms.max(server_now_ms)),
     }
     record.last_read_at_ms = read_at_ms;
     store(data_dir, uid, mode, &mut record)
@@ -222,7 +224,16 @@ pub(crate) fn start_records(bridge: &BridgeState, data_dir: &Path) {
 /// Whether none of `chats` has read the Diary, as far as the server can tell for sure: `true` only
 /// when each of them began while the record ran and is unmarked. A chat's parents (shortened,
 /// forked, handed on) must be in the list: a number tells when its chat began, not what it was
-/// given. An empty list, an unknown number and a record that cannot be read are all `false`.
+/// given.
+///
+/// Fail-closed invariant (Security, Dec 25, 2026):
+/// - Any chat not covered as clean by the record (missing timestamp, unknown format, begun before
+///   `marked_until_ms + CLOCK_MARGIN_MS`, or explicitly recorded as tainted) counts as marked (`false`).
+/// - An empty, missing, unreadable, corrupt, or half-written record refuses everything (`false`).
+/// - Deleting the record (e.g. at the end of a restore) can never make a chat askable: while absent
+///   this returns `false`, and when `start_records` recreates it on restart `marked_until_ms` starts
+///   at `now_ms`, marking every chat begun before then.
+///
 /// Reads files: not for an async thread.
 pub fn chats_never_read_diary(app: &App, uid: &str, chats: &[String]) -> bool {
     let Some(data_dir) = app.config.data_dir.as_deref() else {
@@ -240,4 +251,31 @@ pub fn chats_never_read_diary(app: &App, uid: &str, chats: &[String]) -> bool {
     };
     let now_ms = identity::now_ms();
     !chats.is_empty() && chats.iter().all(|id| record.is_unmarked(id, now_ms))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unnumbered_read_marks_by_server_time_even_if_read_time_is_older() {
+        let d = tempfile::tempdir().unwrap();
+        let uid = "00000000-0000-4000-8000-000000000001";
+        let now = identity::now_ms();
+        let user_dir = d.path().join("users").join(uid);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let mut starting = ChatRecord::starting(now - 600 * 60_000);
+        starting.last_read_at_ms = 0;
+        store(d.path(), uid, TaintScopeMode::Token, &mut starting).unwrap();
+
+        // Simulate a v1 read where `read_at_ms` is 15 minutes behind server time.
+        let older = now - 15 * 60_000;
+        record_read(d.path(), uid, TaintScopeMode::Token, None, 0, older).unwrap();
+        let loaded = load(d.path(), uid, older).unwrap().unwrap();
+        assert!(loaded.marked_until_ms >= now - 1_000);
+        // A chat begun 6 minutes before server now (after `older` + 5m) must still be marked.
+        let six_ago = format!("api_{}_00000001", (now - 6 * 60_000) / 1000);
+        assert!(!loaded.is_unmarked(&six_ago, now));
+    }
 }

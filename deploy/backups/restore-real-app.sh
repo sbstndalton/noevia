@@ -521,6 +521,14 @@ else
   rec index.db_integrity FAIL "SQLite integrity_check failed"
 fi
 
+# Security (Dec 25, 2026): drop every account's Diary chat record AT THE END of the restore,
+# after restored data is in place and verified, before starting the app.
+if bash "$HERE/drop-diary-chat-record.sh" "$RESTORED_UI" >"$OUT/drop-chat-record.txt" 2>&1; then
+  rec restore.drop_chat_record PASS "$(cat "$OUT/drop-chat-record.txt")"
+else
+  rec restore.drop_chat_record FAIL "$(cat "$OUT/drop-chat-record.txt")"
+fi
+
 # ============================================================================
 # 4. START REAL noevia-server BINARY (Instance B) ON RESTORED DATA DIR
 # ============================================================================

@@ -281,6 +281,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
+pub mod novie_ask;
 pub mod novie_door;
 pub mod novie_hand;
 pub mod novie_screen;

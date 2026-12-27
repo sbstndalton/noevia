@@ -372,3 +372,22 @@ async fn the_audit_says_only_whether_a_number_came() {
         assert!(!audit.body.contains(secret) && !log.contains(secret));
     }
 }
+
+#[tokio::test]
+async fn clock_margin_marks_chats_within_five_minutes() {
+    let d = tempfile::tempdir().unwrap();
+    let (b, _) = aged(d.path()).await;
+    let mark_at = now_ms() - 10 * MIN;
+    edit_record(d.path(), |v| {
+        v["markedUntilMs"] = json!(mark_at);
+    });
+    // 2 min after markedUntilMs is inside the 5-minute clock margin -> marked.
+    let inside = format!("api_{}_00000001", (mark_at + 2 * MIN) / 1000);
+    // 6 min after markedUntilMs is outside the 5-minute margin (and not in the future) -> clean.
+    let outside = format!("api_{}_00000002", (mark_at + 6 * MIN) / 1000);
+    // 6 min in the future is outside the 5-minute future margin -> marked.
+    let future = format!("api_{}_00000003", (now_ms() + 6 * MIN) / 1000);
+    assert!(!clean(&b, &[&inside]));
+    assert!(clean(&b, &[&outside]));
+    assert!(!clean(&b, &[&future]));
+}

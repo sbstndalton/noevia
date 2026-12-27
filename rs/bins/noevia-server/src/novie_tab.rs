@@ -485,7 +485,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                 }
             }
         }
-        ("POST", "/send") => match send(&settings, pass, body).await {
+        ("POST", "/send") => match send(app, &settings, pass, body).await {
             Ok(stream) => return stream,
             Err(why) => ("send", Err(why)),
         },
@@ -781,6 +781,7 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
 
 /// His message, and her answer as an event stream like the ordinary chat's.
 async fn send(
+    app: &Arc<App>,
     settings: &Settings,
     pass: Option<Pass>,
     body: Body,
@@ -799,13 +800,13 @@ async fn send(
     }
     let pass = need(pass)?;
     let mut fields = json!({"pass": pass.secret(), "message_id": message_id, "text": text});
-    let lane = match (meanwhile, run, fields.as_object_mut()) {
-        (None, None, _) => &settings.talks,
+    let (lane, his_turn) = match (meanwhile, run, fields.as_object_mut()) {
+        (None, None, _) => (&settings.talks, Some(crate::novie_ask::begin_his_novie_turn(app))),
         // A hint has places of its own: five answers under way must not be in its way.
         (Some(Meanwhile::Steer), Some(run), Some(o)) => {
             o.insert("while".into(), json!("steer"));
             o.insert("run".into(), json!(run));
-            &settings.hints
+            (&settings.hints, None)
         }
         // A hint without its answer, or an answer without a hint.
         _ => return Err(bad_request()),
@@ -818,7 +819,7 @@ async fn send(
     let settings = settings.clone();
     // Its own task from the first byte: hyper drops a request's future with its connection, and she must not notice.
     egress::spawn_in_context(async move {
-        let _place = place;
+        let (_place, _his_turn) = (place, his_turn);
         let since = Instant::now();
         note("send", follow(&settings, ask, page).await, since);
     });
