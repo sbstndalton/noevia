@@ -106,6 +106,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
   }, []);
   // What stands in the box is in this tab only: closing it asks first, as the day's page does.
   const typed = !!draft.text.trim();
+  useEffect(() => { if (draft.text.trim()) talk.typing(); }, [draft.text, talk]);
   useEffect(() => {
     if (!typed) return;
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
@@ -165,7 +166,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
               <div>
                 {state.stopFailed && <p role="alert" className="dt-quiet">{t('diary.talk.stopFailed')}</p>}
                 <p className="dt-who">{t('diary.talk.who')}</p>
-                <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} onStop={() => void talk.stop()} />
+                <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} sendWhileStreaming onStop={() => void talk.stop()} />
               </div>
             ) : (
               <Button variant="outline" className="dt-go-on" data-diary-go-on="" onClick={() => { setGoOn(day); requestAnimationFrame(() => box.current?.focus()); }}>{t('diary.talk.goOn')}</Button>
@@ -219,6 +220,13 @@ function Lost({ userId, day, ids }: { userId: string; day: string; ids: readonly
   return <>{[...left].map((id) => <SetAside key={id} draftKey={prefix + id} gone onAway={() => again((n) => n + 1)} />)}</>;
 }
 
+/** How many messages wait with this one, if it is the newest of them; what is being read already doesn't count. */
+function waits(turns: readonly Turn[], turn: Turn): number {
+  // What stands before the one that is being answered is read with it.
+  const all = turns.slice(turns.map((x) => x.answerState).lastIndexOf('running') + 1).filter((x) => x.answerState === 'waiting' && !x.lead);
+  return all.at(-1) === turn && !turns.slice(turns.indexOf(turn)).some((x) => x.answerState === 'failed') ? all.length : 0;
+}
+
 function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: { onGrow: () => void; turn: Turn; fresh: boolean; day: string; userId: string; talk: Talk; state: TalkState; onPage: (day: string) => void; toBox: (words: string) => void }) {
   const t = useT();
   // A change he had begun is still open after a reload, as long as the entry is the same. Otherwise it is shown beside it.
@@ -257,7 +265,7 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
       </div>
       {/* An answer that is there stays in view, also when the words turn out not to be saved. */}
       {turn.kind === 'talk' && !safe && turn.answer.trim() && turn.answerState === 'complete' && <div className="msg-a min-w-0" data-role="assistant"><ReplyProse text={turn.answer} live={false} /></div>}
-      {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
+      {turn.kind === 'talk' && safe && <Answer turn={turn} waits={waits(state.turns, turn)} more={state.turns[state.turns.indexOf(turn) + 1]?.answerState === 'stopped'} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
     </>
   );
 }
@@ -287,13 +295,15 @@ function NewToken({ token }: { token: TalkState['token'] }) {
     : <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button>;
 }
 
-function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
+function Answer({ turn, waits, more, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; /** How many messages wait, said once, under the newest of them. */ waits: number; /** The next message was stopped too, and says so for both. */ more: boolean; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const id = useId();
   useLayoutEffect(() => { if (open) onGrow(); }, [open, onGrow]);
   const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
   const { answerState: s } = turn;
+  if (s === 'with') return null; // it stands under the later message
+  if (s === 'waiting') return waits ? <div className="msg-a min-w-0" data-mail={waits}><p role="status" className="dt-quiet">{t.plural('diary.talk.waits', waits)}</p></div> : null;
   const running = s === 'running';
   const whole = !!turn.answer.trim() && s !== 'none' && s !== 'failed' && !(s === 'partial' && turn.summary.trim());
   if (!whole && turn.summary.trim()) {
@@ -310,11 +320,11 @@ function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: T
       {turn.shortened && <p className="dt-quiet">{t('diary.talk.shortened')}</p>}
       {(s === 'failed' || s === 'none') && (
         <div className="dt-note" data-no-answer={turn.answerCode ?? ''}>
-          <p>{turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}</p>
+          <p>{turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}{turn.again && <> {t('diary.talk.byItself')}</>}</p>
           {again}
         </div>
       )}
-      {s === 'stopped' && <div className="dt-note" data-stopped=""><p>{t('diary.talk.stopped')}</p>{again}</div>}
+      {s === 'stopped' && !more && <div className="dt-note" data-stopped=""><p>{t('diary.talk.stopped')}</p>{again}</div>}
       {s === 'complete' && (turn.summaryState === 'running' ? <p className="dt-quiet" role="status">{t('diary.talk.summing')}</p>
         : turn.summaryState === 'saved' && turn.summary.trim() ? (
           <div className="flex flex-col gap-1">

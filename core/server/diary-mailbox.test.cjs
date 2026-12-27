@@ -42,7 +42,7 @@ function service() {
     const events = (list) => new Response(list.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''));
     if (s.away) return events([...(s.away === 'contextUnavailable' ? [] : [{ type: 'status', text: 'Generating companion response…' }]), { type: 'error', code: s.away }, { type: 'done' }]);
     if (s.gone.has(body.id)) return events([{ type: 'error', code: 'entryGone' }, { type: 'done' }]);
-    if (s.hold) await new Promise((go, no) => { s.open.push(go); signal?.addEventListener('abort', () => no(new Error('gone'))); });
+    if (s.hold) await new Promise((go, no) => { s.open.push(go); signal?.addEventListener('abort', () => { s.open = s.open.filter((x) => x !== go); no(new Error('gone')); }); });
     const missing = waiting.filter((m) => s.gone.has(m.id) || s.lost.has(m.id));
     return events([{ type: 'diary', reply: `Answer ${s.asked.length}.`, truncated: false, ...(waiting.length && s.reads ? { answered: [...waiting.filter((m) => !missing.includes(m)), body].map((m) => m.id), gone: missing.filter((m) => s.gone.has(m.id)).map((m) => m.id), notSaved: missing.filter((m) => s.lost.has(m.id)).map((m) => m.id), corrected: s.corrected || {} } : {}) }, { type: 'done' }]);
   };
