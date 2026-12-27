@@ -56,6 +56,7 @@ const shared = storage();
 const tabs = [openTab('a', net, shared), openTab('b', net, shared)];
 const ACTIONS = 'SOERAVDXHFLT';
 const all = process.env.TWO_TABS_ALL === '1';
+const pruneInvalidPrefixes = process.env.TWO_TABS_PRUNE !== '0';
 
 /** Three test files share the start states, so that none of them comes near the time limit of a file on a busy machine. */
 exports.everyOrder = (setups) => {
@@ -63,12 +64,37 @@ exports.everyOrder = (setups) => {
     test(`two tabs, every order: ${what}`, { timeout: all ? 900_000 : 110_000 }, async () => {
       let played = 0, skipped = 0;
       const faults = [];
-      for (const order of orders(4, ACTIONS)) {
-        if (order.length === 4 && !all && skipped++ % 100) continue;
-        const result = await play(tabs, net, order, setup);
-        if (!result) continue;
-        played += 1;
-        if (result.problems.length) faults.push(`${inWords(order)} (${order.join(',')}): ${result.problems.join('; ')}`);
+      if (!pruneInvalidPrefixes) {
+        for (const order of orders(4, ACTIONS)) {
+          if (order.length === 4 && !all && skipped++ % 100) continue;
+          const result = await play(tabs, net, order, setup);
+          if (!result) continue;
+          played += 1;
+          if (result.problems.length) faults.push(`${inWords(order)} (${order.join(',')}): ${result.problems.join('; ')}`);
+        }
+      } else {
+        // play() checks steps strictly in prefix order and returns null on the first illegal action,
+        // so every extension of a null prefix also returns null. Skipping the dead subtree while
+        // advancing `skipped` by its exact count of length-4 leaves plays the exact same orders.
+        const allSteps = [...'ab'].flatMap((t) => [...ACTIONS].map((k) => t + k));
+        const visit = async (list) => {
+          if (list.length) {
+            if (list.length === 4 && !all && skipped++ % 100) return;
+            const result = await play(tabs, net, list, setup);
+            if (!result) {
+              if (!all && list.length < 4) skipped += allSteps.length ** (4 - list.length);
+              return;
+            }
+            played += 1;
+            if (result.problems.length) faults.push(`${inWords(list)} (${list.join(',')}): ${result.problems.join('; ')}`);
+          }
+          if (list.length < 4) {
+            for (const step of allSteps) {
+              if (list.length || step[0] === 'a') await visit([...list, step]);
+            }
+          }
+        };
+        await visit([]);
       }
       assert.ok(played > 1500, `only ${played} orders were played`);
       assert.deepEqual(faults.slice(0, 10), [], `${faults.length} of ${played} orders`);
