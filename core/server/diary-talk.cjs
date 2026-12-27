@@ -71,6 +71,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
   /** Exchanges that run in this process, by the file of their record. */
   const live = new Map();
   const box = createMailbox({ now, setTimer, clearTimer, log, rowOf: (dir, rel) => readRow(recordAt(dir, rel)), isLive: (dir, rel) => live.has(recordAt(dir, rel)),
+    close: (dir, row) => { const lead = box.answeredBy(dir, row); atomicJson(fileOf(dir, row.day, row.id), Object.assign(row, { answer: { state: 'with', id: lead.id, day: lead.day }, state: 'complete', updatedAt: now() })); },
     start: (dir, row, call, diagnose) => {
       try { enter()?.(); } catch { return false; } // the engine's maintenance is waiting: let in and out again, only to know
       void run(begin(dir, fileOf(dir, row.day, row.id), row, call, diagnose), { tried: true });
@@ -168,6 +169,8 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     try {
       if (row.words.state !== 'saved' && !tried) await words(job, BUSY_TRIES);
       if (!['saved', 'queued'].includes(row.words.state) || row.words.code === 'entryGone') return;
+      const lead = row.answer.state === 'waiting' && box.answeredBy(dir, row); // killed before its record said so
+      if (lead) row.answer = { state: 'with', id: lead.id, day: lead.day };
       if (row.answer.state === 'with') return emit(job, { type: 'with', xid: row.answer.id }); // answered with another one while its words were being saved
       if (job.stopped && row.answer.state !== 'complete') { // Stop came before an answer began
         box.along(dir, row);

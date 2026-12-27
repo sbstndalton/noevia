@@ -20,7 +20,7 @@ const MOST = 20;
 const LOOK_BACK = 7; // days
 
 /** `start(dir, row, call, diagnose)` begins the answer of a record; false: not now. */
-function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start }) {
+function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start, close = () => undefined }) {
   const boxes = new Map();
   const relOf = (row) => `${row.day}/${row.id}.json`;
 
@@ -47,7 +47,8 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
     } catch { /* no talk yet */ }
     return rels;
   }
-  const keep = (box) => atomicJson(path.join(box.dir, 'diary-conversations', FILE), { files: [...box.rels].sort() });
+  /** A box that cannot be written holds nobody up: this process knows it, and after a restart the records say it (`found`). */
+  const keep = (box) => { try { atomicJson(path.join(box.dir, 'diary-conversations', FILE), { files: [...box.rels].sort() }); } catch (e) { log(`[diary] the mailbox could not be written (${e?.code || e?.name || 'error'})`); } };
   function drop(box, rels) { let any = false; for (const rel of rels) any = box.rels.delete(rel) || any; if (any) keep(box); }
 
   /** The records without an answer, oldest first. What has one, or is gone, leaves the box here. */
@@ -60,7 +61,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
       const state = row?.answer?.state;
       if (!row || row.words?.state === 'failed' || row.words?.code === 'entryGone' || ['complete', 'with'].includes(state) || (['stopped', 'failed'].includes(state) && now() - row.startedAt > OLD_MS)) { if (rel !== except) over.push(rel); continue; }
       if (rel !== except && row.words?.state === 'pending') continue; // cut off before anybody knew that it is saved: the page sends it again
-      if (rel !== except && answeredBy(box.dir, row)) { over.push(rel); continue; }
+      if (rel !== except && answeredBy(box.dir, row)) { try { close(box.dir, row); } catch { continue; } over.push(rel); continue; }
       found.push(row);
     }
     if (over.length) drop(box, over);
@@ -69,11 +70,11 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
   /** Killed after the answer was kept and before this record said so: the other one names it. */
   function answeredBy(dir, row) {
     const id = row.answer?.with;
-    if (!id) return false;
+    if (!id) return null;
     for (const day of new Set([row.day, ...(/^\d{4}-\d{2}-\d{2}$/.test(row.answer.day) ? [row.answer.day] : []), new Date(now()).toISOString().slice(0, 10), new Date(Date.parse(`${row.day}T12:00:00Z`) + 24 * 60 * 60_000).toISOString().slice(0, 10)])) {
-      try { const lead = rowOf(dir, `${day}/${id}.json`); if (lead?.answer?.state === 'complete' && Array.isArray(lead.with) && lead.with.includes(relOf(row))) return true; } catch { /* not that day */ }
+      try { const lead = rowOf(dir, `${day}/${id}.json`); if (lead?.answer?.state === 'complete' && Array.isArray(lead.with) && lead.with.includes(relOf(row))) return lead; } catch { /* not that day */ }
     }
-    return false;
+    return null;
   }
   /** Written on the day it stands in. One he put on an older day is answered by itself. */
   const ownDay = (row) => String(row.entryTime).slice(0, 10) === row.day;
@@ -150,7 +151,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
   }
 
   return {
-    take, answered, next, begins,
+    take, answered, next, begins, answeredBy,
     /** Its words are saved now, or he stopped it before an answer began: it is in the box, and nothing begins by this. */
     along: (dir, row) => { const box = boxOf(dir), rel = relOf(row); if (!box.rels.has(rel)) { box.rels.add(rel); keep(box); } },
     /** He asked for it himself: it begins with the next look. */

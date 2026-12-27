@@ -306,9 +306,10 @@ test('killed while his words were on their way: nothing is answered that may not
   await e.send(1, { at: e.row(1).entryTime }); assert.deepEqual([e.asked(), e.states(1)], [[[1]], ['complete']]);
 });
 test('his words are in the box before the record calls them saved', async (t) => {
-  const d = diary(t); const real = d.svc.call; const seen = []; d.svc.hold = true;
-  d.svc.call = async (route, body, o) => { if (route.endsWith('/answer')) seen.push(d.box()); return real(route, body, o); };
-  const e = again(d, t); await e.send(1); assert.deepEqual(seen, [[1]]);
+  const d = diary(t); d.svc.hold = true; await d.send(1);
+  const boxes = []; const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, data, ...o) => { let row = null; try { row = JSON.parse(String(data)); } catch { /* no record */ } if (row?.id === ID(2) && row.words?.state === 'saved') boxes.push(d.box()); return write(file, data, ...o); });
+  await d.send(2); assert.deepEqual(boxes[0], [1, 2]);
 });
 test('thirty-one at the same moment: each saved, each answered once', async (t) => {
   const d = diary(t); await Promise.all(Array.from({ length: 31 }, (_, i) => d.send(i + 1))); await d.time.pass(20 * 60_000);
@@ -317,4 +318,36 @@ test('thirty-one at the same moment: each saved, each answered once', async (t) 
 test('a record that cannot be read stays, and holds nobody up', async (t) => {
   const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3); fs.writeFileSync(path.join(d.dir, 'diary-conversations', DAY, `${ID(2)}.json`), '{'); d.svc.hold = false; await d.svc.speak(); await d.time.pass(5 * 60_000);
   assert.deepEqual([d.row(3).answer.state, d.box()], ['complete', [2]]);
+});
+
+// What the second review found.
+const kill = (d) => { d.time.timers.clear(); d.svc.open.length = 0; };
+const killedAfterKept = async (t) => { // 2 was read with 3, 3 is kept, 2 doesn't say so yet
+  const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3); await d.svc.speak(); await d.time.pass(21_000);
+  const f = path.join(d.dir, 'diary-conversations', DAY, `${ID(2)}.json`), before = fs.readFileSync(f), box = fs.readFileSync(mailbox(d));
+  await d.svc.speak(); fs.writeFileSync(f, before); fs.writeFileSync(mailbox(d), box); kill(d); d.svc.hold = false; return d;
+};
+test('killed after the answer was kept, then the page sends the message again: not answered twice', async (t) => {
+  const d = await killedAfterKept(t), n = times(d, 2), e = again(d, t), row = e.row(2); const r = e.ask({ exchangeId: ID(2), entryDay: DAY, entryTime: row.entryTime, message: row.message }); await settle(); await e.time.pass(10 * 60_000);
+  assert.deepEqual([times(e, 2), e.row(2).answer.state], [n, 'with'], types(r).join());
+});
+test('killed after the answer was kept: its record says so after the restart', async (t) => {
+  const d = await killedAfterKept(t), e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(10 * 60_000); assert.equal(e.row(2).answer.state, 'with');
+});
+test('sent again while it is being read, then that answer comes or is stopped: it is neither lost nor doubled', async (t) => {
+  for (const how of ['comes', 'stopped']) {
+    const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3); await d.svc.speak(); await d.time.pass(21_000); const row = d.row(2);
+    d.ask({ exchangeId: ID(2), entryDay: DAY, entryTime: row.entryTime, message: row.message }); await settle(); assert.equal(d.row(2).answer.with, ID(3));
+    if (how === 'stopped') { await d.stop(3); d.svc.hold = false; assert.deepEqual(d.states(2, 3), ['stopped', 'stopped']); await d.send(4); await d.time.pass(5 * 60_000); assert.deepEqual(d.states(2, 3, 4), ['with', 'with', 'complete']); } else {
+      const real = d.svc.call; d.svc.hold = false; d.svc.open.splice(0).forEach((go) => go()); await settle(); void real; assert.deepEqual(d.states(2, 3), ['with', 'complete']); }
+  }
+});
+test('the box file cannot be written: his saved words are not called unsaved', async (t) => {
+  const d = diary(t); fs.mkdirSync(mailbox(d), { recursive: true }); let r; try { r = await d.send(1); await r.over; } catch (e) { r ??= { events: [] }; }
+  assert.ok(!types(r).some((x) => x.startsWith('words_failed')), types(r).join()); assert.ok(types(r).includes('saved:words'), types(r).join());
+});
+test('killed while his words were being saved: nothing begins, nothing spins, and sent again it is answered once', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); alter(d, 1, { words: { state: 'pending' }, answer: { state: 'none' }, state: 'running' }); atomicJson(mailbox(d), { files: [`${DAY}/${ID(1)}.json`] }); kill(d); d.svc.hold = false; d.svc.asked.length = 0;
+  const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(60 * 60_000); assert.deepEqual([e.asked(), e.time.timers.size], [[], 0]);
+  const row = e.row(1); e.ask({ exchangeId: ID(1), entryDay: DAY, entryTime: row.entryTime, message: row.message }); await settle(); await e.time.pass(60_000); assert.deepEqual([e.asked(), e.row(1).answer.state], [[[1]], 'complete']);
 });
