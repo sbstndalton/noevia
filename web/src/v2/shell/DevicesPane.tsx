@@ -23,6 +23,7 @@ import {
 import { Choice, Section } from './SettingsPanes';
 import { go } from './routes';
 import { Later, lazyNamed } from './lazy';
+import { NovieInNoevia } from '../surfaces/NovieInNoevia';
 
 const DiaryAccess = lazyNamed(() => import('../surfaces/DiaryShare'), 'DiaryAccess');
 
@@ -351,6 +352,7 @@ export function DevicesPane() {
   const share = useSharing();
   return (
     <>
+      <NovieInNoevia />
       <ConnectDevice share={share} onMade={() => setTick((n) => n + 1)} />
       {share.sharing && share.sharing.available && share.sharing.eligible && (
         <p className={`${note} flex flex-wrap items-center gap-2`}>
