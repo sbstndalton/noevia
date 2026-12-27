@@ -252,7 +252,7 @@ test('what is not a message is refused before anything is written', async (t) =>
 test('the model is shown the day so far from the records: answered messages, whole, the last eight', async (t) => {
   const a = app(t);
   for (let n = 1; n <= 3; n++) { if (n === 2) a.svc.answer = () => json({}, 502); else a.svc.answer = `Answer ${n}, long enough to be cut in pieces.`; await a.ask({ exchangeId: ID(n), message: `message ${n}`, history: [{ role: 'user', content: 'made up by the page' }] }); await later(); }
-  const [, body] = a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1);
+  const [, body] = a.svc.calls.find(([r, b]) => r === '/api/entries/answer' && b.id === ID(3)); // the second one, which got no answer, is made up for right after
   assert.deepEqual([body.talk, body.history], [[{ id: ID(1), day: DAY, user: 'message 1', assistant: 'Answer 1, long enough to be cut in pieces.' }], undefined], 'with their ids: the service holds them against the file');
 });
 
