@@ -67,10 +67,10 @@ function readRow(file) {
 }
 
 /** `call(path, payload, { signal })`, given with each request, posts to the Diary service as the account that asked. */
-function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, gaps = NOTE_GAPS_MS, log = console.warn, pause = (ms) => new Promise((r) => { setTimeout(r, ms); }), background = () => undefined, enter = () => undefined } = {}) {
+function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, gaps = NOTE_GAPS_MS, log = console.warn, pause = (ms) => new Promise((r) => { setTimeout(r, ms); }), background = () => undefined, enter = () => undefined, may = () => true } = {}) {
   /** Exchanges that run in this process, by the file of their record. */
   const live = new Map();
-  const box = createMailbox({ now, setTimer, clearTimer, log, rowOf: (dir, rel) => readRow(recordAt(dir, rel)), isLive: (dir, rel) => live.has(recordAt(dir, rel)),
+  const box = createMailbox({ may, now, setTimer, clearTimer, log, rowOf: (dir, rel) => readRow(recordAt(dir, rel)), isLive: (dir, rel) => live.has(recordAt(dir, rel)),
     close: (dir, row) => { const lead = box.answeredBy(dir, row); atomicJson(fileOf(dir, row.day, row.id), Object.assign(row, { answer: { state: 'with', id: lead.id, day: lead.day }, state: 'complete', updatedAt: now() })); },
     start: (dir, row, call, diagnose) => {
       try { enter()?.(); } catch { return false; } // the engine's maintenance is waiting: let in and out again, only to know

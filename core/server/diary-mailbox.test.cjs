@@ -351,3 +351,10 @@ test('killed while his words were being saved: nothing begins, nothing spins, an
   const e = again(d, t); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(60 * 60_000); assert.deepEqual([e.asked(), e.time.timers.size], [[], 0]);
   const row = e.row(1); e.ask({ exchangeId: ID(1), entryDay: DAY, entryTime: row.entryTime, message: row.message }); await settle(); await e.time.pass(60_000); assert.deepEqual([e.asked(), e.row(1).answer.state], [[[1]], 'complete']);
 });
+
+test('the Diary or the talk was switched off meanwhile: nothing begins by itself, and nothing is lost', async (t) => {
+  let on = true; const d = diary(t, { may: () => on }); d.svc.hold = true; await d.send(1); await d.send(2); on = false; await d.svc.speak(); await d.time.pass(20 * 60_000);
+  assert.deepEqual([d.asked(), d.states(2), d.time.timers.size], [[[1]], ['waiting'], 0]);
+  const e = diary(t, { dir: d.dir, time: d.time, may: () => on }); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(20 * 60_000); assert.deepEqual(e.asked(), []);
+  on = true; await e.send(3); await e.time.pass(60_000); assert.deepEqual(e.states(2, 3), ['with', 'complete']);
+});

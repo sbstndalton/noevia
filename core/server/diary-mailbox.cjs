@@ -19,8 +19,9 @@ const OLD_MS = 36 * 60 * 60_000;
 const MOST = 20;
 const LOOK_BACK = 7; // days
 
-/** `start(dir, row, call, diagnose)` begins the answer of a record; false: not now. */
-function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start, close = () => undefined }) {
+/** `start(dir, row, call, diagnose)` begins the answer of a record; false: not now. `may()`: whether the account in scope still has
+ *  its Diary and the talk; asked before each answer that nobody asked for. If not, everything stays as it is until he writes, or a restart. */
+function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start, close = () => undefined, may = () => true }) {
   const boxes = new Map();
   const relOf = (row) => `${row.day}/${row.id}.json`;
 
@@ -125,6 +126,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
     const box = boxOf(dir);
     if (box.busy || !box.call || (box.tired && !box.now)) return;
     try {
+      if (!may()) return clear(box);
       const rows = open(box), at = now();
       const first = rows.find(asks);
       if (!first) return clear(box);

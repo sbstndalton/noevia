@@ -65,7 +65,7 @@ function app(t, { svc = service(), dir, user = 'user-a', authn = { user: { id: u
   const never = (name) => () => { throw new Error(`${name} must not be used for the Diary`); };
   const { handleChat, resumeDiaryNotes } = createChatHandler({
     fetch: svc.fetch, fs, path, crypto: require('node:crypto'), DIARY_BASE: 'http://diary.invalid', diaryHeaders: () => ({}), diaryStorageRetry: (send) => send(false),
-    currentWorkspace: () => ({ userId: user, dir: own }), requestScope: { getStore: () => ({ authn }) }, authService: { diaryEnabled: () => diaryOn, audit() {} },
+    currentWorkspace: () => ({ userId: user, dir: own }), requestScope: { getStore: () => ({ authn }) }, authService: { diaryEnabled: () => (typeof diaryOn === 'object' ? diaryOn.on : diaryOn), audit() {}, ...(typeof diaryOn === 'object' ? { listUsers: () => diaryOn.users } : {}) },
     modelManager: { listModels: async () => ({ ok: true, body: { data: [{ id: 'made-up' }] } }) }, diaryExtras: require('./diary-extras.cjs'),
     json: (res, status, body) => { res.refused = { status, body }; res.end(); },
     getProvider: never('getProvider'), getProject: never('getProject'), autoRoles: never('autoRoles'), resolveTools: never('resolveTools'), classifyFastOrSmart: never('classifyFastOrSmart'),
@@ -560,4 +560,12 @@ test('a busy model is said to be busy while he waits, and the answer comes', asy
   a.svc.answer = say({ type: 'status', text: 'Generating companion response…' }, { type: 'status', code: 'busyModel', text: 'Just a moment, the model is busy.' }, { type: 'status', code: 'x y', text: 'z' }, { type: 'delta', text: ANSWER }, { type: 'diary', reply: ANSWER, truncated: false }, { type: 'done' });
   const r = await a.done({}); assert.deepEqual(r.events.filter((e) => e.type === 'status').map((e) => e.code), [undefined, 'busyModel', undefined, 'thinking']);
   assert.deepEqual([shape(r).at(-1), a.rows()[0].answer.state], ['done', 'complete']);
+});
+
+for (const [how, change] of [['the Diary is off', (h) => { h.on = false; }], ['the account is locked', (h) => { h.users = [{ id: 'user-a', disabled: true }]; }], ['the account is gone', (h) => { h.users = []; }], ['nothing changed', () => {}]]) test(`an answer that begins by itself asks first: ${how}`, async (t) => {
+  const has = { on: true, users: [{ id: 'user-a', disabled: false }] }; const a = app(t, { diaryOn: has }); let go; a.svc.held = new Promise((r) => { go = r; });
+  const one = a.send({}); await until(() => one.events.some((e) => e.type === 'delta')); await a.ask({ exchangeId: ID(2) }); assert.equal(a.row(2).answer.state, 'waiting');
+  change(has); a.svc.held = null; go(); await one.over; const goes = how === 'nothing changed';
+  if (goes) await until(() => a.row(2).answer.state === 'complete'); else await new Promise((r) => { setTimeout(r, 60); });
+  assert.deepEqual([a.svc.asked('answer'), a.row(2).answer.state], goes ? [2, 'complete'] : [1, 'waiting']);
 });
