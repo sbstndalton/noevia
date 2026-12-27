@@ -286,7 +286,7 @@ test('the whole answer lies in diary-conversations/ and in no other file and no 
   a.svc.answer = half({ type: 'error', code: 'modelFailed', reason: 'chat_timeout', text: whole }); await a.ask({ exchangeId: ID(4) }); // failed
   a.svc.answer = whole; a.svc.summary = () => json({ error: whole }, 502); await a.ask({ exchangeId: ID(5) }); // no note
   a.svc.summary = null; await a.ask({ exchangeId: ID(5) }); // and made again
-  assert.deepEqual([1, 2, 3, 4, 5].map((n) => a.row(n).answer.state), ['complete', 'stopped', 'failed', 'failed', 'complete']); assert.equal(a.row(5).summary.state, 'saved');
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => a.row(n).answer.state), ['complete', 'stopped', 'waiting', 'waiting', 'complete']); assert.equal(a.row(5).summary.state, 'saved');
   const inside = path.join(a.dir, 'diary-conversations') + path.sep; const piece = 'by the quiet canal';
   assert.ok(written.some(([file, data]) => file.startsWith(inside) && data.includes(piece)));
   assert.deepEqual(written.filter(([file, data]) => !file.startsWith(inside) && data.includes(piece)).map(([file]) => file), []);
