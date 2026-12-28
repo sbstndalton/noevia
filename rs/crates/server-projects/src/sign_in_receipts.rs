@@ -13,6 +13,10 @@
 //!   this question as the newest thing the person said. An id a caller names is never enough.
 //! - [`Receipts::take`] uses a receipt up: one never covers two messages.
 //! - Whatever cannot be read is no receipt.
+//! - An answer of another model can have one, too, under the name [`OTHER`]: given when the turn ended, by the server that ran it,
+//!   for an answer that rests on the chat alone, in a chat where everything the model was given has a receipt itself
+//!   ([`crate::sign_in_history::proven`]). So a receipt speaks for all that came before it. One that looked something up on the
+//!   public web gets [`LOOKED_UP`]: it stays here, what follows it may go. Neither counts as a sign-in's ([`Receipts::take_from`]).
 
 use crate::history::{history_file, safe_chat_id};
 use crate::store::{self, StoreError};
@@ -24,6 +28,16 @@ use std::path::{Path, PathBuf};
 /// The most receipts one chat keeps (a transcript holds 5000 entries, so this covers every pair in it).
 pub const MAX_KEPT: usize = 5000;
 const VERSION: f64 = 1.0;
+
+/// The `cli` of an answer another model gave (the home model or any other that is not a sign-in's). Its receipt is of the answer
+/// without white space around it: the page drops what stands before the first word.
+pub const OTHER: &str = "other";
+/// The same for an answer that looked something up on the public web and used nothing else.
+pub const LOOKED_UP: &str = "looked-up";
+
+fn of_another(cli: &str) -> bool {
+    cli == OTHER || cli == LOOKED_UP
+}
 
 /// The chat's receipts, for an id already reduced (`safeChatId`).
 pub fn file_for(user_dir: &Path, safe: &str) -> PathBuf {
@@ -49,6 +63,8 @@ pub enum Issued {
     NotItsChat,
     /// The newest thing the person said in the stored chat is not this question.
     NotItsQuestion,
+    /// The chat is kept on the person's own machines: no answer of another model gets one in it.
+    StaysHere,
 }
 
 /// The newest message of the person's in the stored transcript.
@@ -88,6 +104,9 @@ pub fn issue(
     }
     if last_question(&dir, chat)?.as_deref() != Some(question) {
         return Ok(Issued::NotItsQuestion);
+    }
+    if of_another(cli) && crate::sign_in_history::stays_here(&dir, chat)? {
+        return Ok(Issued::StaysHere);
     }
     let file = file_for(&dir, chat);
     let mut all = match store::read_json(&file)? {
@@ -147,10 +166,23 @@ impl Receipts {
         self.take_from(question, answer).is_some()
     }
 
-    /// [`Receipts::take`], and which program gave the answer.
+    /// [`Receipts::take`], and which program gave the answer. Never another model's.
     pub fn take_from(&mut self, question: &str, answer: &str) -> Option<String> {
+        self.used(question, answer, |cli| !of_another(cli))
+    }
+
+    /// Whether the server gave this question and answer a receipt as another model's, and which ([`OTHER`] or [`LOOKED_UP`]).
+    /// It is used up.
+    pub fn take_other(&mut self, question: &str, answer: &str) -> Option<String> {
+        self.used(question, answer.trim(), of_another)
+    }
+
+    fn used(&mut self, question: &str, answer: &str, by: fn(&str) -> bool) -> Option<String> {
         let want = pair(&self.user, &self.chat, question, answer);
-        let at = self.left.iter().position(|(_, p)| *p == want)?;
+        let at = self
+            .left
+            .iter()
+            .position(|(cli, p)| *p == want && by(cli))?;
         Some(self.left.remove(at).0)
     }
 }

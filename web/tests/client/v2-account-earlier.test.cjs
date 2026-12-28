@@ -93,6 +93,57 @@ test('the whole chat, only the new message, a Diary chat and one that could not 
   }
 });
 
+const SEAL = 'ab'.repeat(32);
+const withOthers = { state: 'ok', sent: 2, total: 3, tooOld: 0, unproven: 1, from: ['claude'], others: 1, old: false, seal: SEAL };
+
+test('answers of other models: who gets them, how many they are, and what stays and why, stand there without a press', async () => {
+  const seven = { ...withOthers, sent: 7, total: 9, unproven: 2, others: 4 };
+  for (const [earlier, want, pressed] of [
+    [seven, 'Claude reads 7 of your 9 earlier questions here, with their answers. 4 answers are by other models. 2 stay here: stopped, with a tool or file, sensitive, or unsure.', null],
+    [withOthers, 'Claude reads 2 of your 3 earlier questions here, with their answers. 1 answer is by another model. 1 stays here: stopped, with a tool or file, sensitive, or unsure.', null],
+    [{ ...seven, sent: 9, unproven: 0 }, 'Claude reads this chat so far. 4 answers are by other models.', null],
+    [{ ...seven, sent: 0, unproven: 9, others: 0, seal: undefined }, 'Only this message goes along. Claude won’t know what was said before. 9 stay here: stopped, with a tool or file, sensitive, or unsure.', null],
+    // With something under the press the sentences stand outside it.
+    [{ ...seven, sent: 6, tooOld: 1 }, 'Claude reads 6 of your 9 earlier questions here, with their answers.4 answers are by other models. 2 stay here: stopped, with a tool or file, sensitive, or unsure.', /Left out because the chat is long: 1/],
+    [{ ...seven, sent: 2, unproven: 7, others: 0, old: true, seal: undefined }, 'Claude reads 2 of your 9 earlier questions here, with their answers.Answers of other models stay here: this chat began before that was possible.', /before Noevia recorded for sure whether the Diary was used/],
+    [some, 'Claude reads 3 of your 5 earlier questions here, with their answers.', /ChatGPT/], [{ ...seven, state: 'diary' }, 'This chat has used your Diary, so it stays here. Claude can’t answer in it.', null],
+  ]) {
+    await withDom(server, { hash: '#/chat/c1', handler: world({ earlier }).handler }, async (d) => {
+      await mountChat(d);
+      await d.waitFor(() => line(d), { what: 'the line' });
+      assert.equal(line(d).replace('New chat with Claude', ''), want);
+      const press = d.qa('[data-account-earlier] button').find((b) => b.hasAttribute('aria-expanded'));
+      assert.equal(!!press, !!pressed, want);
+      if (!pressed) return;
+      assert.doesNotMatch(press.textContent, /other models|stay/i, 'outside the press');
+      await d.click(press);
+      await d.waitFor(() => d.q('[data-slot="popover-content"]'), { what: 'the details' });
+      assert.match(d.q('[data-slot="popover-content"]').textContent, pressed);
+    });
+  }
+});
+
+test('a message carries the seal only of numbers that stand on the screen', async () => {
+  for (const [what, opts, want] of [['shown', { earlier: withOthers }, SEAL], ['nothing of another model', { earlier: some }, undefined], ['the look failed', { status: 500 }, undefined], ['a seal that is none', { earlier: { ...withOthers, seal: 'x' } }, undefined], ['switch off', { on: false, earlier: withOthers }, undefined]]) {
+    const w = world(opts), sent = [];
+    const handler = (rel, method, body) => {
+      if (rel.split('?')[0] !== '/api/chat') return w.handler(rel, method, body);
+      sent.push(body);
+      return new Response('data: {"type":"delta","text":"ok"}\n\ndata: {"type":"done","model":"m"}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+      await mountChat(d);
+      await d.setValue(d.qa('textarea[aria-label="Message"]')[0], 'go');
+      await d.click(d.qa('button[aria-label="Send"]')[0]);
+      await d.waitFor(() => sent.length, { what });
+      assert.equal(sent[0].earlierSeal, want, what);
+    });
+  }
+  const { showSeal, shownSeal } = await server.ssrLoadModule('/src/shared/cli-earlier.ts');
+  const gone = showSeal('x1', SEAL); assert.deepEqual(shownSeal('x1'), { earlierSeal: SEAL }); assert.deepEqual(shownSeal('x2'), {});
+  gone(); assert.deepEqual(shownSeal('x1'), {}, 'off the screen, nothing');
+});
+
 test('no line without the switch, without a picked sign-in, or without numbers', async () => {
   for (const [what, opts, asks] of [
     ['switch off', { on: false }, false], ['home model', { chat: {} , history: [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'x', model: 'Synth' }] }, false],
@@ -220,9 +271,10 @@ test('after an answer the old line stands until the new number is here, and goes
   });
 });
 
-test('at the reply: what went along with it, in its own numbers; nothing when all of it did', async () => {
+test('at the reply: what went along with it, in its own numbers; nothing when all of it did and no other model spoke in it', async () => {
   for (const [earlier, want] of [
     [some, 'Claude read 3 of your 5 earlier questions here.'], [alone, 'Claude saw only this message.'], [all, null],
+    [{ ...all, others: 0, old: false }, null], [{ ...all, others: 1, old: false }, `Claude read ${all.sent} of your ${all.total} earlier questions here. 1 answer is by another model.`],
     [undefined, 'Claude doesn’t see earlier messages. Every message starts fresh.'],
   ]) {
     const history = [HISTORY[0], { ...HISTORY[1], answeredBy: claude(earlier ? { earlier } : {}) }];
@@ -236,13 +288,14 @@ test('at the reply: what went along with it, in its own numbers; nothing when al
 const NOTES = {
   on: { short: 'Can read earlier answers from your accounts', first: 'Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat.', more: 'Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
   off: { short: 'Starts fresh with every message', first: 'Your accounts see only the message you type now.', more: 'Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
+  others: { short: 'Can read earlier answers in the chat', first: 'Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models.', more: 'Not sent: answers that were stopped, kept local, used a tool or a file, or came from a model you added, and anything other models said after those. After a web search, only that one answer stays here. Your instructions, project goals and memories aren’t sent either, but an answer can reflect them. Each account uses its own plan.' },
   // The server has not said how it is switched: only what holds either way.
   unknown: { short: null, first: 'Files, project instructions and memories are not sent to your accounts. Each account uses its own plan.', more: null },
 };
 const ROWS = [{ id: 'default', label: 'This server', isDefault: true, managed: true }, { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', chatSource: 'cli:claude-cli', external: true }];
 const menuWorld = (state) => (rel, method) => {
   const p = rel.split('?')[0];
-  if (p === '/api/features') return state === 'unknown' ? json({ error: 'x' }, 503) : { flags: { aiPane: true, cliSignIn: true, perChatModel: true, ...(state === 'on' ? { signInHistory: true } : {}) } };
+  if (p === '/api/features') return state === 'unknown' ? json({ error: 'x' }, 503) : { flags: { aiPane: true, cliSignIn: true, perChatModel: true, ...(state === 'on' || state === 'others' ? { signInHistory: true } : {}), ...(state === 'others' ? { signInOthers: true } : {}) } };
   if (p === '/api/providers') return { providers: ROWS };
   if (p === '/api/providers/status') return { providers: [] };
   if (p === '/api/cli-providers') return { providers: [{ cli: 'claude', title: 'Claude', via: '', installed: true, version: '1', state: 'signed_in', plan: null, email: null, checkedAt: 1, canSignIn: true, enabled: true, loginId: null, models: [{ id: 'opus', name: 'Opus 5.6' }] }] };
@@ -285,7 +338,7 @@ test('all nine languages have words of their own for each state', async () => {
     assert.doesNotMatch(words['chat.earlier.unchecked'], /di[aá]r|tagebuch|journal|dagb/i, `${l}: not a word about the Diary`);
     assert.match(words['chat.earlier.diary'], /di[aá]r|tagebuch|journal|dagb/i, l);
   }
-  for (const key of ['knowsShort', 'knowsNote', 'knowsMore', 'accountsNever', 'freshShort', 'freshNote', 'freshMore']) {
+  for (const key of ['othersShort', 'othersNote', 'othersMore', 'knowsShort', 'knowsNote', 'knowsMore', 'accountsNever', 'freshShort', 'freshNote', 'freshMore']) {
     const seen = new Set();
     for (const l of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
       const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/chat/${l}.ts`)).find((v) => v && typeof v === 'object' && 'chat.model.freshNote' in v);

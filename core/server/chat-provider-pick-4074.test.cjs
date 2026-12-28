@@ -165,6 +165,29 @@ test('a plain chat on a stub subscription sends only the typed message to the in
   }
 });
 
+test('the meta event says that an answer rests on the chat alone: for the home model, not for a model at an added address, and only while the switch is on', async (t) => {
+  const KEY = 'NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS', was = process.env[KEY];
+  t.after(() => { if (was === undefined) delete process.env[KEY]; else process.env[KEY] = was; });
+  const said = async (pick) => {
+    const r = await send(t, pick);
+    assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
+    const meta = r.sse.split('\n').filter((l) => l.startsWith('data: {')).map((l) => JSON.parse(l.slice(6))).find((e) => e.type === 'meta' && e.model);
+    assert.ok(meta, r.sse.slice(0, 300));
+    return meta.chatOnly;
+  };
+  process.env[KEY] = '1';
+  assert.equal(await said({ source: 'local', model: 'synthetic-loaded' }), true);
+  assert.equal(await said({ source: 'provider:alice-api', model: 'vendor/model-1' }), undefined);
+  process.env[KEY] = '0';
+  assert.equal(await said({ source: 'local', model: 'synthetic-loaded' }), undefined);
+});
+
+test('the page\'s seal goes to the internal turn path as it came', async (t) => {
+  const seen = await fakeStore(t);
+  await send(t, { source: 'cli:claude-cli', model: 'opus', body: { earlierSeal: 'cd'.repeat(32) } });
+  assert.equal(seen[0].body.seal, 'cd'.repeat(32));
+});
+
 test('a model picked from a subscription goes to the internal turn path; its row id is the default and is not sent', async (t) => {
   const seen = await fakeStore(t);
   for (const [row, model, sent] of [['claude-cli', 'opus', { model: 'opus' }], ['codex-cli', 'gpt-6-sol', { cli: 'codex', model: 'gpt-6-sol' }], ['claude-cli', 'claude-cli', {}]]) {

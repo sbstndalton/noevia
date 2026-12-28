@@ -615,6 +615,14 @@ async fn turn(
     parts
         .headers
         .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+    let proven = if native && app.config.sign_in_others {
+        match js_json::wtf16::parse(&String::from_utf8_lossy(&bytes)) {
+            Ok(body) => crate::chat_native::given_is_proven(app, &authn.user.id, &body).await,
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
     let req = Request::from_parts(parts, Body::from(bytes));
     let mut extra = vec![
         (crate::project_store::TOKEN_HEADER, token),
@@ -633,6 +641,7 @@ async fn turn(
             crate::chat_native::serve(
                 app,
                 authn.clone(),
+                proven,
                 shadow,
                 detach.clone(),
                 verified_constitution.clone(),

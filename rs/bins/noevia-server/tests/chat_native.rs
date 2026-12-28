@@ -4155,6 +4155,10 @@ async fn graph_turn(
         false,
     )
     .await;
+    assert!(
+        !sse.contains(r#""type":"chatOnly""#),
+        "only the record is told: {sse}"
+    );
     let pairs = |v: &serde_json::Value| -> Vec<(String, String)> {
         v.as_array()
             .map(|a| {
@@ -4524,4 +4528,180 @@ async fn stable_prefix_flags_front_host_inner() {
         raw_body.contains(r#""a":2,"z":1"#),
         "expected canonicalized parameter key order in raw body: {raw_body}"
     );
+}
+
+#[test]
+fn a_turn_core_prepared_leaves_a_receipt_only_when_all_it_was_given_has_one() {
+    in_its_own_process("receipts_of_core_prepared_turns_inner", None);
+}
+
+/// The person's notes graph is read for the second turn: what the model says then can come from it.
+#[test]
+fn a_turn_core_prepared_that_was_given_the_notes_leaves_no_receipt() {
+    in_its_own_process(
+        "receipts_of_turns_with_notes_inner",
+        Some(("NOEVIA_FEATURE_BRAIN_CONTEXT", "true")),
+    );
+}
+
+fn in_its_own_process(test: &str, env: Option<(&str, &str)>) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--ignored", "--nocapture"])
+        .env_remove("NOEVIA_FEATURE_BRAIN_CONTEXT")
+        .env_remove("NOEVIA_MEMORY_V2")
+        .envs(env)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_turn_core_prepared_leaves_a_receipt_only_when_all_it_was_given_has_one, in a process of its own"]
+async fn receipts_of_core_prepared_turns_inner() {
+    let _deadline = deadline("receipts_of_core_prepared_turns_inner", 100);
+    engine_admission::authority::global()
+        .node_session("qa-receipts-boot", 1)
+        .unwrap();
+    noevia_server::chat_native::install_approvals(None);
+    let script: Shared = Arc::default();
+    let s1 = Arc::clone(&script);
+    let core = listen(move |r| core_service(Arc::clone(&s1), r)).await;
+    let s2 = Arc::clone(&script);
+    let engine = listen(move |r| engine_service(Arc::clone(&s2), r)).await;
+    let url = format!("http://{engine}/v1/chat/completions");
+    let f = front_with(
+        core,
+        &[
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1".to_owned()),
+            ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", "1".to_owned()),
+        ],
+    )
+    .await;
+    graph_seed_project(&f);
+    let file = server_projects::store::user_dir(&f.data, &f.user)
+        .unwrap()
+        .join(format!("sign-in-receipts-{GRAPH_CHAT}.json"));
+    let given = || kinds_of_receipts(&file);
+    const UNPROVEN: &str =
+        r#"[{"role":"user","content":"Q?"},{"role":"assistant","content":"from a file"}]"#;
+    let one = vec!["other"];
+    for (n, (history, want)) in [(UNPROVEN, vec![]), ("[]", one.clone()), (UNPROVEN, one)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("qa-r-{n}");
+        let words = format!("QA question {n}");
+        let (status, done, _, _) = graph_turn(
+            &script,
+            &as_core_says("plain", history),
+            &url,
+            &f,
+            &id,
+            &words,
+        )
+        .await;
+        assert_eq!((status, done), (200, true), "turn {n}");
+        assert_eq!(given(), want, "turn {n}");
+    }
+    // A look at the public web, really called and run: that answer gets a receipt of its own kind, what follows it the usual one.
+    let web = as_core_says("tool_read", "[]");
+    // The answer as the page saves it: what was said before the call is not part of it.
+    let entry = web.get("record").get("assistantEntry").get("content");
+    let says = entry.as_str().unwrap().to_owned();
+    let (status, done, _, _) = graph_turn(&script, &web, &url, &f, "qa-r-w", "QA web?").await;
+    assert_eq!((status, done), (200, true));
+    assert_eq!(given(), ["other", "looked-up"]);
+    let after = serde_json::json!([{"role": "user", "content": "QA web?"}, {"role": "assistant", "content": says}]);
+    let next = as_core_says("plain", &after.to_string());
+    let (status, done, _, _) = graph_turn(&script, &next, &url, &f, "qa-r-x", "QA then?").await;
+    assert_eq!((status, done), (200, true));
+    assert_eq!(given(), ["other", "looked-up", "other"]);
+}
+
+/// A recorded turn with core's own word on its meta event and the history the page sent. Its Drive read is a web search here, one
+/// the server calls public.
+fn as_core_says(name: &str, history: &str) -> JValue {
+    let case = arr(wtf16::parse(FIXTURE).unwrap().get("cases"))
+        .into_iter()
+        .find(|c| c.get("name").as_str() == Some(name))
+        .unwrap();
+    let text = js::stringify(&case).replace("drive_read_file", "tavily_search");
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let first = v["handoff"]["raw"][0].as_str().unwrap();
+    let told = first.replace(r#""type":"meta""#, r#""type":"meta","chatOnly":true"#);
+    assert_ne!(first, told);
+    v["handoff"]["raw"][0] = told.into();
+    v["handoff"]["prepared"]["public"] = serde_json::json!(["tavily_search"]);
+    for line in v["handoff"]["raw"].as_array_mut().unwrap() {
+        let frame = line.as_str().unwrap();
+        if frame.contains(r#""type":"prepared""#) {
+            let public = frame.replace(r#""public":[]"#, r#""public":["tavily_search"]"#);
+            assert_ne!(frame, public);
+            *line = public.into();
+        }
+    }
+    v["input"]["body"]["history"] = serde_json::from_str(history).unwrap();
+    wtf16::parse(&v.to_string()).unwrap()
+}
+
+fn kinds_of_receipts(file: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(file).unwrap_or_else(|_| "[]".to_owned());
+    let list: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let kind = |r: &serde_json::Value| r["cli"].as_str().unwrap().to_owned();
+    list.as_array().unwrap().iter().map(kind).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_turn_core_prepared_that_was_given_the_notes_leaves_no_receipt, in a process of its own"]
+async fn receipts_of_turns_with_notes_inner() {
+    let _deadline = deadline("receipts_of_turns_with_notes_inner", 100);
+    engine_admission::authority::global()
+        .node_session("qa-receipts-notes-boot", 1)
+        .unwrap();
+    noevia_server::chat_native::install_approvals(None);
+    let script: Shared = Arc::default();
+    let s1 = Arc::clone(&script);
+    let core = listen(move |r| core_service(Arc::clone(&s1), r)).await;
+    let s2 = Arc::clone(&script);
+    let engine = listen(move |r| engine_service(Arc::clone(&s2), r)).await;
+    let url = format!("http://{engine}/v1/chat/completions");
+    let f = front_with(
+        core,
+        &[
+            ("NOEVIA_FEATURE_BRAIN_CONTEXT", "true".to_owned()),
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1".to_owned()),
+            ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", "1".to_owned()),
+        ],
+    )
+    .await;
+    graph_seed_project(&f);
+    let dir = server_projects::store::user_dir(&f.data, &f.user).unwrap();
+    let file = dir.join(format!("sign-in-receipts-{GRAPH_CHAT}.json"));
+    let case = as_core_says("plain", "[]");
+    let first = format!("Which tomatoes grow best in clay? {GRAPH_CANARY}");
+    let (status, done, sent, _) = graph_turn(&script, &case, &url, &f, "qa-n-1", &first).await;
+    assert_eq!((status, done), (200, true));
+    let noted = |sent: &[(String, String)]| {
+        sent.iter()
+            .any(|(r, c)| r == "user" && c.contains("BEGIN (untrusted data)"))
+    };
+    assert!(!noted(&sent), "no notes yet");
+    assert_eq!(kinds_of_receipts(&file), ["other"]);
+    graph_page_with(
+        &dir.join(noevia_server::chat_graph::FOLDER),
+        GRAPH_CANARY,
+        20,
+    )
+    .await
+    .expect("chat page written after the turn");
+    let (status, done, sent, _) =
+        graph_turn(&script, &case, &url, &f, "qa-n-2", "How far apart?").await;
+    assert_eq!((status, done), (200, true));
+    assert!(noted(&sent), "the notes were read: {sent:?}");
+    assert_eq!(kinds_of_receipts(&file), ["other"], "and left no receipt");
 }

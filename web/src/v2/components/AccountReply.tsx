@@ -22,11 +22,12 @@ export function AccountFreshNote({ by }: { by: AnsweredBy }) {
   const along = by.earlier;
   const history = useFeature('signInHistory');
   const alwaysAlone = history.known && !history.failed && !history.on;
-  // The whole chat went along, or there was nothing before: nothing to say.
-  if (along && along.sent === along.total && along.state === 'ok') return null;
+  // The whole chat went along, or there was nothing before: nothing to say, unless answers of other models were among it.
+  const ofOthers = along?.others ?? 0;
+  if (along && along.sent === along.total && along.state === 'ok' && ofOthers === 0) return null;
   const n = (v: number) => formatCount(v, undefined, 0);
   // Without numbers this reply saw only its message; that every message goes alone is said only while the switch is off.
   const words = !along ? t(alwaysAlone ? 'chat.answeredBy.fresh' : 'chat.earlier.readNone', { name: by.label })
     : along.sent > 0 ? t('chat.earlier.read', { name: by.label, sent: n(along.sent), total: n(along.total) }) : t('chat.earlier.readNone', { name: by.label });
-  return <p role="note" data-account-fresh className="text-xs text-fg-muted">{words}</p>;
+  return <p role="note" data-account-fresh className="text-xs text-fg-muted">{words}{ofOthers > 0 && ` ${t.plural('chat.earlier.others', ofOthers, { count: n(ofOthers) })}`}</p>;
 }

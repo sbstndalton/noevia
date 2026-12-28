@@ -400,7 +400,39 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
     }
 }
 
+/// Whether a turn came to its own end with somebody there: it was not left or stopped, and no newer turn of the chat took over.
+fn ended_whole(ended: &native::Ended, left: bool, stopped: bool, stale: bool) -> bool {
+    matches!(ended, native::Ended::Done) && !left && !stopped && !stale
+}
+
+/// Tells a turn's record that its answer does not rest on the chat alone, whatever its `meta` event said.
+fn not_the_chat_alone() -> JValue {
+    js::obj([("type", js::s("chatOnly"))])
+}
+
+/// Whether everything of the chat that this request gives the model has a receipt (server_projects::sign_in_history::proven). Asked
+/// before the turn, of the request itself: later the page may show another version of an earlier answer.
+pub(crate) async fn given_is_proven(app: &Arc<App>, user: &str, body: &JValue) -> bool {
+    let (Some(dir), Some(chat)) = (app.config.data_dir.clone(), body.get("chatId").as_str()) else {
+        return false;
+    };
+    if !app.config.sign_in_others {
+        return false;
+    }
+    let (user, chat, given) = (
+        user.to_owned(),
+        chat.to_owned(),
+        body.get("history").clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        server_projects::sign_in_history::proven(&dir, &user, &chat, &given)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// Relays the turn with the hand-off asked for, and runs it natively from the `prepared` frame.
+/// `proven`: [`given_is_proven`] of its request.
 /// `extra` is what chat_turn.rs sends core (token, user, the gate's lease); `relay` sends it.
 /// `shadow`: the request body, when the turn is also prepared natively in shadow (chat_prepare_shadow.rs).
 /// `detach`: the turn outlives its client (chat_detach.rs, noevia-rs#918).
@@ -408,6 +440,7 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
 pub(crate) async fn serve<F, Fut>(
     app: &Arc<App>,
     identity: server_auth::Identity,
+    proven: bool,
     shadow: Option<Bytes>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
     verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
@@ -437,6 +470,7 @@ where
         tx,
         Arc::clone(&queued),
         approvals,
+        proven,
         shadow,
         detach,
         verified_constitution,
@@ -723,6 +757,7 @@ async fn drive(
     tx: mpsc::UnboundedSender<Bytes>,
     queued: Arc<Queued>,
     approvals: Arc<dyn Approvals>,
+    proven: bool,
     shadow: Option<Bytes>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
     verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
@@ -791,7 +826,11 @@ async fn drive(
         }
         return;
     }
-    let forwarded = lines.events;
+    let mut forwarded = lines.events;
+    // Core says what else it put before the model; what the request gave it of the chat is looked at here.
+    if !proven {
+        forwarded.push(not_the_chat_alone());
+    }
     drop(core);
     let failed = |tx: &mpsc::UnboundedSender<Bytes>| {
         let e = js::obj([
@@ -1054,8 +1093,9 @@ async fn drive_prepared(
         }
         None => (false, false),
     };
+    let mut notes = false;
     if let (Some((chat, list)), true) = (&graph, read_ok) {
-        chat_graph::add_context_guarded_with(
+        notes = chat_graph::add_context_guarded_with(
             true,
             &data_dir,
             &user,
@@ -1167,6 +1207,12 @@ async fn drive_prepared(
     for v in &forwarded {
         host.observe(v, false);
     }
+    // The person's notes were put before the model: the answer does not rest on the chat alone, whatever `meta` said. Only the
+    // record is told; the page has no use for it.
+    let app_others = host.app.config.sign_in_others;
+    if notes && app_others {
+        host.observe(&not_the_chat_alone(), false);
+    }
     // chat.cjs partialId: the chat's safe id; one with nothing left saves no partial.
     let chat = p
         .record
@@ -1232,6 +1278,26 @@ async fn drive_prepared(
     let error_reached_live_client =
         host.terminal_error_emitted.load(Ordering::Acquire) && !stopped && !stale_turn;
     let left = matches!(ended, native::Ended::Left) || (host.left() && !error_reached_live_client);
+    // A whole answer that rests on the chat alone gets the server's receipt, before the stream ends (the page asks what goes along after that): only
+    // with it may it go along to one of the person's sign-ins later (server_projects::sign_in_history).
+    if app_others && ended_whole(&ended, left, stopped, stale_turn) {
+        let answer = host.saving.lock().ok().and_then(|s| {
+            s.record
+                .chat_alone()
+                .map(|(text, web)| (text.to_owned(), web))
+        });
+        // A message picked for a model by hand was never looked at for secrets (routing modes ask that only of Automatic turns).
+        let secret = |text: &str| chat_prepare::pre_rules::pre_rule(text, true).is_some();
+        let answer = answer.filter(|(text, _)| !secret(text) && !secret(&p.message));
+        if let (Some(chat), Some((answer, web))) = (chat, answer) {
+            use server_projects::sign_in_receipts::{LOOKED_UP, OTHER};
+            let (dir, user) = (host.data_dir.clone(), host.user.clone());
+            let as_whose = if web { LOOKED_UP } else { OTHER };
+            let question = p.message.clone();
+            crate::cli_provider_routes::keep_receipt(dir, user, chat, as_whose, question, answer)
+                .await;
+        }
+    }
     // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
     // keeps its finished reply, whether or not the client is still there.
     let client = if left {
@@ -7917,6 +7983,147 @@ mod engine_metrics_captured_fixture_tests {
             wire.contains(r#""type":"title""#) && wire.contains("QA Harbour Summary"),
             "title event must be emitted on the wire: {wire}"
         );
+        srv.abort();
+    }
+
+    #[test]
+    fn a_turn_ended_whole_only_when_nothing_cut_it_short() {
+        use native::Ended::{Done, Error, Left};
+        assert!(ended_whole(&Done, false, false, false));
+        for (ended, left, stopped, stale) in [
+            (Error, false, false, false),
+            (Left, false, false, false),
+            (Done, true, false, false),
+            (Done, false, true, false),
+            (Done, false, false, true),
+        ] {
+            assert!(!ended_whole(&ended, left, stopped, stale));
+        }
+    }
+
+    /// A whole turn of another model leaves the server's receipt only by the server's own word, only while the switch is on
+    /// and only if all it was given of the chat has one. Here for a turn core prepared; tests/chat_prepare_native.rs runs the others.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn an_answer_that_rests_on_the_chat_alone_gets_its_receipt_as_the_turn_ends() {
+        use axum::routing::post;
+        use server_projects::sign_in_receipts::Receipts;
+        const WHO: &str = "35460000-0000-4000-8000-000000000001";
+        let stub = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(concat!(
+                            r#"data: {"id":"q","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{"role":"assistant","content":"HOME answer."},"finish_reason":null}]}"#,
+                            "\n\n",
+                            r#"data: {"id":"q","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                            "\n\ndata: [DONE]\n\n"
+                        )))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/busy",
+                post(|| async { axum::Json(serde_json::json!({"busy": false})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        let word = r#"{"type":"meta","model":"qa-model","chatOnly":true}"#;
+        for (on, events, proven, given) in [
+            ("without earlier messages", vec![word], true, false),
+            ("1", vec![word], true, true),
+            ("0", vec![word], true, false),
+            ("1", vec![word], false, false),
+            (
+                "1",
+                vec![r#"{"type":"meta","model":"qa-model"}"#],
+                true,
+                false,
+            ),
+            ("1", vec![word, r#"{"type":"chatOnly"}"#], true, false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("users").join(WHO);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
+            std::fs::write(
+                dir.join("history-c1.json"),
+                r#"{"history":[{"role":"user","content":"Home?"}]}"#,
+            )
+            .unwrap();
+            let app = App::new(
+                crate::config::Config::from_lookup(|k| match k {
+                    "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+                    "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret".into()),
+                    "UI_DATA_DIR" => Some(d.path().display().to_string()),
+                    "NOEVIA_FEATURE_SIGN_IN_HISTORY" => (on.len() == 1).then(|| "1".into()),
+                    "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS" => {
+                        Some(if on == "0" { "0" } else { "1" }.into())
+                    }
+                    _ => None,
+                })
+                .unwrap(),
+            );
+            let raw = format!(
+                r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"Home?"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"c1","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"c1","listId":"free","firstMessage":"Home?","firstReply":false,"enabled":false}}}},
+"turn":{{"message":"Home?","streamIdleMs":0,"record":true}}}}"#
+            );
+            let core = format!("{}\n{}\n", events.join("\n"), raw.replace('\n', ""));
+            let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+            let drain = tokio::spawn(async move {
+                let mut all = String::new();
+                while let Some(chunk) = rx.recv().await {
+                    all.push_str(&String::from_utf8_lossy(&chunk));
+                }
+                // The stream has ended: the receipt is there by now.
+                all
+            });
+            let identity = server_auth::Identity {
+                account_role: server_auth::Role::Member,
+                user: server_auth::PublicUser {
+                    id: WHO.into(),
+                    username: WHO.into(),
+                    display_name: "QA".into(),
+                    role: server_auth::Role::Member,
+                    disabled: false,
+                    diary_enabled: false,
+                    onboarded: true,
+                },
+                credential: server_auth::Credential::Session {
+                    id_hash: "h".into(),
+                    csrf_hash: "c".into(),
+                    credential_epoch: None,
+                },
+            };
+            drive(
+                Arc::clone(&app),
+                identity,
+                Body::from(core),
+                tx,
+                Arc::new(Queued::default()),
+                approvals(&app),
+                proven,
+                None,
+                None,
+                None,
+            )
+            .await;
+            let wire = drain.await.unwrap();
+            assert!(wire.contains("HOME answer."), "{wire}");
+            let mut kept = Receipts::of(d.path(), WHO, "c1");
+            let got = kept.take_other("Home?", "HOME answer.");
+            assert_eq!(got.is_some(), given, "{on} {events:?} {proven} {wire}");
+        }
         srv.abort();
     }
 

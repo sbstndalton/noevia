@@ -162,6 +162,8 @@ export interface ReplyVariant {
   sources?: SourceRef[];
   /** #1784: this answer was stopped partway. */
   stopped?: true;
+  /** Where the answer went and why (see Message): kept, so stepping back to it says the same. */
+  routeTarget?: RouteTarget;
   /** The card this answer carried (see Message.ui). */
   ui?: ReplyUi;
 }

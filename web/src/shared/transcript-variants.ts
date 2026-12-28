@@ -148,6 +148,7 @@ export function answerOf(m: Message): ReplyVariant {
     ...(m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.sources?.length ? { sources: m.sources } : {}),
     ...(m.role === 'assistant' && m.stopped === true ? { stopped: true as const } : {}),
+    ...(m.role === 'assistant' && m.routeTarget ? { routeTarget: m.routeTarget } : {}),
     ...(m.role === 'assistant' && m.ui ? { ui: savedUi(m.ui, genUiSwitchOn()) } : {}),
   };
 }
@@ -177,7 +178,7 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     paused: undefined,
     interrupted: undefined,
     stopped: v.stopped === true ? true : undefined,
-    routeTarget: undefined,
+    routeTarget: isRouteTarget(v.routeTarget) ? v.routeTarget : undefined,
     answeredBy: accountOf(v.answeredBy),
     overflow: undefined,
     coworkTask: undefined,

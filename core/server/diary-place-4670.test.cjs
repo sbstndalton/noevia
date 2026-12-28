@@ -98,3 +98,20 @@ test('every tool the file boxes offer is judged by its place, and index.cjs hand
   const rs = ['../..', '../../..'].map((up) => path.join(__dirname, up, 'rs/bins/noevia-server/src/diary_place.rs')).find((f) => fs.existsSync(f));
   assert.ok(fs.readFileSync(rs, 'utf8').includes(`"${UNMARKED_TEXT}"`));
 });
+
+test('every tool this server knows by name is told apart: marked by itself, by its place, or here as one with a store of its own', () => {
+  const boxes = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite: true, storageTools: true, scheduleTools: true });
+  const { isDiaryTool } = require('./diary-scope.cjs');
+  // A new tool has to be put somewhere before it is offered: see diary-place.cjs, and LOOKUPS in rs/crates/server-projects/src/sign_in_history.rs.
+  const OWN_STORE = [/^project_(list_files|read_file|search|create_file|append_file|replace_text)$/, /^schedule_(preview|create)$/, /^tavily_(search|extract|research|crawl|map)$/,
+    /^nc_(notes|calendar|mail|contacts|tables|news|cookbook)_/, /^(talk|deck|collectives)_/];
+  const names = boxes.flatMap((b) => b.tools);
+  assert.ok(names.length > 120, String(names.length));
+  for (const name of names) {
+    const marked = isDiaryTool(name) || isStorageTool(name);
+    const own = OWN_STORE.filter((re) => re.test(name)).length;
+    assert.equal(marked ? own : own - 1, 0, `${name} is told apart exactly once`);
+  }
+  for (const name of ['nc_webdav_new_tool', 'storage_read_file', 'diary_read_today']) assert.ok(isDiaryTool(name) || isStorageTool(name), name);
+  assert.ok(![...OWN_STORE].some((re) => re.test('storage_new_tool')) && !isStorageTool('storage_new_tool'), 'a new file tool stands nowhere, so this test stops it');
+});

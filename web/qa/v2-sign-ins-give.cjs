@@ -213,12 +213,12 @@ async function run(browser, { width, height, scheme }) {
     await post('/api/qa-sign-ins', NAMED);
     const storageState = await ctx.storageState();
     // What the accounts see of a chat, with earlier messages switched off and on (signInHistory): the words have to be true for the state the server is in.
-    for (const history of [false, true]) for (const w of [393, 320, 1280]) for (const locale of ['en-GB', 'de-DE']) {
+    for (const history of [false, true, 'others']) for (const w of [393, 320, 1280]) for (const locale of ['en-GB', 'de-DE']) {
       const narrow = w < 768;
-      const state = `${w} ${locale} ${history ? 'history on' : 'history off'}`;
+      const state = `${w} ${locale} ${history === 'others' ? 'other models too' : history ? 'history on' : 'history off'}`;
       const c2 = await browser.newContext({ viewport: { width: w, height: narrow ? 844 : 800 }, colorScheme: scheme, hasTouch: narrow, isMobile: narrow, reducedMotion: 'reduce', locale, storageState });
       const n = await c2.newPage();
-      await n.route(/\/api\/features$/, async (q) => { const res = await q.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: history }; await q.fulfill({ response: res, json: v }); });
+      await n.route(/\/api\/features$/, async (q) => { const res = await q.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: !!history, signInOthers: history === 'others' }; await q.fulfill({ response: res, json: v }); });
       const press = (loc) => (narrow ? loc.tap() : loc.click());
       await n.goto(`${base}/ui-v2.html#/chat`);
       const b = n.locator('[data-control="model"] button').first();
@@ -228,17 +228,55 @@ async function run(browser, { width, height, scheme }) {
       const note = n.locator('[data-accounts-note]');
       await note.waitFor({ timeout: 8000 });
       await n.waitForTimeout(500);
-      const first = { 'en-GB': [/^Your accounts see only the message you type now\.$/, /^Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat\.$/], 'de-DE': [/^Deine Konten sehen nur die Nachricht, die du jetzt schreibst\.$/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen sehen/] }[locale][history ? 1 : 0];
+      const first = { 'en-GB': [/^Your accounts see only the message you type now\.$/, /^Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat\.$/, /^Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models\.$/], 'de-DE': [/^Deine Konten sehen nur die Nachricht, die du jetzt schreibst\.$/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen sehen/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen mit ihren Antworten im selben Chat sehen, auch Antworten anderer Modelle\.$/] }[locale][history === 'others' ? 2 : history ? 1 : 0];
       check(first.test((await note.innerText()).trim()), `${state}: what they see is in view without a press`);
-      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-${history ? 'on' : 'off'}-${w}-${locale}-${scheme}-short.png`) });
+      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-${history === 'others' ? 'others' : history ? 'on' : 'off'}-${w}-${locale}-${scheme}-short.png`) });
       await press(note); await n.waitForTimeout(250);
-      const rest = { 'en-GB': [/Earlier messages, files/, /Other answers, files/], 'de-DE': [/Frühere Nachrichten, Dateien/, /Andere Antworten, Dateien/] }[locale][history ? 1 : 0];
+      const rest = { 'en-GB': [/Earlier messages, files/, /Other answers, files/, /an answer can reflect them/], 'de-DE': [/Frühere Nachrichten, Dateien/, /Andere Antworten, Dateien/, /eine Antwort kann sie widerspiegeln/] }[locale][history === 'others' ? 2 : history ? 1 : 0];
       check(rest.test(await note.innerText()), `${state}: the rest is there in its language`);
       const cut = await n.locator('[data-model-subscriptions]').evaluate((box) => [...box.querySelectorAll('p, span')].filter((e) => e.getClientRects().length && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40)));
       const wide = await n.locator('[data-model-subscriptions]').evaluate((box) => { const right = box.getBoundingClientRect().right + 1; return [...box.querySelectorAll('p, span, button')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > right).map((e) => e.textContent.slice(0, 40)); });
       check(cut.length === 0 && wide.length === 0, `${state}: nothing is cut (${[...cut, ...wide].join('|')})`);
-      if (SHOTS) { await note.scrollIntoViewIfNeeded(); await n.screenshot({ path: path.join(SHOTS, `13-note-${history ? 'on' : 'off'}-${w}-${locale}-${scheme}.png`) }); }
+      if (SHOTS) { await note.scrollIntoViewIfNeeded(); await n.screenshot({ path: path.join(SHOTS, `13-note-${history === 'others' ? 'others' : history ? 'on' : 'off'}-${w}-${locale}-${scheme}.png`) }); }
       await c2.close();
+    }
+    // The longest of the nine languages, also with text twice as large: every word of the note can be brought into view.
+    for (const big of [false, true]) {
+      const state = `393 nl-NL other models too${big ? ', text twice as large' : ''}`;
+      const c3 = await browser.newContext({ viewport: { width: 393, height: 844 }, colorScheme: scheme, hasTouch: true, isMobile: true, reducedMotion: 'reduce', locale: 'nl-NL', storageState });
+      const n = await c3.newPage();
+      await n.route(/\/api\/features$/, async (q) => { const res = await q.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: true, signInOthers: true }; await q.fulfill({ response: res, json: v }); });
+      await n.goto(`${base}/ui-v2.html#/chat`);
+      const b = n.locator('[data-control="model"] button').first();
+      await b.waitFor({ timeout: 15000 }); await n.waitForTimeout(700); await b.tap();
+      const note = n.locator('[data-accounts-note]');
+      await note.waitFor({ timeout: 8000 }); await n.waitForTimeout(500);
+      const letters = () => note.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+      const before = await letters();
+      // The text sizes are px in the rules themselves, so a larger root font would only move the gaps: every rule's letters and lines are doubled.
+      if (big) await n.evaluate(() => {
+        const twice = (v) => v.replace(/([\d.]+)px/g, (_, px) => `${px * 2}px`); // also inside var(…, 16px)
+        const walk = (rules) => { for (const r of rules) { if (r.style?.fontSize) r.style.fontSize = twice(r.style.fontSize); if (r.style?.lineHeight) r.style.lineHeight = twice(r.style.lineHeight); if (r.cssRules) walk(r.cssRules); } };
+        for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* another origin's */ } }
+      });
+      check(Math.abs((await letters()) - before * (big ? 2 : 1)) < 0.6, `${state}: the letters are ${await letters()} px (${before} before)`);
+      await note.scrollIntoViewIfNeeded(); await note.tap(); await n.waitForTimeout(300);
+      const seen = await note.evaluate(async (el) => {
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let last = null; while (walk.nextNode()) if (walk.currentNode.textContent.trim()) last = walk.currentNode;
+        const at = (from) => { const r = document.createRange(); r.setStart(last, from); r.setEnd(last, from + 1); return r.getBoundingClientRect(); };
+        const out = {};
+        for (const [name, from] of [['first', 0], ['last', last.textContent.trimEnd().length - 1]]) {
+          let r = at(from); let box = el.parentElement; while (box && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+          if (box) { const v = box.getBoundingClientRect(); box.scrollTop += r.top - v.top - v.height / 2; await new Promise((ok) => setTimeout(ok, 120)); r = at(from); }
+          const v = box?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
+          out[name] = r.top >= Math.max(0, v.top) - 1 && r.bottom <= Math.min(innerHeight, v.bottom) + 1 && r.left >= v.left - 1 && r.right <= Math.min(innerWidth, v.right) + 1;
+        }
+        const css = getComputedStyle(last.parentElement);
+        return { ...out, apart: parseFloat(css.lineHeight) >= parseFloat(css.fontSize), words: last.textContent.length, cut: [el, ...el.querySelectorAll('*')].some((e) => getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1) };
+      });
+      check(seen.first && seen.last && seen.apart && !seen.cut && seen.words > 100, `${state}: the whole note can be read (${JSON.stringify(seen)})`);
+      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-others-393-longest${big ? '-large-text' : ''}.png`) });
+      await c3.close();
     }
   }
   await ctx.close();
