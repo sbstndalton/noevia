@@ -365,7 +365,7 @@ test('words that waited, reached the file and were deleted by him are not sent o
 test('an entry that is gone when its message is sent again: no model is asked, and he is told', async (t) => {
   const a = mk(t); a.svc.words = () => json({ code: 'entryGone' }, 410);
   assert.deepEqual(shape(await a.done({})), ['words_failed:entryGone', 'done']);
-  assert.deepEqual([a.svc.asked('answer'), a.rows()[0].words], [0, { state: 'saved', code: 'entryGone' }], 'for the page: written, and no longer in the file');
+  assert.deepEqual([a.svc.asked('answer'), a.rows()], [0, []], 'and what he deleted leaves no record behind');
   a.svc.words = null; a.svc.file.push({ xid: ID(2), me: '', note: '' }); await a.done({ exchangeId: ID(2), message: 'next' });
   assert.deepEqual(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk, []);
 });

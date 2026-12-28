@@ -1,0 +1,175 @@
+'use strict';
+// He deletes a message or a day on the Diary's page (src/v2/surfaces/DiaryDelete.tsx), against a played server (qa/diary-talk-play.cjs): one question that says what goes and what doesn't;
+// "deleted" only after the server said so; what failed or was cut off is said as that. Made-up text only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { localDay, shift, gate, diary, say, OID, box1, play } = require('./v2-diary-talk-kit.cjs');
+
+const id = (n) => `00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+const TODAY = localDay(), YEST = shift(TODAY, -1);
+const rec = (n, words, extra = {}) => ({ id: id(n), day: TODAY, kind: 'capture', save: 'words-first', state: 'complete', message: words, entryTime: `${TODAY}T09:0${n}:00+00:00`, startedAt: n, words: { state: 'saved' }, answer: { state: 'complete', by: 'companion' }, summary: { state: 'saved', text: `Note ${n}.` }, content: `Answer ${n}.`, ...extra });
+const ent = (n, words, note = `Note ${n}.`) => ({ xid: id(n), time: `09:0${n}`, me: words, assistant: note });
+/** Two answered messages. */
+function two(options = {}) {
+  const p = play({ days: { [TODAY]: [ent(1, 'first words'), ent(2, 'second words')] }, ...options });
+  for (const r of [rec(1, 'first words'), rec(2, 'second words')]) p.st.records.set(r.id, r);
+  return p;
+}
+/** Three with one answer, under the last. */
+function shared() {
+  const p = play({ days: { [TODAY]: [ent(1, 'one', ''), ent(2, 'two', ''), ent(3, 'three')] } });
+  const w = { answer: { state: 'with', id: id(3), day: TODAY }, summary: { state: 'none' }, content: '' };
+  for (const r of [rec(1, 'one', w), rec(2, 'two', w), rec(3, 'three', { with: [1, 2].map((n) => `${TODAY}/${id(n)}.json`) })]) p.st.records.set(r.id, r);
+  return p;
+}
+const menu = async (t, el) => { await t.act(async () => { el.focus(); el.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); }); };
+const askMessage = async (t, n) => { await menu(t, t.q(`[data-turn="${id(n)}"] [data-turn-menu]`)); await t.waitFor(() => t.w.document.querySelector('[data-delete-message]'), { what: 'the menu' }); await t.click(t.w.document.querySelector('[data-delete-message]')); await t.waitFor(() => win(t), { what: 'the question' }); };
+const askDay = async (t) => { await menu(t, t.q('[data-day-menu]')); await t.waitFor(() => t.w.document.querySelector('[data-delete-day]'), { what: 'the menu of the day' }); await t.click(t.w.document.querySelector('[data-delete-day]')); await t.waitFor(() => win(t), { what: 'the question' }); };
+const win = (t) => t.w.document.querySelector('[data-delete-question]');
+const words = (t) => win(t).textContent.replace(/\s+/g, ' ');
+const yes = (t) => t.click(win(t).querySelector('[data-delete-yes]'));
+const asked = (t) => t.requests.filter((r) => r.url === '/api/chat' && r.body.delete).map(({ body: { entryDay, exchangeId, wholeDay } }) => ({ entryDay, ...(exchangeId ? { exchangeId } : {}), ...(wholeDay ? { wholeDay } : {}) }));
+const opened = (t, n) => t.waitFor(() => t.bubbles().length === n && t.q('[data-day-menu]'), { what: 'the day' });
+
+test('a message: one question that says what goes, then it is gone, and only then that is said', async () => {
+  const p = two(), g = gate(); p.st.deletes.push({ hold: g.wait });
+  await diary(p, async (t) => {
+    await opened(t, 2); await askMessage(t, 1);
+    assert.match(words(t), /Your words, the answer and its summary are deleted from your Diary\. This can’t be undone\./);
+    assert.match(words(t), /Other answers may still mention it\. The nightly copies at home forget it within 7 days\./);
+    assert.deepEqual(asked(t), [], 'nothing happens before he says yes');
+    await yes(t); await yes(t); // pressed twice
+    assert.deepEqual([win(t) !== null, words(t).includes('Deleting…'), t.q('[data-deleted]'), t.bubbles().length], [true, true, null, 2]);
+    g.open(); await t.waitFor(() => t.q('[data-deleted=message]'), { what: 'the end' });
+    assert.deepEqual([win(t), t.bubbles(), asked(t)], [null, ['second words'], [{ entryDay: TODAY, exchangeId: id(1) }]]);
+    assert.equal(say(t).includes('first words') || say(t).includes('Answer 1'), false);
+    await t.reload(); await opened(t, 1); assert.deepEqual(t.bubbles(), ['second words']);
+  });
+});
+
+test('Keep it: nothing is asked of the server', async () => {
+  await diary(two(), async (t) => { await opened(t, 2); await askMessage(t, 1); await t.click([...win(t).querySelectorAll('button')].find((b) => b.textContent === 'Keep it')); await t.waitFor(() => !win(t)); assert.deepEqual([asked(t), t.bubbles().length], [[], 2]); });
+});
+
+for (const [name, step, text, left] of [
+  ['the storage is away', { code: 'storageAway', changed: false }, /Not deleted: your Diary’s storage can’t be reached\./, false],
+  ['changed by hand', { code: 'byHand', status: 409, changed: false }, /changed by hand in its file/, false],
+  ['a page of somebody else answers instead of the server', { code: 'x', status: 200, changed: true }, /It isn’t known yet whether all of it is gone\./, true],
+  ['begun, and then nobody knows', { code: 'companionAway', changed: true }, /It isn’t known yet whether all of it is gone\./, true],
+]) test(`an error is never called deleted: ${name}`, async () => {
+  const p = two(); p.st.deletes.push(step);
+  await diary(p, async (t) => {
+    await opened(t, 2); await askMessage(t, 1); await yes(t);
+    await t.waitFor(() => win(t).querySelector('[data-delete-failed]'), { what: 'why' });
+    assert.match(words(t), text); assert.equal(t.q('[data-deleted]'), null);
+    await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t));
+    assert.deepEqual([t.bubbles().length, !!t.q('[data-deleting=left]'), say(t).includes('isn’t fully deleted yet')], [2, left, left], 'and it is still there to be finished');
+    if (!left) return;
+    // Also after a reload; nothing goes on by itself, and he is not asked twice.
+    await t.reload(); await opened(t, 2); assert.equal(asked(t).length, 1);
+    assert.equal(say(t).includes('Answer 1.') || !say(t).includes('Answer 2.'), false, 'no answer stands under it as if nothing were');
+    await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=message]'), { what: 'the end' });
+    assert.deepEqual(t.bubbles(), ['second words']);
+  });
+});
+
+test('the line breaks: not known, the window stays, the same again finishes it', async () => {
+  const net = {};
+  await diary(two(), async (t) => {
+    await opened(t, 2); await askMessage(t, 1); net.down = true; await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed=lost]')); assert.match(words(t), /isn’t known yet/);
+    net.down = false; await yes(t); await t.waitFor(() => t.q('[data-deleted=message]')); assert.deepEqual(t.bubbles(), ['second words']);
+  }, { net });
+});
+
+test('one of several with one answer: it says so, and the others say what became of it', async () => {
+  await diary(shared(), async (t) => {
+    await opened(t, 3); await askMessage(t, 1);
+    assert.match(words(t), /Your words are deleted from your Diary\. The answer was for 3 messages at once\. It goes too, with its summary; the other messages stay, without an answer\./);
+    await yes(t); await t.waitFor(() => t.q('[data-deleted=message]'));
+    assert.deepEqual([t.bubbles(), t.qa('[data-no-answer=answerDeleted]').length, say(t).includes('Answer 3'), say(t).split('was deleted together with another message').length], [['two', 'three'], 1, false, 2]);
+  });
+});
+
+test('a message without an answer: only his words are named', async () => {
+  const p = two(); Object.assign(p.st.records.get(id(2)), { answer: { state: 'failed', code: 'modelFailed' }, content: '', summary: { state: 'none' } }); p.entry(id(2)).assistant = '';
+  await diary(p, async (t) => { await opened(t, 2); await askMessage(t, 2); assert.match(words(t), /Your words are deleted from your Diary\. This/); });
+});
+
+test('a day: his own writing in it is named, everything of it goes, no other day, and nothing of it stays in this tab', async () => {
+  const p = two(); p.st.days[YEST] = [ent(5, 'words of yesterday')]; p.st.records.set(id(5), rec(5, 'words of yesterday', { day: YEST }));
+  p.st.days[TODAY].push({ raw: 'written by hand\n' });
+  await diary(p, async (t) => {
+    await opened(t, 3); const { safeSession } = await t.ssr('/src/shared/safe-storage.ts');
+    await t.setValue(t.box(), 'just being typed');
+    for (const key of ['draft', 'noteedit']) safeSession.set(`noevia.v2.diary.${key}:u1:${TODAY}`, 'second words, opened on the page of the day');
+    safeSession.set(`noevia.v2.diary.draft:u1:${YEST}`, 'of another day');
+    safeSession.set(`noevia.v2.diary.talk:u1:${TODAY}:${id(1)}:me`, 'first words, half changed');
+    await askDay(t);
+    assert.match(words(t), /Everything of .+ is deleted from your Diary: your words, the answers and the summaries\. What you wrote into this day outside the conversation goes too\. This can’t be undone\./);
+    await yes(t); await t.waitFor(() => t.q('[data-deleted=day]'));
+    assert.deepEqual([t.bubbles(), asked(t), t.box().value, p.st.records.has(id(5)), p.fileOf(YEST).includes('words of yesterday'), t.q('[data-day-menu]')], [[], [{ entryDay: TODAY, wholeDay: true }], 'just being typed', true, true, null]);
+    assert.equal(say(t).includes('written by hand'), false);
+    assert.deepEqual(safeSession.keys().filter((k) => /words/.test(safeSession.get(k))), [], 'what was opened of it goes too');
+    assert.equal(safeSession.get(`noevia.v2.diary.draft:u1:${YEST}`), 'of another day');
+  });
+});
+
+test('a day without anything by hand does not speak of it', async () => { await diary(two(), async (t) => { await opened(t, 2); await askDay(t); assert.equal(/outside the conversation/.test(words(t)), false); }); });
+
+test('a day that was cut off in the middle is said once, and finished with one press', async () => {
+  const p = two(); p.st.deletes.push({ code: 'companionAway', changed: true });
+  await diary(p, async (t) => {
+    await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t));
+    assert.deepEqual([t.qa('[data-deleting=left]').length, say(t).includes('This day isn’t fully deleted yet.')], [1, true]);
+    await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=day]')); assert.deepEqual([t.bubbles(), asked(t).map((a) => a.wholeDay)], [[], [true, true]]);
+  });
+});
+
+test('what cannot be deleted here is not offered: old entries, a page of his own, an older server', async () => {
+  const p = play({ days: { [TODAY]: [{ raw: `### Morning\n\n**Me:** old words\n\n**Claude:** old note\n\n<!-- xid:${id(7)} -->\n` }, { raw: 'by hand\n' }] } });
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.bubbles().length === 2); assert.equal(t.q('[data-day-menu]'), null);
+    for (const m of t.qa('[data-turn-menu]')) { await menu(t, m); await t.waitFor(() => t.w.document.querySelector('[role=menuitem]')); assert.equal(t.w.document.querySelector('[data-delete-message]'), null); await t.act(async () => { t.w.document.activeElement.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); }
+  });
+  await diary(two({ canDelete: false }), async (t) => { await t.waitFor(() => t.bubbles().length === 2); assert.equal(t.q('[data-day-menu]'), null); });
+});
+
+test('words that wait in this tab only: deleted here, and never sent again', async () => {
+  const p = play(); p.st.next.push({ refuse: { status: 503, code: 'x' } });
+  await diary(p, async (t) => {
+    await t.write('not there yet'); await t.waitFor(() => t.q('[data-not-saved]'));
+    const mine = t.q('[data-turn]').getAttribute('data-turn'); await menu(t, t.q('[data-turn-menu]')); await t.waitFor(() => t.w.document.querySelector('[data-delete-message]')); await t.click(t.w.document.querySelector('[data-delete-message]')); await t.waitFor(() => win(t)); await yes(t);
+    await t.waitFor(() => t.q('[data-deleted=message]')); const sent = t.sent().length;
+    assert.deepEqual([t.bubbles(), [...Array(t.w.sessionStorage.length)].some((_, i) => t.w.sessionStorage.getItem(t.w.sessionStorage.key(i)).includes('not there yet'))], [[], false]);
+    await new Promise((r) => { setTimeout(r, 3300); }); assert.equal(t.sent().length, sent, `nothing more is sent of ${mine}`);
+  });
+});
+
+test('a second device learns of it at its next reading, also when it held the words as waiting for the storage', async () => {
+  const p = two(); p.st.deleted.push(OID);
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.bubbles().length === 2 && t.q('[data-entry-gone]'), { what: 'the one that was deleted elsewhere' });
+    p.handle('/api/chat', 'POST', { spaceId: 'diary', save: 'words-first', delete: true, entryDay: TODAY, exchangeId: id(1) });
+    await t.act(async () => { t.w.dispatchEvent(new t.w.Event('focus')); }); await t.waitFor(() => t.bubbles().length === 1); assert.deepEqual(t.bubbles(), ['second words']);
+  }, { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${TODAY}`, box1(TODAY, 'kept elsewhere', { state: 'queued', code: null })) });
+});
+
+test('where the Diary lies in a storage of his own, its earlier versions are named', async () => {
+  await diary(two(), async (t) => {
+    const { DeleteQuestion } = await t.ssr('/src/v2/surfaces/DiaryDelete.tsx'); const h = (health, kind) => ({ health, kind, checkNow() {} });
+    const state = { turns: [], readFailed: false }; const talk = { remove: async () => 'gone' };
+    let key = 0;
+    for (const [storage, has, not] of [[h({ state: 'ok', status: { mode: 'legacy', backup: 'not_configured' } }, 'webdav'), /earlier versions/, /backup in/], [h({ state: 'ok', status: { mode: 'managed', backup: 'complete' } }, 'webdav'), /The backup in your connected storage keeps what it has/, /earlier versions/], [h({ state: 'ok', status: { mode: 'managed', backup: 'not_configured' } }, 'local'), /within 7 days/, /earlier versions|backup in/], [h({ state: 'down' }, null), /earlier versions/, /backup in/]]) {
+      await t.mount(t.React.createElement(DeleteQuestion, { key: ++key, turn: null, day: TODAY, talk, state, storage, onClose() {}, onGone() {} })); await t.waitFor(() => win(t));
+      assert.match(words(t), has); assert.doesNotMatch(words(t), not);
+    }
+  });
+});
+
+test('no sentence of it has a dash, and every language has its own', async () => {
+  await diary(two(), async (t) => {
+    const all = {}; for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) all[loc] = Object.values(await t.ssr(`/src/v2/i18n/diary/${loc}.ts`)).find((v) => v && typeof v === 'object');
+    const keys = Object.keys(all['en-GB']).filter((k) => k.startsWith('diary.del.') || k === 'diary.ed.clearBodyTalk'); assert.ok(keys.length > 30);
+    for (const [loc, words_] of Object.entries(all)) for (const k of keys) { assert.ok(words_[k] && !/[—–]/.test(words_[k]), `${loc} ${k}`); if (loc !== 'en-GB') assert.notEqual(words_[k], all['en-GB'][k], `${loc} ${k}`); }
+  });
+});

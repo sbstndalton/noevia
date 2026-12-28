@@ -53,3 +53,14 @@ export function forgetUnsentDiaryWords(userId: string, day: string): void {
   for (const { key, rest } of [...kept(DIARY_DRAFT_PREFIXES.talk, userId)]) if (KEY.exec(rest)?.[1] === day) safeSession.remove(key);
   for (const { key, rest, value } of [...kept(DIARY_DRAFT_PREFIXES.outbox, userId)]) if (rest === day) { const left = sentIn(value).filter(safe); if (left.length) safeSession.set(key, JSON.stringify(left)); else safeSession.remove(key); }
 }
+
+/** Its text was deleted: what this tab still held of it goes too, a change half made, a page or note that was opened. `id`: one message; without it the whole day.
+ *  What he is only just writing, the box and a new note, was never in the Diary and stays. */
+export function forgetDeletedDiaryWords(userId: string, day: string, id?: string): void {
+  for (const { key, rest } of [...kept(DIARY_DRAFT_PREFIXES.talk, userId)]) { const at = KEY.exec(rest); if (at?.[1] === day && at[2] && (!id || at[2].startsWith(`${id}:`))) safeSession.remove(key); }
+  if (id) return;
+  for (const prefix of [DIARY_DRAFT_PREFIXES.page, DIARY_DRAFT_PREFIXES.noteEdit, DIARY_DRAFT_PREFIXES.outbox]) for (const { key, rest } of [...kept(prefix, userId)]) if (rest === day) safeSession.remove(key);
+  const at = new Date(`${day}T12:00:00Z`), month = at.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }), year = day.slice(0, 4);
+  const files = [`Entries/${day}.md`, `Entries/${year}/${month}/${month} ${at.getUTCDate()}, ${year}.md`];
+  for (const { key, rest } of [...kept(DIARY_DRAFT_PREFIXES.file, userId)]) if (files.includes(rest)) safeSession.remove(key);
+}

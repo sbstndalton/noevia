@@ -5,6 +5,7 @@ import { onDeviceCleared } from '../../shared/account-device-state';
 import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { localTimestamp } from '../../shared/diary-data';
 import { randomSessionId } from '../../shared/diary-workspace';
+import { forgetDeletedDiaryWords } from '../../shared/diary-unsent';
 import { safeSession, type StorageLike } from '../../shared/safe-storage';
 import { BUSY_MODEL, conversation, readDay, readExchange, type DayEntry, type Exchange, type Kept, type Turn } from '../lib/diary-talk';
 import { Refused, talkApi, type TalkApi } from './diary-talk-api';
@@ -101,6 +102,7 @@ export class DiaryTalk {
   /** "Try again", pressed while the line of that message's last answer was still open: asked for again as soon as it has ended. Whatever else is to be answered waits in the
    *  server's mailbox, not here. */
   private readonly pressed = new Set<string>();
+  private readonly removing = new Map<string, Promise<'gone' | { code: string; changed: boolean }>>();
   private typedAt = 0;
   private watched = 0;
   /** Ends the listening to an answer, if the server has all that this page wanted to tell it. */
@@ -160,6 +162,8 @@ export class DiaryTalk {
       }
       if (text !== null && this.kept.some((k) => inFile.has(k.id))) this.state = { ...this.state, arrived: true };
       if (text !== null) this.keep(this.kept.filter((k) => !inFile.has(k.id) && !(records && (this.confirmed.get(k.id) ?? Infinity) < started)));
+      // Waiting for the storage, as far as this tab knows, and the server has no record of it any more: deleted on another device. Sent once more, the server says so.
+      if (records && got!.all && text !== null) for (const k of this.kept) if (k.state === 'queued' && !known.has(k.id) && !inFile.has(k.id) && (this.told.get(k.id) ?? -1) < started) void this.deliver(k.id);
       if (records && text !== null) for (const [id, line] of this.lines) if (!line.open && line.since < started && (known.has(id) || inFile.has(id))) this.lines.delete(id);
       this.set({ ready: this.state.ready || text !== null, readFailed: text === null, answersMissing: !got?.all });
       this.reading = null;
@@ -173,7 +177,7 @@ export class DiaryTalk {
     this.clock.cancel(this.follow);
     this.follow = null;
     if (!this.watched || this.closed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
-    const running = this.records.find((x) => x.running && x.words && !this.lines.get(x.id)?.open);
+    const running = this.records.find((x) => x.running && x.words && !x.deleting && !this.lines.get(x.id)?.open);
     if (running && !this.state.answering && canSend()) {
       const n = this.joins.get(running.id) ?? 0;
       this.joins.set(running.id, n + 1);
@@ -181,14 +185,14 @@ export class DiaryTalk {
       return;
     }
     // The newest that waits: under it the next answer will stand. The server tells when she begins.
-    const waiting = running ? undefined : [...this.records].sort((a, b) => a.startedAt - b.startedAt).reverse().find((x) => x.answer.state === 'waiting');
+    const waiting = running ? undefined : [...this.records].sort((a, b) => a.startedAt - b.startedAt).reverse().find((x) => x.answer.state === 'waiting' && !x.deleting);
     if (waiting && !this.state.answering && canSend() && ![...this.lines.values()].some((l) => l.open)) {
       const n = this.joins.get(waiting.id) ?? 0;
       this.joins.set(waiting.id, n + 1);
       this.follow = this.clock.later(() => { void this.join(waiting.id); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
       return;
     }
-    const waits = !!running || !!waiting || this.state.turns.some((t) => t.answerState === 'failed' && t.again) || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
+    const waits = !!running || !!waiting || this.records.some((x) => x.deleting?.how === 'now') || this.state.turns.some((t) => t.answerState === 'failed' && t.again) || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
       || this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
     if (!waits) { this.looks = 0; return; }
     this.follow = this.clock.later(() => { void this.read(); }, ++this.looks * LOOK_MS <= LATER_MS ? LOOK_MS : LATER_MS);
@@ -253,6 +257,33 @@ export class DiaryTalk {
     const a = this.again.get(id);
     if (a) { this.clock.cancel(a.timer); this.again.delete(id); }
     this.keep(this.kept.filter((k) => k.id !== id || k.state !== 'unsaved'));
+  }
+
+  /** He deletes a message, or without `id` the whole day. 'gone' only when the server said so; then nothing of it stays in this tab either. */
+  async remove(id?: string): Promise<'gone' | { code: string; changed: boolean }> {
+    const same = this.removing.get(id ?? '');
+    if (same) return same; // pressed twice: one deletion
+    const run = (async () => {
+      try {
+        await this.api.remove({ entryDay: this.day, ...(id ? { exchangeId: id } : { wholeDay: true as const }) });
+      } catch (e) {
+        if (e instanceof Refused && e.code === 'reload') this.set({ token: tokenRefused() });
+        await this.reading; await this.read();
+        // Refused before anything was done, or begun, or nobody knows. A line that broke is the last of these.
+        return e instanceof Refused ? { code: e.status === 401 ? 'signedOut' : e.code ?? 'lost', changed: e.changed ?? e.status >= 500 } : { code: 'lost', changed: true };
+      }
+      const goes = (x: string) => !id || x === id;
+      for (const [x, a] of [...this.again]) if (goes(x)) { this.clock.cancel(a.timer); this.again.delete(x); }
+      for (const x of [...this.lines.keys()]) if (goes(x)) this.lines.delete(x);
+      for (const x of [...this.pressed]) if (goes(x)) this.pressed.delete(x);
+      this.records = this.records.filter((x) => !goes(x.id));
+      this.entries = id ? this.entries.filter((x) => x.xid !== id) : [];
+      if (!this.gone()) { forgetDeletedDiaryWords(this.user, this.day, id); this.keep(this.kept.filter((x) => !goes(x.id))); } else this.draw();
+      await this.reading; await this.read();
+      return 'gone' as const;
+    })().finally(() => { this.removing.delete(id ?? ''); });
+    this.removing.set(id ?? '', run);
+    return run;
   }
 
   async stop(): Promise<void> {

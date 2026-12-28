@@ -73,6 +73,8 @@ export type WordsState = 'sending' | 'saved' | 'queued' | 'unsaved';
 export type AnswerState = 'none' | 'running' | 'complete' | 'failed' | 'stopped' | 'partial' | 'waiting' | 'with';
 export type SummaryState = 'none' | 'running' | 'saved' | 'failed' | 'gone';
 
+export interface Deleting { how: 'now' | 'left'; day: boolean }
+
 /** One message of his and what came of it. */
 export interface Turn {
   id: string;
@@ -103,6 +105,10 @@ export interface Turn {
   old: boolean;
   /** There is a record of it, or a line that is open now. */
   recorded: boolean;
+  /** He deletes it. `now`: this moment; `left`: it was begun and isn't finished, and nothing goes on by itself. `day`: with its whole day. */
+  deleting: Deleting | null;
+  /** How many messages the answer under this one was for. */
+  answers: number;
   /** The entry as it stands in the file; empty while it isn't there, and then it can't be changed. */
   block: string;
 }
@@ -120,6 +126,9 @@ export interface Exchange {
   answer: { state: AnswerState; by: string | null; shortened: boolean; code: string | null; reason: string | null; lead?: string | null; again?: boolean };
   summary: { state: SummaryState; text: string; edited: boolean; code: string | null };
   content: string;
+  deleting?: Deleting | null;
+  /** How many messages this answer was for. */
+  answers?: number;
 }
 
 /** A message of his that this tab still keeps. */
@@ -138,7 +147,7 @@ export function readExchange(raw: unknown): Exchange | null {
   const id = text(r.id).toLowerCase();
   if (!id || (r.kind !== undefined && r.kind !== 'capture')) return null;
   const running = r.state === 'running', content = text(r.content);
-  const base = { id, message: text(r.message), entryTime: text(r.entryTime), startedAt: typeof r.startedAt === 'number' ? r.startedAt : 0, running, content };
+  const base = { id, message: text(r.message), entryTime: text(r.entryTime), startedAt: typeof r.startedAt === 'number' ? r.startedAt : 0, running, content, deleting: r.deleting ? { how: r.deletingNow === true ? 'now' as const : 'left' as const, day: obj(r.deleting).wholeDay === true } : null, answers: 1 + (Array.isArray(r.with) ? r.with.length : 0) };
   if (r.save !== 'words-first') {
     return { ...base, words: null, answer: { state: running ? 'running' : content.trim() && r.state === 'complete' ? 'complete' : content.trim() ? 'partial' : 'none', by: null, shortened: false, code: null, reason: null },
       summary: { state: 'none', text: '', edited: false, code: null } };
@@ -162,12 +171,12 @@ export function readExchange(raw: unknown): Exchange | null {
 }
 
 const blank = (id: string, kind: Turn['kind'], time: string | null, words: string): Turn => ({ id, kind, time, topic: '', added: null, words, wordsState: 'saved', wordsCode: null, answer: '', answerState: 'none', answerCode: null, answerReason: null,
-  shortened: false, lead: null, again: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, block: '' });
+  shortened: false, lead: null, again: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, deleting: null, answers: 1, block: '' });
 
 function withExchange(turn: Turn, x: Exchange | undefined): Turn {
   if (!x) return turn;
   const answered = x.answer.state;
-  return { ...turn, old: x.words === null, recorded: true, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
+  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
     summary: turn.summary || x.summary.text, summaryState: turn.summary ? 'saved' : x.summary.state === 'saved' ? 'none' : x.summary.state, edited: x.summary.edited };
 }
 
@@ -207,7 +216,8 @@ export function conversation(entries: readonly DayEntry[], exchanges: readonly E
     if (shown.has(x.id) || !x.message.trim()) continue;
     // A record from before says nothing about the file. What is not in the file wasn't saved then; it is shown as what it is.
     if (x.words === null) continue;
-    if (x.words.state === 'saved' && whole) continue; // he deleted it
+    // Out of the file, and the rest of it isn't gone yet: that has to be said.
+    if (x.words.state === 'saved' && whole && !x.deleting) continue; // he deleted it
     shown.add(x.id);
     const state: WordsState = x.words.state === 'saved' ? 'saved' : x.words.state === 'queued' ? 'queued' : x.words.state === 'failed' ? 'unsaved' : 'sending';
     waiting.push({ at: x.startedAt, turn: withExchange({ ...blank(x.id, 'talk', null, x.message), ...sent(x.entryTime, x.startedAt, day), wordsState: state, wordsCode: x.words.code }, x) });

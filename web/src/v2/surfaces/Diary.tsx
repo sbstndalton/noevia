@@ -246,7 +246,7 @@ export function DiarySurface() {
   if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('diary.reading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
-      <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}
+      <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} storage={storage} onDeleted={() => setTick((n) => n + 1)} onDay={setTalkDay}
         onNewDay={(now, before) => { setToday(now); setEditing((d) => (d === today ? now : d)); setDay(now); setEvening(before); }} onPage={openPage}
         offers={<><StorageBanner storage={storage} /><ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />{offers}</>}
         onCalendar={() => { changeMonth(talkDay.slice(0, 7)); setRestore(talkDay === today ? null : talkDay); setView('calendar'); }} />

@@ -587,8 +587,25 @@ def connect(database, **kwargs) -> sqlite3.Connection:
     if uid is not None:
         kwargs["cached_statements"] = 0
     conn = sqlite3.connect(database, **kwargs)
+    conn.execute("PRAGMA secure_delete = ON")  # what is deleted is overwritten, not only let go of
     conn.set_authorizer(_authorizer(uid))
     return conn
+
+
+def rewrite(path) -> None:
+    """The database file written anew, so that nothing of what was deleted before is left between its pages (also from
+    releases that did not overwrite it). The caller holds the tenant's writer lock. A connection of its own: SQLite
+    attaches a scratch database for this, which `connect` refuses."""
+    uid = tenant_of(path)
+    if uid is not None and is_writer(uid) and not held(uid):
+        raise LockOrderError("the database of a writer tenant is written anew without its writer lock")
+    if uid is not None and effect_blocked(uid):
+        raise WriterBusy(uid, "backup settlement uncertain")
+    conn = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
+    try:
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
 
 
 _SCHEMA_OBJECT = re.compile(r"CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)", re.I)
