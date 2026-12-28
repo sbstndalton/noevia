@@ -687,6 +687,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         began,
         chat,
         things,
+        whose,
         files,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
@@ -704,6 +705,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     }
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
+    }
+    if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
+        state.insert("whose".into(), json!(true));
     }
     ok(state)
 }

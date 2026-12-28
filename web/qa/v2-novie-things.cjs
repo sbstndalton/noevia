@@ -4,7 +4,7 @@
 // 320-de-black (phone sheet), 393-light (phone sheet), 1280-black & 1280-light (side pane beside chat):
 // plays him + her changing the list, one step back <-> step forward again, two at once (409 changed),
 // open lists in left rail / phone menu (including a list under no message), keyboard, and planted faults
-// (HTML/URL/script plain text S1, unknown part refused, >64 KB refused, locked refused).
+// (HTML/URL/script plain text S1, unknown part refused, >64 KB refused, locked refused). Then whose line it is: his, hers, together.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -216,13 +216,86 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await errandRow.click();
     await pane.waitFor({ timeout: 8000 });
     check((await pane.locator('[data-novie-thing-title]').innerText()).includes('Weekend errands'), `${name}: opens thing from menu`);
+    // Her side says that it keeps whose line it is: the choice is there while he writes, and only then. No line here has a mark.
+    const choice = pane.locator('[data-novie-thing-for]');
+    check(await choice.count() === 0 && await pane.locator('[data-novie-thing-whose]').count() === 0, `${name}: a list with only common lines has no mark and no choice`);
+    await pane.locator('[data-novie-thing-add]').fill('Stamps');
+    await choice.first().waitFor({ timeout: 5000 });
+    check(await choice.count() === 2, `${name}: writing a line offers "for both" and "only mine"`);
+    await pane.locator('[data-novie-thing-add]').fill('');
+    await pane.locator('[data-novie-thing-close]').click();
+    await pane.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 7b. Whose line it is. Nobody ticks a line that isn't theirs.
+    const de = locale === 'de-DE';
+    const [floor, posts, color, paint, note, card1] = de
+      ? ['Boden ausmessen', 'Vier Pfosten', 'Farbe für die Tür aussuchen', 'Nachsehen, wann die Farbe trocken ist', 'Maße aufschreiben', 'Geburtstagskarte kaufen']
+      : ['Measure the floor', 'Four posts', 'Pick the color of the door', 'Look up when the paint is dry', 'Write the sizes down', 'Buy a birthday card'];
+    await say('#list-whose');
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-thing-card]').length >= 2, null, { timeout: 15000 });
+    const whoseId = await page.locator('[data-novie-thing-card]').last().getAttribute('data-novie-thing-card');
+    const atDoor = async () => (await doorApi(base)).things.find((x) => x.thing === whoseId);
+    const saves = async () => (await doorApi(base)).heard.filter((h) => h.do === 'thing-set').length;
+    const lines = [{ text: floor, done: true }, { text: posts, done: false }, { text: color, done: false, whose: 'him' }, { text: paint, done: false, whose: 'her' }, { text: note, done: true, whose: 'her' }];
+    await doorApi(base, { herThingEdit: { thing: whoseId, values: { items: lines } } });
+    await page.locator('[data-novie-thing-card]').last().click();
+    await pane.waitFor({ timeout: 8000 });
+    const row = (words) => pane.locator('[data-novie-thing-item]', { hasText: words });
+    await row(paint).waitFor({ timeout: 8000 });
+    await page.waitForTimeout(300);
+    await noOverflow('whose');
+    await shot('7-whose');
+    const markOf = (words) => row(words).locator('[data-novie-thing-whose]').innerText();
+    const marks = [await markOf(color), await markOf(paint)];
+    check(marks[0] === (de ? 'Deins' : 'Yours') && marks[1] === (de ? 'Novies' : 'Novie’s') && await row(posts).locator('[data-novie-thing-whose]').count() === 0, `${name}: his and hers are said in words, a common line has none`, marks.join(' / '));
+    const before = await saves();
+    await row(paint).click({ force: true });
+    await row(note).focus();
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(700);
+    const hers = await row(paint).evaluate((e) => ({ off: e.getAttribute('aria-disabled'), on: e.getAttribute('aria-checked'), why: document.getElementById(e.getAttribute('aria-describedby') || '')?.textContent || '' }));
+    check(hers.off === 'true' && hers.on === 'false' && /Novie/.test(hers.why) && await row(note).getAttribute('aria-checked') === 'true' && await saves() === before, `${name}: hers can't be ticked or unticked, by finger or key, and says why`, hers.why);
+    const forged = structuredClone((await atDoor()).values.items); forged[3].done = true;
+    const direct = await ctx.request.post(`${base}/api/novie-tab/thing`, { data: { thing: whoseId, base: (await atDoor()).rev, set: { items: forged } } });
+    check(direct.status() === 422 && await saves() === before, `${name}: past the page it is refused too, before her door is asked to save`, `status ${direct.status()}`);
+    await row(color).click();
+    await page.waitForFunction((words) => [...document.querySelectorAll('[data-novie-thing-item][data-whose="him"]')].some((e) => e.textContent.includes(words) && e.getAttribute('aria-checked') === 'true'), color, { timeout: 5000 });
+
+    // One that is only his.
+    const box2 = pane.locator('[data-novie-thing-add]');
+    await box2.fill(card1);
+    const mineOne = pane.locator('[data-novie-thing-for="him"]');
+    await mineOne.waitFor({ timeout: 5000 });
+    const sizes = await choice.evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().height)));
+    check(sizes.length === 2 && sizes.every((h) => h >= 44), `${name}: the choice meets the 44px tap target`, sizes.join(' '));
+    if (phone) await mineOne.click();
+    else { await pane.locator('[data-novie-thing-for="both"] [role=radio]').focus(); await page.keyboard.press('ArrowRight'); }
+    check(await mineOne.locator('[role=radio]').getAttribute('aria-checked') === 'true', `${name}: "only mine" is chosen ${phone ? 'by finger' : 'with the keyboard'}`);
+    await noOverflow('choice');
+    await shot('8-only-mine');
+    await box2.press('Enter');
+    await row(card1).waitFor({ timeout: 5000 });
+    const inView = await row(card1).evaluate((e) => { const r = e.getBoundingClientRect(), v = e.closest('.nt-thing-scroll').getBoundingClientRect(); return r.top >= v.top - 1 && r.bottom <= v.bottom + 1; });
+    check(inView, `${name}: the line he added is in view`);
+    for (let i = 0; i < 30 && (await atDoor()).values.items.length < 6; i += 1) await page.waitForTimeout(100);
+    const kept = (await atDoor()).values.items;
+    check(JSON.stringify(kept.map((x) => x.whose ?? null)) === JSON.stringify([null, null, 'him', 'her', 'her', 'him']) && kept[2].done === true, `${name}: only his is saved as his, and every other mark stayed`, JSON.stringify(kept.map((x) => x.whose ?? null)));
+
+    // She takes a line over while his tick waits; and a word nobody here knows costs nothing but that line.
+    await row(posts).click();
+    await doorApi(base, { herThingEdit: { thing: whoseId, values: { items: kept.map((x) => (x.text === posts ? { ...x, whose: 'her' } : x.text === floor ? { ...x, whose: 'the-neighbor' } : x)) } } });
+    await pane.locator('[data-novie-thing-not-his]').waitFor({ timeout: 8000 });
+    check((await atDoor()).values.items[1].done === false && await row(posts).getAttribute('aria-checked') === 'false', `${name}: a tick on a line that just became hers is dropped and said`);
+    check(await pane.locator('[data-novie-thing-item]').count() === 6 && await row(floor).getAttribute('aria-disabled') === 'true' && await row(card1).getAttribute('aria-disabled') === null, `${name}: an unknown mark leaves the list as it is and only that line can't be ticked`);
+    await noOverflow('not his');
+    await shot('9-not-his');
     await pane.locator('[data-novie-thing-close]').click();
     await pane.waitFor({ state: 'detached', timeout: 5000 });
 
     // 8. Planted faults: HTML/URL/script plain text (S1), unknown part refused (422), too big refused (422).
     await say('#list-hostile');
     const cards = page.locator('[data-novie-thing-card]');
-    await page.waitForFunction(() => document.querySelectorAll('[data-novie-thing-card]').length >= 2, null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-thing-card]').length >= 3, null, { timeout: 15000 });
     await cards.last().click();
     await pane.waitFor({ timeout: 8000 });
     const s1 = await page.evaluate(() => ({

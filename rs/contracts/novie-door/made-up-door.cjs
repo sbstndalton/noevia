@@ -149,8 +149,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   let refused = 0;
   let news = 0;
   /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
-   *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first. */
-  const lacks = (what) => door.older === true || (what === 'began' && !!door.older) || (what === 'files' && (door.older === 'days' || door.older === 'steer' || !!door.noFiles)) || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
+   *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first,
+   *  'unmarked' the last one that doesn't know whose line in a list is whose. */
+  const lacks = (what) => door.older === true || (what === 'whose' && !!door.older) || (what === 'began' && !!door.older && door.older !== 'unmarked') || (what === 'files' && (door.older === 'days' || door.older === 'steer' || !!door.noFiles)) || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
   const named = (f) => ({ file: f.id, name: f.name, size: f.size });
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096, ...(lacks('files') ? {} : { files: r.files.map(named) }) });
   /** She reads one message after the other, in the order they came. */
@@ -271,6 +272,19 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
           values: { items: [{ text: HOSTILE_THING_LINE, done: false }] },
         });
         madeThings.push({ thing: snap.thing, title: snap.look.title });
+      } else if (has('list-whose') && !lacks('whose')) {
+        const snap = createThing({
+          title: 'Garden shed',
+          values: {
+            items: [
+              { text: 'Measure the floor', done: true },
+              { text: 'Pick the color of the door', done: false, whose: 'him' },
+              { text: 'Look up when the paint is dry', done: false, whose: 'her' },
+              { text: 'Four posts', done: false },
+            ],
+          },
+        });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
       } else if (has('list-update') && things.size > 0) {
         const entry = [...things.values()].at(-1);
         const prev = entry.versions[entry.versions.length - 1];
@@ -386,10 +400,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         if (!Array.isArray(next) || next.length > 200 || next.length < prev.length) throw new Problem('bad_thing');
         for (let i = 0; i < next.length; i += 1) {
           const item = next[i];
-          if (!plain(item) || !fits(item, { text: (x) => oneLine(x, 200), done: (x) => typeof x === 'boolean' })) throw new Problem('bad_thing');
-          if (i < prev.length && item.text !== prev[i].text) throw new Problem('bad_thing');
+          if (!plain(item) || !fits(item, { text: (x) => oneLine(x, 200), done: (x) => typeof x === 'boolean' }, lacks('whose') ? {} : { whose: () => true })) throw new Problem('bad_thing');
+          const kept = prev[i], mark = item.whose === 'both' ? undefined : item.whose;
+          // On a line that is there he changes neither its words nor its mark (nothing said of it: it stays), and ticks it only when it is his or
+          // theirs together. One he adds is his or theirs together, and one that is only his doesn't start ticked.
+          if (kept ? item.text !== kept.text || (mark !== undefined && JSON.stringify(mark) !== JSON.stringify(kept.whose)) || (item.done !== kept.done && ![undefined, 'him'].includes(kept.whose))
+            : ![undefined, 'him'].includes(mark) || (mark === 'him' && item.done)) throw new Problem('bad_thing');
         }
-        nextValues[name] = next.map(({ text: t, done: d }) => ({ text: t, done: d }));
+        nextValues[name] = next.map(({ text: t, done: d, whose }, i) => { const mark = prev[i] ? prev[i].whose : whose === 'both' ? undefined : whose; return { text: t, done: d, ...(mark === undefined ? {} : { whose: mark }) }; });
       }
       if (Buffer.byteLength(JSON.stringify(cur.look)) + Buffer.byteLength(JSON.stringify(nextValues)) > 65536) throw new Problem('bad_thing');
       if (JSON.stringify(nextValues) === JSON.stringify(cur.values)) return [{ event: 'thing', ...clone(cur) }];
@@ -411,7 +429,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
       const thingRevs = !lacks('things') && hadThings ? { things: [...things.values()].map((e) => ({ thing: e.id, rev: e.versions[e.versions.length - 1].rev })) } : {};
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, ...(lacks('whose') ? {} : { whose: true }), approval: open.map(card).find(Boolean) ?? null }];
     },
   };
 

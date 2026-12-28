@@ -32,12 +32,27 @@ function validThingSnapshot(t) {
     const arr = t.values[k];
     if (!Array.isArray(arr) || arr.length > 200) return false;
     for (const item of arr) {
-      if (!plain(item) || !line(item.text, 200) || typeof item.done !== 'boolean' || Object.keys(item).length !== 2) return false;
+      if (!plain(item) || !line(item.text, 200) || typeof item.done !== 'boolean' || Object.keys(item).some((x) => !['text', 'done', 'whose'].includes(x))) return false;
     }
   }
   if (!plain(t.last) || ['added', 'removed', 'ticked', 'unticked'].some((k) => !Array.isArray(t.last[k]) || t.last[k].some((x) => !line(x, 200)))) return false;
   return (t.by === 'him' || t.by === 'her') && typeof t.at === 'string' && typeof t.back === 'boolean';
 }
+
+/** What the front tells a page of whose line it is: his, hers, nothing for both, and `unknown` for any other word. */
+const told = (t) => ({ ...t, values: Object.fromEntries(Object.entries(t.values).map(([name, items]) => [name, items.map(({ whose, ...item }) => ({ ...item, ...(whose === undefined || whose === 'both' ? {} : { whose: ['him', 'her'].includes(whose) ? whose : 'unknown' }) }))])) });
+/** As the front does (`his_change` in things.rs): what he sends is held against the door's own version, and his marks are never believed. Null: not his to make. */
+const hisChange = (now, set) => {
+  const mark = (item) => (item.whose === 'both' ? undefined : item.whose), his = (item) => [undefined, 'him'].includes(mark(item));
+  const out = {};
+  for (const [name, items] of Object.entries(set ?? {})) {
+    const kept = now.values[name], seen = told(now).values[name];
+    if (!kept || !Array.isArray(items) || items.length < kept.length) return null;
+    if (items.some((x, i) => (kept[i] ? x.text !== kept[i].text || (mark(x) !== undefined && mark(x) !== mark(seen[i])) || (x.done !== kept[i].done && !his(kept[i])) : !his(x)))) return null;
+    out[name] = items.map((x, i) => (kept[i] ? { ...kept[i], done: x.done } : x));
+  }
+  return out;
+};
 
 /** The front's own headers for its page, so that a check runs under the real rules; `open` as for the one account that may speak. */
 function pageHeaders(open) {
@@ -115,7 +130,7 @@ module.exports = (on, port, hears = false) => {
       if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
       const list = lines.filter((l) => l.event === 'thing').map(({ event, ...t }) => t);
       if (list.some((t) => !validThingSnapshot(t))) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
-      said(200, { things: list });
+      said(200, { things: list.map(told) });
       return;
     }
     if (route === 'GET /thing') {
@@ -124,19 +139,28 @@ module.exports = (on, port, hears = false) => {
       if (!id) { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
       await one({ do: 'thing', pass, thing: id }, (x) => {
         if (!validThingSnapshot(x)) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
-        said(200, x);
+        said(200, told(x));
       });
       return;
     }
     if (route === 'POST /thing') {
       if (!pass) { locked(); return; }
+      if (b?.set) {
+        const [now] = await all({ do: 'thing', pass, thing: b.thing });
+        if (now.event === 'error') { refuse(now); return; }
+        const { event: _, ...present } = now;
+        if (!validThingSnapshot(present)) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
+        if (present.rev !== b.base) { said(409, { changed: true, ...told(present) }); return; }
+        b.set = hisChange(present, b.set);
+        if (!b.set) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
+      }
       const reqFields = b?.back === true ? { do: 'thing-back', pass, thing: b.thing, base: b.base } : { do: 'thing-set', pass, thing: b?.thing, base: b?.base, set: b?.set };
       const [first] = await all(reqFields);
       if (first.event === 'error') { refuse(first); return; }
       const { event, ...rest } = first;
       if (!validThingSnapshot(rest)) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
-      if (event === 'changed') { said(409, { changed: true, ...rest }); return; }
-      said(200, rest);
+      if (event === 'changed') { said(409, { changed: true, ...told(rest) }); return; }
+      said(200, told(rest));
       return;
     }
     if (route === 'POST /approval') {
