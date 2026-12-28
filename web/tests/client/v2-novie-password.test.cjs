@@ -385,6 +385,8 @@ test('the new device doesn’t warn of itself, and one with the password can onl
   await d.waitFor(() => d.q('[data-novie-new-sign-in]'), { what: 'the notice' });
   assert.equal(d.qa('[data-novie-new-sign-in]').length, 1);
   assert.equal(!!d.q('[data-novie-was-me]'), false);
+  await d.click(d.q('[data-novie-not-me]')); // the notice has only just come: this was meant for something else
+  assert.equal(m.steps('/sessions close').length, 0);
   await d.settle(600);
   await d.click(d.q('[data-novie-not-me]'));
   await d.waitFor(() => !d.q('[data-novie-new-sign-in]'), { what: 'closed' });
