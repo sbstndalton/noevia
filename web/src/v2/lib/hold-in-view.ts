@@ -10,9 +10,9 @@ export function holdInView(selector: string, page: string, ms = 4000, first: Scr
   scroll(first);
   const root = document.querySelector(page);
   if (!root || typeof ResizeObserver === 'undefined') return () => undefined;
-  // An observer speaks once as soon as it looks: nothing has grown by then, and it would end the glide.
-  let looked = false;
-  const observer = new ResizeObserver(() => { if (looked || first !== 'smooth') scroll(); looked = true; });
+  // An observer speaks once as soon as it looks. If nothing has grown by then, that would only end the glide.
+  let high = first === 'smooth' ? root.getBoundingClientRect().height : -1;
+  const observer = new ResizeObserver(() => { const now = root.getBoundingClientRect().height; if (now !== high) scroll(); high = now; });
   observer.observe(root);
   const stop = () => {
     observer.disconnect();

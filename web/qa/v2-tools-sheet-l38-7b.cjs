@@ -148,8 +148,6 @@ async function runViewport(browser, opts) {
   const projectChat = await controlsOf(p);
   check(JSON.stringify(projectChat) === JSON.stringify(SAME), `${tag} project chat controls: ${JSON.stringify(projectChat)}`);
   await shot(p, `fix-7b-project-chat-${tag}`);
-  // The project's picker comes in a part of its own; here it comes late, on purpose: a press before that must not be lost.
-  await p.route(/\/ProjectFiles-[^/]*\.js$/, async (route) => { await new Promise((r) => { setTimeout(r, 900); }); await route.continue(); });
   await p.goto(`${BASE}/ui-v2.html#/projects/proj-qa1`);
   await p.locator('.composer [data-control="send"]').waitFor({ state: 'visible', timeout: 15000 });
   await noOld('project page');
@@ -161,6 +159,11 @@ async function runViewport(browser, opts) {
     tap(p.locator('.composer button[data-control="attach"]')),
   ]);
   check(!!projectChooser, `${tag} the paperclip on the project page opens the project's file picker`);
+  // Within the press itself: Safari, and every browser on an iPhone, opens no picker afterwards.
+  const within = await p.evaluate(() => { let opened = 0; const seen = (e) => { if (e.target instanceof HTMLInputElement && e.target.type === 'file') { opened += 1; e.preventDefault(); } }; document.addEventListener('click', seen, true); document.querySelector('.composer button[data-control="attach"]').click(); document.removeEventListener('click', seen, true); return opened; });
+  check(within === 1, `${tag} the picker opens within the press (${within})`);
+  const own = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'l38-7b-')), 'made-up-list.txt'); fs.writeFileSync(own, 'soup, bread\n'); await projectChooser.setFiles(own);
+  check(await p.locator('.composer').getByText('made-up-list.txt').first().waitFor({ timeout: 8000 }).then(() => true, () => false), `${tag} a file chosen there is taken for the project`); fs.rmSync(path.dirname(own), { recursive: true, force: true });
   await shot(p, `fix-7b-project-page-${tag}`);
 
   check(errors.length === 0, `${tag} no page errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`);
