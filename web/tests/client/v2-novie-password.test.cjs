@@ -355,7 +355,6 @@ test('a new device is told on the others; “That wasn’t me” closes it and l
   await d.waitFor(notice, { what: 'the notice' });
   assert.match(notice().textContent, /A new device opened Novie.*Firefox, Windows.*roughly from Germany/);
   assert.match(notice().textContent, /closes it and removes the password/);
-  await d.settle(600); // only a press meant for it counts
   m.says['/sessions not_me'] = () => ({ list: m.she.list });
   await d.click(d.q('[data-novie-not-me]'));
   await d.settle(20);
@@ -380,6 +379,7 @@ test('a new device is told on the others; “That wasn’t me” closes it and l
 }));
 
 test('the new device doesn’t warn of itself, and one with the password can only close', () => withDom(server, {}, async (d) => {
+  (await d.ssr('/src/v2/lib/answer-guard.ts')).ARM.ms = 500; // the app's own time; the harness sets it to nothing
   const m = madeUp({ how: 'password', set: true, signins: 2, list: [session('s_me', { here: true, new: true }), session('s_z', { new: true })] });
   await page(d, m);
   await d.waitFor(() => d.q('[data-novie-new-sign-in]'), { what: 'the notice' });
