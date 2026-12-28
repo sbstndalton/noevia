@@ -18,19 +18,36 @@ const measure = () => {
   // (The button that leads to the newest words floats over them on purpose.)
   const texts = []; const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n; (n = walk.nextNode());) {
-    const words = n.data.trim(), e = n.parentElement; if (!words || !e || e.closest('.sr-only, [aria-hidden=true], [inert], .chat-jump, script, style')) continue;
+    const words = n.data.trim(), e = n.parentElement; if (!words || !e || e.closest('.sr-only, [aria-hidden=true], [inert], .chat-jump, script, style') || (e.closest('details:not([open])') && !e.closest('summary'))) continue;
     const s = getComputedStyle(e); if (s.visibility === 'hidden' || Number(s.opacity) < 0.05) continue;
     const range = document.createRange(); range.selectNodeContents(n);
-    for (const r of range.getClientRects()) { const b = shown(r, e); if (b.right - b.left > 2 && b.bottom - b.top > 2) texts.push({ words: words.slice(0, 26), b, e, size: parseFloat(s.fontSize), line: r.height }); }
+    for (const r of range.getClientRects()) { const b = shown(r, e); if (b.right - b.left > 2 && b.bottom - b.top > 2) texts.push({ words: words.slice(0, 26), b, e, size: parseFloat(s.fontSize), line: r.height, r }); }
   }
   // Only what is on top counts: a page under an open window is not read.
   const top = texts.filter(({ b, e }) => { const x = (b.left + b.right) / 2, y = (b.top + b.bottom) / 2; if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return false; const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h) || h.contains(e)); });
   const over = []; for (let i = 0; i < top.length; i += 1) for (let j = i + 1; j < top.length; j += 1) { const a = top[i], c = top[j]; if (a.e === c.e) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
+  // Cut off at the side: only a line that ends in "…" may be, or one that can be pushed along.
+  const cut = texts.filter(({ r, b, e }) => { if (r.right <= Math.min(b.right, innerWidth) + 3 && r.left >= b.left - 3) return false; for (let p = e; p && p !== document.body; p = p.parentElement) { const s = getComputedStyle(p); if (s.textOverflow === 'ellipsis' || s.webkitLineClamp !== 'none' || (/auto|scroll/.test(s.overflowX) && p.scrollWidth > p.clientWidth + 1)) return false; } return true; }).map((t) => t.words);
+  // Covered: two texts that move together (the same page, nothing that stays in place) and lie on each other, whichever is on top.
+  const holds = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement) { const s = getComputedStyle(p); if (/fixed|sticky|absolute/.test(s.position)) return null; if (/auto|scroll/.test(s.overflowY)) return p; } return null; };
+  const page = texts.map((t) => ({ ...t, in: holds(t.e) })).filter((t) => t.in);
+  for (let i = 0; i < page.length; i += 1) for (let j = i + 1; j < page.length; j += 1) { const a = page[i], c = page[j]; if (a.in !== c.in || a.e === c.e) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
   const box = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length && !e.closest('[inert]'));
   const tight = box('.top, .tabbar, .tabbar button, .slim-item, .code-mark-of, .avatar, .model-picker-monogram, .ap-mode button').filter((e) => { const o = e.getBoundingClientRect(); return texts.some((t) => e.contains(t.e) && (t.b.bottom > o.bottom + 2 || t.b.top < o.top - 2 || t.b.right > o.right + 2 || t.b.left < o.left - 2)); }).map((e) => `${String(e.className).slice(0, 20)}: ${e.textContent.trim().slice(0, 20)}`);
+  // Anything with a ground or an edge of its own (a chip, a button, a field) holds its letters.
+  const ground = (e) => { const s = getComputedStyle(e); return !/^(rgba\(.*, 0\)|transparent)$/.test(s.backgroundColor) || parseFloat(s.borderTopWidth) > 0; };
+  const burst = texts.filter((t) => { let p = t.e; for (let i = 0; i < 4 && p && !ground(p); i += 1) p = p.parentElement; if (!p || !ground(p)) return false; const o = p.getBoundingClientRect(); return o.height < 90 && (t.b.bottom - t.b.top > o.height + 1 || t.b.bottom > o.bottom + 3 || t.b.top < o.top - 3); }).map((t) => `in ${t.e.tagName.toLowerCase()}: ${t.words}`);
+  // The small marks, also those that no page shows just now.
+  const marks = []; for (const [cls, inside] of [['tag'], ['preview'], ['kbd'], ['model-picker-kbd'], ['slim-badge'], ['tbadge'], ['avatar'], ['badge', 'nav-i']]) {
+    const o = document.createElement('div'), m = document.createElement('span'); o.className = inside ?? ''; o.style.cssText = 'position:absolute;left:0;top:0'; m.className = cls; m.textContent = '8'; o.append(m); document.body.append(o);
+    const s = getComputedStyle(m), own = parseFloat(s.height); if (own && parseFloat(s.fontSize) * 1.15 > own) marks.push(`${cls}: ${s.fontSize} in ${own}px`); o.remove();
+  }
+  // Every text against its own size at 100 %: also a large heading has to grow. (The five names of the bar and the sun and moon of a day have no room for it.)
+  const root = document.documentElement, had = root.style.fontSize; root.style.fontSize = '16px'; const once = top.map((t) => parseFloat(getComputedStyle(t.e).fontSize)); root.style.fontSize = had;
+  const still = top.filter((t, i) => t.size < once[i] * 1.15 && !t.e.closest('.tabbar, .dt-day, .tbadge, .slim-badge, svg')).map((t) => `${t.words} stays ${t.size}px`);
   // One word broken in two lines without a hyphen: only where there was no other way.
   const small = top.filter((t) => t.size < 16 && !t.e.closest('.tabbar, .dt-day, .tbadge, .slim-badge, svg')).map((t) => `${t.words} ${t.size}px`);
-  return { side: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth, off: [...new Set(top.filter(({ b }) => b.right > innerWidth + 1 || b.left < -1).map((t) => t.words))], over: [...new Set(over)], tight: [...new Set(tight)], small: [...new Set(small)].slice(0, 8), seen: top.length };
+  return { side: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth, off: [...new Set([...cut.map((w) => `cut: ${w}`), ...top.filter(({ b }) => b.right > innerWidth + 1 || b.left < -1).map((t) => t.words)])], over: [...new Set(over)], tight: [...new Set(tight)], small: [...new Set([...small, ...still])].slice(0, 8), burst: [...new Set([...burst, ...marks])].slice(0, 12), seen: top.length };
 };
 
 async function view(browser, { w, h, lang, phone = false }) {
@@ -58,21 +75,22 @@ async function view(browser, { w, h, lang, phone = false }) {
         await p.clock.install({ time: NOW }); await p.goto(`${base}/ui-v2.html${hash}`); await p.clock.runFor(3000); await wait(1200);
         await p.addStyleTag({ content: '*, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important }' });
         if (name === 'novie') {
-          const unlock = p.locator('[data-novie-unlock]'); if (await unlock.count() && await unlock.isEnabled()) await unlock.click();
+          const unlock = p.locator('[data-novie-unlock]'); await unlock.click({ timeout: 5000 }).catch(() => { /* it is open already */ });
           await p.clock.runFor(3000); await p.locator('.nt textarea').waitFor({ timeout: 10000 }); await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900);
         }
         if (name === 'picker') { await p.locator('[data-control=model] button').first().click(); await p.clock.runFor(1500); await wait(600); }
-        const all = { side: 0, off: [], over: [], tight: [], small: [], seen: 0 };
+        const all = { side: 0, off: [], over: [], tight: [], small: [], burst: [], seen: 0 };
         for (const part of name === 'picker' ? [0] : [0, 0.5, 1]) {
           await p.evaluate((x) => { const e = [...document.querySelectorAll('*')].filter((o) => o.scrollHeight > o.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(o).overflowY) && o.clientHeight > 150).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]; if (e) e.scrollTop = x * (e.scrollHeight - e.clientHeight); }, part); await wait(150);
-          const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; for (const k of ['off', 'over', 'tight', 'small']) all[k] = [...new Set([...all[k], ...m[k]])];
+          const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; for (const k of ['off', 'over', 'tight', 'small', 'burst']) all[k] = [...new Set([...all[k], ...m[k]])];
           if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `text-${SCALE}-${at}-${name}${part ? `-${part * 2}` : ''}.png`) }); }
         }
-        if (SCALE === 100) { if (SHOTS) fs.writeFileSync(path.join(SHOTS, `text-100-${at}-${name}.json`), JSON.stringify(await p.evaluate(() => [...document.body.querySelectorAll('*')].filter((e) => !e.closest('script, style')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [`${e.tagName}.${String(e.className?.baseVal ?? e.className).slice(0, 40)}`, [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 20) / 20).join(), s.fontSize, s.lineHeight].join(' | '); })))); return; }
+        if (SCALE === 100) { if (SHOTS) fs.writeFileSync(path.join(SHOTS, `text-100-${at}-${name}.json`), JSON.stringify(await p.evaluate(() => [...document.body.querySelectorAll('*')].filter((e) => !e.closest('script, style, wbr')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [`${e.tagName}.${String(e.className?.baseVal ?? e.className).slice(0, 40)}`, [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 20) / 20).join(), s.fontSize, s.lineHeight].join(' | '); })))); return; }
         check(all.seen > 3 && all.small.length === 0, `${at} ${name}: every letter has grown (${all.seen} texts) ${all.small.join(' | ')}`);
         check(all.side <= 1 && all.off.length === 0, `${at} ${name}: nothing runs off (${all.side}) ${all.off.join(' | ')}`);
         check(all.over.length === 0, `${at} ${name}: nothing lies on something else ${all.over.join(' | ')}`);
         check(all.tight.length === 0, `${at} ${name}: heads, bar and badges hold what stands in them ${all.tight.join(' | ')}`);
+        check(all.burst.length === 0, `${at} ${name}: chips, buttons, fields and small marks hold their letters ${all.burst.join(' | ')}`);
       } catch (e) { check(false, `${at} ${name}: ${e.message.split('\n').slice(0, 2).join(' ')}`); } finally { await ctx.close(); }
     }));
   } finally { server.kill(); }

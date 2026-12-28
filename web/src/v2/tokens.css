@@ -930,8 +930,9 @@
   --text-lg--line-height: 1.625rem;
   --text-xl: 1.375rem;
   --text-xl--line-height: 1.75rem;
-  --text-display: 2.125rem;
-  --text-display--line-height: 2.375rem;
+  /* On a narrow page a heading grows as far as a long word has room. */
+  --text-display: max(1.25rem, min(2.125rem, 11vw));
+  --text-display--line-height: calc(38 / 34);
   --text-display--letter-spacing: -0.02em;
 
   --font-weight-normal: 400;
@@ -951,6 +952,11 @@
   --spacing-tabbar: var(--tabbar-h);
   --spacing-row: var(--row-h);
   --spacing-control: var(--control-h);
+  /* Heights of what holds one line of letters: h-6 to h-9 at 100 %, and room for the line when the letters are larger. */
+  --spacing-line-6: max(24px, 1.25rem + 4px);
+  --spacing-line-7: max(28px, 1.25rem + 8px);
+  --spacing-line-8: max(32px, 1.25rem + 12px);
+  --spacing-line-9: max(36px, 1.25rem + 16px);
   --spacing-canvas-split: var(--canvas-split);
   --spacing-inspector: var(--inspector-w);
 
@@ -1189,7 +1195,7 @@
 }
 /* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
    Class names and values are the prototype's own. Rail = .side, rail rows = .nav-i / .recent, topbar = .top, tab bar = .tabbar. */
-:root { --z-raise: 1; --row-gap: var(--sp-3); --gutter: var(--sp-7); --page-top: var(--sp-8); --page-bottom: var(--sp-12); --section: var(--sp-7); --label: var(--sp-2); --card-pad: var(--sp-4); --icon-gap: var(--sp-2); --fs-t: 0.90625rem; --fs-meta: 0.78125rem; --fs-h1m: 28px; --fs-h1: 34px; --fs-tps: 2.125rem; --fs-brand: 0.96875rem; --fs-label: 0.78125rem; --fs-row: 0.84375rem; --fs-tab: 0.71875rem }
+:root { --z-raise: 1; --row-gap: var(--sp-3); --gutter: var(--sp-7); --page-top: var(--sp-8); --page-bottom: var(--sp-12); --section: var(--sp-7); --label: var(--sp-2); --card-pad: var(--sp-4); --icon-gap: var(--sp-2); --fs-t: 0.90625rem; --fs-meta: 0.78125rem; --fs-h1m: max(1.25rem, min(1.75rem, 11vw)); --fs-h1: max(1.25rem, min(2.125rem, 11vw)); --fs-tps: 2.125rem; --fs-brand: 0.96875rem; --fs-label: 0.78125rem; --fs-row: 0.84375rem; --fs-tab: 0.71875rem }
 /* Both menus of the computer lie over the page: while it glides back under them, its head and writing box must not cover the one that is leaving. */
 .slim-menu, .second-menu { z-index: var(--z-raise) }
 /* The shade over a phone's page while its menu is out lies over everything in that page. */
@@ -1217,7 +1223,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 .nav-i[aria-current="page"] .i { color: var(--text) }
 .nav-i.danger, .nav-i.danger .i { color: var(--danger) }
 @media (hover: hover) and (pointer: fine) { .nav-i:hover { background: var(--hover); color: var(--text) } }
-.nav-i .badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 0.6875rem; font-weight: 600; display: grid; place-items: center }
+.nav-i .badge { margin-left: auto; min-width: max(18px, 0.875rem + 4px); height: max(18px, 0.875rem + 4px); padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 0.6875rem; font-weight: 600; display: grid; place-items: center }
 .side-label { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-subtle) }
 .side-link { gap: var(--sp-2); color: inherit }
 .recent { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); font-size: var(--fs-row); color: var(--text-muted); text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
@@ -1614,7 +1620,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   justify-content: center;
   flex: none;
   min-width: 28px;
-  height: 20px;
+  height: max(20px, 1rem + 4px);
   padding: 0 5px;
   border-radius: var(--radius-sm);
   background: var(--field);
@@ -2627,5 +2633,6 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   .top[data-mobile] button[aria-label] > .size-1\.5 + span { display: none }
   .top[data-mobile]:has(.back-btn) .title { display: none }
   details > summary { flex-wrap: wrap }
+  [data-engine-unified] > header > .flex-1 { flex-basis: 100% }
   [data-slot="button"]:not([aria-label]) { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal }
 }

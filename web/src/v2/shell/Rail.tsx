@@ -202,7 +202,7 @@ function TagTree({ nodes, onPick, open, toggle }: { nodes: TagNode[]; onPick: (p
             {tag.children.length > 0
               ? <button type="button" aria-label={open[tag.path] ? t('rail.hideTagsUnder', { path: tag.path }) : t('rail.showTagsUnder', { path: tag.path })} aria-expanded={!!open[tag.path]} onClick={() => toggle(tag.path)} className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg"><ChevronRight className={cn('size-3.5 transition-transform duration-fast', open[tag.path] && 'rotate-90')} strokeWidth={1.75} /></button>
               : <span aria-hidden className="size-6 shrink-0" />}
-            <button type="button" aria-label={t('rail.showChatsTagged', { path: tag.path })} onClick={() => onPick(tag.path)} className={cn(LIST_ROW, 'h-7 flex-1 gap-1 px-1.5 text-fg-muted')}>
+            <button type="button" aria-label={t('rail.showChatsTagged', { path: tag.path })} onClick={() => onPick(tag.path)} className={cn(LIST_ROW, 'h-line-7 flex-1 gap-1 px-1.5 text-fg-muted')}>
               <Hash className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
               <span className="flex-1 truncate text-left">{tag.name}</span>
               <span aria-hidden className="shrink-0 text-xs text-fg-subtle">{tag.count}</span>
@@ -639,7 +639,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
           defaultValue={c.title}
           aria-label={t('rail.chatName')}
           onFocus={(e) => e.currentTarget.select()}
-          className="h-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
+          className="h-line-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
           onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) { clearGeneratedTitle(c.id); patch(c, { title }); } setRenaming(null); }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur();
@@ -713,7 +713,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
       {/* The sidebar's list is Pinned, then Recent chats: with pinned chats the heading comes after them, not above both. */}
       {(sheet || pinned.length === 0) && heading}
       {query !== null && (
-        <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
+        <label className="mx-1 mb-1 flex h-line-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
           <Search className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
           <input
             ref={searchRef}
@@ -728,7 +728,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
       )}
       {framing && !q && tags.length > 0 && (
         <div role="group" aria-label={t('rail.tags')} className="flex flex-col gap-0.5 pb-1">
-          <button type="button" aria-expanded={!tagsClosed} onClick={() => setTagsClosed(!tagsClosed)} className="flex h-6 items-center gap-1 px-2 text-xs text-fg-subtle hover:text-fg">
+          <button type="button" aria-expanded={!tagsClosed} onClick={() => setTagsClosed(!tagsClosed)} className="flex h-line-6 items-center gap-1 px-2 text-xs text-fg-subtle hover:text-fg">
             <ChevronRight className={cn('size-3 transition-transform duration-fast', tagsClosed ? '' : 'rotate-90')} strokeWidth={1.75} /> {t('rail.tags')}
           </button>
           {!tagsClosed && <TagTree nodes={tags} onPick={(path) => setQuery(`#${path}`)} open={openTags} toggle={(path) => setOpenTags((o) => ({ ...o, [path]: !o[path] }))} />}
@@ -902,7 +902,7 @@ export function ChannelsList({
       </SectionLabel>
 
       {filterOpen && (
-        <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
+        <label className="mx-1 mb-1 flex h-line-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
           <Search className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
           <input
             value={filterQuery}
@@ -928,7 +928,7 @@ export function ChannelsList({
             onChange={(e) => setNameDraft(e.target.value)}
             placeholder={t('rail.agent.channelNamePlaceholder')}
             aria-label={t('rail.agent.channelNamePlaceholder')}
-            className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
+            className="h-line-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
           />
           <input
             maxLength={4096}
@@ -937,7 +937,7 @@ export function ChannelsList({
             onChange={(e) => setPersonaDraft(e.target.value)}
             placeholder={t('rail.agent.channelPersonaPlaceholder')}
             aria-label={t('rail.agent.channelPersonaPlaceholder')}
-            className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
+            className="h-line-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
           />
           <div className="flex items-center gap-1.5">
             <button

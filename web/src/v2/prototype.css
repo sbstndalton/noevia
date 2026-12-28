@@ -4,8 +4,8 @@
 .fw5 { font-weight: 500 } .num { font-variant-numeric: tabular-nums } .grow { flex: 1; min-width: 0 }
 .mt-2 { margin-top: var(--sp-2) } .mt-3 { margin-top: var(--sp-3) } .mt-4 { margin-top: var(--sp-4) } .mt-6 { margin-top: var(--sp-6) }
 .display { font-family: var(--display-font); font-weight: 400; letter-spacing: -.02em; line-height: 1.12 }
-.tag { display: inline-flex; align-items: center; gap: var(--sp-1); height: 20px; padding: 0 var(--sp-2); border-radius: var(--radius-sm); background: var(--field); color: var(--text-muted); font-size: 0.75rem; white-space: nowrap }
-.preview { display: inline-flex; flex: none; height: 18px; align-items: center; padding: 0 var(--sp-2); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); color: var(--text-subtle); font-size: 0.6875rem; font-weight: 500; letter-spacing: .01em; white-space: nowrap }
+.tag { display: inline-flex; align-items: center; gap: var(--sp-1); height: max(20px, 1rem + 4px); padding: 0 var(--sp-2); border-radius: var(--radius-sm); background: var(--field); color: var(--text-muted); font-size: 0.75rem; white-space: nowrap }
+.preview { display: inline-flex; flex: none; height: max(18px, 0.875rem + 4px); align-items: center; padding: 0 var(--sp-2); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); color: var(--text-subtle); font-size: 0.6875rem; font-weight: 500; letter-spacing: .01em; white-space: nowrap }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--icon-gap); height: var(--control-h); padding: 0 var(--sp-4); border-radius: var(--radius-md); font-size: 0.875rem; font-weight: 500; white-space: nowrap; background: var(--field); color: var(--text); transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
 .btn:active { transform: scale(.97) }
@@ -179,7 +179,7 @@
 @media (max-height: 480px) { [data-shell="desktop"] :is(.dock, [data-home-docked] .home-box) { padding-bottom: var(--sp-2) } }
 
 /* Agents: feed cards (prototype .kbd). Approvals are components/ApprovalCard.tsx. */
-.kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 0.6875rem var(--ui-font); color: var(--text-muted) }
+.kbd { display: inline-grid; place-items: center; min-width: max(18px, 0.875rem + 4px); height: max(18px, 0.875rem + 4px); padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 0.6875rem var(--ui-font); color: var(--text-muted) }
 .appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
 .lede { color: var(--text-muted); max-width: 62ch; margin-top: var(--sp-2) }
 .feed-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface) }

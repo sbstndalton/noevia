@@ -8,8 +8,9 @@
 //                  "generated UI" accent. Blockquotes are exempt (a quotation rule is typography).
 //   overshoot-ease cubic-bezier control points outside 0..1 on the y axis (bounce/elastic motion).
 //   gradient-text  background-clip: text.
-//   type-scale     a font-size in px (it does not follow the browser's text size), or in rem off the type scale (16 px is 1rem; tokens.css --text-*); em, % and
-//                  keywords stay allowed because they are relative to a scale step.
+//   type-scale     letters in px (they do not follow the browser's text size): font-size, line-height, the font shorthand, and the tokens --text-* and --fs-*. A px
+//                  limit beside a size that grows is fine: min(1rem, 15px). Or a font-size in rem off the type scale (16 px is 1rem; tokens.css --text-*); em, %
+//                  and keywords stay allowed because they are relative to a scale step.
 //   font-weight    a weight other than 400/500/580/600/700 (580: the variable title weight, #951). A weight may
 //                  come from a --*-weight token (theme families pick their display weight, #249);
 //                  the token's own declaration is then held to the same four weights.
@@ -67,6 +68,14 @@ function untokenizedRadii(value) {
     || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--radius-[\w-]+\s*,/.test(part))));
 }
 
+/** The first length in px of a size of letters that nothing beside it lets grow, or null. */
+function fixedLetters(value) {
+  let rest = value;
+  // From the inside out: a function with a part that grows (rem, em, a token, the screen) counts as growing.
+  for (let was = ''; was !== rest;) { was = rest; rest = rest.replace(/[\w-]*\(([^()]*)\)/g, (whole, inside) => (/^var\(/.test(whole) || /[\d.](?:rem|em|%|[a-z]*v[wh]|cq\w+)\b|\bgrows\b/.test(inside) ? ' grows ' : ` ${inside} `)); }
+  return rest.match(/(?<![\w.-])[\d.]+px\b/)?.[0] ?? null;
+}
+
 function lint(text, file = '') {
   const findings = [];
   const lines = text.split('\n');
@@ -101,8 +110,11 @@ function lint(text, file = '') {
       if (bf && /blur\(/.test(bf[1]) && !/var\(\s*--scrim-blur\b/.test(bf[1])) push('backdrop-scrim', `${sel}::backdrop backdrop-filter ${bf[1].trim()} bypasses the --scrim-blur token`);
     }
     for (const m of line.matchAll(/(?<![-\w])font-size\s*:\s*([\d.]+)(px|rem)\b/g)) {
-      if (m[2] === 'px') push('type-scale', `${m[1]}px does not follow the browser's text size; write ${Number(m[1]) / 16}rem`);
-      else if (!TYPE_SCALE.has(Number(m[1]) * 16)) push('type-scale', `${m[1]}rem (${Number(m[1]) * 16} px) is off the type scale; use a --text-* token`);
+      if (m[2] === 'rem' && !TYPE_SCALE.has(Number(m[1]) * 16)) push('type-scale', `${m[1]}rem (${Number(m[1]) * 16} px) is off the type scale; use a --text-* token`);
+    }
+    for (const m of line.matchAll(/(?<![-\w])(font-size|line-height|font|--(?:text|fs)-[\w-]+)\s*:\s*([^;}]*)/g)) {
+      const px = fixedLetters(m[2]);
+      if (px && parseFloat(px)) push('type-scale', `${m[1]}: ${px} does not follow the browser's text size; write ${parseFloat(px) / 16}rem`);
     }
     for (const m of line.matchAll(/(?<![-\w])font-weight\s*:\s*(var\(\s*--[\w-]*weight[\w-]*[^)]*\)|[\w]+)/g)) {
       if (!m[1].startsWith('var(') && !WEIGHTS.has(m[1])) push('font-weight', `weight ${m[1]}; use 400, 500, 600 or 700`);
