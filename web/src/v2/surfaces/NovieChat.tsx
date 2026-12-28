@@ -86,7 +86,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : !tab.sure() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
-  // On a phone an open list lies over the whole page. A new device asks for five minutes only, so its card stands on the list then.
+  // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
   const covered = useNovieThings(tab.things).openId !== null && !side;
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
@@ -103,9 +103,9 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
           {at === 'checking' ? null
             : at === 'locked' ? <Locked state={state} tab={tab} />
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
-            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} />}
+            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
-        {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && !state.card && <NewDevice keys={tab.keys} />} />}
+        {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
       </div>
     </SurfaceLayout>
   );
@@ -193,7 +193,7 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
-function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean }) {
+function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean; /** A list lies over the page, with her question on it. */ covered: boolean }) {
   // What waits for her: on a low view one line in the box stands for the list, and he opens it from there. While she asks something, her question needs the room: the list folds.
   const listId = useId(), [opened, setListOpen] = useState(false), waitingFor = state.waiting.length + state.more, asking = !!state.card, listOpen = opened && waitingFor > 0 && !asking;
   useEffect(() => { if (!waitingFor || asking) setListOpen(false); }, [waitingFor, asking]);
@@ -276,6 +276,7 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
+    if (card && covered) return; // it stands on the list; when that is closed, it is met here
     if (card) { // once for each question: he may be reading its end
       const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
       if (ask) metAt.current = null; // that was another question
@@ -301,7 +302,7 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
       return;
     }
     if (atEnd.current || justSent) { toEnd(el); atEnd.current = true; }
-  }, [newest, last, live, card, sent, waiting.length, unread, remember]); // the list above the box takes room from the talk
+  }, [newest, last, live, card, sent, waiting.length, unread, remember, covered]); // the list above the box takes room from the talk
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   // Further up, whatever is drawn leaves in its place what he reads.
   const asks = useRef(false);
@@ -402,7 +403,7 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
           ))}
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
-          {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
+          {card && !covered && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
       <div ref={foot} className="run-foot nt-foot-run"
@@ -414,7 +415,7 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
       </div>
       <NovieThingClosedNotice store={tab.things} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
-      <Box state={state} tab={tab} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
+      <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
     </>
   );
@@ -638,7 +639,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab: NovieTab; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, covered = false, waits: list, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note, files } = state;
@@ -667,6 +668,8 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
   // Her answer has begun: its Stop needs the button.
   const answering = !!live && !live.lost;
   useEffect(() => { if (answering) hearing.hidden(); }, [answering, hearing]);
+  // Nor may it stay open where he can't see it: a list that lies over the page lies over its "Cancel" too. What he has said so far is written down.
+  useEffect(() => { if (covered) hearing.hidden(); }, [covered, hearing]);
   const listening = at === 'listening';
   // From the first moment there is a line that says so, and a way out beside it.
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');
