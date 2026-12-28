@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type Ref } from 'react';
 import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, HardDrive, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -379,7 +379,7 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
 
 /** The composer's "Add files" for a chat that belongs to a project: the files go into the project, with the same
  *  progress and limits as the Files card. Renders the hidden picker and the progress lines; the menu item clicks the picker. */
-export function ProjectUploadStrip({ project, inputRef, api = realUploadApi }: { project: Project; inputRef: RefObject<HTMLInputElement | null>; api?: UploadApi }) {
+export function ProjectUploadStrip({ project, inputRef, api = realUploadApi }: { project: Project; inputRef: Ref<HTMLInputElement>; api?: UploadApi }) {
   const t = useT();
   const { refresh } = useWorkspace();
   const uploads = useProjectUploads(project, refresh, api);

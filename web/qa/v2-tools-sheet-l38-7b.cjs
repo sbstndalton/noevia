@@ -148,6 +148,8 @@ async function runViewport(browser, opts) {
   const projectChat = await controlsOf(p);
   check(JSON.stringify(projectChat) === JSON.stringify(SAME), `${tag} project chat controls: ${JSON.stringify(projectChat)}`);
   await shot(p, `fix-7b-project-chat-${tag}`);
+  // The project's picker comes in a part of its own; here it comes late, on purpose: a press before that must not be lost.
+  await p.route(/\/ProjectFiles-[^/]*\.js$/, async (route) => { await new Promise((r) => { setTimeout(r, 900); }); await route.continue(); });
   await p.goto(`${BASE}/ui-v2.html#/projects/proj-qa1`);
   await p.locator('.composer [data-control="send"]').waitFor({ state: 'visible', timeout: 15000 });
   await noOld('project page');

@@ -4,12 +4,15 @@ import { scrollPaneTo } from './scroll-pane';
 // place while the page fills in; the person's own scroll, tap or key ends the hold at once, and it never lasts more than a few seconds.
 const ENDS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-export function holdInView(selector: string, page: string, ms = 4000): () => void {
-  const scroll = () => { const el = document.querySelector(selector); if (el) scrollPaneTo(el); };
-  scroll();
+/** `first`: how it gets there. A glide is aimed once; if the page above grows meanwhile, the rest of the way is taken at once. */
+export function holdInView(selector: string, page: string, ms = 4000, first: ScrollBehavior = 'auto'): () => void {
+  const scroll = (behavior: ScrollBehavior = 'auto') => { const el = document.querySelector(selector); if (el) scrollPaneTo(el, behavior); };
+  scroll(first);
   const root = document.querySelector(page);
   if (!root || typeof ResizeObserver === 'undefined') return () => undefined;
-  const observer = new ResizeObserver(scroll);
+  // An observer speaks once as soon as it looks: nothing has grown by then, and it would end the glide.
+  let looked = false;
+  const observer = new ResizeObserver(() => { if (looked || first !== 'smooth') scroll(); looked = true; });
   observer.observe(root);
   const stop = () => {
     observer.disconnect();
