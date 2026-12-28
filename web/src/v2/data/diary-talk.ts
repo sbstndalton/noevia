@@ -322,6 +322,8 @@ export class DiaryTalk {
         else if (said.kind === 'taken') { this.rename(id); return; }
         else { if (said.code === 'reload') this.set({ token: tokenRefused() }); this.fail(id, said.code); return; }
       }
+      // Signed out while they were being saved: the answer isn't asked for with whoever is signed in by now.
+      if (this.gone()) return;
       await this.answer(id, words, join);
     } finally {
       if (this.state.live === id) this.set({ live: null });

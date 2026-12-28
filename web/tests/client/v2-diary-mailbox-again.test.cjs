@@ -63,6 +63,18 @@ test('the talk is closed while the page only listens to an answer: that line end
   });
 });
 
+test('his words go to an address of their own first, and he signs out while they are being saved: no answer is asked for, whoever is signed in by then', async () => {
+  await diary(play(), async (t) => {
+    await (await t.ssr('/src/v2/data/diary-talk-switch.ts')).askTalkSwitch({ able: async () => ({ first: true, alone: true, off: false }) });
+    for (const [how, leave, asks] of [['closed', (x) => x.talk.close(), 0], ['the outbox emptied from outside', (x) => x.store.rows.clear(), 0], ['still signed in', () => {}, 1]]) {
+      const a = gate(), x = talkOver(t, [async function* () { yield SAVED; yield DONE; }]), saves = [];
+      x.api.words = async (w) => { saves.push(w.text); await a.wait; return { kind: 'saved' }; };
+      assert.ok(x.talk.send('Made-up words.')); await t.settle(20); assert.deepEqual([saves, x.asked.length], [['Made-up words.'], 0], `${how}: the words go first`);
+      leave(x); a.open(); await t.settle(40); assert.equal(x.asked.length, asks, `${how}: HIS WORDS GO OUT ONCE MORE, WITH WHOEVER IS SIGNED IN BY NOW`); x.talk.close();
+    }
+  });
+});
+
 /** Holds back the end of the first line that says that no answer came. */
 function late(p, wait) {
   const real = p.handle; let one = false;
