@@ -919,11 +919,14 @@ pub enum Event {
         approval: Option<Card>,
         #[serde(default, deserialize_with = "if_good")]
         keys: Option<Box<Keys>>,
-        /// Not there with an older door, nor are the next two.
+        /// Not there with an older door, nor are the next three.
         #[serde(default, deserialize_with = "if_good")]
         password: Option<HasPassword>,
         #[serde(default, deserialize_with = "if_good")]
         with: Option<With>,
+        /// The name of this very session in the list of what is open.
+        #[serde(default, deserialize_with = "if_good")]
+        session: Option<Id>,
         /// Rises with each device that opens her with the password for the first time.
         #[serde(default, deserialize_with = "if_good")]
         signins: Option<u32>,

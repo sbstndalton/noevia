@@ -53,6 +53,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 | `POST /seen` | He has seen what she wrote first, up to this `mark` |
 | `POST /key` | A further device: `can`, `make`, `ask`, `wait`, `drop` on the new one, `begin`, `answer`, `refuse`, `noted` on one that opens her |
+| `POST /password` | Her password: `can`, `open` on a locked page; `set`, `remove` on one a passkey has opened |
+| `POST /sessions` | What is open: `list`, `close`, `close_all`, `seen`, `not_me` |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
@@ -89,6 +91,45 @@ behind "What opens her" in her menu. Keys are removed on her machine, never from
 An older door has no `keys`, and answers `can` with no: then none of this is offered. The names come from a device that wasn't let in
 yet, so they are one plain line of at most 40 characters, with hidden signs taken out or shown. The log has `key`, one word and the
 milliseconds, and nothing for a `wait` that still waits.
+
+## A password for her page
+
+For a browser without passkeys, or a device whose passkey window comes to nothing. It is one more way to use what a passkey has
+opened: only a page that a passkey has opened can set, change or remove it, and what the password opens lasts 4 hours and may do less.
+Her door keeps it, counts the tries, sets the pauses and decides what a session may do. This app adds no second count.
+
+**On its way.** The password goes from the body of one request (4 KB at most) into one line to her door. On the server it is in no log,
+error, header, address or file; the body, the text and the line that held it are wiped after use. What the network library, `ssh` and the
+browser keep for a moment is out of the app's hands. On the page it is in the box and in one object, in no attribute, storage or address.
+It outlives the turning of a phone and goes when it was used, when he leaves the page, when she locks and at a sign-out. The browser's
+password manager gets a user name of its own, `Novie`, so that the entry for Noevia is neither offered nor replaced.
+
+**Locked.** The passkey stands first and "Use a password" below it. In a browser that knows no passkeys the password stands first. The
+page can't know whether one is set, because her door tells nobody who isn't in: a wrong password and none at all are the same answer, and
+where to set one is always said. `can` asks only whether her door knows passwords: a list of sessions with an unlock no door gives out is
+`locked` there and `bad_request` with an older one. Then none of this is offered. A pause is counted down from `retry_after`, never
+shorter. Without a time (`too_many` alone) the page says that a passkey opens the way again.
+
+**Setting it.** Twice the same, at least 12 characters, with hints while he types; whether it is good enough, her door says (`weak` with
+`why`). His Noevia password is the one thing her door can't know, so this server compares it (`why` is `noevia` then): only after the door
+has said that the unlock is good and a passkey's, and as often as a sign-in may be tried, five in a quarter of an hour, counted for the
+account. If it can't be compared, nothing is set. Setting and removing close everything the password had opened.
+
+**What is open** stands in "What opens Novie": what opened it, since when, last used when, what the device calls itself and roughly from
+where. The server fills in the place, and only when it is certain: the home network, or outside with the country the tunnel names. Every
+step answers with her door's own list, and the page shows nothing else: a session is closed when that list no longer has it. A page opened
+with the password closes only what the password has opened.
+
+**A new device.** `signins` in `status` rises when a device her door doesn't know opens her with the password. Every other open page then
+says so, until he has said "That was me". "That wasn't me" ends that session, removes the password and leads to setting a new one. The
+browser's id for this is random, kept in `noevia.v2.novieTab.device`, and opens nothing.
+
+**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys, "Allow once" and the password itself. The page
+doesn't offer them then, and says why, with the button for the passkey. Whoever adds the Diary to her page asks `password.mayDiary()` and
+shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
+
+A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),
+the page says that this version doesn't know it. Its place is the form in `UsePassword`. A notice on his phone isn't there yet either.
 
 ## What she is doing elsewhere
 
@@ -191,7 +232,8 @@ them yet.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, when unlocking last came to nothing, and his own words that she doesn't have, for this account alone:
+the passkey was read, when unlocking last came to nothing, a random id for this browser and until when the password had opened her (above),
+and his own words that she doesn't have, for this account alone:
 
 - a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
   soon as she has read it, it has become a message of its own, or it is back in the box;
@@ -267,4 +309,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

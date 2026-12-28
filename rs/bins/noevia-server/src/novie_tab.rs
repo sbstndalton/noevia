@@ -711,6 +711,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         keys,
         password,
         with,
+        session,
         signins,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -732,10 +733,11 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
     }
-    // An older door says none of the three; then nothing about a password is offered.
+    // An older door says none of these; then nothing about a password is offered.
     if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
         state.insert("password".into(), json!(password));
         state.insert("with".into(), json!(with));
+        state.insert("session".into(), json!(session));
         state.insert("signins".into(), json!(signins));
     }
     ok(state)
