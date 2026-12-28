@@ -41,7 +41,16 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     await tell({ unlocked: false }); await send('Said while she was locked.'); await p.locator('[data-diary-unlock]').waitFor(); await p.waitForTimeout(300); await shot('5-locked'); await whole('locked'); await tell({ unlocked: true });
     await tell({ next: [{ hers: { card: { run: 'run_1', request: 'req_1', generation: 1, command: COMMAND, reason: 'to find what you wrote about the letter', choices: ['once', 'deny'], expires: new Date(Date.now() + 280_000).toISOString() } } }] });
     await send('Where did I write about the letter before?'); await p.locator('[data-novie-ask]').waitFor(); await p.waitForTimeout(700); await shot('6-asks'); await whole('her question');
-    check(await p.locator('[data-novie-ask] pre').textContent() === COMMAND, `${at}: the whole command stands there`); check(await p.locator('[data-novie-allow]').isEnabled(), `${at}: read to its end, it can be allowed`);
+    check(await p.locator('[data-novie-ask] pre').textContent() === COMMAND, `${at}: the whole command stands there`); 
+    // Longer than a small page: it opens at its end, "Allow once" waits, and the line above the buttons leads to the beginning.
+    const more = p.locator('[data-novie-more]'), allow = p.locator('[data-novie-allow]'), longer = await more.count() > 0;
+    if (w === 320) check(longer, `${at}: her question is longer than this page`);
+    if (longer) {
+      check(await more.getAttribute('data-novie-more') === 'above' && await allow.isDisabled(), `${at}: its beginning wasn't seen yet: it can't be allowed`);
+      await more.click(); await p.waitForTimeout(700); await shot('7-beginning');
+      check(await p.evaluate(() => { const v = document.querySelector('.run-talk [data-radix-scroll-area-viewport]').getBoundingClientRect(), r = document.querySelector('[data-novie-ask] [data-request-start]').getBoundingClientRect(), b = document.querySelector('[data-novie-deny]').getBoundingClientRect(); return r.top >= v.top - 1 && b.bottom <= v.bottom + 1; }), `${at}: the page stays at the beginning, with the buttons in sight`);
+    }
+    check(await allow.isEnabled(), `${at}: read from its beginning to its end, it can be allowed`);
     await ctx.close();
   } finally { server.kill(); }
 }

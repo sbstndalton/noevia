@@ -140,3 +140,32 @@ test('back to the home model while something waits for Novie: that stays hers an
     assert.match(t.answers()[0], /^Novie.*of hers/); assert.equal(t.q('[data-novie-still]'), null); assert.equal(t.sent(HERS).length, 1); assert.equal(t.sent().length, 1);
   }, { start });
 });
+
+test('a closed talk (signed out, another account) stops listening; words still on their way are not cut off, and nothing keeps running after them', async () => {
+  await diary(play(), async (t) => {
+    for (const sentYet of [true, false]) {
+      const timers = new Set(), told = []; let go, cut = null, reads = 0; const held = new Promise((r) => { go = r; });
+      const clock = { now: () => new Date(), later: (_run, ms) => { const timer = { ms }; timers.add(timer); return timer; }, cancel: (timer) => { timers.delete(timer); } };
+      const api = { records: async () => { reads += 1; return { rows: [], all: true }; }, text: async () => '', words: async () => ({ kind: 'saved' }), stop: async () => { told.push('stop'); return true; }, edit: async () => 'saved',
+        async *answer(_ask, signal) { cut = signal; if (!sentYet) await held; yield { type: 'saved', part: 'words' }; told.push('went on'); if (sentYet) await new Promise((r) => { signal.addEventListener('abort', r); }); } };
+      const store = new Map(), talk = new t.data.DiaryTalk('u1', '2026-12-28', api, { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: (k) => { store.delete(k); } }, clock);
+      assert.ok(talk.send('Made-up words.')); await t.settle(20); assert.equal(cut.aborted, false); assert.equal(timers.size, 1, 'it listens, with an end to it');
+      const before = [...store.values()].join(), read = reads; talk.close(); await t.settle(20);
+      if (!sentYet) { assert.equal(cut.aborted, false, 'HIS WORDS ARE CUT OFF ON THEIR WAY'); go(); await t.settle(20); }
+      assert.equal(cut.aborted, true, 'nobody listens any more'); assert.deepEqual([...timers], [], 'no timer is left'); assert.equal([...store.values()].join(), before, 'a closed talk writes nothing');
+      assert.ok(!told.includes('stop'), 'her answer is not stopped by it'); assert.equal(reads, read, 'and the day is not read again');
+    }
+  });
+});
+
+test('Try again pressed while the line of the failed answer is still open: it is asked again right after, once', async () => {
+  await diary(play(), async (t) => {
+    const asked = [], store = new Map(); let go; const held = new Promise((r) => { go = r; });
+    const api = { records: async () => ({ rows: [], all: true }), text: async () => '', words: async () => ({ kind: 'saved' }), stop: async () => true, edit: async () => 'saved',
+      async *answer(ask) { asked.push(ask.exchangeId); yield { type: 'saved', part: 'words' }; if (asked.length === 1) { yield { type: 'answer_failed', code: 'novieAway' }; await held; } else yield { type: 'done' }; } };
+    const talk = new t.data.DiaryTalk('u1', '2026-12-28', api, { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: (k) => { store.delete(k); } }, { now: () => new Date(), later: () => ({}), cancel: () => {} });
+    assert.ok(talk.send('Made-up words.', 'novie')); await t.settle(20); const id = asked[0]; assert.equal(talk.get().turns.find((x) => x.id === id).answerState, 'failed');
+    talk.retry(id); talk.retry(id); await t.settle(20); assert.equal(asked.length, 1, 'not twice at the same time');
+    go(); await t.settle(40); assert.deepEqual(asked, [id, id], 'THE PRESS IS LOST'); talk.close();
+  });
+});

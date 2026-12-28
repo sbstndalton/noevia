@@ -337,7 +337,7 @@ function Answer({ turn, userId, talk, mine, busy, token, unknown, onGrow, onAgai
         ? <p role="status" className="dt-quiet" data-model-busy="">{t('diary.talk.modelBusy')}</p>
         : <p role="status" className="dt-quiet motion-safe:animate-pulse">{t('diary.talk.thinking')}</p>)}
       {turn.outcome && <Suspense fallback={null}><HersOutcome outcome={turn.outcome} /></Suspense>}
-      {s === 'waiting' && <Suspense fallback={null}><HersWaits turn={turn} userId={userId} talk={talk} /></Suspense>}
+      {s === 'waiting' && <Suspense fallback={null}><HersWaits turn={turn} userId={userId} talk={talk} onGrow={onGrow} /></Suspense>}
       {turn.shortened && <p className="dt-quiet">{t('diary.talk.shortened')}</p>}
       {(s === 'failed' || s === 'none') && (
         <div className="dt-note" data-no-answer={turn.answerCode ?? ''}>
