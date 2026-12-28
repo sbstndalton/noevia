@@ -96,7 +96,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
   };
   const send = (words: string): boolean => {
     const taken = isToday && localDay() !== today ? turnOver(words) : talk.send(words);
-    if (taken) { end.current = true; pin(); }
+    if (taken) { setGone(null); end.current = true; pin(); }
     return taken;
   };
   // Back on the page the next morning: it is a new day, and what he had begun to write comes along.

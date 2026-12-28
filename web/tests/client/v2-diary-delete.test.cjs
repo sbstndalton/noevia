@@ -81,6 +81,13 @@ test('the line breaks: not known, the window stays, the same again finishes it',
   }, { net });
 });
 
+test('the app is busy with its model or locked: nothing was begun, and that is what it says', async () => {
+  for (const [status, code] of [[503, 'inferenceMaintenance'], [403, 'diaryLocked'], [429, 'tooMany']]) {
+    const net = {};
+    await diary(two(), async (t) => { await opened(t, 2); await askMessage(t, 1); Object.assign(net, { status, code }); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); assert.match(words(t), /Not deleted yet\. Try again in a moment\./); assert.equal(t.bubbles().length, 2); }, { net });
+  }
+});
+
 test('one of several with one answer: it says so, and the others say what became of it', async () => {
   await diary(shared(), async (t) => {
     await opened(t, 3); await askMessage(t, 1);

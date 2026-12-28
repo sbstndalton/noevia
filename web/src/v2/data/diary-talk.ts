@@ -269,8 +269,8 @@ export class DiaryTalk {
       } catch (e) {
         if (e instanceof Refused && e.code === 'reload') this.set({ token: tokenRefused() });
         await this.reading; await this.read();
-        // Refused before anything was done, or begun, or nobody knows. A line that broke is the last of these.
-        return e instanceof Refused ? { code: e.status === 401 ? 'signedOut' : e.code ?? 'lost', changed: e.changed ?? e.status >= 500 } : { code: 'lost', changed: true };
+        // Refused before anything was done (the app's own word, with a reason), or begun, or nobody knows: a line that broke, a gateway's page.
+        return e instanceof Refused ? { code: e.status === 401 ? 'signedOut' : e.code ?? 'lost', changed: e.changed ?? (!e.code && !(e.status >= 400 && e.status < 500)) } : { code: 'lost', changed: true };
       }
       const goes = (x: string) => !id || x === id;
       for (const [x, a] of [...this.again]) if (goes(x)) { this.clock.cancel(a.timer); this.again.delete(x); }
