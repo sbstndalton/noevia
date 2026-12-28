@@ -380,18 +380,20 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
     el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
-  const toHis = async () => {
-    const el = scroll.current;
-    if (!el) return;
-    if (!hisBefore(el) && state.older) await older();
-    const his = hisBefore(el);
-    if (!his) return;
+  const toHis = () => {
+    const el = scroll.current, his = el && hisBefore(el);
+    if (!el || !his) return false;
     atEnd.current = false;
     el.scrollTop = Math.max(0, his.offsetTop - 24);
     setMetAgain((his.querySelector('.msg-u')?.textContent ?? '').slice(0, 120));
     remember();
     lookBelow();
+    return true;
   };
+  // His message before may not be loaded yet: he gets there as soon as the earlier ones are drawn.
+  const goesBack = useRef(false);
+  useLayoutEffect(() => { if (goesBack.current && toHis()) goesBack.current = false; });
+  const back = () => { if (toHis() || !state.older) return; goesBack.current = true; void older().finally(() => window.setTimeout(() => { goesBack.current = false; }, 300)); };
   const backToEnd = () => { const el = scroll.current; if (!el) return; toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
   /** He has tapped a message for its time and "Copy": that moves nothing, and what he asked for is in view. */
   const tapped = useCallback((row: HTMLElement | null) => {
@@ -448,7 +450,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       {!card && (ways.up || ways.before || (state.older && lines.length > 0)) && (
         <div className="nt-jump">
           <div data-novie-ways="" data-up={ways.up ? '' : undefined}>
-            <button type="button" data-novie-jump="his" aria-label={t('novie.jump.his')} title={t('novie.jump.his')} aria-disabled={!ways.before && !state.older} onClick={() => void toHis()}><ArrowUp aria-hidden className="size-4" /></button>
+            <button type="button" data-novie-jump="his" aria-label={t('novie.jump.his')} title={t('novie.jump.his')} aria-disabled={!ways.before && !state.older} onClick={back}><ArrowUp aria-hidden className="size-4" /></button>
             <button type="button" data-novie-jump="end" aria-label={t('novie.jump.end')} title={t('novie.jump.end')} aria-disabled={!ways.up} onClick={backToEnd}><ArrowDown aria-hidden className="size-4" /></button>
           </div>
           <p role="status" className="sr-only" data-novie-met="">{metAgain}</p>
