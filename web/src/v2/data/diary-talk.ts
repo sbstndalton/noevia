@@ -82,7 +82,7 @@ export class DiaryTalk {
   private entries: DayEntry[] = [];
   private records: Exchange[] = [];
   /** What the open line of an answer has said, and what it had said when it ended, until the record was read after that. */
-  private readonly lines = new Map<string, { x: Exchange; open: boolean; since: number; cut?: AbortController }>();
+  private readonly lines = new Map<string, { x: Exchange; open: boolean; since: number }>();
   private kept: Kept[];
   private readonly confirmed = new Map<string, number>();
   /** During which read the server last said that a message is saved or waits for the storage. */
@@ -98,8 +98,13 @@ export class DiaryTalk {
   private looks = 0;
   private readonly joins = new Map<string, number>();
   private readonly again = new Map<string, { timer: unknown; tries: number }>();
+  /** "Try again", pressed while the line of that message's last answer was still open: asked for again as soon as it has ended. Whatever else is to be answered waits in the
+   *  server's mailbox, not here. */
+  private readonly pressed = new Set<string>();
   private typedAt = 0;
   private watched = 0;
+  /** Ends the listening to an answer, if the server has all that this page wanted to tell it. */
+  private readonly hears = new Set<() => void>();
 
   constructor(private readonly user: string, readonly day: string, private readonly api: TalkApi = talkApi, private readonly store: StorageLike & { kept?: (key: string) => boolean } = safeSession, private readonly clock: Clock = realClock) {
     this.kept = readKept(store, user, day);
@@ -224,7 +229,13 @@ export class DiaryTalk {
   retry(id: string): void {
     const a = this.again.get(id);
     if (a) { this.clock.cancel(a.timer); this.again.delete(id); }
-    if (!this.state.answering) void this.deliver(id);
+    const turn = this.state.turns.find((x) => x.id === id), state = turn?.answerState ?? '';
+    // It waits already, or the answer to a later message is for it too: the server has it.
+    if (['waiting', 'with'].includes(state) && turn?.wordsState !== 'unsaved') return;
+    // Also while another answer is being written: the server puts it into its mailbox then, and it is answered next.
+    if (!this.lines.get(id)?.open) void this.deliver(id);
+    // The button is there as soon as it failed, a moment before that line has ended: the press counts, and it goes out right after it.
+    else if (['failed', 'stopped'].includes(state)) this.pressed.add(id);
   }
 
   /** Words the server won't take as they are go back into the box, to be changed. Only those: of any others it may hold a record, and they would stand there twice. */
@@ -289,7 +300,10 @@ export class DiaryTalk {
     this.clock.cancel(this.follow);
     for (const a of this.again.values()) this.clock.cancel(a.timer);
     this.again.clear();
-    for (const line of this.lines.values()) if (line.open) line.cut?.abort();
+    this.pressed.clear();
+    // Nobody looks at the answer any more, and the server goes on without this page. What is still on its way there, his words or "Try again", is not cut off: that line ends
+    // once the server has it.
+    for (const end of [...this.hears]) end();
   }
 
   private async deliver(id: string, join = false): Promise<void> {
@@ -311,6 +325,7 @@ export class DiaryTalk {
       await this.answer(id, words, join);
     } finally {
       if (this.state.live === id) this.set({ live: null });
+      if (this.pressed.delete(id)) void this.deliver(id);
     }
   }
 
@@ -323,18 +338,21 @@ export class DiaryTalk {
     const x: Exchange = { id, message: words, entryTime: this.sentAt(id), startedAt: before?.startedAt ?? this.kept.find((k) => k.id === id)?.at ?? this.clock.now().getTime(), running: true, words: known ? null : { state: 'pending', code: null },
       answer: { state: before?.answer.state === 'complete' ? 'complete' : before?.answer.state === 'waiting' ? 'waiting' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: join && before?.answer.code === BUSY_MODEL ? BUSY_MODEL : null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
     const cut = new AbortController();
-    // Only listening may end with the page's talk; a line that carries his words goes on to its end.
-    const line = { x, open: true, since: this.reads, ...(join ? { cut } : {}) };
+    const line = { x, open: true, since: this.reads };
     this.lines.set(id, line);
     const say = (patch: Partial<Exchange>) => { line.x = { ...line.x, ...patch }; this.draw(); };
     this.draw();
-    let ended = false, saved = known, fresh = true;
+    let ended = false, saved = known, fresh = true, heard = join;
     let still: unknown = null;
     const quiet = () => { this.clock.cancel(still); still = this.clock.later(() => cut.abort(), saved ? QUIET_MS : WORDS_MS); };
     quiet();
+    const end = () => { if (join || (saved && heard)) { this.clock.cancel(still); cut.abort(); } };
+    this.hears.add(end);
     try {
       for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal)) {
         quiet();
+        heard = true;
+        if (this.closed && (join || saved)) { end(); return; }
         // The server took this page's token: whatever was remembered of a refusal is over, also from before a reload.
         if (tokenInDoubt()) tokenWorks();
         if (this.state.token) this.set({ token: null });
@@ -343,7 +361,7 @@ export class DiaryTalk {
         if (ev.type === 'waiting') { say({ answer: { ...line.x.answer, state: 'waiting' }, running: false }); if (this.state.live === id) this.set({ live: null }); continue; }
         // It waited, and now it is the one that is answered: whoever listened is told everything from its beginning.
         if (join && line.x.answer.state === 'waiting' && ['saved', 'status', 'delta', 'answer'].includes(ev.type)) { say({ answer: { ...line.x.answer, state: 'running' }, running: true }); this.set({ live: id, stopFailed: false }); }
-        if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
+        if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); if (this.closed) { end(); return; } }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
         // Busy is said again and again while the model works for somebody else; any other status, or the first word of the answer, means that it has begun.
         else if (ev.type === 'status') { if (line.x.answer.state === 'running') say({ answer: { ...line.x.answer, code: ev.code === BUSY_MODEL ? BUSY_MODEL : null } }); }
@@ -375,12 +393,13 @@ export class DiaryTalk {
       }
     } finally {
       this.clock.cancel(still);
+      this.hears.delete(end);
       line.open = false;
       line.since = this.reads;
       if (!ended && !saved) { this.lines.delete(id); this.fail(id, typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'lost'); }
       // The line broke after his words were saved: the server goes on, and its record says how. Nothing is called failed here.
       say({ running: !ended && saved });
-      void Promise.resolve(this.reading).then(() => this.read());
+      if (!this.closed) void Promise.resolve(this.reading).then(() => this.read());
     }
   }
 
@@ -401,6 +420,7 @@ export class DiaryTalk {
   }
 
   private later(id: string): void {
+    if (this.closed) return;
     const tries = (this.again.get(id)?.tries ?? 0) + 1;
     const timer = this.clock.later(() => { const a = this.again.get(id); if (a) a.timer = null; void this.deliver(id); }, AGAIN_MS[Math.min(tries, AGAIN_MS.length) - 1]!);
     this.again.set(id, { timer, tries });
@@ -425,6 +445,7 @@ export class DiaryTalk {
   /** He deleted this entry: the server never writes it again, so nothing here keeps it, sends it or asks for it. */
   private letGo(id: string): void {
     this.again.delete(id);
+    this.pressed.delete(id);
     this.set({ deleted: true });
     this.keep(this.kept.filter((k) => k.id !== id));
   }

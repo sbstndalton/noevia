@@ -54,7 +54,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
   }
   function put(b) {
     last = Math.max(last + 1, Date.now());
-    st.records.set(b.exchangeId, { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', state: 'waiting', message: b.message, entryTime: b.entryTime, startedAt: last, words: { state: 'saved' }, answer: { state: 'waiting' }, summary: { state: 'none' }, content: '' });
+    st.records.set(b.exchangeId, { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', state: 'waiting', message: b.message, entryTime: b.entryTime, startedAt: st.records.get(b.exchangeId)?.startedAt ?? last, words: { state: 'saved' }, answer: { state: 'waiting' }, summary: { state: 'none' }, content: '' });
     if (!entry(b.exchangeId)) {
       const on = b.entryTime.slice(0, 10);
       (st.days[b.entryDay] ??= []).push({ xid: b.exchangeId, time: b.entryTime.slice(11, 16), added: on === b.entryDay ? null : on, me: b.message, assistant: '' });
@@ -175,7 +175,11 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       const rec = st.records.get(b.exchangeId);
       if (rec && rec.message !== b.message) return { status: 409, json: { code: 'differentText' } };
       if (rec?.summary.state === 'saved' && rec.words.state !== 'failed') return { events: (async function* () { yield { type: 'saved', part: 'words', xid: rec.id, queued: false }; yield { type: 'answer', text: rec.content }; yield { type: 'answered', by: 'companion', shortened: false }; yield { type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text }; yield { type: 'done' }; })() };
-      return { events: follow(start(b, step)) };
+      // Asked again while others wait: one answer for all of them, under the newest (diary-mailbox.cjs take).
+      const others = rec && ['failed', 'stopped'].includes(rec.answer.state) ? waiting() : [];
+      if (others.some((r) => r.startedAt > rec.startedAt)) { st.next.unshift(step); put(b); return { events: (async function* () { yield { type: 'saved', part: 'words', xid: rec.id, queued: false }; yield { type: 'waiting', xid: rec.id }; yield { type: 'done' }; })() }; }
+      for (const r of others) r.answer = { state: 'waiting', with: rec.id };
+      return { events: follow(start(b, step, others)) };
     }
     let m;
     if (st.refuseReads && method === 'GET' && /^\/api\/diary\/(today|exchanges)/.test(url)) return { status: st.refuseReads, json: { error: 'x' } };

@@ -1169,6 +1169,292 @@ test('asleep, and found again: the page says until when, and stops saying it whe
   });
 });
 
+test('away with future wakes: says away until about time, keeps message note once, asks again at wakes, never reads until, ignores past wakes', async () => {
+  // 1. Same-day future wakes: header + single quiet note + single status announcement + asks again at wakes + clears when back
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const backAt = new Date(Date.now() + 600_000).toISOString();
+    Object.assign(m.she, { novie: 'away', wakes: backAt });
+    const { tab } = await page(d, m);
+    const bar = d.q('.nt-bar small').textContent;
+    assert.match(bar, /^Away until about \d+:\d\d/);
+    assert.equal(d.qa('[data-novie-away]').length, 1, 'quiet line appears once in open chat');
+    assert.match(d.q('[data-novie-away]').textContent, /^Novie is trying something out and is away until about (?:[^,]+, )?\d+:\d\d.*\. What you write is kept, and she answers when she’s back\.$/);
+    assert.equal(d.qa('[role="status"]').filter((el) => /Away until about/.test(el.textContent || '')).length, 1, 'screen reader hears the change once');
+    assert.equal(d.q('[data-novie-kept]'), null, 'must never use asleep wording for away');
+    assert.equal(tab.awayUntil(), backAt);
+    const [ms] = m.waiting();
+    assert.ok(m.waiting().length === 1 && ms > 590_000 && ms < 603_000, `must ask again at wakes, got ${JSON.stringify(m.waiting())}`);
+
+    // Still away after wakes passes: falls back to AWAY_MS (30 s) and ordinary away wording
+    m.she.wakes = new Date(Date.now() - 1000).toISOString();
+    await d.act(async () => { await m.next(ms); });
+    assert.deepEqual(m.waiting(), [30_000]);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+
+    // Back awake: line goes, no idle polling
+    Object.assign(m.she, { novie: 'awake', wakes: null });
+    await d.act(async () => { await m.next(30_000); });
+    assert.match(d.q('.nt-bar small').textContent, /Awake/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), []);
+  });
+
+  // 2. Another-day future wakes includes the day
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const later = new Date(Date.now() + 2 * 86_400_000);
+    Object.assign(m.she, { novie: 'away', wakes: later.toISOString() });
+    await page(d, m);
+    const bar = d.q('.nt-bar small').textContent;
+    const dayNum = String(later.getDate());
+    assert.ok(bar.startsWith('Away until about ') && bar.includes(dayNum) && !/\d:\d\d/.test(bar), `days away, the narrow bar says the day alone: ${bar}`);
+    const note = d.q('[data-novie-away]').textContent; assert.ok(note.includes(dayNum) && /, \d+:\d\d/.test(note), `the note says day and time: ${note}`);
+  });
+
+  // 2b. A few hours ahead the time alone is enough, also when it falls after midnight (in an evening run it does)
+  for (const hours of [1, 4, 8, 11.9]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + hours * 3600_000).toISOString() }); await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /^Away until about \d+:\d\d(?:\s?[ap]m)?$/i, `${hours} h`);
+  });
+
+  // 3. `until` (unlock expiry) is NEVER read when `wakes` is absent
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: null });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // 4. Past `wakes` behaves identically to ordinary away (even with future `until`)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() - 60_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // 5. Connection loss after asleep clears wakes so it never shows "Away until about..."
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /Asleep until/);
+    m.she.down = true;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+  });
+});
+
+test('review #4921 probes: awayUntil is set only by fresh status; cleared on refused send, failed reply, live loss, and stale clock', async () => {
+  // Probe 7a: asleep + future wakes, POST /send returns 503 away -> never leaks asleep wakes
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /Asleep until/);
+    m.she.send = () => refuse('away', 503);
+    tab.type('Hello');
+    await d.act(async () => { await tab.send(); });
+    assert.equal(tab.awayUntil(), null, '7a: send refused must clear awayUntil');
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.match(d.q('[data-novie-note="away"]').textContent, /Your message is back in the box/);
+  });
+
+  // Probe 7b2: already away + future wakes, POST /send returns 503 away -> clears awayUntil immediately
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.ok(d.q('[data-novie-away]'));
+    m.she.send = () => refuse('away', 503);
+    tab.type('Ping');
+    await d.act(async () => { await tab.send(); });
+    assert.equal(tab.awayUntil(), null, '7b2: refused send must drop kept-message claim');
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+  });
+
+  // Probe 7b: asleep + future wakes, SSE reply failed (kept / away) -> never leaks asleep wakes
+  for (const code of ['kept', 'away']) {
+    await withDom(server, {}, async (d) => {
+      const m = madeUp();
+      const wake = new Date(Date.now() + 3600_000).toISOString();
+      Object.assign(m.she, { novie: 'asleep', wakes: wake });
+      const { tab } = await page(d, m);
+      tab.type('Night msg');
+      await d.act(async () => {
+        void tab.send();
+        await tick();
+        m.say({ event: 'accepted', run: 'r_1' }, { event: 'asleep', until: wake }, { event: 'reply', run: 'r_1', result: 'failed', code, text: '' }, { event: 'end' });
+        await tick();
+      });
+      assert.equal(tab.awayUntil(), null, `7b (${code}): failed reply must not show awayUntil from asleep`);
+      assert.equal(d.q('[data-novie-away]'), null);
+      assert.doesNotMatch(d.q('.nt-bar small').textContent, /Away until about/);
+    });
+  }
+
+  // Probe 7b-from-away: starting from away + future wakes, SSE reply failed (away) clears awayUntil immediately
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.ok(d.q('[data-novie-away]'));
+    tab.type('Check');
+    await d.act(async () => {
+      void tab.send();
+      await tick();
+      m.say({ event: 'accepted', run: 'r_a1' }, { event: 'reply', run: 'r_a1', result: 'failed', code: 'away', text: '' }, { event: 'end' });
+      await tick();
+    });
+    // Check right after `reply` failed, before `m.cut()` triggers the immediate `0 ms` refresh(true) against /status.
+    assert.equal(tab.awayUntil(), null, '7b-from-away: failed reply must clear awayUntil');
+    assert.equal(d.q('[data-novie-away]'), null);
+    m.cut();
+  });
+
+  // Probe 7c: away + future wakes + active live, connection drop -> shows No connection, drops [data-novie-away]
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + 3600_000).toISOString(), runs: ['r_1'], messages: [line('m_1', 'him', 'Working?')] });
+    const { tab } = await page(d, m);
+    assert.ok(tab.snapshot().live);
+    assert.ok(d.q('[data-novie-away]'));
+    m.she.down = true;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.awayUntil(), null, '7c: live loss must clear awayUntil');
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.match(d.q('.nt-bar small').textContent, /No connection/);
+  });
+
+  // Probe 7d: state older than KNOWN_MS (3 min) with no server answer -> clears awayUntil
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    let clock = Date.now();
+    m.deps.now = () => clock;
+    Object.assign(m.she, { novie: 'away', wakes: new Date(clock + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.ok(d.q('[data-novie-away]'));
+    clock += 181_000;
+    assert.equal(tab.sure(), false);
+    assert.equal(tab.awayUntil(), null, '7d: stale state past KNOWN_MS must return null from awayUntil()');
+    await d.act(async () => { await tab.glance(); });
+    // Now verify with visible=false so no refresh answers: age() via glance drops the stale banner
+    m.deps.visible = () => false;
+    Object.assign(m.she, { novie: 'away', wakes: new Date(clock + 3600_000).toISOString() });
+    await d.act(async () => { await tab.look(); });
+    m.deps.visible = () => true;
+    clock += 181_000;
+    assert.equal(tab.sure(), false);
+    assert.equal(tab.awayUntil(), null, '7d: stale state stays null while server is silent');
+  });
+
+  // Probe 1b: non-string numeric wakes (2030) must be ignored
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: 2030 });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null, '1b: non-string wakes must be ignored');
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // Probe 1c: far-future wakes (2099) must cap timer wait at AN_HOUR (no 32-bit overflow)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: '2099-01-01T00:00:00Z' });
+    await page(d, m);
+    assert.deepEqual(m.waiting(), [3_600_000], '1c: far-future wakes must cap wait at 1 hour');
+  });
+});
+
+test('review #4921 probe 5a: kept message during >1h away and >1h asleep never burns looks or turns silent before return', async () => {
+  // Away for 2 hours with kept message
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    let clock = Date.now();
+    m.deps.now = () => clock;
+    const wakeAt = clock + 2 * 3_600_000;
+    Object.assign(m.she, { novie: 'away', wakes: new Date(wakeAt).toISOString() });
+    const { tab } = await page(d, m);
+    tab.type('Check my notes when you are back');
+    await d.act(async () => {
+      void tab.send();
+      await tick();
+      m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'failed', code: 'kept', text: '' }, { event: 'end' });
+      m.cut();
+      await tick();
+    });
+    // First 30 s poll re-confirms planned away (restores awayUntil, keeps looks at 120)
+    clock += 30_000;
+    await d.act(async () => { await m.next(30_000); });
+    assert.ok(tab.awayUntil(), 'status restores awayUntil');
+    assert.deepEqual(m.waiting(), [3_600_000], 'must wait 1h cap instead of polling every 30s during away');
+    assert.equal(d.q('[data-novie-failed="kept"]').textContent, 'Novie has your message and answers it as soon as she is back.', 'why she is away stands in the bar and the note; here no reason that may be wrong');
+    assert.equal(d.q('[data-novie-failed="silent"]'), null);
+
+    // 1 hour passes (still away): looks must NOT burn down, must NOT turn silent
+    clock += 3_600_000;
+    await d.act(async () => { await m.next(3_600_000); });
+    assert.equal(d.q('[data-novie-failed="silent"]'), null, 'must never turn silent before return');
+    const [nextMs] = m.waiting();
+    assert.ok(nextMs > 3_500_000 && nextMs <= 3_600_000, `second leg waits until wakes, got ${nextMs}`);
+
+    // Now she returns with her answer in history
+    clock += nextMs;
+    Object.assign(m.she, { novie: 'awake', wakes: null, messages: [line('m_1', 'him', 'Check my notes when you are back'), line('m_2', 'novie', 'All checked!')] });
+    await d.act(async () => { await m.next(nextMs); });
+    assert.match(d.q('.nt-bar small').textContent, /Awake/);
+    assert.match(d.text(), /All checked!/, 'history MUST be fetched when she returns');
+    assert.equal(d.q('[data-novie-failed]'), null);
+  });
+
+  // Asleep for 5 hours with kept message (same invariant holds!)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    let clock = Date.now();
+    m.deps.now = () => clock;
+    const wakeAt = clock + 5 * 3_600_000;
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(wakeAt).toISOString() });
+    const { tab } = await page(d, m);
+    tab.type('For the morning');
+    await d.act(async () => {
+      void tab.send();
+      await tick();
+      m.say({ event: 'accepted', run: 'r_s1' }, { event: 'reply', run: 'r_s1', result: 'failed', code: 'kept', text: '' }, { event: 'end' });
+      m.cut();
+      await tick();
+    });
+    // First 30 s poll re-confirms asleep (keeps looks untouched, waits 1h cap)
+    clock += 30_000;
+    await d.act(async () => { await m.next(30_000); });
+    assert.deepEqual(m.waiting(), [3_600_000], 'asleep waits 1h cap instead of 30s');
+    for (let h = 0; h < 4; h += 1) {
+      clock += 3_600_000;
+      await d.act(async () => { await m.next(3_600_000); });
+      assert.equal(d.q('[data-novie-failed="silent"]'), null, `must not turn silent at hour ${h + 1} of sleep`);
+    }
+    const [lastMs] = m.waiting();
+    clock += lastMs;
+    Object.assign(m.she, { novie: 'awake', wakes: null, messages: [line('m_1', 'him', 'For the morning'), line('m_2', 'novie', 'Good morning!')] });
+    await d.act(async () => { await m.next(lastMs); });
+    assert.match(d.text(), /Good morning!/, 'history MUST be fetched when she wakes');
+    assert.equal(d.q('[data-novie-failed]'), null);
+  });
+});
+
 /** He says "Hello" and her answer fails, for this reason. */
 async function ends(m, tab, code, text = 'Half', words = 'Hello') {
   tab.type(words);
@@ -1187,7 +1473,7 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     const { tab } = await page(d, m);
     m.she.novie = 'away';
     await d.act(async () => { await ends(m, tab, 'kept', ''); });
-    assert.match(d.q('[data-novie-failed="kept"]').textContent, /She has your message and answers it/);
+    assert.match(d.q('[data-novie-failed="kept"]').textContent, /^Novie has your message and answers it as soon as she is back\.$/);
     assert.doesNotMatch(d.q('.nt').textContent, /again/i);
     assert.deepEqual([tab.snapshot().draft, tab.snapshot().note, m.waiting()], ['', null, [30000]]);
     assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
@@ -1199,7 +1485,7 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     m.she.messages.push(line('m_1', 'him', 'Hello'));
     await d.act(async () => { await m.next(30000); });
     assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie back'], [30000]]);
-    assert.doesNotMatch(d.q('.nt').textContent, /restarting|again/i, 'she is there, so nothing says that she is restarting');
+    assert.doesNotMatch(d.q('.nt').textContent, /as soon as she is back|restarting|again/i, 'she is there, so nothing says that she is restarting');
     assert.match(d.q('[data-novie-failed="back"]').textContent, /^She has your message\./);
     m.she.messages.push(line('m_2', 'novie', 'Here I am.'));
     await d.act(async () => { await m.next(30000); });
@@ -2426,7 +2712,7 @@ test('her words go through the safe renderer: no script, no picture from elsewhe
     assert.equal(hers.querySelectorAll('script, img, [onerror], a[href^="javascript"]').length, 0, hers.innerHTML);
     assert.equal(hers.querySelector('strong').textContent, 'Bold');
     assert.equal(d.q('[data-novie-him]').textContent, '**mine** <b>x</b>');
-    assert.match(d.text(), /longer than shown here\. 2 pictures aren’t shown/);
+    assert.match(d.text(), /longer than shown here\. 2 pictures can’t be shown here/);
   });
 });
 
@@ -2612,7 +2898,7 @@ test('a tab that is gone leaves its draft to the next new one, the newest first;
     assert.equal((await at('t7')).box(), 'Pay the bill', 'the older one after it');
     // The browser is slow to say which tabs are open, and the page is there by then.
     d.w.localStorage.setItem('noevia.v2.novieTab.draft:t2', JSON.stringify({ user: 'u1', text: 'Call him', at: Date.now(), sent: { id: 'id-7', text: 'Call him', since: Date.now() } }));
-    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [] })); locks.query = slow.answer;
+    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [...open].map((t) => ({ name: `noevia.v2.novieTab.draft:${t}` })) })); locks.query = slow.answer; // t4 is still open: two drafts of the same millisecond would have no newest
     const late = await at('t9', { messages: [line('m_1', 'him', 'Call him'), line('m_2', 'novie', 'I will.')] });
     assert.deepEqual([late.tab.snapshot().at, late.box()], ['open', '']);
     slow.go(); await tick(10); assert.deepEqual([late.box(), kept('t9'), kept('t2')], ['', null, null], 'she has it, so it leaves the box at once');
@@ -2872,7 +3158,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3080,5 +3366,427 @@ test('on the page: a dot beside it and a word for a screen reader, its time abov
     await d.act(async () => { tab.saw('m_b2'); await tick(); });
     assert.equal(d.q('[data-novie-wrote]'), null); assert.equal(d.text(), ', awake');
     tab.close();
+  });
+});
+
+test('review #4921: only the line broke, and she is away until later: looked for a few times with growing gaps, never without a pause, then said to be gone', async () => {
+  // (Asleep she is asked once when she wakes, as before.)
+  for (const mood of ['away']) await withDom(server, {}, async (d) => {
+    const m = madeUp(); let clock = Date.now(); m.deps.now = () => clock;
+    const { tab } = await page(d, m);
+    tab.type('Are you there?');
+    Object.assign(m.she, { novie: mood, wakes: new Date(clock + 2 * 3_600_000).toISOString() });
+    await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_b1' }, { event: 'reply', run: 'r_b1', result: 'failed', code: 'away', text: '' }, { event: 'end' }); m.cut(); await tick(); });
+    const gaps = [];
+    for (let n = 0; n < 30 && !d.q('[data-novie-failed="gone"]'); n += 1) { const [ms] = m.waiting(); assert.ok(ms !== undefined, `${mood}: something is waited for`); gaps.push(ms); clock += ms; await d.act(async () => { await m.next(ms); }); }
+    assert.ok(d.q('[data-novie-failed="gone"]'), `${mood}: it ends (${gaps})`);
+    assert.ok(gaps.length <= 13 && gaps.filter((ms) => ms < 1000).length <= 1, `${mood}: with pauses (${gaps})`);
+    assert.ok(m.waiting().every((ms) => ms > 60_000), `${mood}: then only her return is waited for (${m.waiting()})`);
+  });
+});
+
+test('pictures: small in the talk, large at a press, to save under a plain name; what can\'t be fetched is asked for once more and then said', async () => {
+  const pic = (n, type = 'image/png') => ({ picture: `p_${n}`, type, size: 100 });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = [
+      { ...line('m_1', 'him', 'Look'), at: '2026-12-24T10:00:00Z', pictures: 1, shown: [pic(1, 'image/jpeg')] },
+      { ...line('m_2', 'novie', 'Two lemons.'), at: '2026-12-24T10:01:00Z', pictures: 3, shown: [pic(2), pic(3, 'image/webp'), { picture: 'p_bad', type: 'image/svg+xml', size: 1 }, 'x', null] },
+      { ...line('m_3', 'novie', ''), pictures: 1, shown: [pic(4, 'image/gif')] }];
+    await page(d, m);
+    const all = d.qa('[data-novie-picture] img').map((i) => i.getAttribute('src'));
+    assert.deepEqual(all, [1, 2, 3, 4].map((n) => `/api/novie-tab/picture?picture=p_${n}`), 'only the four kinds, only from this app');
+    assert.match(d.text(), /1 picture can’t be shown here/, 'the third of hers is told');
+    assert.deepEqual(d.qa('button[data-novie-picture]').map((b) => b.getAttribute('aria-label')), ['Open large: Your picture', 'Open large: A picture from Novie, 1 of 2', 'Open large: A picture from Novie, 2 of 2', 'Open large: A picture from Novie']);
+    await d.click(d.qa('button[data-novie-picture]')[2]);
+    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('a[download]');
+    assert.deepEqual([large.querySelector('img').getAttribute('src'), save.getAttribute('download'), save.getAttribute('href')], ['/api/novie-tab/picture?picture=p_3', 'novie-2026-12-24-2.webp', '/api/novie-tab/picture?picture=p_3']);
+    await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-large]'));
+    // Gone: the history is read again once, the picture asked for once more, and then it is said. Nothing goes on asking.
+    const reads = () => m.asked.filter((x) => /^\/history/.test(x.p)).length, before = reads(), broken = async () => { const i = d.qa('[data-novie-picture] img').at(-1); await d.act(async () => { i.dispatchEvent(new d.w.Event('error')); await tick(20); }); };
+    await broken(); assert.equal(d.qa('[data-novie-picture] img').length, 4, 'once more'); const after = reads(); assert.ok(after > before, 'the history was looked at');
+    await broken(); assert.match(d.q('[data-novie-picture=gone]').textContent, /There was a picture here/); await d.settle(60); assert.equal(reads(), after);
+  });
+  // Nine at once are one look at the history, and none is asked for again before it is there.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); m.she.messages = [{ ...line('m_1', 'him', ''), pictures: 1, shown: [pic(0)] }, { ...line('m_2', 'novie', 'Nine.'), pictures: 9, shown: Array.from({ length: 9 }, (_, i) => pic(i + 1)) }];
+    await page(d, m); assert.equal(d.q('[data-line=m_1]').hasAttribute('data-novie-pictures'), true, 'his picture without a word keeps the place of its message');
+    const n = m.asked.length, keys = () => d.qa('[data-novie-picture] img'), first = keys(); const wait = held(() => status()); m.she.answer['/status'] = wait.answer;
+    await d.act(async () => { for (const i of first) i.dispatchEvent(new d.w.Event('error')); await tick(20); });
+    assert.equal(m.asked.slice(n).filter((x) => x.p === '/status').length, 1); assert.ok(keys().every((i, k) => i === first[k]), 'they wait');
+    delete m.she.answer['/status']; await d.act(async () => { wait.go(); await tick(30); }); assert.ok(keys().length === 10 && keys().every((i, k) => i !== first[k]), 'then each is asked for once more');
+  });
+  // An answer that has just come, and one of an older server that only counts.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); const { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Draw'); void tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Here.', cut: false, pictures: 1, shown: [pic(9)] }, { event: 'end' }); m.cut(); await tick(20); });
+    assert.equal(d.q('[data-novie-picture] img').getAttribute('src'), '/api/novie-tab/picture?picture=p_9');
+  });
+});
+
+function fakeFiles(over = {}) {
+  const calls = { uploads: [], dropped: [], jpegs: 0 };
+  let n = 0;
+  const deps = {
+    upload: async (blob, said, progress) => { calls.uploads.push({ size: blob.size, said }); progress(0.5); return `f_${n += 1}`; },
+    toJpeg: async (blob) => { calls.jpegs += 1; return new Blob([blob], { type: 'image/jpeg' }); },
+    preview: async () => 'data:image/jpeg;base64,AAAA',
+    sha256: async () => 'a'.repeat(64),
+    drop: async (ids) => { calls.dropped.push(...ids); },
+    uuid: () => `fk-${n += 1}`,
+    rest: async () => {},
+    ...over,
+  };
+  return { deps, calls };
+}
+
+test('files: without files:true in status there is no plus, no file input, and paste/drop do nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), ff = fakeFiles();
+    m.deps.files = ff.deps;
+    const { tab } = await page(d, m);
+    assert.equal(tab.snapshot().takesFiles, false);
+    assert.equal(d.q('[data-novie-plus]'), null);
+    assert.equal(d.q('[data-novie-files]'), null);
+    // Switching from a door with files to one without clears pending files and hides `+`.
+    m.she.files = true;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => {
+      if (url.endsWith('/status')) return new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 });
+      return prevFetch(url, init);
+    };
+    await d.act(async () => { await tab.look(); });
+    assert.ok(d.q('[data-novie-plus]'));
+    await d.act(async () => { tab.files.add([new File(['abc'], 'note.txt', { type: 'text/plain' })]); await tick(); });
+    assert.equal(tab.snapshot().files.length, 1);
+    m.deps.fetch = prevFetch;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.snapshot().takesFiles, false);
+    assert.equal(tab.snapshot().files.length, 0);
+    assert.equal(d.q('[data-novie-plus]'), null);
+    tab.close();
+  });
+});
+
+test('files: limits, HEIC conversion/failure, retry, drop, reload persistence, and send without words', async () => {
+  await withDom(server, {}, async (d) => {
+    const { keptFiles, claimNovieHints, clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    let failNext = null;
+    const ff = fakeFiles({
+      upload: async (blob, said, progress) => {
+        ff.calls.uploads.push({ size: blob.size, said });
+        progress(0.5);
+        if (failNext) { const err = Object.assign(new Error(failNext), { code: failNext }); failNext = null; throw err; }
+        return `f_${ff.calls.uploads.length}`;
+      },
+    });
+    const m = madeUp();
+    m.deps.files = ff.deps;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => {
+      if (url.endsWith('/status')) return new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 });
+      return prevFetch(url, init);
+    };
+    const NovieTab = await load(d);
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.equal(tab.snapshot().takesFiles, true);
+
+    // Empty file and >25 MB file are refused locally without uploading.
+    const huge = new File(['x'], 'huge.bin');
+    Object.defineProperty(huge, 'size', { value: 26 * 1024 * 1024 });
+    tab.files.add([new File([], 'empty.txt', { type: 'text/plain' })]);
+    tab.files.add([huge]);
+    await tick();
+    assert.equal(tab.snapshot().files.find((f) => f.name === 'empty.txt').why, 'empty');
+    assert.equal(tab.snapshot().files.find((f) => f.name === 'huge.bin').why, 'too_large');
+    assert.equal(ff.calls.uploads.length, 0);
+    for (const f of [...tab.snapshot().files]) tab.files.remove(f.key);
+
+    // HEIC converts to JPEG where browser can.
+    tab.files.add([new File(['heicbytes'], 'photo.HEIC', { type: 'image/heic' })]);
+    await tick();
+    assert.equal(ff.calls.jpegs, 1);
+    assert.equal(tab.snapshot().files[0].name, 'photo.jpg');
+    assert.ok(tab.snapshot().files[0].id);
+
+    // Retry once on file_broken succeeds automatically; remove calls drop.
+    failNext = 'file_broken';
+    tab.files.add([new File(['data'], 'doc.pdf', { type: 'application/pdf' })]);
+    await tick();
+    assert.equal(tab.snapshot().files.length, 2);
+    assert.ok(tab.snapshot().files[1].id);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 2);
+
+    // Another account wipes kept files; same account keeps them across reload.
+    claimNovieHints('u1');
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 2);
+    tab.files.remove(tab.snapshot().files[1].key);
+    await tick();
+    assert.deepEqual(ff.calls.dropped, ['f_3']);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 1);
+
+    // Send with no words (picture only).
+    const sending = tab.send();
+    await tick();
+    assert.deepEqual(sent(m), [{ message_id: 'id-1', text: '', files: ['f_1'] }]);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 0);
+    m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Got it.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
+    m.cut();
+    await sending;
+
+    // HEIC conversion failure reports `heic`.
+    const badHeic = fakeFiles({ toJpeg: async () => { throw new Error('unsupported'); } });
+    const m2 = madeUp();
+    m2.deps.files = badHeic.deps;
+    const t2 = new NovieTab('u2', m2.deps);
+    t2.files.add([new File(['heic'], 'pic.heic', { type: 'image/heic' })]);
+    await tick();
+    assert.equal(t2.snapshot().files[0].why, 'heic');
+    assert.equal(badHeic.calls.uploads.length, 0);
+
+    // 10-file cap.
+    const t3 = new NovieTab('u3', m.deps);
+    assert.equal(t3.files.add(Array.from({ length: 12 }, (_, i) => new File(['x'], `f${i}.txt`))), false);
+    assert.equal(t3.snapshot().files.length, 10);
+    t3.close();
+    t2.close();
+    tab.close();
+    claimNovieHints('someone-else');
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 0);
+  });
+});
+
+test('files: two tabs keep separate file lists; closing or sending in one never drops or sends the other’s files', async () => {
+  await withTabs(async ({ d, open, at }) => {
+    const { keptFiles, clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const makeFiles = () => {
+      let n = 0;
+      return fakeFiles({ upload: async () => `f_${++n}` });
+    };
+    const fa = makeFiles(), fb = makeFiles();
+    const a = await at('t1');
+    // Re-open with per-tab file deps.
+    a.tab.close();
+    const NovieTab = await load(d);
+    const ma = madeUp(true), mb = madeUp(true), mc = madeUp(true);
+    ma.deps.tab = () => 't1'; ma.deps.files = fa.deps;
+    mb.deps.tab = () => 't2'; mb.deps.files = fb.deps;
+    mc.deps.tab = () => 't3'; mc.deps.files = makeFiles().deps;
+    for (const mm of [ma, mb, mc]) {
+      const prev = mm.deps.fetch;
+      mm.deps.fetch = async (url, init) => (url.endsWith('/status')
+        ? new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 })
+        : prev(url, init));
+    }
+    const tabA = new NovieTab('u1', ma.deps); await tabA.open();
+    tabA.files.add([new File(['secret'], 'secret.pdf', { type: 'application/pdf' })]);
+    await tick();
+    assert.deepEqual(tabA.snapshot().files.map((f) => f.id), ['f_1']);
+
+    // Tab B opens while Tab A is open: must NOT see, steal, drop, or send Tab A's file.
+    const tabB = new NovieTab('u1', mb.deps); await tabB.open(); await tick();
+    assert.deepEqual(tabB.snapshot().files, [], 'Tab B must not steal Tab A’s uploaded file');
+    tabB.files.add([new File(['other'], 'other.pdf', { type: 'application/pdf' })]);
+    await tick();
+    assert.deepEqual(tabB.snapshot().files.map((f) => f.name), ['other.pdf']);
+    tabB.files.remove(tabB.snapshot().files[0].key);
+    await tick();
+    assert.deepEqual(fb.calls.dropped, ['f_1'], 'Tab B only drops its own file');
+    assert.deepEqual(tabA.snapshot().files.map((f) => f.id), ['f_1'], 'Tab A keeps its file ready');
+    tabB.type('Hello from B');
+    const sendingB = tabB.send(); await tick();
+    assert.deepEqual(sent(mb), [{ message_id: 'id-1', text: 'Hello from B' }], 'Tab B sends no file from Tab A');
+    mb.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Hi.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
+    mb.cut();
+    await sendingB;
+
+    // Tab A reloads with the same tab name: restores its own file.
+    const tabA2 = new NovieTab('u1', ma.deps); await tabA2.open();
+    assert.deepEqual(tabA2.snapshot().files.map((f) => f.id), ['f_1'], 'Tab A keeps its file across reload');
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 1);
+    assert.equal(keptFiles('u1', 't2', Date.now()).length, 0);
+
+    // Tab A closes (lock released); a new Tab C picks up Tab A’s left file.
+    open.delete('t1');
+    const tabC = new NovieTab('u1', mc.deps); await tabC.open(); await tick(10);
+    assert.deepEqual(tabC.snapshot().files.map((f) => f.id), ['f_1'], 'closed tab leaves its file to the next empty tab');
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 0);
+    assert.equal(keptFiles('u1', 't3', Date.now()).length, 1);
+
+    // Without Web Locks, a second tab never steals another tab’s files.
+    const savedLocks = globalThis.navigator.locks;
+    delete globalThis.navigator.locks;
+    try {
+      const md = madeUp(true); md.deps.tab = () => 't4'; md.deps.files = makeFiles().deps;
+      const tabD = new NovieTab('u1', md.deps); await tabD.open(); await tick(10);
+      assert.deepEqual(tabD.snapshot().files, [], 'without Web Locks, never steal another tab’s files');
+      assert.equal(keptFiles('u1', 't3', Date.now()).length, 1);
+      tabD.close();
+    } finally {
+      Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: savedLocks });
+    }
+
+    tabC.close(); tabA2.close(); tabB.close();
+  });
+});
+
+test('files: filenames are cleaned and shortened (including HEIC -> .jpg)', async () => {
+  await withDom(server, {}, async (d) => {
+    const { clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const sentNames = [];
+    const ff = fakeFiles({
+      toJpeg: async () => new Blob(['jpeg'], { type: 'image/jpeg' }),
+      upload: async (_blob, said) => {
+        const params = new URLSearchParams(said);
+        sentNames.push(params.get('name'));
+        return `f_${sentNames.length}`;
+      },
+    });
+    const m = madeUp();
+    m.deps.files = ff.deps;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => (url.endsWith('/status')
+      ? new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 })
+      : prevFetch(url, init));
+    const NovieTab = await load(d);
+    const tab = new NovieTab('u1', m.deps); await tab.open();
+
+    // 252-char extensionless HEIC becomes <= 255 chars ending in .jpg.
+    const longHeic = new File(['heic'], 'a'.repeat(252), { type: 'image/heic' });
+    // Hostile path separators, .., bidi override, invisible char, line separator.
+    const hostile = new File(['x'], '../../dir\\sub/re..port\u{202e}\u{200b}\u{2028}.pdf', { type: 'application/pdf' });
+    // 300-char .pdf preserves extension within 255 chars.
+    const longPdf = new File(['x'], `${'b'.repeat(300)}.pdf`, { type: 'application/pdf' });
+    tab.files.add([longHeic, hostile, longPdf]);
+    await tick();
+
+    assert.equal(sentNames.length, 3);
+    assert.ok(Array.from(sentNames[0]).length <= 255 && sentNames[0].endsWith('.jpg'), `heic name len=${Array.from(sentNames[0]).length} name=${sentNames[0]}`);
+    assert.equal(sentNames[1], 're.port.pdf');
+    assert.ok(!/[\\/]|\.\.|[\u{202e}\u{200b}\u{2028}]/u.test(sentNames[1]));
+    assert.ok(Array.from(sentNames[2]).length <= 255 && sentNames[2].endsWith('.pdf'), `pdf name len=${Array.from(sentNames[2]).length}`);
+    tab.close();
+  });
+});
+
+test('files: bad_request is wrong, not too_old', async () => {
+  await withDom(server, {}, async (d) => {
+    const { clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const bad = fakeFiles({
+      upload: async () => { throw Object.assign(new Error('bad'), { code: 'bad_request' }); },
+    });
+    const m2 = madeUp();
+    m2.deps.files = bad.deps;
+    const NovieTab = await load(d);
+    const t2 = new NovieTab('u1', m2.deps);
+    t2.files.add([new File(['x'], 'note.txt', { type: 'text/plain' })]);
+    await tick();
+    assert.equal(t2.snapshot().files[0].why, 'wrong');
+    t2.close();
+  });
+});
+
+test('files: door restart (not_found) keeps his words and names files to choose again, and tellNow is ignored with files', async () => {
+  await withDom(server, {}, async (d) => {
+    const { clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const m = madeUp(), ff = fakeFiles();
+    m.deps.files = ff.deps;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => {
+      if (url.endsWith('/status')) return new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true, steer: true }), { status: 200 });
+      return prevFetch(url, init);
+    };
+    const NovieTab = await load(d);
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    // Simulate a file restored from before a reload (no local blob).
+    tab.files.restore([{ file: 'f_old', name: 'tax.pdf', size: 100 }]);
+    tab.type('Here is my form');
+    m.she.send = () => refuse('not_found', 409);
+    await tab.send();
+    assert.equal(tab.snapshot().draft, 'Here is my form', 'box keeps his words');
+    assert.deepEqual(tab.snapshot().note.names, ['tax.pdf'], 'names the file he must pick again');
+    assert.equal(tab.snapshot().files[0].why, 'gone');
+    tab.files.remove(tab.snapshot().files[0].key);
+
+    // While she answers, tellNow does nothing when files are attached.
+    m.she.send = null;
+    tab.type('first');
+    const first = tab.send();
+    await tick();
+    m.say({ event: 'accepted', run: 'r_1' });
+    await tick();
+    tab.files.add([new File(['abc'], 'extra.txt', { type: 'text/plain' })]);
+    await tick();
+    tab.type('hint with file');
+    const before = m.asked.filter((a) => a.p === '/send').length;
+    await tab.tellNow();
+    assert.equal(m.asked.filter((a) => a.p === '/send').length, before, 'never sent as steer hint');
+    m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Done.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
+    m.cut();
+    await first;
+    tab.close();
+  });
+});
+
+test('a device without her passkey: why it stays locked, and the way over his phone; nothing about what is signed changes', async () => {
+  const locked = async (error, caps, fn) => withDom(server, {}, async (d) => {
+    const had = Object.getOwnPropertyDescriptor(d.w, 'PublicKeyCredential');
+    if (caps !== null) d.w.PublicKeyCredential = Object.assign(function PublicKeyCredential() {}, caps ? { getClientCapabilities: async () => caps } : {});
+    try {
+      const m = madeUp(), asks = []; m.she.unlocked = false; const options = { challenge: 'x', rpId: 'app.example', allowCredentials: [{ type: 'public-key', id: 'k' }], userVerification: 'required' };
+      const touch = m.deps.touch; m.deps.touch = async (o) => { asks.push(o); if (error) throw Object.assign(new Error('x'), { name: error }); return touch(o); };
+      const { tab } = await page(d, m); await d.settle(20); const n = asks.length;
+      if (tab.snapshot().at !== 'locked') tab.lock?.(); await d.settle(20);
+      await fn({ d, m, tab, asks, n, options, error: (e) => { error = e; } });
+    } finally { if (had) Object.defineProperty(d.w, 'PublicKeyCredential', had); else delete d.w.PublicKeyCredential; }
+  });
+  await locked('NotAllowedError', false, async ({ d, asks }) => {
+    await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); const plain = asks.at(-1); assert.equal('hints' in plain, false);
+    assert.match(d.q('[data-novie-key]').textContent, /only with the passkey that was set up for her[^]*the browser shows a code/);
+    await d.click(d.q('[data-novie-phone]')); await d.settle(20); const { hints, ...rest } = asks.at(-1); assert.deepEqual([hints, rest], [['hybrid'], plain], 'the browser begins with its code; everything else is the same');
+  });
+  await locked('NotAllowedError', { hybridTransport: false }, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); await d.settle(20); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /open her on one that does/); });
+  await locked('SecurityError', false, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null, 'not under the sentence that passkeys do not work here'); });
+  await locked('Error', null, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /don.t work in this browser or app/); });
+});
+
+test('a page or a drawing in her answer can be looked at behind the wall: nothing of it stands in this page, its scripts never run, and only those two kinds', async () => {
+  const evil = '<h1 style="color:red">Lemons</h1><img src=x onerror="window.__bad=1"><script>window.__bad=1</script><meta http-equiv="Content-Security-Policy" content="default-src *">';
+  const svg = '<svg viewBox="0 0 9 9" onload="window.__bad=1"><script>window.__bad=1</script><circle r="4"/></svg>';
+  const fence = (l, c) => '```' + l + '\n' + c + '\n```';
+  await withDom(server, {}, async (d) => {
+    globalThis.DOMParser = d.w.DOMParser;
+    const { drawable, walled, asPicture, POLICY, MOST } = await d.ssr('/src/v2/lib/wall.ts');
+    assert.deepEqual([['<h1>x</h1>', 'html'], ['<!DOCTYPE html><p>', ''], [svg, 'svg'], [svg, ''], ['<?xml version="1.0"?>\n' + svg, 'xml'], [svg, 'html'], ['<b>', ''], ['x=1', 'js'], ['<a/>', 'xml'], ['', 'html'], ['x'.repeat(MOST + 1), 'html']].map(([c, l]) => drawable(c, l)), ['page', 'page', 'drawing', 'drawing', 'drawing', 'drawing', null, null, null, null, null]);
+    assert.ok(walled(evil).startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${POLICY}">`), 'ours is first'); assert.ok(!/script-src|https?:|\*|connect/.test(POLICY)); assert.ok(!/<script|default-src \*/.test(walled(evil).slice(20 + POLICY.length)) && /<h1 style="color:red">Lemons/.test(walled(evil)), 'hers comes after it, without what the policy has no say over');
+    const left = walled('<html lang="nl"><head><link rel="preconnect" href="//x.y"><meta http-equiv="refresh" content="0;url=//x.y"><base href="//x.y"><style>p{color:red}</style></head><body class="b"><a href="#in" ping="//x.y">in</a><a href="//x.y">out</a><svg><a xlink:href="//x.y"><text>t</text></a></svg><iframe srcdoc="<link rel=preconnect href=//x.y>"></iframe><template shadowrootmode="open"><link rel="preconnect" href="//x.y"></template><p>stays</p></body></html>');
+    assert.ok(!/x\.y|<iframe|<template|<base|refresh/.test(left), left); assert.ok(left.includes('<style>p{color:red}</style>') && left.includes('<body class="b"><a href="#in">in</a><a>out</a>') && left.includes('<p>stays</p>'), left);
+    // Ways a link came through before (reviewer, Dec 28): hidden until the page is read a second time, on MathML, written by an animation, on a picture that is none. What is harmless stays.
+    for (const c of ['<form><math><mtext></form><form><mglyph><style></math><a href="http://x.y/m">Click</a></style></mglyph></form></mtext></math></form>', '<math href="//x.y"><mrow xlink:href="//x.y"><mtext href="//x.y">t</mtext></mrow></math>', '<math><image href="data:text/html,<meta http-equiv=refresh content=0;url=//x.y>">t</image><feImage href="data:image/png,//x.y">t</feImage></math>', '<svg><image href="data:text/html,//x.y"/></svg>', '<svg><a><set attributeName="href" to="//x.y"/><animate attributeName="xlink:href" values="//x.y"/><set to="//x.y"/><text>t</text></a></svg>']) assert.ok(!/x\.y/.test(walled(c)), walled(c));
+    for (const c of ['<svg><circle r="4"><animate attributeName="r" to="9"></animate></circle><image href="data:image/png;base64,AA=="></image><use href=" #i"></use></svg>', '<p data-href="x">p</p>']) assert.ok(walled(c).includes(c), walled(c));
+    assert.equal(drawable('<!DOCTYPE  svg PUBLIC "a" "b"><svg/>', 'xml'), 'drawing');
+    assert.match(decodeURIComponent(asPicture(svg)), /^data:image\/svg\+xml;charset=utf-8,<svg xmlns=/);
+    // Comments before the drawing, a part inside with a namespace of its own, one that has it already: the drawing itself carries it, once.
+    const NS = 'xmlns="http://www.w3.org/2000/svg"', drawn = (c) => decodeURIComponent(asPicture(c)).split('utf-8,')[1];
+    assert.equal(drawn('<!-- <svg> icon -->\n<!-- two --><svg viewBox="0 0 1 1"/>'), `<!-- <svg> icon -->\n<!-- two --><svg ${NS} viewBox="0 0 1 1"/>`);
+    assert.equal(drawn('<svg aria-label="a > b"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"/></foreignObject></svg>'), `<svg ${NS} aria-label="a > b"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"/></foreignObject></svg>`);
+    assert.equal(drawn(`<svg ${NS}/>`), `<svg ${NS}/>`);
+    assert.deepEqual([['<!-- lemon --><!-- b --><svg/>', 'html'], ['<!-- lemon --><p>x</p>', 'html'], ['<!-- never closed <svg>', 'xml'], ['<!--a-->'.repeat(20000) + '<b>', 'xml']].map(([c, l]) => drawable(c, l)), ['drawing', 'page', null, null]);
+    const m = madeUp(); m.she.messages = [line('m_1', 'him', fence('html', '<p>mine</p>')), line('m_2', 'novie', `Here:\n\n${fence('html', evil)}\n\n${fence('svg', svg)}\n\n${fence('js', 'let a')}`)];
+    await page(d, m); const buttons = () => d.qa('[data-novie-preview]'); assert.deepEqual(buttons().map((b) => b.dataset.noviePreview), ['page', 'drawing']);
+    assert.equal(d.qa('.nt h1[style], .nt svg[viewBox="0 0 9 9"], .nt iframe').length, 0); assert.match(d.text(), /<h1 style="color:red">Lemons/, 'the code stays to be read');
+    await d.click(buttons()[0]); await d.waitFor(() => d.q('[data-novie-previewed=page]')); const frame = () => d.q('[data-novie-previewed] iframe');
+    assert.deepEqual([frame().getAttribute('sandbox'), frame().getAttribute('srcdoc') === walled(evil), frame().getAttribute('src'), frame().getAttribute('referrerpolicy')], ['', true, null, 'no-referrer']);
+    assert.match(d.q('[data-novie-still]').textContent, /scripts don’t run here/); assert.equal(d.q('[data-novie-previewed] button[data-novie-run]'), null);
+    const shut = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-previewed]')); }; await shut();
+    await d.click(buttons()[1]); const pic = await d.waitFor(() => d.q('[data-novie-previewed=drawing] img')); assert.ok(pic.getAttribute('src').startsWith('data:image/svg+xml')); assert.ok(!frame()); assert.equal(d.w.__bad, undefined);
   });
 });

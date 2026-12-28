@@ -300,7 +300,7 @@ function Answer({ turn, waits, more, mine, busy, token, unknown, onGrow, onAgain
   const [open, setOpen] = useState(false);
   const id = useId();
   useLayoutEffect(() => { if (open) onGrow(); }, [open, onGrow]);
-  const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
+  const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy && !mine} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
   const { answerState: s } = turn;
   if (s === 'with') return null; // it stands under the later message
   if (s === 'waiting') return waits ? <div className="msg-a min-w-0" data-mail={waits}><p role="status" className="dt-quiet">{t.plural('diary.talk.waits', waits)}</p></div> : null;

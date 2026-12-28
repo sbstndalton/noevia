@@ -262,6 +262,14 @@ export function listStorageFiles(relPath = ''): Promise<{ entries: StorageBrowse
   const segs = relPath.split('/').filter(Boolean).map(encodeURIComponent).join('/');
   return getJson<{ entries: StorageBrowseEntry[] }>(segs ? `/api/integrations/storage/files/${segs}` : '/api/integrations/storage/files');
 }
+export interface StorageFilePreview { name: string; content: string; truncated: boolean }
+/** Read one text file from connected storage (POST /api/integrations/storage/file). Read-only; never changes storage. */
+export const readStorageFile = (path: string) =>
+  postJson<StorageFilePreview>('/api/integrations/storage/file', { path });
+export interface StorageFolderCreated { path: string; existed: boolean }
+/** Create one folder in connected storage (POST /api/integrations/storage/folder, MKCOL only; never overwrites or deletes). */
+export const createStorageFolder = (path: string) =>
+  postJson<StorageFolderCreated>('/api/integrations/storage/folder', { path });
 /** #770: the server checks a WebDAV/Nextcloud login before saving. A rejected login throws an
  *  error carrying `code: 'storageLoginRejected'`; an unreachable server saves with `warningCode`. */
 export type StorageSaveResult = StorageConnection & { warning?: string; warningCode?: 'storageUnverified' | 'storageThrottled'; status?: number; reason?: 'redirect' | 'timeout' | 'network'; retryAfter?: number };
@@ -328,6 +336,33 @@ export type UploadStageKey = 'busy' | 'sending' | 'received' | 'queued' | 'saved
 export interface UploadProgress { stage: string; stageKey?: UploadStageKey; percent?: number }
 /** One source upload. A folder import's file (#1805) also carries its path inside the folder and the
  *  import id its plan answered; the server refuses a path that plan did not accept. */
+/** Why an upload wasn't taken: the server's `code`, `lost` when the line broke. */
+export class UploadRefused extends Error { constructor(readonly code: string) { super(code); } }
+/** Sends bytes as they are, with how much has gone (0 to 1); fetch can't tell that. Answers the JSON of a good answer. */
+export function uploadBytes(url: string, headers: Record<string, string>, body: Blob, progress: (part: number) => void, stop: AbortSignal): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (accountChangedElsewhere()) { reject(new AccountChangedError()); return; }
+    if (stop.aborted) { reject(new UploadRefused('lost')); return; }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    const csrf = csrfToken();
+    if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) progress(e.loaded / e.total); };
+    xhr.onerror = xhr.ontimeout = xhr.onabort = () => reject(new UploadRefused('lost'));
+    xhr.onload = () => {
+      if (hasApiMajorMismatchHeader(xhr.getResponseHeader('X-Noevia-API'), xhr.status)) window.dispatchEvent(new Event('noevia:api-mismatch'));
+      if (xhr.status === 401) { clearRequestCache(); window.dispatchEvent(new Event('noevia:unauthorized')); }
+      let value: { code?: unknown } | null = null;
+      try { value = JSON.parse(xhr.responseText); } catch { /* not JSON: refused below */ }
+      if (xhr.status >= 200 && xhr.status < 300 && value) resolve(value); else reject(new UploadRefused(typeof value?.code === 'string' ? value.code : 'wrong'));
+    };
+    stop.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.send(body);
+  });
+}
+
 export interface SourceUploadBody { name: string; dataBase64: string; relativePath?: string; importId?: string }
 
 /** #1805: what a folder import will do, before anything is uploaded. */
@@ -399,7 +434,7 @@ export async function uploadProjectFile(id: string, body: SourceUploadBody, prog
       const job = await getJson<{ done: boolean; stage?: string; status?: number; body?: { error?: string; code?: string; name: string; path: string; bytes: number; unchanged?: boolean; attachment?: { reduction?: { note: string }; assetId?: string; state?: string; group?: string; reason?: string; reasonId?: string; reasonParams?: Record<string, string | number> }; document?: { state?: string; error?: string; errorId?: string } } }>(response.poll);
       if (job.done) {
         if (job.status === 429 && used.n < BUSY_RETRY_DELAYS_MS.length) { await waitForBusy(progress, used); break; }
-        if ((job.status || 500) >= 400) throw failureWithCode(job.body?.error || 'Source processing failed', job.body?.code);
+        if ((job.status || 500) >= 400) throw failureWithCode(job.body?.error || 'Source processing failed', job.body?.code, job.status || 500);
         invalidateCached(WORKSPACE_KEY);
         progress({ stage: 'Saved', stageKey: 'saved', percent: 100 }); return job.body!;
       }

@@ -358,3 +358,14 @@ test('the Diary or the talk was switched off meanwhile: nothing begins by itself
   const e = diary(t, { dir: d.dir, time: d.time, may: () => on }); await e.talk.resumeNotes(e.dir, e.svc.call); await e.time.pass(20 * 60_000); assert.deepEqual(e.asked(), []);
   on = true; await e.send(3); await e.time.pass(60_000); assert.deepEqual(e.states(2, 3), ['with', 'complete']);
 });
+
+test('"Try again" pressed five times for a failed one while another answer is being made: it is answered once, with that one or right after it, and nothing else is asked', async (t) => {
+  for (const day of [DAY, '2030-05-01']) { // on the same day it goes along by itself; on an older day it is answered alone
+    const d = diary(t); d.svc.away = 'modelFailed'; await d.send(1, { day, at: `${DAY}T21:00:00-05:00` }); assert.equal(d.row(1, day).answer.state, 'failed');
+    d.svc.away = null; d.svc.hold = true; await d.send(2); const told = [];
+    for (let i = 0; i < 5; i += 1) { const r = d.ask({ exchangeId: ID(1), entryDay: day, entryTime: `${DAY}T21:00:00-05:00`, message: 'message 1' }); await settle(); told.push(types(r).join()); }
+    assert.deepEqual([...new Set(told)], ['saved:words,waiting,done']); assert.equal(d.svc.open.length, 1, 'one answer at a time');
+    await d.svc.speak(); if (day !== DAY) await d.svc.speak(); await d.time.pass(24 * 60 * 60_000);
+    assert.deepEqual(d.asked(), day === DAY ? [[1], [1, 2]] : [[1], [2], [1]]); assert.deepEqual([d.row(1, day).answer.state, d.row(2).answer.state], [day === DAY ? 'with' : 'complete', 'complete']);
+  }
+});

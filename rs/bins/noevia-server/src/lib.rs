@@ -21,11 +21,14 @@ pub mod autoengine_tune;
 pub mod autorouter_shadow;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
+pub mod autotune_guards;
 pub mod autotune_queue_routes;
 pub mod autotune_read_routes;
+pub mod autotune_restore_routes;
 pub mod autotune_resume_routes;
 pub mod autotune_runner;
 pub mod autotune_settings_routes;
+pub mod autotune_snapshots;
 pub mod autotune_untuned_routes;
 pub mod brain_harness;
 pub mod brain_mode_routes;
@@ -189,6 +192,7 @@ pub mod model_files_fit_testing {
     }
 }
 pub mod model_header_kind;
+pub mod model_helpers_routes;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
