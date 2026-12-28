@@ -103,7 +103,7 @@ async function view(browser, { w, h, lang, phone = false }) {
         if (name === 'picker') { await p.locator('[data-control=model] button').first().click(); await p.clock.runFor(1500); await wait(600); }
         const all = { side: 0, off: [], over: [], tight: [], small: [], burst: [], seen: 0 };
         for (const part of name === 'picker' ? [0] : [0, 0.5, 1]) {
-          await p.evaluate((x) => { const e = [...document.querySelectorAll('*')].filter((o) => o.scrollHeight > o.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(o).overflowY) && o.clientHeight > 150).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]; if (e) e.scrollTop = x * (e.scrollHeight - e.clientHeight); }, part); await wait(150);
+          await p.evaluate((x) => { const e = [...document.querySelectorAll('*')].filter((o) => o.scrollHeight > o.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(o).overflowY) && o.clientHeight > 150).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]; if (e) e.scrollTop = x * (e.scrollHeight - e.clientHeight); }, part); if (name === 'add' && part === 0.5) await p.locator('[data-quant-row]').first().evaluate((e) => e.scrollIntoView({ block: 'center' })); await wait(150);
           const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; for (const k of ['off', 'over', 'tight', 'small', 'burst']) all[k] = [...new Set([...all[k], ...m[k]])];
           if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `text-${SCALE}-${at}-${name}${part ? `-${part * 2}` : ''}.png`) }); }
         }
