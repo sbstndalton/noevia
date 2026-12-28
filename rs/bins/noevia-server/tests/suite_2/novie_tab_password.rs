@@ -1,0 +1,406 @@
+//! A password for her page and what is open there (novie_tab/password.rs), against the made-up door. Every password here is made up.
+use super::*;
+
+const WORD: &str = "green kettles sing at \"noon\" \\o/ \u{fc}ber";
+/// What he signs in to Noevia with, in this test.
+const NOEVIAS: &str = "made-up Noevia sign-in 77";
+/// Its hash as the app keeps it.
+const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$bm9ldmlhZGVjb3lzYWx0$HpGGBXernV1IZWuISFFzRIOSFejjC8nzM4pegShZ7tw";
+
+/// Another browser of his: signed in, not unlocked.
+fn stranger(at: SocketAddr) -> Him {
+    Him {
+        at,
+        cookie: ADMIN.replace("cowork_session=", "cowork_session=second-session; was="),
+    }
+}
+
+fn open(word: &str) -> Value {
+    json!({"step": "open", "password": word, "device": "d_madeUpDevice0000000001", "name": "Firefox, Windows"})
+}
+
+fn set(word: &str) -> Value {
+    json!({"step": "set", "password": word})
+}
+
+/// Opens her on another browser with the password.
+async fn opened(at: SocketAddr) -> Him {
+    let mut new = stranger(at);
+    let said = new.post("/password", open(WORD)).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    let first = said.cookies()[0].split(';').next().unwrap().to_owned();
+    new.cookie = format!("{}; {first}", new.cookie);
+    new
+}
+
+fn heard(door: &Door, step: &str) -> Vec<Value> {
+    let all = door.heard();
+    all.into_iter()
+        .filter(|h| h["do"] == "password" && h["step"] == step)
+        .collect()
+}
+
+/// His account signs in with [`NOEVIAS`].
+fn noevias(data: &Path) {
+    let db = Connection::open(data.join("cowork.db")).unwrap();
+    db.execute("UPDATE users SET password_hash=?1 WHERE id=?2", (HASH, A))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn set_with_a_passkey_it_opens_her_elsewhere_for_four_hours() {
+    let (_data, door, him) = tab().await;
+    let state = him.get("/status").await.json();
+    assert_eq!(
+        (&state["password"], &state["with"], &state["signins"]),
+        (&json!({"set": false}), &json!("passkey"), &json!(0))
+    );
+    let new = stranger(him.at);
+    assert_eq!(
+        new.post("/password", json!({"step": "can"})).await.json(),
+        json!({"can": true})
+    );
+    assert_eq!(
+        him.post("/password", set(WORD)).await.json(),
+        json!({"set": true})
+    );
+    assert_eq!(heard(&door, "set")[0]["password"], WORD, "letter by letter");
+
+    let said = new.post("/password", open(WORD)).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(said.json()["with"], "password");
+    assert_eq!(said.json().as_object().unwrap().len(), 2, "{}", said.text);
+    assert_eq!(said.cookies().len(), 2);
+    for cookie in said.cookies() {
+        let parts: Vec<&str> = cookie.split("; ").collect();
+        let age: u32 = parts[2].strip_prefix("Max-Age=").unwrap().parse().unwrap();
+        assert!((14_300..=14_400).contains(&age), "{age}");
+        assert_eq!(parts[3..], ["HttpOnly", "Secure", "SameSite=Strict"]);
+    }
+    let told = heard(&door, "open").pop().unwrap();
+    assert_eq!(told["password"], WORD);
+    assert_eq!(told["name"], "Firefox, Windows");
+    // This test's browser is on the machine itself: that is neither at home nor away, so nothing is said.
+    assert!(told.get("from").is_none(), "{told}");
+
+    let there = opened(him.at).await;
+    let state = there.get("/status").await.json();
+    assert_eq!(
+        (&state["with"], &state["signins"]),
+        (&json!("password"), &json!(1))
+    );
+    assert_eq!(
+        him.post("/password", json!({"step": "remove"}))
+            .await
+            .json(),
+        json!({"set": false})
+    );
+    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+}
+
+/// A wrong one and none at all look the same, and a pause is told as the door tells it.
+#[tokio::test]
+async fn wrong_says_no_more_than_that_and_pauses_are_the_doors() {
+    let (_data, door, him) = tab().await;
+    let new = stranger(him.at);
+    let none = new.post("/password", open("not this one at all")).await;
+    door.set(json!({"password": WORD, "misses": 0}));
+    let wrong = new.post("/password", open("not this one at all")).await;
+    assert_eq!(code(&none), (403, "wrong".into()));
+    assert_eq!((none.status, &none.text), (wrong.status, &wrong.text));
+    for word in ["no", "nor this"] {
+        assert_eq!(code(&new.post("/password", open(word)).await).1, "wrong");
+    }
+    door.set(json!({"misses": 5, "pausedMs": 0}));
+    let said = new.post("/password", open("nor this")).await;
+    assert_eq!(code(&said), (403, "wrong".into()));
+    assert_eq!(said.json()["retry_after"], 240);
+    let said = new.post("/password", open(WORD)).await;
+    assert_eq!(code(&said), (429, "too_many".into()));
+    assert!((239..=240).contains(&said.json()["retry_after"].as_u64().unwrap()));
+    // Shut until a passkey has opened her: the door names no time, and none is made up here.
+    door.set(json!({"misses": 50, "pausedMs": 0}));
+    let said = new.post("/password", open(WORD)).await;
+    assert_eq!(
+        said.json(),
+        json!({"event": "error", "code": "too_many", "retry_after": null})
+    );
+}
+
+#[tokio::test]
+async fn only_a_passkey_sets_it_and_a_password_does_less() {
+    let (data, door, him) = tab().await;
+    noevias(data.path());
+    door.set(json!({"password": WORD}));
+    let there = opened(him.at).await;
+    let locked = stranger(him.at);
+    for body in [set("another one, long enough"), json!({"step": "remove"})] {
+        let said = there.post("/password", body.clone()).await;
+        assert_eq!(code(&said), (403, "need_passkey".into()), "{body}");
+        let said = locked.post("/password", body.clone()).await;
+        assert_eq!(code(&said), (423, "locked".into()), "{body}");
+    }
+    // Nor does it learn whether something is his Noevia password: that isn't looked at.
+    let said = there.post("/password", set(NOEVIAS)).await;
+    assert_eq!(code(&said), (403, "need_passkey".into()));
+    // An unlock that is made up, by somebody who has only his session.
+    let mut forged = stranger(him.at);
+    let real = there.cookie.split("noevia_novie_pass=").nth(1).unwrap();
+    let seal = real.split('.').next().unwrap();
+    forged.cookie = format!("{}; noevia_novie_pass={seal}.p_madeUpMadeUpMadeUp", forged.cookie);
+    let said = forged.post("/password", set(NOEVIAS)).await;
+    assert_eq!(code(&said), (423, "locked".into()));
+    assert!(heard(&door, "set").is_empty());
+
+    let noted = json!({"step": "noted", "ask": "k_1"});
+    assert_eq!(
+        code(&there.post("/key", noted).await),
+        (403, "need_passkey".into())
+    );
+    for step in ["seen", "not_me"] {
+        let mut body = json!({"step": step});
+        if step == "not_me" {
+            let list = there.post("/sessions", json!({"step": "list"})).await.json();
+            body["session"] = list["list"][0]["session"].clone();
+        }
+        let said = there.post("/sessions", body).await;
+        assert_eq!(code(&said), (403, "need_passkey".into()), "{step}");
+    }
+}
+
+/// The door can't know it, so this server looks, as often as a sign-in may be tried and no more.
+#[tokio::test]
+async fn his_noevia_password_is_refused_and_nobody_can_guess_it_here() {
+    let (data, door, him) = tab().await;
+    noevias(data.path());
+    for word in [NOEVIAS.to_owned(), format!(" {NOEVIAS} ")] {
+        let said = him.post("/password", set(&word)).await;
+        assert_eq!(
+            (said.status, said.json()),
+            (
+                422,
+                json!({"event": "error", "code": "weak", "retry_after": null, "why": "noevia"})
+            )
+        );
+        assert!(!said.text.contains("77"));
+    }
+    assert!(heard(&door, "set").is_empty(), "the door was told");
+    for n in 0..3 {
+        let said = him
+            .post("/password", set(&format!("a good one, number {n}")))
+            .await;
+        assert_eq!(said.json(), json!({"set": true}));
+    }
+    // A good one in between gives no new tries.
+    let said = him.post("/password", set(NOEVIAS)).await;
+    assert_eq!(code(&said), (429, "too_many".into()));
+    assert!((800..=900).contains(&said.json()["retry_after"].as_u64().unwrap()));
+    let said = him.post("/password", set("yet another good one")).await;
+    assert_eq!(code(&said), (429, "too_many".into()));
+    assert_eq!(heard(&door, "set").len(), 3);
+    // The other half of the door isn't slowed by it.
+    assert_eq!(
+        him.post("/password", json!({"step": "remove"})).await.status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn too_weak_is_said_by_the_door_with_its_reason() {
+    let (_data, _door, him) = tab().await;
+    for (word, why) in [
+        ("short", "short"),
+        (&"long ".repeat(50), "long"),
+        ("novienovienovie", "common"),
+    ] {
+        let said = him.post("/password", set(word)).await;
+        assert_eq!(code(&said), (422, "weak".into()));
+        assert_eq!(said.json()["why"], why);
+        assert!(!said.text.contains(word));
+    }
+}
+
+#[tokio::test]
+async fn he_sees_what_is_open_and_closes_it_at_the_door() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"password": WORD}));
+    let there = opened(him.at).await;
+    let list = him.post("/sessions", json!({"step": "list"})).await.json();
+    let list = list["list"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(
+        (&list[0]["with"], &list[0]["here"], &list[0]["new"], &list[0]["name"]),
+        (&json!("password"), &json!(false), &json!(true), &json!("Firefox, Windows"))
+    );
+    assert_eq!(list[1]["here"], true);
+    let theirs = list[0]["session"].clone();
+    let read = him.post("/sessions", json!({"step": "seen"})).await.json();
+    assert_eq!(read["list"][0]["new"], false);
+
+    // A session of the password doesn't close one of the passkey.
+    let body = json!({"step": "close", "session": list[1]["session"]});
+    assert_eq!(
+        code(&there.post("/sessions", body).await),
+        (403, "need_passkey".into())
+    );
+    let left = him
+        .post("/sessions", json!({"step": "close", "session": theirs}))
+        .await
+        .json();
+    assert_eq!(left["list"].as_array().unwrap().len(), 1);
+    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    let again = json!({"step": "close", "session": theirs});
+    assert_eq!(
+        code(&him.post("/sessions", again).await),
+        (409, "not_found".into())
+    );
+
+    // "That wasn't me" ends it and takes the password away.
+    let there = opened(him.at).await;
+    let list = him.post("/sessions", json!({"step": "list"})).await.json();
+    let body = json!({"step": "not_me", "session": list["list"][0]["session"]});
+    let left = him.post("/sessions", body).await.json();
+    assert_eq!(left["list"].as_array().unwrap().len(), 1);
+    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    assert_eq!(
+        him.get("/status").await.json()["password"],
+        json!({"set": false})
+    );
+    let left = him.post("/sessions", json!({"step": "close_all"})).await;
+    assert_eq!(left.json(), json!({"list": []}));
+    assert_eq!(him.get("/status").await.json(), json!({"unlocked": false}));
+}
+
+/// What is not in the format doesn't reach the door, and nobody from elsewhere gets here.
+#[tokio::test]
+async fn nothing_else_gets_through() {
+    let (_data, door, him) = tab().await;
+    let before = door.heard().len();
+    let long = "x".repeat(5000);
+    for (path, body, want) in [
+        ("/password", json!({"step": "open", "password": WORD, "device": "d_madeUpDevice0000000001", "name": "x", "from": "at home"}), 400),
+        ("/password", json!({"step": "open", "password": WORD, "name": "x"}), 400),
+        ("/password", json!({"step": "open", "password": WORD, "device": "short", "name": "x"}), 400),
+        ("/password", json!({"step": "open", "password": "", "device": "d_madeUpDevice0000000001", "name": "x"}), 400),
+        ("/password", json!({"step": "open", "password": 7, "device": "d_madeUpDevice0000000001", "name": "x"}), 400),
+        ("/password", json!({"step": "set"}), 400),
+        ("/password", json!({"step": "set", "password": WORD, "device": "d_madeUpDevice0000000001"}), 400),
+        ("/password", json!({"step": "remove", "password": WORD}), 400),
+        ("/password", json!({"step": "can", "password": WORD}), 400),
+        ("/password", json!({"password": WORD}), 400),
+        ("/password", json!({"step": "set", "password": long}), 413),
+        ("/sessions", json!({}), 400),
+        ("/sessions", json!({"step": "close"}), 400),
+        ("/sessions", json!({"step": "list", "session": "s_1"}), 400),
+        ("/sessions", json!({"step": "close", "session": "no id!"}), 400),
+    ] {
+        let said = him.post(path, body.clone()).await;
+        assert_eq!(said.status, want, "{path} {}", body["step"]);
+        assert!(!said.text.contains("kettles"), "{}", said.text);
+    }
+    assert_eq!(door.heard().len(), before);
+    // In the address it means nothing.
+    let said = him.get("/password?step=open&password=MARKERword").await;
+    assert_eq!(said.status, 404);
+    assert!(!said.text.contains(MARKER));
+    for headers in [
+        vec![("cookie", him.cookie.as_str()), ("origin", "https://elsewhere.example"), ("x-csrf-token", "csrf")],
+        vec![("cookie", him.cookie.as_str()), ("origin", OURS)],
+        vec![("cookie", OTHER_ADMIN), ("origin", OURS), ("x-csrf-token", "csrf"), ("sec-fetch-site", "same-origin")],
+    ] {
+        let body = open(WORD).to_string();
+        let said = call(him.at, "POST", "/api/novie-tab/password", &headers, &body).await;
+        assert_ne!(said.status, 200);
+        assert!(!said.text.contains("kettles") && said.cookies().is_empty());
+    }
+    assert_eq!(door.heard().len(), before);
+}
+
+#[tokio::test]
+async fn an_older_door_offers_no_password_and_a_false_one_is_not_believed() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"older": "password"}));
+    let state = him.get("/status").await.json();
+    assert!(state["unlocked"] == true && state.get("keys").is_some());
+    for field in ["password", "with", "signins"] {
+        assert!(state.get(field).is_none(), "{state}");
+    }
+    let new = stranger(him.at);
+    let can = json!({"step": "can"});
+    assert_eq!(
+        new.post("/password", can.clone()).await.json(),
+        json!({"can": false})
+    );
+    assert_eq!(
+        code(&him.post("/password", set(WORD)).await),
+        (400, "bad_request".into())
+    );
+    // A door that isn't there has said nothing about it.
+    door.set(json!({"older": null, "fail": "away"}));
+    assert_eq!(
+        code(&new.post("/password", can).await),
+        (503, "away".into())
+    );
+    door.set(json!({"fail": null, "falsely": {"password": {"set": false}}}));
+    assert_eq!(
+        code(&him.post("/password", set(WORD)).await),
+        (503, "door_failed".into()),
+        "not set is not set"
+    );
+    door.set(json!({"password": WORD, "falsely": {"unlocked": {"with": "passkey"}}}));
+    let said = new.post("/password", open(WORD)).await;
+    assert_eq!(code(&said), (503, "door_failed".into()));
+    assert!(said.cookies().is_empty());
+}
+
+/// What this server prints is the kind of request and one word, whatever became of it. Run as a program of its own, so
+/// that everything it says can be read.
+#[tokio::test]
+async fn the_password_is_in_no_log_no_error_no_file_and_no_argument() {
+    if std::env::var_os("NOVIE_PASSWORD_INNER").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let name = "the_password_is_in_no_log_no_error_no_file_and_no_argument";
+        let out = Command::new(me)
+            .args([name, "--nocapture", "--test-threads=1"])
+            .env("NOVIE_PASSWORD_INNER", "1")
+            .output()
+            .unwrap();
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{all}");
+        for word in ["password ok", "password wrong", "password weak", "sessions ok"] {
+            assert!(all.contains(&format!("[novie-tab] {word} ms=")), "{word}: {all}");
+        }
+        assert!(!all.contains(MARKER) && !all.contains("Firefox"), "{all}");
+        return;
+    }
+    let (data, door, him) = tab().await;
+    let new = stranger(him.at);
+    let word = format!("{MARKER} and more words");
+    let wrong = new.post("/password", open(&word)).await;
+    let done = him.post("/password", set(&word)).await;
+    let weak = him.post("/password", set(&format!("{MARKER} ").repeat(40))).await;
+    let odd = him.post_text("/password", &format!("{{\"step\":\"set\",\"password\":\"{word}")).await;
+    let good = new.post("/password", open(&word)).await;
+    him.post("/sessions", json!({"step": "list"})).await;
+    assert_eq!((done.status, weak.status, good.status, odd.status), (200, 422, 200, 400));
+    for said in [&wrong, &done, &weak, &odd, &good] {
+        assert!(!said.text.contains(MARKER), "{}", said.text);
+        assert!(!said.headers.iter().any(|(_, v)| v.contains(MARKER)));
+    }
+    let args = std::fs::read_to_string(door.dir.path().join("args")).unwrap();
+    assert!(!args.contains(MARKER));
+    let mut left = vec![data.path().to_path_buf()];
+    while let Some(at) = left.pop() {
+        if at.is_dir() {
+            left.extend(std::fs::read_dir(at).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            let bytes = std::fs::read(&at).unwrap();
+            let there = bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes());
+            assert!(!there, "{}", at.display());
+        }
+    }
+}

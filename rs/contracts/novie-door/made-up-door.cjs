@@ -48,6 +48,10 @@ const SHAPES = {
   add_key: [[{ step: is('ask'), key: (v) => plain(v) && fits(v, { id: (x) => typeof x === 'string' && /^[\w-]{1,1400}$/.test(x), public: (x) => typeof x === 'string' && /^[\w-]{1,4096}$/.test(x) }) }, { name: text(40, 0) }],
     [{ step: is('wait', 'drop'), ask: anId }], [{ step: is('begin'), ask: anId, number: (v) => typeof v === 'string' && /^[0-9]{6}$/.test(v) }, pass],
     [{ step: is('answer'), ask: anId, challenge_id: anId, credential }, pass], [{ step: is('refuse', 'noted'), ask: anId }, pass]],
+  // Section 18: he can open her with a password where no passkey works, and sees what is open.
+  password: [[{ step: is('open'), password: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0) }],
+    [{ step: is('set'), password: text(4096), ...pass }], [{ step: is('remove'), ...pass }]],
+  sessions: [[{ ...pass }], [{ step: is('close', 'not_me'), session: anId, ...pass }], [{ step: is('close_all', 'seen'), ...pass }]],
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
   things: [[{}, pass]],
   thing: [[{ thing: anId }, pass]],
@@ -166,7 +170,7 @@ const diffLists = (prevValues, nextValues) => {
   return { added, removed, ticked, unticked };
 };
 
-function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
+function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, pauseMs = 30000, passwordMs = 4 * 3600000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
   const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [] };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
@@ -201,11 +205,35 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const request = () => { if (asking && asking.until <= Date.now()) asking = null; return asking; };
   const allKeys = () => [{ id: key.id, publicKey: key.publicKey }, ...door.added];
   const notShut = () => { if (shut > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((shut - Date.now()) / 1000) }); };
-  /** `older`: 'keys' is the last one before `add_key`, and has all the rest; true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
+  /** The password: only a salted hash of it is kept. `misses` in a row, until when it isn't looked at, and the devices that have opened her with it. */
+  let secret = null, misses = 0, paused = 0, signins = 0;
+  const known = new Set(), open = new Map();
+  const hashOf = (word, salt) => crypto.scryptSync(word, salt, 32, { N: 1024 });
+  /** A new pass: what it was made with and what the list says of it. `open` goes by the same fingerprint as `door.passes`. */
+  const newPass = (how, more = {}) => {
+    const pass = `p_${crypto.randomBytes(32).toString('base64url')}`, print = sha(pass).toString('hex'), now = Date.now(), at = now + (how === 'password' ? passwordMs : 12 * 3600000);
+    door.passes.set(print, at);
+    open.set(print, { session: id('s'), with: how, opened: now, last: now, name: null, from: null, new: false, ...more });
+    return { event: 'unlocked', pass, until: stamp(at), ...(lacks('password') ? {} : { with: how, session: open.get(print).session }) };
+  };
+  const printOf = (body) => sha(body.pass || '').toString('hex');
+  const withPassword = (body) => open.get(printOf(body))?.with === 'password';
+  const needTouch = (body) => { if (withPassword(body)) throw new Problem('need_passkey'); };
+  const shutAll = (which) => { for (const [print, s] of open) if (which(s)) { open.delete(print); door.passes.delete(print); } };
+  /** What a password is too weak for. The house's own words with little else are among the usual ones. */
+  const weakness = (word) => {
+    const signs = [...word].length, low = word.toLowerCase();
+    if (signs < 12) return 'short';
+    if (signs > 200) return 'long';
+    if (/^(.{1,4})\1+$/s.test(low) || /^(0123456789|1234567890|abcdefghijkl|qwertyuiop)/.test(low) || low.replace(/novie|noevia|password|passwort|[\d\W_]/g, '').length < 3) return 'common';
+    return null;
+  };
+  /** `older`: 'password' is the last one before section 18, and has all the rest; 'keys' is the last one before `add_key`; true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
    *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first. */
   const lacks = (what) => {
-    if (what === 'keys') return !!door.older;
-    const older = door.older === 'keys' ? null : door.older;
+    if (what === 'password') return !!door.older;
+    if (what === 'keys') return !!door.older && door.older !== 'password';
+    const older = door.older === 'keys' || door.older === 'password' ? null : door.older;
     return older === true || (what === 'began' && !!older) || (what === 'files' && (older === 'days' || older === 'steer' || !!door.noFiles)) || (older === 'waiting' && what === 'steer') || (older === 'days' && what !== 'steps' && what !== 'days');
   };
   const named = (f) => ({ file: f.id, name: f.name, size: f.size });
@@ -213,7 +241,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
 
-  const until = (body) => { const at = door.passes.get(sha(body.pass || '').toString('hex')); return at > Date.now() ? at : null; };
+  const until = (body) => { const at = door.passes.get(printOf(body)); if (!(at > Date.now())) return null; const s = open.get(printOf(body)); if (s) s.last = Date.now(); return at; };
   const needPass = (body) => { if (!until(body)) throw new Problem('locked'); };
   const challenge = (purpose, bound) => {
     if (refused >= 10) throw new Problem('too_many', { retry_after: 600 });
@@ -368,16 +396,55 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const answers = {
     unlock(body) {
       if (body.step === 'begin') return [challenge('unlock', [])];
-      if (body.step === 'lock') { door.passes.delete(sha(body.pass).toString('hex')); return [{ event: 'locked' }]; }
+      if (body.step === 'lock') { door.passes.delete(printOf(body)); open.delete(printOf(body)); return [{ event: 'locked' }]; }
       touched(body, 'unlock', []);
-      const secret = `p_${crypto.randomBytes(32).toString('base64url')}`, at = Date.now() + 12 * 3600000;
-      door.passes.set(sha(secret).toString('hex'), at);
-      return [{ event: 'unlocked', pass: secret, until: stamp(at) }];
+      misses = 0; paused = 0; // a passkey opens the way with the password again
+      return [newPass('passkey')];
+    },
+    password(body) {
+      if (body.step === 'open') {
+        if (paused > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((paused - Date.now()) / 1000) });
+        if (misses >= 50) throw new Problem('too_many');
+        const right = !!secret && crypto.timingSafeEqual(hashOf(body.password, secret.salt), secret.hash);
+        if (!right) {
+          misses += 1;
+          const pause = misses < 3 ? 0 : Math.min(pauseMs * 2 ** (misses - 3), 3600000);
+          paused = pause ? Date.now() + pause : 0;
+          throw new Problem('wrong', { retry_after: pause ? Math.ceil(pause / 1000) : null, ...door.falsely?.wrong });
+        }
+        misses = 0; paused = 0;
+        const fresh = !known.has(body.device);
+        known.add(body.device);
+        if (fresh) signins += 1;
+        return [{ ...newPass('password', { name: plainName(body.name), from: plainName(body.from), new: fresh }), ...door.falsely?.unlocked }];
+      }
+      needPass(body); needTouch(body);
+      if (body.step === 'set') {
+        const why = weakness(body.password);
+        if (why) throw new Problem('weak', { why });
+        const salt = crypto.randomBytes(16);
+        secret = { salt, hash: hashOf(body.password, salt) };
+      } else secret = null;
+      shutAll((s) => s.with === 'password');
+      return [{ event: 'password', set: !!secret, ...door.falsely?.password }];
+    },
+    sessions(body) {
+      needPass(body);
+      const { step } = body, mine = open.get(printOf(body)), it = [...open.values()].find((s) => s.session === body.session);
+      if (step === 'seen' || step === 'not_me') needTouch(body);
+      if (body.session && !it) throw new Problem('not_found');
+      if (it?.with === 'passkey') needTouch(body);
+      if (step === 'close' || step === 'not_me') { if (!door.falsely?.keepsOpen) shutAll((s) => s === it); }
+      if (step === 'not_me') { secret = null; }
+      if (step === 'close_all') shutAll((s) => mine.with === 'passkey' || s.with === 'password');
+      if (step === 'seen') for (const s of open.values()) s.new = false;
+      const list = [...open].filter(([print]) => door.passes.get(print) > Date.now()).map(([print, s]) => ({ session: s.session, with: s.with, here: s === mine, opened: stamp(s.opened), last: stamp(s.last), until: stamp(door.passes.get(print)), name: s.name, from: s.from, new: s.new })).reverse();
+      return [{ event: 'sessions', list, ...door.falsely?.sessions }];
     },
     stop(body) { const run = aRun(body.run); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); if (!run.begun) for (const f of run.files) files.set(f.id, f); return [{ event: 'stopping', run: run.id }]; },
     drop(body) { needPass(body); for (const f of body.files) { files.delete(f); door.dropped.push(f); } return [{ event: 'dropped' }]; },
     approval(body) {
-      if (body.choice === 'once') needPass(body);
+      if (body.choice === 'once') { needPass(body); needTouch(body); }
       const run = aRun(body.run), a = run.approval;
       if (!a || a.request !== body.request || a.generation !== body.generation || a.until <= Date.now()) throw new Problem('approval_over');
       if (!a.choices.includes(body.choice)) throw new Problem('bad_request');
@@ -408,7 +475,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     },
     add_key(body) {
       const { step } = body;
-      if (['begin', 'answer', 'refuse', 'noted'].includes(step)) needPass(body);
+      if (['begin', 'answer', 'refuse', 'noted'].includes(step)) { needPass(body); needTouch(body); }
       if (step === 'ask') {
         notShut();
         const publicKey = keyOf(Buffer.from(body.key.public, 'base64url'));
@@ -519,7 +586,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const open = [...runs.values()];
       const thingRevs = !lacks('things') && hadThings ? { things: [...things.values()].map((e) => ({ thing: e.id, rev: e.versions[e.versions.length - 1].rev })) } : {};
       return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, approval: open.map(card).find(Boolean) ?? null, ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
-        list: [...door.added.map(({ ask, name, at: when, noted }) => ({ ask, name, at: when, noted })), { ask: null, name: null, at: null, noted: true }] }, ...door.falsely?.state }) }];
+        list: [...door.added.map(({ ask, name, at: when, noted }) => ({ ask, name, at: when, noted })), { ask: null, name: null, at: null, noted: true }] }, ...door.falsely?.state }), ...(lacks('password') ? {} : { password: { set: !!secret }, with: open.get(printOf(body))?.with ?? 'passkey', session: open.get(printOf(body))?.session, signins }) }];
     },
   };
 
@@ -575,7 +642,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (what === 'add_key' && lacks('keys')) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (what === 'add_key' && lacks('keys')) || ((what === 'password' || what === 'sessions') && lacks('password')) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what === 'file') return takeFile(rest, out, done, fail);
@@ -629,7 +696,12 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
     for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles']) if (k in what) door[k] = what[k];
-    if (what.forget) door.passes.clear();
+    if (what.forget) { door.passes.clear(); open.clear(); }
+    if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
+    if ('misses' in what) misses = what.misses;
+    if ('pausedMs' in what) paused = Date.now() + what.pausedMs;
+    if (what.passwordMs) passwordMs = what.passwordMs;
+    if (what.pauseMs) pauseMs = what.pauseMs;
     if (what.forgetPages) pages.clear();
     if (what.forgetFiles) files.clear();
     if (what.forgetPictures) pictures.clear();
