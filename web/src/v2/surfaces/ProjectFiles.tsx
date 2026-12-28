@@ -384,6 +384,11 @@ export function ProjectUploadStrip({ project, picks, take, api = realUploadApi }
   const { refresh } = useWorkspace();
   const uploads = useProjectUploads(project, refresh, api);
   const add = useRef(uploads.addFiles); add.current = uploads.addFiles;
-  useEffect(() => { const files = take(project.id); if (files.length) void add.current(files); }, [picks, project.id, take]);
+  const { busy } = uploads;
+  useEffect(() => {
+    if (busy) return; // one upload at a time: what he chooses meanwhile waits its turn
+    const files = take(project.id);
+    if (files.length) void add.current(files);
+  }, [picks, project.id, take, busy]);
   return <UploadList rows={uploads.rows} onClear={uploads.clear} />;
 }

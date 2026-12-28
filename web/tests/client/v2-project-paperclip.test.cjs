@@ -12,9 +12,9 @@ async function late(fn) {
   let open; const held = new Promise((r) => { open = r; }); let asked = 0;
   const server = await createServer({ configFile: false, root: path.join(__dirname, '..', '..'), server: { middlewareMode: true }, appType: 'custom',
     plugins: [(await import('@vitejs/plugin-react')).default(), { name: 'the-later-part', async load(id) { if (id.replace(/\\/g, '/').endsWith('/surfaces/ProjectFiles.tsx')) { asked += 1; await held; } return null; } }] });
-  const uploads = [], xhr = global.XMLHttpRequest;
+  const uploads = [], xhr = global.XMLHttpRequest, gate = { wait: null }; // `wait`: until then no upload comes to its end
   global.XMLHttpRequest = class { upload = {}; open(_method, url) { this.url = url; } setRequestHeader() {} getResponseHeader() { return null; }
-    send(text) { uploads.push([/projects\/([^/]+)\/upload/.exec(this.url)[1], JSON.parse(text).name]); setTimeout(() => { this.status = 200; this.responseText = '{"poll":"/api/jobs/j1"}'; this.onload(); }, 5); } };
+    send(text) { uploads.push([/projects\/([^/]+)\/upload/.exec(this.url)[1], JSON.parse(text).name]); void Promise.resolve(gate.wait).then(() => setTimeout(() => { this.status = 200; this.responseText = '{"poll":"/api/jobs/j1"}'; this.onload(); }, 5)); } };
   try {
     await withDom(server, { hash: '#/projects/p1', handler: (rel) => {
       if (rel === '/api/workspace') return { projects: [project('p1'), project('p2')], freeChats: [] };
@@ -26,7 +26,7 @@ async function late(fn) {
       const field = () => d.q('.composer input[type=file]');
       const choose = (...names) => d.act(async () => { const f = field(); Object.defineProperty(f, 'files', { value: names.map((n) => new d.w.File(['soup'], n, { type: 'text/plain' })), configurable: true }); f.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
       await show('p1'); await d.settle(200); assert.equal(asked, 1, 'the later part is held back'); assert.ok(d.q('.composer textarea'), 'and only that part: the box is there');
-      await fn({ ...d, show, field, choose, uploads, comes: async () => { open(); } });
+      await fn({ ...d, show, field, choose, uploads, gate, comes: async () => { open(); } });
     });
   } finally { open(); global.XMLHttpRequest = xhr; await server.close(); }
 }
@@ -48,5 +48,18 @@ test('files chosen before the later part is there: kept, said to be on their way
     await d.show('p1'); await d.waitFor(() => d.uploads.length === 4, { what: 'THE FILES CHOSEN BEFORE ARE LOST' }); await d.settle(300);
     assert.deepEqual(d.uploads.slice(1).sort(), [['p1', 'bread.txt'], ['p1', 'salt.txt'], ['p1', 'soup.txt']], 'each of them once');
     await d.choose('later.txt'); await d.waitFor(() => d.uploads.length === 5); await d.settle(200); assert.deepEqual(d.uploads.slice(4), [['p1', 'later.txt']], 'A FILE IS TAKEN TWICE');
+  });
+});
+
+test('chosen while another upload runs: it waits its turn and is taken once, also when he has gone to another project meanwhile', async () => {
+  await late(async (d) => {
+    await d.comes(); await d.settle(300); const names = () => d.uploads.map((x) => x.join('/'));
+    let go; const hold = () => { d.gate.wait = new Promise((r) => { go = () => { d.gate.wait = null; r(); }; }); };
+    hold(); await d.choose('first.txt'); await d.waitFor(() => d.uploads.length === 1); await d.choose('second.txt'); await d.choose('third.txt'); await d.settle(100);
+    assert.deepEqual(names(), ['p1/first.txt'], 'one after another'); go();
+    await d.waitFor(() => d.uploads.length === 3, { what: 'A FILE CHOSEN DURING AN UPLOAD IS DROPPED WITHOUT A WORD' }); await d.settle(200); assert.deepEqual(names(), ['p1/first.txt', 'p1/second.txt', 'p1/third.txt']);
+    hold(); await d.choose('fourth.txt'); await d.waitFor(() => d.uploads.length === 4); await d.choose('fifth.txt'); await d.show('p2'); await d.choose('nails.txt'); await d.settle(100); assert.equal(d.uploads.length, 4); go();
+    await d.waitFor(() => d.uploads.length === 5); await d.settle(200); assert.deepEqual(names().slice(4), ['p2/nails.txt'], 'A FILE GOES INTO ANOTHER PROJECT');
+    await d.show('p1'); await d.waitFor(() => d.uploads.length === 6); await d.settle(200); assert.deepEqual(names().slice(5), ['p1/fifth.txt'], 'and the one for the first is still there');
   });
 });
