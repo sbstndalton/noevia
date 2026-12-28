@@ -90,9 +90,9 @@ test('the passkey stays first, the password is one press away, and it opens her'
   assert.match(its.textContent, /not the one for Noevia/);
   assert.match(its.textContent, /4 hours, without the Diary/);
   await d.setValue(el, WORD);
-  assert.equal(d.w.document.documentElement.outerHTML.includes(WORD), false, 'it stands in the box and in no attribute');
   await d.click(d.q('[data-novie-word-show="open"]'));
   assert.deepEqual([box(d).type, box(d).value], ['text', WORD]);
+  assert.equal(d.w.document.documentElement.outerHTML.includes(WORD), false, 'it stands in the box and in no attribute, drawn anew too');
   await submit(d, '[data-novie-password-form]');
   await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
   const [sent] = m.steps('/password open');
