@@ -194,7 +194,7 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
 }
 
 /** The last message of his that begins above what he sees now. */
-const hisBefore = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-novie-message][data-who="him"]')].reverse().find((m) => Math.max(0, m.offsetTop - 24) < el.scrollTop - 4);
+const hisBefore = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-novie-message][data-who="him"]')].reverse().find((m) => m.offsetTop < el.scrollTop - 1);
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
