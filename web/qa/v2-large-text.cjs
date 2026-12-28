@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
-// 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, and the model picker. A real browser over the stub server, made-up content only.
+// 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
+// on their way to Novie, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -9,7 +10,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')), SHOTS = process.env.QA_SHOTS || '', SCALE = Number(process.env.SCALE || 200);
 let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
-const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat']];
+const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['add', '#/engine/get']];
+const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
+const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
+const FOUND = { budgetGb: 28.8, fitBudgets: { besideGb: 0.5, insteadGb: 28.8, totalVramGb: 31.8, usedVramGb: 28.3, freeVramGb: 3.5, cardFloorGb: 1.5, readAt: '2026-12-28T11:00:00Z' }, counts: { found: 1, shown: 1, hiddenUntrusted: 0, hiddenUnsuitable: 0 }, trusted: ['made-up'],
+  results: [{ id: 'made-up/Made-Up-Model-24B-GGUF', owner: 'made-up', downloads: 900, trusted: true, options: SIZES.map(option), best: option(SIZES[1]), smallestFitVerdict: 'beside', downloaded: [] }] };
+const GROUPS = SIZES.map((o) => ({ shardBase: '', shards: null, bytes: o.bytes, quant: o.quant, projector: false, files: [{ path: o.path, bytes: o.bytes }], fit: [] }));
 const DAY = '2026-12-28', NOW = new Date(`${DAY}T12:00:00Z`), wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /** What a person sees of every text on the screen, cut to the boxes that cut it; and what is wrong with it. */
@@ -32,6 +39,9 @@ const measure = () => {
   const holds = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement) { const s = getComputedStyle(p); if (/fixed|sticky|absolute/.test(s.position)) return null; if (/auto|scroll/.test(s.overflowY)) return p; } return null; };
   const page = texts.map((t) => ({ ...t, in: holds(t.e) })).filter((t) => t.in);
   for (let i = 0; i < page.length; i += 1) for (let j = i + 1; j < page.length; j += 1) { const a = page[i], c = page[j]; if (a.in !== c.in || a.e === c.e) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
+  // The writing box is whole and in reach, above the bar.
+  const write = document.querySelector('.composer')?.getBoundingClientRect(), bar = document.querySelector('.tabbar')?.getBoundingClientRect();
+  if (write && write.height && write.bottom > (bar?.height ? bar.top : innerHeight) + 1) cut.push(`the writing box, by ${Math.round(write.bottom - (bar?.height ? bar.top : innerHeight))} px`);
   const box = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length && !e.closest('[inert]'));
   const tight = box('.top, .tabbar, .tabbar button, .slim-item, .code-mark-of, .avatar, .model-picker-monogram, .ap-mode button').filter((e) => { const o = e.getBoundingClientRect(); return texts.some((t) => e.contains(t.e) && (t.b.bottom > o.bottom + 2 || t.b.top < o.top - 2 || t.b.right > o.right + 2 || t.b.left < o.left - 2)); }).map((e) => `${String(e.className).slice(0, 20)}: ${e.textContent.trim().slice(0, 20)}`);
   // Anything with a ground or an edge of its own (a chip, a button, a field) holds its letters.
@@ -66,17 +76,29 @@ async function view(browser, { w, h, lang, phone = false }) {
     await Promise.all(PAGES.map(async ([name, hash]) => {
       const ctx = await open(), p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${at} ${name}: page error ${e.message}`));
       try {
-        if (name === 'novie') {
+        if (name === 'novie' || name === 'files') {
           const { key } = await (await ctx.request.post(`${base}/api/qa-novie-tab`, { data: {} })).json(), cdp = await ctx.newCDPSession(p);
           await cdp.send('WebAuthn.enable');
           const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
           await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
         }
+        if (name === 'add') { await p.route('**/api/model-manager/search?*', (route) => route.fulfill({ json: FOUND })); await p.route('**/api/model-manager/search/repo?*', (route) => route.fulfill({ json: { repo: FOUND.results[0].id, groups: GROUPS, gated: '' } })); }
         await p.clock.install({ time: NOW }); await p.goto(`${base}/ui-v2.html${hash}`); await p.clock.runFor(3000); await wait(1200);
         await p.addStyleTag({ content: '*, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important }' });
-        if (name === 'novie') {
+        if (name === 'novie' || name === 'files') {
           const unlock = p.locator('[data-novie-unlock]'); await unlock.click({ timeout: 5000 }).catch(() => { /* it is open already */ });
-          await p.clock.runFor(3000); await p.locator('.nt textarea').waitFor({ timeout: 10000 }); await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900);
+          await p.clock.runFor(3000); await p.locator('.nt textarea').waitFor({ timeout: 10000 });
+          if (name === 'files') {
+            await p.locator('[data-novie-files]').setInputFiles([{ name: 'lemon.png', mimeType: 'image/png', buffer: LEMON }, { name: 'a-made-up-shopping-list-with-a-very-long-name.txt', mimeType: 'text/plain', buffer: Buffer.from('lemons, sugar, water') }]);
+            for (let i = 0; i < 40 && await p.locator('[data-novie-file="there"]').count() < 2; i += 1) { await p.clock.runFor(500); await wait(100); }
+            check(await p.locator('[data-novie-file="there"]').count() === 2, `${at} files: two files stand above the box`);
+          }
+          if (name === 'novie') { await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900); }
+        }
+        if (name === 'add') {
+          await p.locator('[data-hub-search]').fill('made up'); await p.locator('[data-hub-search]').press('Enter'); await p.clock.runFor(1500);
+          await p.locator('[data-result-button]').first().click({ timeout: 10000 }); await p.clock.runFor(1500); await p.locator('[data-other-sizes]').first().click({ timeout: 10000 }); await p.clock.runFor(800); await wait(300);
+          check(await p.locator('[data-quant-row]').count() === SIZES.length, `${at} add: all sizes of the model are there`);
         }
         if (name === 'picker') { await p.locator('[data-control=model] button').first().click(); await p.clock.runFor(1500); await wait(600); }
         const all = { side: 0, off: [], over: [], tight: [], small: [], burst: [], seen: 0 };
