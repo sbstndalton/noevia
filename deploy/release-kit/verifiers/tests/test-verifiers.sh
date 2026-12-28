@@ -11,6 +11,7 @@ bash -n "$DIR/tests/test-verifiers.sh"
 echo "PASS: bash -n"
 
 for py in \
+  "$DIR/line_retry.py" \
   "$DIR/verify-rhythm-tick.py" \
   "$DIR/verify-wave4-step.py" \
   "$DIR/verify-diary-bridge.py" \
@@ -49,6 +50,7 @@ if post_refused 1 ''; then echo "FAIL: counted as refused"; exit 1; fi
 echo "PASS: Diary lock refusal is recognised, nothing else"
 
 for js in \
+  "$DIR/line-retry.cjs" \
   "$DIR/live-member.cjs" \
   "$DIR/verify-code-mode-e2e.cjs" \
   "$DIR/verify-npu-tool-gate.cjs" \
@@ -140,6 +142,12 @@ echo "PASS: app-canary.cjs cleans up its own chats"
 # 4c. verify-npu-tool-gate.cjs is green for an app that asks the filter for the card alone and for one that does not
 node --test "$DIR/tests/npu-tool-gate.test.cjs" >/dev/null
 echo "PASS: verify-npu-tool-gate.cjs judges casual turns with and without tools"
+
+# 4d. line_retry.py and line-retry.cjs retry before-send and safe GET drops only (never 5xx, never POST after send)
+python3 "$DIR/tests/line_retry_test.py"
+echo "PASS: line_retry.py local TLS retry checks"
+node --test "$DIR/tests/line-retry.test.cjs"
+echo "PASS: line-retry.cjs local TLS retry checks"
 
 # 5. Unit check: post-stage3.sh growing-table classification helper
 grep -q "is_growing_table" "$DIR/post-stage3.sh"

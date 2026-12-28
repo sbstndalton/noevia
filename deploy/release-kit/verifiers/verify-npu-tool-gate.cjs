@@ -9,6 +9,7 @@
 // a tool for certain, and that one must ask.
 "use strict";
 const { login } = require("./app-canary-lib.cjs");
+const { createTracker, request: lineRequest } = require("./line-retry.cjs");
 
 function usage() {
   console.log([
@@ -95,10 +96,12 @@ if (require.main === module) {
   }
 
   const mode = opts.mode;
+  const tracker = createTracker();
   const stats = async () => {
-    const r = await fetch(opts.statsUrl, { signal: AbortSignal.timeout(3000) });
+    const r = await lineRequest(opts.statsUrl, { timeoutMs: 3000, tracker });
     if (!r.ok) throw new Error("stats HTTP " + r.status);
-    return r.json();
+    if (r.json === null) throw new Error("stats invalid JSON");
+    return r.json;
   };
   const mkChat = async (s, tag) => {
     const id = `qa-npu-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -111,12 +114,16 @@ if (require.main === module) {
   };
 
   (async () => {
-    const s = await login({ baseUrl: opts.baseUrl, accountsEnv: opts.accountsEnv });
+    const s = await login({ baseUrl: opts.baseUrl, accountsEnv: opts.accountsEnv, tracker });
     const created = [];
     const check = (cond, msg) => {
       console.log((cond ? "PASS: " : "FAIL: ") + msg);
-      if (!cond) process.exit(1);
+      if (!cond) {
+        tracker.printSummary();
+        process.exit(1);
+      }
     };
+    const retryFields = (t) => (t.lineRetries ? { lineRetries: t.lineRetries, retryMs: t.retryMs } : {});
 
     let base = null;
     // Runs a turn between two looks at the counters. They count everybody's turns, and a restart sets them back: `again` says why
@@ -148,7 +155,7 @@ if (require.main === module) {
           errDelta = d.err;
           check(
             t.st === 200 && (t.types.done || 0) >= 1 && (t.text.delta || "").trim().length > 0,
-            `fallback chat succeeded: st=${t.st} ms=${t.ms} done=${t.types.done} reqDelta=${d.reqs} errDelta=${d.err} reply=${JSON.stringify((t.text.delta || "").trim().slice(0, 60))}`
+            `fallback chat succeeded: st=${t.st} ms=${t.ms}${t.lineRetries ? ` lineRetries=${t.lineRetries} retryMs=${t.retryMs}` : ""} done=${t.types.done} reqDelta=${d.reqs} errDelta=${d.err} reply=${JSON.stringify((t.text.delta || "").trim().slice(0, 60))}`
           );
           if (d.reqs > 0 || d.err > 0) break;
           if (webMode === "auto") console.log("INFO: the fallback turn asked nothing (no tool on offer); once more with web search on");
@@ -168,7 +175,7 @@ if (require.main === module) {
         turnImageIds: [],
       }, 90000));
       const webToolUsed = (tWeb.toolResults || []).some((r) => /web|search|fetch/i.test(r.name)) || (tWeb.types.tool || 0) > 0 || (tWeb.types.tool_call || 0) > 0 || (tWeb.types.sources || 0) > 0;
-      console.log("WEB_TURN:", JSON.stringify({ st: tWeb.st, ms: tWeb.ms, npuDelta: webNpuDelta, types: tWeb.types, toolNames: (tWeb.toolResults || []).map((x) => x.name), toolsScopeSample: tWeb.samples.tools_scope }));
+      console.log("WEB_TURN:", JSON.stringify({ st: tWeb.st, ms: tWeb.ms, ...retryFields(tWeb), npuDelta: webNpuDelta, types: tWeb.types, toolNames: (tWeb.toolResults || []).map((x) => x.name), toolsScopeSample: tWeb.samples.tools_scope }));
       check(tWeb.st === 200 && (tWeb.types.done || 0) >= 1, `live-web turn completed (st=${tWeb.st})`);
       check(webNpuDelta >= 1, `live-web turn called NPU s1-router (classify_ok delta=${webNpuDelta})`);
       check(webToolUsed, `live-web turn kept/used web tools (toolResults=${(tWeb.toolResults || []).map((x) => x.name).join(",")}, types=${Object.keys(tWeb.types).join(",")})`);
@@ -178,7 +185,7 @@ if (require.main === module) {
         const chatId = await mkChat(s, tag); created.push(chatId);
         return measure(() => s.turn({ chatId, history: [], message: "Tell me a short one-sentence joke about penguins.", webMode, turnImageIds: [] }, 60000));
       };
-      const shown = ({ t, ok, reqs }) => JSON.stringify({ st: t.st, ms: t.ms, npuDelta: ok, npuReqDelta: reqs, types: t.types, toolCount: (t.toolResults || []).length, toolNames: (t.toolResults || []).map((x) => x.name), toolsScopeSample: t.samples.tools_scope });
+      const shown = ({ t, ok, reqs }) => JSON.stringify({ st: t.st, ms: t.ms, ...retryFields(t), npuDelta: ok, npuReqDelta: reqs, types: t.types, toolCount: (t.toolResults || []).length, toolNames: (t.toolResults || []).map((x) => x.name), toolsScopeSample: t.samples.tools_scope });
       let webMode = "auto";
       let cas = await joke("casual", webMode);
       console.log("CASUAL_TURN:", shown(cas));
@@ -213,7 +220,7 @@ if (require.main === module) {
         diaToolUsed ||= toolIn(t);
         return t;
       }, somebody);
-      console.log("DIARY_PRIVATE_TURN:", JSON.stringify({ st: tDia.st, ms: tDia.ms, npuReqDelta: diaNpuReqDelta, types: tDia.types, toolCount: (tDia.toolResults || []).length, toolNames: (tDia.toolResults || []).map((x) => x.name), toolsScopeSample: tDia.samples.tools_scope }));
+      console.log("DIARY_PRIVATE_TURN:", JSON.stringify({ st: tDia.st, ms: tDia.ms, ...retryFields(tDia), npuReqDelta: diaNpuReqDelta, types: tDia.types, toolCount: (tDia.toolResults || []).length, toolNames: (tDia.toolResults || []).map((x) => x.name), toolsScopeSample: tDia.samples.tools_scope }));
       check(tDia.st === 200 && (tDia.types.done || 0) >= 1, `Diary/private turn completed locally (st=${tDia.st})`);
       check(diaNpuReqDelta === 0, `Diary/private turn made ZERO NPU calls (classify_reqs delta=${diaNpuReqDelta})`);
       check(!diaToolUsed, `Diary/private turn used ZERO web/external tools (toolCount=${(tDia.toolResults || []).length})`);
@@ -230,7 +237,7 @@ if (require.main === module) {
           turnImageIds: [],
         }, 60000);
         const cards = t.types.ui || 0;
-        console.log("PRIVATE_CHAT_TURN:", JSON.stringify({ st: t.st, ms: t.ms, cards, types: t.types, toolNames: (t.toolResults || []).map((x) => x.name) }));
+        console.log("PRIVATE_CHAT_TURN:", JSON.stringify({ st: t.st, ms: t.ms, ...retryFields(t), cards, types: t.types, toolNames: (t.toolResults || []).map((x) => x.name) }));
         check(t.st === 200 && (t.types.done || 0) >= 1, `private chat turn completed (st=${t.st})`);
         // The card is this turn's own doing: never measured again.
         check(cards === 0 || opts.cardInPrivate === "allowed", `private chat turn got no card (cards=${cards}, ${opts.cardInPrivate})`);
@@ -250,7 +257,7 @@ if (require.main === module) {
         "Reply with the single word ETA.",
       ]) {
         const tq = await s.turn({ chatId: cidLat, history: [], message: prompt, webMode, turnImageIds: [] }, 60000);
-        check(tq.st === 200 && (tq.types.done || 0) >= 1, `latency sample turn ok (${tq.ms}ms)`);
+        check(tq.st === 200 && (tq.types.done || 0) >= 1, `latency sample turn ok (${tq.ms}ms${tq.lineRetries ? `, lineRetries=${tq.lineRetries} retryMs=${tq.retryMs}` : ""})`);
       }
 
       const stEnd = await stats();
@@ -277,8 +284,10 @@ if (require.main === module) {
       console.log("NPU_GATE_LIVE_VERIFY_PASS");
     } finally {
       for (const id of created) await delChat(s, id);
+      tracker.printSummary();
     }
   })().catch((e) => {
+    tracker.printSummary();
     console.error("FAIL:", e.message || e);
     process.exit(1);
   });

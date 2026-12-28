@@ -7,6 +7,7 @@
 "use strict";
 const { spawnSync } = require("child_process");
 const { login, ownChats } = require("./app-canary-lib.cjs");
+const { createTracker, request: lineRequest } = require("./line-retry.cjs");
 
 function usage() {
   console.log([
@@ -84,14 +85,16 @@ if (require.main === module) {
     process.exit(0);
   }
 
-  const teiGet = async () => (await (await fetch(opts.teiUrl + "/metrics", { signal: AbortSignal.timeout(10000) })).text());
+  const tracker = createTracker({ log: (line) => process.stderr.write(line + "\n") });
+  const teiGet = async () => (await lineRequest(opts.teiUrl + "/metrics", { timeoutMs: 10000, tracker })).text;
   const teiRe = /^te_request_count\{method="batch"\} (\d+)/m;
   const teiWarm = async () => {
-    const r = await fetch(opts.teiUrl + "/rerank", {
+    const r = await lineRequest(opts.teiUrl + "/rerank", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ query: "capital of France", texts: ["Paris is the capital of France.", "Bananas are yellow."] }),
-      signal: AbortSignal.timeout(30000),
+      timeoutMs: 30000,
+      tracker,
     });
     if (!r.ok) throw new Error("TEI warmup rerank " + r.status);
   };
@@ -118,7 +121,7 @@ if (require.main === module) {
   }
 
   (async () => {
-    const s = await login({ baseUrl: opts.baseUrl, accountsEnv: opts.accountsEnv });
+    const s = await login({ baseUrl: opts.baseUrl, accountsEnv: opts.accountsEnv, tracker });
     const o = {};
     let ok = true;
     const p = ((await s.call("GET", "/api/workspace")).j?.projects || []).find((x) => x.name === opts.projectName);
@@ -160,6 +163,7 @@ if (require.main === module) {
           reasoning: t.types.reasoning || 0, tool, tei: d,
           head: ans.replace(/\s+/g, " ").slice(0, 80), len: ans.length,
           answer: ans.replace(/\s+/g, " ").slice(-80), err: t.err,
+          ...(t.lineRetries ? { lineRetries: t.lineRetries, retryMs: t.retryMs } : {}),
         });
         o[key].pass = o[key].pass || pass;
       }
@@ -172,13 +176,14 @@ if (require.main === module) {
     {
       const r = { pass: false };
       try {
-        const x = await fetch(opts.embedUrl + "/v1/embeddings", {
+        const x = await lineRequest(opts.embedUrl + "/v1/embeddings", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ model: opts.embedModel, input: "canary embed probe" }),
-          signal: AbortSignal.timeout(30000),
+          timeoutMs: 30000,
+          tracker,
         });
-        const j = await x.json().catch(() => ({}));
+        const j = x.json || {};
         r.st = x.status;
         r.dim = j?.data?.[0]?.embedding?.length || 0;
         r.pass = x.status === 200 && r.dim > 0;
@@ -240,11 +245,13 @@ if (require.main === module) {
     o.rerank.webRerankWarnings = rerankWarnings(since);
     if (o.rerank.webRerankWarnings !== 0) { o.rerank.pass = false; ok = false; }
     o.chats = await cleanUp();
-    console.log(JSON.stringify({ app: ok ? "PASS" : "FAIL", ...o }));
+    tracker.printSummary();
+    console.log(JSON.stringify({ app: ok ? "PASS" : "FAIL", ...(tracker.retries ? { lineHiccups: tracker.retries } : {}), ...o }));
     process.exit(ok ? 0 : 1);
   })().catch(async (e) => {
     const left = await cleanUp();
-    console.log(JSON.stringify({ app: "FAIL", err: String(e.message || e), chats: left }));
+    tracker.printSummary();
+    console.log(JSON.stringify({ app: "FAIL", err: String(e.message || e), ...(tracker.retries ? { lineHiccups: tracker.retries } : {}), chats: left }));
     process.exit(1);
   });
 }

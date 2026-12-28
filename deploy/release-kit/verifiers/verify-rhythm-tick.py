@@ -14,6 +14,11 @@ import sys
 import urllib.error
 import urllib.request
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from line_retry import RetryTracker, request_with_retry
+
 
 def sh(cmd):
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -31,18 +36,22 @@ def load_env(path):
     return env
 
 
-def http_req(opener, base, method, path, body=None):
+def http_req(cj, base, method, path, body=None, tracker=None):
     hdrs = {"Origin": base, "User-Agent": "Mozilla/5.0"}
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         hdrs["Content-Type"] = "application/json"
-    r = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
-    try:
-        with opener.open(r, timeout=25) as resp:
-            return resp.status, resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
+    st, _, txt = request_with_retry(
+        base + path,
+        method,
+        body=data,
+        headers=hdrs,
+        cookiejar=cj,
+        tracker=tracker,
+        read_timeout=25.0,
+    )
+    return st, txt
 
 
 def check(cond, msg):
@@ -216,43 +225,45 @@ def main(argv=None):
         check(got_v1 in ("", "0"), f"NOEVIA_RHYTHM_TICK_V1={got_v1!r} (expected off)")
 
     # 5. HTTP checks (ready, harness/tick, waiting-room caps)
-    anon = urllib.request.build_opener()
-    st, txt = http_req(anon, base, "GET", "/api/ready")
-    if args.expected_version:
-        has_ver = args.expected_version in txt
-        check(st == 200 and has_ver, f"GET /api/ready st={st} has_version={has_ver}")
-    else:
-        check(st == 200, f"GET /api/ready st={st}")
+    tracker = RetryTracker()
+    try:
+        anon = None
+        st, txt = http_req(anon, base, "GET", "/api/ready", tracker=tracker)
+        if args.expected_version:
+            has_ver = args.expected_version in txt
+            check(st == 200 and has_ver, f"GET /api/ready st={st} has_version={has_ver}")
+        else:
+            check(st == 200, f"GET /api/ready st={st}")
 
-    cj_a = http.cookiejar.CookieJar()
-    adm = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj_a))
-    st, _ = http_req(adm, base, "POST", "/api/auth/login/password", {"username": env["QA_ADMIN_USER"], "password": env["QA_ADMIN_PASSWORD"]})
-    check(st == 200, f"QA admin login st={st}")
-    st, ttxt = http_req(adm, base, "GET", "/api/brain/harness/tick")
-    check(st == 200, f"GET /api/brain/harness/tick st={st}")
-    tj = json.loads(ttxt)
-    print(
-        f"TICK_TELEMETRY: last_reason={tj.get('last_reason_code')} "
-        f"proposals_emitted={tj.get('proposals_emitted_total')} "
-        f"wake_skipped={tj.get('wake_skipped_total')} "
-        f"pending_after={tj.get('pending_after_count')}",
-        flush=True,
-    )
+        cj_a = http.cookiejar.CookieJar()
+        st, _ = http_req(cj_a, base, "POST", "/api/auth/login/password", {"username": env["QA_ADMIN_USER"], "password": env["QA_ADMIN_PASSWORD"]}, tracker=tracker)
+        check(st == 200, f"QA admin login st={st}")
+        st, ttxt = http_req(cj_a, base, "GET", "/api/brain/harness/tick", tracker=tracker)
+        check(st == 200, f"GET /api/brain/harness/tick st={st}")
+        tj = json.loads(ttxt)
+        print(
+            f"TICK_TELEMETRY: last_reason={tj.get('last_reason_code')} "
+            f"proposals_emitted={tj.get('proposals_emitted_total')} "
+            f"wake_skipped={tj.get('wake_skipped_total')} "
+            f"pending_after={tj.get('pending_after_count')}",
+            flush=True,
+        )
 
-    cj_m = http.cookiejar.CookieJar()
-    mem = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj_m))
-    st, _ = http_req(mem, base, "POST", "/api/auth/login/password", {"username": env["QA_MEMBER_USER"], "password": env["QA_MEMBER_PASSWORD"]})
-    check(st == 200, f"QA member login st={st}")
-    st, wtxt = http_req(mem, base, "GET", "/api/agents/waiting-room")
-    check(st == 200, f"GET /api/agents/waiting-room st={st}")
-    wj = json.loads(wtxt)
-    ib = wj.get("interruption_budget", {})
-    att = wj.get("attention", {})
-    check(
-        wj.get("npu_hook_enabled") is True and ib.get("daily_cap") == 3 and ib.get("min_gap_secs") == 7200 and att.get("max_promises") == 4,
-        f"waiting-room caps intact: daily_cap={ib.get('daily_cap')} min_gap={ib.get('min_gap_secs')} "
-        f"max_promises={att.get('max_promises')} promises_open={att.get('promises_open')} npu_hook={wj.get('npu_hook_enabled')}",
-    )
+        cj_m = http.cookiejar.CookieJar()
+        st, _ = http_req(cj_m, base, "POST", "/api/auth/login/password", {"username": env["QA_MEMBER_USER"], "password": env["QA_MEMBER_PASSWORD"]}, tracker=tracker)
+        check(st == 200, f"QA member login st={st}")
+        st, wtxt = http_req(cj_m, base, "GET", "/api/agents/waiting-room", tracker=tracker)
+        check(st == 200, f"GET /api/agents/waiting-room st={st}")
+        wj = json.loads(wtxt)
+        ib = wj.get("interruption_budget", {})
+        att = wj.get("attention", {})
+        check(
+            wj.get("npu_hook_enabled") is True and ib.get("daily_cap") == 3 and ib.get("min_gap_secs") == 7200 and att.get("max_promises") == 4,
+            f"waiting-room caps intact: daily_cap={ib.get('daily_cap')} min_gap={ib.get('min_gap_secs')} "
+            f"max_promises={att.get('max_promises')} promises_open={att.get('promises_open')} npu_hook={wj.get('npu_hook_enabled')}",
+        )
+    finally:
+        tracker.print_summary()
 
     # 6. Zero panics, zero 5xx, zero GPU background loads/evictions
     rc, panics = remote(args.ssh_target, f"docker logs --since {args.since} {web} 2>&1 | grep -iE 'panicked at|fatal runtime error' | wc -l")
