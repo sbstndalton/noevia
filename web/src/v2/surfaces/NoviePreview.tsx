@@ -27,7 +27,7 @@ export function NoviePreview({ code, as }: { code: string; as: Drawable }) {
   );
 }
 
-function Drawing({ code }: { code: string }) {
+export function Drawing({ code }: { code: string }) {
   const t = useT();
   const [bad, setBad] = useState(false);
   if (bad) return <p role="alert" className="text-sm text-fg-muted">{t('novie.preview.bad')}</p>;
@@ -35,7 +35,7 @@ function Drawing({ code }: { code: string }) {
 }
 
 /** Scripts never run here: a browser lets them out of a frame in ways no policy closes yet (Security, Dec 28). It says so where a page has some. */
-function Page({ code }: { code: string }) {
+export function Page({ code }: { code: string }) {
   const t = useT();
   const page = useMemo(() => walled(code), [code]);
   return (

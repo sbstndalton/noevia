@@ -23,7 +23,7 @@ export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; 
         {open && (
           <DialogContent aria-describedby={undefined} data-novie-large="" className="sm:max-w-4xl">
             <DialogHeader><DialogTitle>{name}</DialogTitle></DialogHeader>
-            <img src={from(open.picture)} alt={name} className="nt-large" />
+            <Large src={from(open.picture)} name={name} />
             <a href={from(open.picture)} download={saveAs(open, large!)} className={buttonVariants({ variant: 'secondary' })}><Download aria-hidden className="size-4" /> {t('novie.picture.save')}</a>
           </DialogContent>
         )}
@@ -31,6 +31,9 @@ export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; 
     </div>
   );
 }
+
+/** As large as the window lets it be. */
+export const Large = ({ src, name, onError }: { src: string; name: string; onError?: () => void }) => <img src={src} alt={name} className="nt-large" onError={onError} />;
 
 /** One that can't be fetched is asked for once more, after a look at the history; then it is said that it was there. */
 function One({ picture, name, gone, onOpen }: { picture: string; name: string; gone: (picture: string) => Promise<void>; onOpen: () => void }) {

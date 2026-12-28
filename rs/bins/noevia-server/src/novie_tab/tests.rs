@@ -258,6 +258,7 @@ async fn the_examples_of_the_format_are_understood() {
             "drop" => "drop",
             "file" => "file",
             "picture" => "picture",
+            "made" => "made",
             "add_key" => "add_key",
             "things" => "things",
             "thing" => "thing",
@@ -890,6 +891,79 @@ fn a_picture_is_what_its_first_bytes_say() {
         b"%PDF-1.7",
     ] {
         assert_eq!(of(none), None);
+    }
+}
+
+/// By the bytes alone: a page and a drawing of hers are words here, whatever they are called.
+#[test]
+fn a_file_of_hers_leaves_with_one_of_our_own_types() {
+    for (bytes, kind) in [
+        (b"\x89PNG\r\n\x1a\n....".as_slice(), "image/png"),
+        (b"\xff\xd8\xff\xe0", "image/jpeg"),
+        (b"GIF89a", "image/gif"),
+        (b"RIFF\x01\x02\x03\x04WEBPVP8 ", "image/webp"),
+        (b"%PDF-1.7", "application/pdf"),
+        (b"<!doctype html><script>1</script>", "text/plain; charset=utf-8"),
+        (b"<svg onload=x>", "text/plain; charset=utf-8"),
+        (b"<html>GIF89a", "text/plain; charset=utf-8"),
+        (b"", "text/plain; charset=utf-8"),
+        (b"<html>\0", "application/octet-stream"),
+        (b"<html>\xff\xfe", "application/octet-stream"),
+        (b"MZ\x90\0", "application/octet-stream"),
+    ] {
+        assert_eq!(made::served_as(bytes), kind, "{bytes:?}");
+    }
+}
+
+#[test]
+fn the_name_of_a_file_of_hers_hides_nothing_and_leads_nowhere() {
+    let of = |said: &str| String::from(made::FileName::from(said.to_owned()));
+    let long = "ä".repeat(300);
+    for (said, name) in [
+        ("plan.md", "plan.md"),
+        ("Pläne für März.md", "Pläne für März.md"),
+        ("/etc/passwd", "passwd"),
+        ("..\\..\\lemon.exe", "lemon.exe"),
+        ("photo\u{202e}gpj.exe", "photogpj.exe"),
+        ("a\u{2066}b\u{200b}\u{2028}c\r\nX: 1", "abcX: 1"),
+        ("a....b", "a.b"),
+        ("", "file"),
+        ("  ", "file"),
+        ("..", "file"),
+        ("x/", "file"),
+    ] {
+        assert_eq!(of(said), name, "{said:?}");
+    }
+    let cut = of(&format!("{long}.markdown"));
+    assert_eq!(cut.chars().count(), 200);
+    assert!(cut.ends_with("ä.markdown"));
+    assert_eq!(of(&long).chars().count(), 200);
+}
+
+/// What the page is told of a message: known fields only, at most ten, each once; one that can't be read costs only itself.
+#[tokio::test]
+async fn the_files_under_a_message_are_read_one_by_one() {
+    let made = |list: Value| async move {
+        let line = json!({"v": 1, "id": "me", "n": 0, "event": "reply", "run": "r_1", "result": "completed", "text": "Hm.", "cut": false, "pictures": 0, "made": list});
+        let (events, broken) = all("me", &format!("{line}\n")).await;
+        assert_eq!(broken, Some("lost"));
+        let told = events[0].for_page().unwrap();
+        assert_eq!(told["text"], "Hm.");
+        told.get("made").cloned()
+    };
+    let good = json!({"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 7});
+    let odd = json!({"made": "a_2", "name": "../x\u{202e}y", "type": "text/x-new", "size": 7, "path": "made/x"});
+    let told = made(json!([good, good, odd, {"made": "../a", "name": "x", "type": "text/plain", "size": 1}, {"made": "a_3"}, 7])).await;
+    assert_eq!(
+        told.unwrap(),
+        json!([good, {"made": "a_2", "name": "xy", "type": "application/octet-stream", "size": 7}])
+    );
+    let many: Vec<Value> = (0..12)
+        .map(|n| json!({"made": format!("a_{n}"), "name": "x", "type": "text/plain", "size": 1}))
+        .collect();
+    assert_eq!(made(json!(many)).await.unwrap().as_array().unwrap().len(), 10);
+    for none in [json!([]), json!(null), json!("x"), json!([1])] {
+        assert_eq!(made(none).await, None);
     }
 }
 

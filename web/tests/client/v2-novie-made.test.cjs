@@ -1,0 +1,168 @@
+'use strict';
+// Files Novie made (src/v2/data/novie-made.ts, surfaces/NovieMade.tsx): a card for each under her message, nothing fetched before he presses, words as words, a page or a drawing only
+// behind the wall, and nothing believed by its name. A made-up server; no network.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const soon = () => new Date(Date.now() + 300000).toISOString();
+const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
+const LEMON = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const file = (n, name, type, data, more = {}) => ({ made: `a_${String(n).padStart(10, '0')}`, name, type, size: Buffer.byteLength(data), data: Buffer.from(data), ...more });
+const refuse = (code, status = 409) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
+
+/** The server as the page sees it. `as` is the type it found in the bytes. */
+function madeUp(files = [], more = {}) {
+  const she = { unlocked: true, answer: null }, asked = [], saved = [];
+  let line = null;
+  she.messages = [{ message: 'm_1', at: '2026-12-28T10:00:00Z', who: 'him', text: 'Make me a plan', cut: false, pictures: 0, made: [file(9, 'his.md', 'text/markdown', 'x')] }, { message: 'm_2', at: '2026-12-28T10:01:00Z', who: 'novie', text: 'Here it is.', cut: false, pictures: 0, ...(files.length ? { made: files.map(({ data, as, ...f }) => f) } : {}), ...more }];
+  const deps = {
+    fetch: async (url, init = {}) => {
+      const p = url.replace('/api/novie-tab', '');
+      asked.push({ p, headers: init.headers, signal: init.signal });
+      const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null } : { unlocked: false });
+      if (p.startsWith('/history')) return ok({ messages: she.messages, older: null });
+      if (p === '/send') return new Response(new ReadableStream({ start(c) { line = c; } }), { status: 200 });
+      if (p.startsWith('/made?made=')) {
+        if (she.answer) return she.answer(init);
+        const f = files.find((x) => x.made === p.split('=')[1]);
+        return f ? new Response(f.data, { status: 200, headers: { 'content-type': f.as ?? (/^image\/(?!svg)/.test(f.type) ? f.type : f.type === 'application/octet-stream' ? f.type : 'text/plain; charset=utf-8') } }) : refuse('not_found');
+      }
+      return refuse('not_found');
+    },
+    touch: async () => ({ id: 'k' }), uuid: () => 'id-1', tab: () => 't1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false },
+  };
+  const say = (...events) => line.enqueue(new TextEncoder().encode(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')));
+  return { she, asked, saved, deps, say, cut: () => line.close(), fetched: () => asked.filter((a) => a.p.startsWith('/made')) };
+}
+async function page(d, m) {
+  globalThis.DOMParser = d.w.DOMParser;
+  const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), tab = new NovieTab('u1', m.deps);
+  tab.made.deps.save = (bytes, name) => m.saved.push([name, Buffer.from(bytes).toString()]);
+  await d.mount(d.React.createElement(NovieChat, { tab }));
+  await d.waitFor(() => d.q('[data-novie-tab="open"] [data-line="m_2"]'), { what: 'her page' });
+  return tab;
+}
+const press = async (d, el) => { await d.click(el); await d.act(async () => { await tick(20); }); };
+const card = (d, n) => d.qa('[data-novie-made-file]')[n];
+const look = async (d, n) => { await press(d, card(d, n).querySelector('.nt-made-look')); return d.waitFor(() => d.q('[data-novie-made-open]:not([data-novie-made-open=fetching])'), { what: 'the file' }); };
+const shut = async (d) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-made-open]')); };
+
+test('a card for each file: name, what it is and how large; nothing is fetched before he presses, none under his own words, and an older door changes nothing', async () => {
+  const all = [file(1, 'plan.md', 'text/markdown', '# Plan'), file(2, 'counter.html', 'text/html', '<h1>7</h1>'), file(3, 'lemon.svg', 'image/svg+xml', '<svg/>'), file(4, 'lemon.png', 'image/png', LEMON), file(5, 'plan.pdf', 'application/pdf', '%PDF-1.7'), file(6, 'seeds.bin', 'application/x-new', 'abc'), file(7, 'run.py', 'text/plain', 'print(1)')];
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(all); await page(d, m); await d.settle(40);
+    assert.equal(d.qa('[data-novie-made]').length, 1); assert.equal(d.q('[data-line="m_1"]').parentElement.textContent.includes('his.md'), false);
+    assert.deepEqual(d.qa('.nt-made-what small').map((x) => x.textContent.replace(/ · .*/, '')), ['Markdown', 'Web page', 'Drawing', 'Picture', 'PDF', 'File', 'Text']);
+    assert.match(d.qa('.nt-made-what small')[0].textContent, /· 6 B|· 6 bytes/i);
+    assert.deepEqual(d.qa('button.nt-made-look').map((b) => b.getAttribute('aria-label').replace(/, .*/, '')), ['Open plan.md', 'Open counter.html', 'Open lemon.svg', 'Open lemon.png', 'Open run.py'], 'a PDF and an unknown file have only Save');
+    assert.deepEqual(d.qa('[data-novie-made-save]').map((b) => b.getAttribute('aria-label')), all.map((f) => `Save ${f.name}`));
+    assert.match(card(d, 4).textContent, /Can’t be shown here yet, only saved\./);
+    assert.equal(m.fetched().length, 0, 'nothing is fetched before a press');
+    await press(d, card(d, 4).querySelector('[data-novie-made-save]'));
+    assert.deepEqual(m.saved, [['plan.pdf', '%PDF-1.7']]);
+    assert.deepEqual(m.fetched().map((a) => [a.p, a.headers['x-novie-file']]), [['/made?made=a_0000000005', 'name=plan.pdf']], 'the name is in a header, not in the address');
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(); await page(d, m); assert.equal(d.q('[data-novie-made]'), null); });
+});
+
+test('words are shown as words, all of them can be copied, and nothing in them becomes part of the page', async () => {
+  const evil = '# Hi <img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n[a](javascript:1) \u202egnp.exe';
+  await withDom(server, {}, async (d) => {
+    const long = `${'a'.repeat(512 * 1024)}THE END`, m = madeUp([file(1, 'plan.md', 'text/markdown', evil), file(2, 'long.txt', 'text/plain', long), file(3, 'empty.txt', 'text/plain', '')]); await page(d, m);
+    const copied = []; Object.defineProperty(d.w.navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+    if (globalThis.navigator !== d.w.navigator) Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: d.w.navigator.clipboard });
+    let open = await look(d, 0);
+    const words = open.querySelector('.nt-made-words');
+    assert.equal(words.textContent, evil.replace('\u202e', '<U+202E>')); assert.equal(words.children.length, 0); assert.equal(words.tabIndex, 0); assert.equal(d.w.__bad, undefined);
+    assert.match(open.textContent, /What Novie made · Markdown/);
+    await press(d, open.querySelector('[data-novie-made-copy]')); assert.deepEqual(copied, [evil]); assert.match(open.textContent, /Copied/);
+    await press(d, open.querySelector('[data-novie-made-save]')); assert.deepEqual(m.saved, [['plan.md', evil]]); assert.equal(m.fetched().length, 1, 'what is here is not fetched again');
+    await shut(d); assert.equal(d.w.document.body.textContent.includes('onerror'), false, 'closed, nothing of it stays');
+    open = await look(d, 1); assert.match(open.textContent, /Only the beginning is shown/); assert.equal(open.querySelector('.nt-made-words').textContent.length, 512 * 1024);
+    await press(d, open.querySelector('[data-novie-made-copy]')); assert.equal(copied[1], long); await shut(d);
+    open = await look(d, 2); assert.match(open.textContent, /This file is empty/); await shut(d);
+    Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('no'); } } });
+    open = await look(d, 0); await press(d, open.querySelector('[data-novie-made-copy]')); assert.match(open.textContent, /Couldn’t copy it/); assert.equal(/Copied/.test(open.textContent), false);
+  });
+});
+
+test('a web page and a drawing stand only behind the wall, without scripts; a picture is large; the name decides nothing', async () => {
+  const evil = '<h1 style="color:red">Lemons</h1><script>window.__bad=1</script><a href="//x.y">out</a>', svg = '<svg viewBox="0 0 9 9" onload="window.__bad=1"><a href="//x.y"><circle r="4"/></a></svg>';
+  await withDom(server, {}, async (d) => {
+    const { walled, asPicture, MOST } = await d.ssr('/src/v2/lib/wall.ts');
+    const m = madeUp([file(1, 'holiday.png', 'text/html', evil), file(2, 'lemon.svg', 'image/svg+xml', svg), file(3, 'page.html', 'text/plain', evil), file(4, 'lemon.txt', 'image/png', LEMON),
+      file(5, 'lies.png', 'image/png', evil, { as: 'text/plain; charset=utf-8' }), file(6, 'lies.html', 'text/html', LEMON, { as: 'image/png' }), file(7, 'big.html', 'text/html', `<p>${'a'.repeat(MOST)}`)]);
+    await page(d, m);
+    const nothing = () => assert.equal(d.qa('h1[style], svg[viewBox="0 0 9 9"], a[href="//x.y"]').length, 0, 'nothing of hers in our own page');
+    let open = await look(d, 0); const frame = open.querySelector('iframe');
+    assert.deepEqual([frame.getAttribute('sandbox'), frame.getAttribute('srcdoc') === walled(evil), frame.getAttribute('src'), frame.getAttribute('referrerpolicy')], ['', true, null, 'no-referrer']);
+    assert.match(open.textContent, /Closed off/); assert.match(open.querySelector('[data-novie-still]').textContent, /scripts don’t run here/); nothing(); await shut(d);
+    open = await look(d, 1); assert.equal(open.querySelector('img').getAttribute('src'), asPicture(svg)); nothing(); await shut(d);
+    open = await look(d, 2); assert.equal(open.querySelector('.nt-made-words').textContent, evil, 'text called page.html is text'); assert.equal(open.querySelector('iframe'), null); nothing(); await shut(d);
+    open = await look(d, 3); assert.equal(open.querySelector('img.nt-large').getAttribute('src'), `data:image/png;base64,${LEMON.toString('base64')}`); await shut(d);
+    for (const n of [4, 5]) { open = await look(d, n); assert.match(open.textContent, /can’t be shown here\. You can save it/); assert.equal(open.querySelector('img, iframe, pre'), null); assert.ok(open.querySelector('[data-novie-made-save]')); nothing(); await shut(d); }
+    open = await look(d, 6); assert.match(open.textContent, /Too large to show here/); assert.equal(open.querySelector('iframe'), null); assert.equal(d.w.__bad, undefined);
+  });
+});
+
+test('one that is gone says so, one that didn\'t arrive can be asked for again, and a closed door locks the page', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp([file(1, 'plan.md', 'text/markdown', '# Plan'), file(2, 'seeds.bin', 'application/octet-stream', 'abc')]), tab = await page(d, m);
+    m.she.answer = () => refuse('lost', 503);
+    let open = await look(d, 0); assert.match(open.querySelector('[role=alert]').textContent, /couldn’t be fetched/);
+    // Not all of it is not her file either.
+    m.she.answer = () => new Response('# Pl', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    await press(d, open.querySelector('[data-novie-made-again]')); assert.match(d.q('[data-novie-made-open=lost]').textContent, /couldn’t be fetched/); assert.equal(d.q('.nt-made-words'), null);
+    m.she.answer = null; await press(d, d.q('[data-novie-made-again]')); await d.waitFor(() => d.q('.nt-made-words')); await shut(d);
+    m.she.answer = () => refuse('not_found');
+    open = await look(d, 0); assert.match(open.textContent, /This file is gone/); assert.equal(open.querySelector('[data-novie-made-again]'), null); await shut(d);
+    assert.match(card(d, 0).querySelector('[role=status]').textContent, /This file is gone/); const n = m.fetched().length;
+    await press(d, card(d, 0).querySelector('.nt-made-look')); await press(d, card(d, 0).querySelector('.nt-made-save')); assert.equal(m.fetched().length, n, 'nothing asks for it again');
+    await press(d, card(d, 1).querySelector('.nt-made-save')); assert.match(card(d, 1).textContent, /This file is gone/); assert.deepEqual(m.saved, []);
+    // Closed while it is on its way: it is dropped.
+    await tab.made.clear();
+    m.she.answer = (init) => new Promise((_, no) => { init.signal.addEventListener('abort', () => no(new Error('aborted'))); });
+    await press(d, card(d, 0).querySelector('.nt-made-look')); assert.match(d.q('[data-novie-made-open=fetching]').textContent, /Fetching it/); await shut(d); assert.equal(m.fetched().at(-1).signal.aborted, true);
+    m.she.answer = () => refuse('locked', 423);
+    await press(d, card(d, 0).querySelector('.nt-made-look')); await d.waitFor(() => d.q('[data-novie-tab="locked"]')); assert.equal(d.q('[data-novie-made-open]'), null); assert.deepEqual(tab.made.snapshot(), { open: null, cards: {} });
+  });
+});
+
+test('they come with her answer, and the open one stays when the history draws that line anew', async () => {
+  await withDom(server, {}, async (d) => {
+    const plan = file(1, 'plan.md', 'text/markdown', '# Plan'), { data, ...entry } = plan, m = madeUp([plan]);
+    m.she.messages = [{ ...m.she.messages[1], made: undefined }];
+    const tab = await page(d, m); assert.equal(d.q('[data-novie-made]'), null);
+    await d.act(async () => { tab.type('A plan, please'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'stopped', code: null, text: 'Here.', cut: false, pictures: 0, shown: [], made: [entry] }, { event: 'end' }); m.cut(); await tick(20); });
+    await look(d, 0); assert.equal(d.q('.nt-made-words').textContent, '# Plan');
+    m.she.messages = [...m.she.messages, { message: 'm_3', at: new Date().toISOString(), who: 'him', text: 'A plan, please', cut: false, pictures: 0 }, { message: 'm_4', at: new Date().toISOString(), who: 'novie', text: 'Here.', cut: false, pictures: 0, made: [entry] }];
+    await d.act(async () => { await tab.refresh(true); await tick(20); });
+    assert.ok(d.q('[data-line="m_4"] [data-novie-made]')); assert.equal(d.q('.nt-made-words')?.textContent, '# Plan');
+  });
+});
+
+test('only what can be used is taken from the list, and a name hides nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const { madeOf } = await d.ssr('/src/v2/data/novie-made.ts');
+    for (const none of [undefined, null, [], 'x', {}, [null, 'x', { made: '../x', name: 'a', type: 'text/plain', size: 1 }, { made: 'a_1', name: 7, type: 'text/plain', size: 1 }, { made: 'a_1', name: 'a', type: 'text/plain', size: -1 }]]) assert.deepEqual(madeOf(none), {});
+    const e = (made, name, type = 'text/plain') => ({ made, name, type, size: 1 });
+    assert.deepEqual(madeOf([e('a_1', '../../etc/lemon\u202egnp.exe'), e('a_1', 'twice'), e('a_2', 'x', 'toString'), e('a_3', '..')]).made.map((m) => [m.made, m.name, m.type]), [['a_1', 'lemongnp.exe', 'text/plain'], ['a_2', 'x', 'application/octet-stream'], ['a_3', 'file', 'text/plain']]);
+    assert.equal(madeOf(Array.from({ length: 12 }, (_, i) => e(`a_${i}`, 'x'))).made.length, 10);
+  });
+});
+
+test('saved it is bytes and nothing more, under its clean name: a page of hers never opens with this app\'s own origin', async () => {
+  await withDom(server, {}, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), m = madeUp([file(1, 'x.html', 'text/html', '<script>1</script>')]), tab = new NovieTab('u1', m.deps), made = [], pressed = [];
+    const was = [URL.createObjectURL, URL.revokeObjectURL], click = d.w.HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = (b) => { made.push(b); return 'blob:made-up'; }; URL.revokeObjectURL = () => {}; d.w.HTMLAnchorElement.prototype.click = function press() { pressed.push([this.getAttribute('href'), this.download, this.target]); };
+    try { await tab.made.save({ made: 'a_0000000001', name: 'x.html', type: 'text/html', size: 18 }); } finally { [URL.createObjectURL, URL.revokeObjectURL] = was; d.w.HTMLAnchorElement.prototype.click = click; }
+    assert.deepEqual(made.map((b) => [b.type, b.size]), [['application/octet-stream', 18]]); assert.deepEqual(pressed, [['blob:made-up', 'x.html', '']]);
+  });
+});
