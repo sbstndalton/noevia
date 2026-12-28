@@ -424,6 +424,13 @@ struct Stop {
     run: Id,
 }
 
+/// One thing at a time, and never the model.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choose {
+    thinking: door::Level,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Seen {
@@ -510,6 +517,8 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/choices") => ("choices", choices(&settings, pass).await),
+        ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -591,6 +600,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::ApprovalOver
             | Code::AlreadySent
             | Code::NotRead
+            | Code::NotOffered
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
@@ -701,6 +711,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         files,
         approval,
         keys,
+        choice,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -721,7 +732,38 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
     }
+    // Without the number her door has nothing to choose, or can't say.
+    if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
+        state.insert("choice".into(), json!(choice));
+    }
     ok(state)
+}
+
+/// How much she thinks, and which levels there are. A door from before this says `bad_request`, and the page shows
+/// nothing of it.
+async fn choices(settings: &Settings, pass: Option<Pass>) -> Reply {
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("choices", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Choices { thinking } => ok(json!({"thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Another level, from his next message on. The answer is what the door says is set now, also when that is not the one
+/// he chose.
+async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Choose { thinking } = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "thinking": thinking});
+    match only(door::once(settings, Ask::new("choose", fields)).await?)? {
+        Event::Chosen {
+            thinking: Some(thinking),
+        } => ok(json!({"thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
 }
 
 /// He has seen what she began, up to `mark`. Kept by the door, for all his devices.

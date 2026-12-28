@@ -48,6 +48,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | Route under `/api/novie-tab` | Does |
 |---|---|
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
+| `GET /choices` | How much she thinks: the level that is set, the levels there are, where it counts. `null` when her door can't tell |
+| `POST /choose` | `thinking`: one of those levels. The answer is what is set then |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
@@ -166,6 +168,18 @@ A hint has at most 4 KB, because `added` tells other devices no more than that: 
 says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
 `steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
 
+## How much she thinks
+
+A small word at the message box says which level is set. It opens the thinking slider of the model menu, with one dot for each level her door names (`web/src/v2/data/novie-level.ts`,
+`surfaces/NovieLevel.tsx`). Which level is set is what her door answered last, never what was pressed: while a choice is on its way the page says so, and when the door sets another level or refuses, that
+is shown and said. When no answer comes, the page asks what is set. A level without a word in this version keeps the name the door gave it.
+
+- It counts from his next message, for this talk (`holds` `talk`) or for her everywhere. An answer she is giving keeps its level. Where she then reads the whole talk again (`rereads`), the page says it before he
+  chooses. A message he sends right after a choice waits until that has arrived, five seconds at most.
+- `choice` in `status` counts his choices, on whichever page. When it changes, or another talk is open, the page asks `choices` again; also when the menu opens, because another model has other levels.
+- An older door has no `choice`: then nothing of this is shown, and it isn't asked. With fewer than two levels there is the word without a button.
+- Which model she runs on is in the door's answer too. The app passes it on to no page.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
@@ -267,4 +281,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

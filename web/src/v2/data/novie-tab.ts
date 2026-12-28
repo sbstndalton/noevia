@@ -25,6 +25,7 @@ import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type H
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { NovieKeys, thisDevice } from './novie-keys';
+import { NovieLevel } from './novie-level';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -71,6 +72,8 @@ const HEARD = 'noevia.v2.novieTab.heard.';
 const HEAR_MS = 120_000;
 const HEAR_WHY: Record<string, HearWhy> = { too_long: 'too_long', bad_request: 'broken', busy: 'busy', no_room: 'no_room', broken: 'broken' };
 const PAGE = 50;
+/** How long a message waits for the level he has just chosen. */
+const LEVEL_MS = 5000;
 /** How many pages are fetched to join new messages to the ones he has loaded. */
 const BETWEEN = 4;
 /** How far back the way to earlier messages is looked for after a restart of her door, in pages of 100. */
@@ -291,12 +294,15 @@ export class NovieTab {
   /** What opens her, and adding a device to that. */
   readonly keys: NovieKeys;
   readonly things: NovieThingsStore;
+  /** How much she thinks. */
+  readonly level: NovieLevel;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     this.keys = new NovieKeys({
       ask: (body, keepalive) => this.ask('POST', '/key', body, keepalive), status: () => this.ask('GET', '/status'), touch: (begin) => this.touch(begin), make: (options) => deps.make(options), name: thisDevice,
       now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(), changed: () => this.tell(), begins: () => this.set({ unlockWhy: null }),
     });
+    this.level = new NovieLevel({ ask: (method, path, body) => this.ask(method, path, body), locked: () => this.lock() });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
@@ -379,7 +385,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.level.close(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -489,6 +495,7 @@ export class NovieTab {
       if (late()) return;
       if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       this.keys.told(status.keys);
+      this.level.told(status.choice, status.chat ?? null);
       const runs = status.runs ?? [], [run] = runs;
       this.adopt(status.waiting ?? []);
       this.files.drops = status.files === true;
@@ -700,6 +707,7 @@ export class NovieTab {
   private lock(): void {
     this.hush();
     this.keys.locked();
+    this.level.forget();
     this.things.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
@@ -877,6 +885,9 @@ export class NovieTab {
 
   async send(): Promise<void> {
     if (this.closed) return;
+    // He has just chosen how much she thinks: this message is meant for that. A door that doesn't answer keeps it a few seconds at most.
+    const choosing = this.level.settled();
+    if (choosing) { let off = () => {}; await Promise.race([choosing, new Promise<void>((r) => { off = this.deps.later(r, LEVEL_MS); })]); off(); if (this.closed) return; }
     if (this.state.live?.lost && (this.state.draft.trim() || this.files.count)) {
       // First what became of the answer that broke off; then his next words, in their order. If she is still at it, they wait in the box.
       await this.refresh(true);
@@ -1403,7 +1414,7 @@ export class NovieTab {
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; things?: unknown;
+interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; choice?: unknown; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; things?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }

@@ -19,6 +19,7 @@ import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { LevelButton } from './NovieLevel';
 import { NoviePictures } from './NoviePictures';
 import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
@@ -730,8 +731,8 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
           </button>
         ) : <span className="nt-waits" data-novie-waits-line=""><WaitsLine count={list.count} /></span>)}
         <div className="comp-row">
-          {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
           <div className="nt-acts">
+          <LevelButton level={tab.level} answering={answering} />
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
           {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready}>{t('novie.send.later')}</button>

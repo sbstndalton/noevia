@@ -550,6 +550,43 @@ pub struct Hint {
     cut: bool,
 }
 
+/// The name of a thinking level. Only a small word can be one, and only the door says which there are.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Level(String);
+
+impl TryFrom<String> for Level {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = (1..=20).contains(&v.len()) && v.bytes().all(is_plain);
+        good.then_some(Level(v)).ok_or("not a level")
+    }
+}
+
+impl From<Level> for String {
+    fn from(v: Level) -> String {
+        v.0
+    }
+}
+
+/// Where a choice counts. A place this version does not know leaves the whole part out: the page could not say it.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holds {
+    Talk,
+    Everywhere,
+}
+
+/// How much she thinks.
+#[derive(Serialize, Deserialize)]
+pub struct Thinking {
+    now: Level,
+    list: Vec<Level>,
+    holds: Holds,
+    /// After a change she reads the whole talk again once.
+    rereads: bool,
+}
+
 /// What the door wants signed. Not `Serialize` on purpose: a browser only ever gets [`Options::for_browser`].
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -632,6 +669,8 @@ pub enum Code {
     NoFolder,
     /// She was stopped before she read a hint: it went nowhere.
     NotRead,
+    /// This level isn't in the list, or no longer.
+    NotOffered,
     /// Another device asks already.
     Busy,
     /// Not the number the new device shows.
@@ -664,6 +703,7 @@ impl Code {
             Code::NoRoom => "no_room",
             Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
+            Code::NotOffered => "not_offered",
             Code::Busy => "busy",
             Code::WrongNumber => "wrong_number",
             Code::KeyKnown => "key_known",
@@ -814,6 +854,16 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
+    /// What he can choose and what is set. Which model she runs on is not passed on: there is nothing to choose about it.
+    Choices {
+        #[serde(default, deserialize_with = "if_good")]
+        thinking: Option<Thinking>,
+    },
+    /// The same after he has chosen.
+    Chosen {
+        #[serde(default, deserialize_with = "if_good")]
+        thinking: Option<Thinking>,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -846,6 +896,9 @@ pub enum Event {
         approval: Option<Card>,
         #[serde(default, deserialize_with = "if_good")]
         keys: Option<Box<Keys>>,
+        /// Goes up with every choice of his, on whichever page. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        choice: Option<u64>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -969,6 +1022,8 @@ impl Event {
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }
+            | Event::Choices { .. }
+            | Event::Chosen { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }
