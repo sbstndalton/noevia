@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+// The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
+// 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, and the model picker. A real browser over the stub server, made-up content only.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size)
+'use strict';
+const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')), SHOTS = process.env.QA_SHOTS || '', SCALE = Number(process.env.SCALE || 200);
+let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
+const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat']];
+const DAY = '2026-12-28', NOW = new Date(`${DAY}T12:00:00Z`), wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+/** What a person sees of every text on the screen, cut to the boxes that cut it; and what is wrong with it. */
+const measure = () => {
+  const shown = (r, e) => { let b = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; for (let p = e; p && p !== document.body; p = p.parentElement) { const s = getComputedStyle(p); if (s.overflowX !== 'visible' || s.overflowY !== 'visible') { const c = p.getBoundingClientRect(); b = { left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }; } if (s.position === 'fixed') break; } return b; };
+  // (The button that leads to the newest words floats over them on purpose.)
+  const texts = []; const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode());) {
+    const words = n.data.trim(), e = n.parentElement; if (!words || !e || e.closest('.sr-only, [aria-hidden=true], [inert], .chat-jump, script, style')) continue;
+    const s = getComputedStyle(e); if (s.visibility === 'hidden' || Number(s.opacity) < 0.05) continue;
+    const range = document.createRange(); range.selectNodeContents(n);
+    for (const r of range.getClientRects()) { const b = shown(r, e); if (b.right - b.left > 2 && b.bottom - b.top > 2) texts.push({ words: words.slice(0, 26), b, e, size: parseFloat(s.fontSize), line: r.height }); }
+  }
+  // Only what is on top counts: a page under an open window is not read.
+  const top = texts.filter(({ b, e }) => { const x = (b.left + b.right) / 2, y = (b.top + b.bottom) / 2; if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return false; const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h) || h.contains(e)); });
+  const over = []; for (let i = 0; i < top.length; i += 1) for (let j = i + 1; j < top.length; j += 1) { const a = top[i], c = top[j]; if (a.e === c.e) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
+  const box = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length && !e.closest('[inert]'));
+  const tight = box('.top, .tabbar, .tabbar button, .slim-item, .code-mark-of, .avatar, .model-picker-monogram, .ap-mode button').filter((e) => { const o = e.getBoundingClientRect(); return texts.some((t) => e.contains(t.e) && (t.b.bottom > o.bottom + 2 || t.b.top < o.top - 2 || t.b.right > o.right + 2 || t.b.left < o.left - 2)); }).map((e) => `${String(e.className).slice(0, 20)}: ${e.textContent.trim().slice(0, 20)}`);
+  // One word broken in two lines without a hyphen: only where there was no other way.
+  const small = top.filter((t) => t.size < 16 && !t.e.closest('.tabbar, .dt-day, .tbadge, .slim-badge, svg')).map((t) => `${t.words} ${t.size}px`);
+  return { side: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth, off: [...new Set(top.filter(({ b }) => b.right > innerWidth + 1 || b.left < -1).map((t) => t.words))], over: [...new Set(over)], tight: [...new Set(tight)], small: [...new Set(small)].slice(0, 8), seen: top.length };
+};
+
+async function view(browser, { w, h, lang, phone = false }) {
+  const port = takePort(), base = `http://localhost:${port}`, at = `${w}-${lang.slice(0, 2)}`;
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_DIARY_TALK: '1', QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await wait(100); }
+    // Each page in a context of its own: the clock belongs to the whole context.
+    const open = async () => {
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: phone ? 2 : 1, locale: lang, timezoneId: 'UTC', colorScheme: 'dark', reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+      await ctx.addInitScript(() => { Math.random = () => 0.42; });
+      await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { days: { [DAY]: [{ xid: '00000001-0000-4000-8000-000000000000', time: '09:12', me: 'Made up: a morning with too little sleep and too many plans.', assistant: 'Took up the plans.' }] } } } });
+      return ctx;
+    };
+    await Promise.all(PAGES.map(async ([name, hash]) => {
+      const ctx = await open(), p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${at} ${name}: page error ${e.message}`));
+      try {
+        if (name === 'novie') {
+          const { key } = await (await ctx.request.post(`${base}/api/qa-novie-tab`, { data: {} })).json(), cdp = await ctx.newCDPSession(p);
+          await cdp.send('WebAuthn.enable');
+          const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+          await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+        }
+        await p.clock.install({ time: NOW }); await p.goto(`${base}/ui-v2.html${hash}`); await p.clock.runFor(3000); await wait(1200);
+        await p.addStyleTag({ content: '*, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important }' });
+        if (name === 'novie') {
+          const unlock = p.locator('[data-novie-unlock]'); if (await unlock.count() && await unlock.isEnabled()) await unlock.click();
+          await p.clock.runFor(3000); await p.locator('.nt textarea').waitFor({ timeout: 10000 }); await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900);
+        }
+        if (name === 'picker') { await p.locator('[data-control=model] button').first().click(); await p.clock.runFor(1500); await wait(600); }
+        const all = { side: 0, off: [], over: [], tight: [], small: [], seen: 0 };
+        for (const part of name === 'picker' ? [0] : [0, 0.5, 1]) {
+          await p.evaluate((x) => { const e = [...document.querySelectorAll('*')].filter((o) => o.scrollHeight > o.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(o).overflowY) && o.clientHeight > 150).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]; if (e) e.scrollTop = x * (e.scrollHeight - e.clientHeight); }, part); await wait(150);
+          const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; for (const k of ['off', 'over', 'tight', 'small']) all[k] = [...new Set([...all[k], ...m[k]])];
+          if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `text-${SCALE}-${at}-${name}${part ? `-${part * 2}` : ''}.png`) }); }
+        }
+        if (SCALE === 100) { if (SHOTS) fs.writeFileSync(path.join(SHOTS, `text-100-${at}-${name}.json`), JSON.stringify(await p.evaluate(() => [...document.body.querySelectorAll('*')].filter((e) => !e.closest('script, style')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [`${e.tagName}.${String(e.className?.baseVal ?? e.className).slice(0, 40)}`, [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 20) / 20).join(), s.fontSize, s.lineHeight].join(' | '); })))); return; }
+        check(all.seen > 3 && all.small.length === 0, `${at} ${name}: every letter has grown (${all.seen} texts) ${all.small.join(' | ')}`);
+        check(all.side <= 1 && all.off.length === 0, `${at} ${name}: nothing runs off (${all.side}) ${all.off.join(' | ')}`);
+        check(all.over.length === 0, `${at} ${name}: nothing lies on something else ${all.over.join(' | ')}`);
+        check(all.tight.length === 0, `${at} ${name}: heads, bar and badges hold what stands in them ${all.tight.join(' | ')}`);
+      } catch (e) { check(false, `${at} ${name}: ${e.message.split('\n').slice(0, 2).join(' ')}`); } finally { await ctx.close(); }
+    }));
+  } finally { server.kill(); }
+}
+(async () => {
+  const browser = await chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args: SCALE === 100 ? [] : [`--blink-settings=defaultFontSize=${16 * SCALE / 100}`] });
+  try { await Promise.all(VIEWS.map((v) => view(browser, v))); } finally { await browser.close(); }
+  console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);
+})();

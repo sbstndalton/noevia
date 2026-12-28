@@ -21,11 +21,12 @@ test('font sizes come from the type scale and weights from four steps', () => {
   // HIG typography: a small hierarchy of text styles, no in-between weights.
   const rules = (css) => lint(css).map((f) => f.rule);
   assert.deepEqual(rules('p { font-size: var(--text-body); font-weight: 600; }'), []);
-  assert.deepEqual(rules('p { font-size: 13px; }'), []);
-  assert.deepEqual(rules('p { font-size: 12.5px; }'), ['type-scale']);
-  assert.deepEqual(rules('p { font-size: 14.5px; }'), ['type-scale']);
-  assert.deepEqual(rules('p { font-size: 18px; }'), ['type-scale']);
-  assert.deepEqual(rules('p { font-size: 0.75rem; }'), ['type-scale']);
+  assert.deepEqual(rules('p { font-size: 0.8125rem; }'), []);
+  assert.deepEqual(rules('p { font-size: 13px; }'), ['type-scale'], 'px letters stay small when the browser asks for large ones');
+  assert.deepEqual(rules('p { font-size: 0.78125rem; }'), ['type-scale']);
+  assert.deepEqual(rules('p { font-size: 0.90625rem; }'), ['type-scale']);
+  assert.deepEqual(rules('p { font-size: 1.125rem; }'), ['type-scale']);
+  assert.deepEqual(rules('p { font-size: 0.7rem; }'), ['type-scale']);
   assert.deepEqual(rules('p { font-size: inherit; font-size: 1em; }'), []);
   assert.deepEqual(rules('b { font-weight: 550; }'), ['font-weight']);
   assert.deepEqual(rules('b { font-weight: 650 }'), ['font-weight']);

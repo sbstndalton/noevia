@@ -8,7 +8,7 @@
 //                  "generated UI" accent. Blockquotes are exempt (a quotation rule is typography).
 //   overshoot-ease cubic-bezier control points outside 0..1 on the y axis (bounce/elastic motion).
 //   gradient-text  background-clip: text.
-//   type-scale     a font-size in px/rem off the type scale (tokens.css --text-*); em, % and
+//   type-scale     a font-size in px (it does not follow the browser's text size), or in rem off the type scale (16 px is 1rem; tokens.css --text-*); em, % and
 //                  keywords stay allowed because they are relative to a scale step.
 //   font-weight    a weight other than 400/500/580/600/700 (580: the variable title weight, #951). A weight may
 //                  come from a --*-weight token (theme families pick their display weight, #249);
@@ -43,7 +43,7 @@ function* files(target) {
   }
 }
 
-// The px sizes a font-size may use (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
+// The sizes a font-size may use, in px at 100 %, written in rem (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
 const TYPE_SCALE = new Set([11, 12, 13, 14, 15, 16, 17, 20, 22, 26, 32, 40, 52]);
 // #951: 580 is the variable-font title weight from the reference (page titles, section headings).
 const WEIGHTS = new Set(['400', '500', '580', '600', '700', 'normal', 'bold', 'inherit']);
@@ -101,7 +101,8 @@ function lint(text, file = '') {
       if (bf && /blur\(/.test(bf[1]) && !/var\(\s*--scrim-blur\b/.test(bf[1])) push('backdrop-scrim', `${sel}::backdrop backdrop-filter ${bf[1].trim()} bypasses the --scrim-blur token`);
     }
     for (const m of line.matchAll(/(?<![-\w])font-size\s*:\s*([\d.]+)(px|rem)\b/g)) {
-      if (m[2] === 'rem' || !TYPE_SCALE.has(Number(m[1]))) push('type-scale', `${m[1]}${m[2]} is off the type scale; use a --text-* token`);
+      if (m[2] === 'px') push('type-scale', `${m[1]}px does not follow the browser's text size; write ${Number(m[1]) / 16}rem`);
+      else if (!TYPE_SCALE.has(Number(m[1]) * 16)) push('type-scale', `${m[1]}rem (${Number(m[1]) * 16} px) is off the type scale; use a --text-* token`);
     }
     for (const m of line.matchAll(/(?<![-\w])font-weight\s*:\s*(var\(\s*--[\w-]*weight[\w-]*[^)]*\)|[\w]+)/g)) {
       if (!m[1].startsWith('var(') && !WEIGHTS.has(m[1])) push('font-weight', `weight ${m[1]}; use 400, 500, 600 or 700`);

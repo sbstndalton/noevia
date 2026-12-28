@@ -10,7 +10,7 @@ const WEB = path.join(__dirname, '..', '..');
 const css = fs.readFileSync(path.join(WEB, 'src', 'v2', 'tokens.css'), 'utf8');
 
 test('on a touch screen every text field is at least 16px, over the class rules that set 15px', () => {
-  assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?:where\(input, textarea, select\):not\(\[data-field-size="large"\]\) \{ font-size: max\(16px, 1em\) !important; \}/);
+  assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?:where\(input, textarea, select\):not\(\[data-field-size="large"\]\) \{ font-size: max\(16px, 1rem, 1em\) !important; \}/);
 });
 
 test('double-tap zoom is off and pull-to-refresh does not hijack a pane', () => {
