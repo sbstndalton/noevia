@@ -165,7 +165,7 @@ test('the way to his message before, one at a time, further back than what is lo
 
 test('while she asks something there is neither: her question comes first', async () => {
   await withDom(server, {}, async (d) => {
-    const p = await talk(d, { runs: ['r_1'], approval: { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() } });
+    const p = await talk(d, { older: 'm_1', runs: ['r_1'], approval: { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() } });
     const hers = textIn(d, p.of('m_4'), 'Me too'); await p.select(hers, 0, hers, 2);
     assert.deepEqual([!!d.q('[data-novie-ask]'), !!d.q('[data-novie-ways]'), !!p.quote()], [true, false, false]);
   });
