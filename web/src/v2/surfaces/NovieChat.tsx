@@ -24,6 +24,7 @@ import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
 import { previewTool } from './NoviePreview';
+import { BehindContext } from './NovieView';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
@@ -86,10 +87,12 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
   const covered = useNovieThings(tab.things).openId !== null && !side;
+  const asking = useKeys(tab.keys).asking !== null;
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+      <BehindContext.Provider value={at !== 'open' ? null : state.card ? 'question' : asking ? 'device' : null}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
@@ -105,6 +108,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         </section>
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
       </div>
+      </BehindContext.Provider>
     </SurfaceLayout>
   );
 }

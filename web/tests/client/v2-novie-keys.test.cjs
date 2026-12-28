@@ -460,3 +460,33 @@ test('a sign-out ends all of it: no number, no key and nobody who still looks', 
   his.close();
   assert.deepEqual([his.keys.snapshot().keys, his.keys.snapshot().asking], [null, null]);
 }));
+
+test('a window he has opened over the page says who asks behind it, stays, and leads there with one press', () => withDom(server, {}, async (d) => {
+  const m = madeUp(), tab = await page(d, m), line = () => d.q('[data-novie-keys] [data-novie-behind]');
+  await d.act(async () => { tab.keys.show(); });
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'the window' });
+  assert.equal(!!line(), false, 'nobody asks');
+  // A new device, and then a question of hers: hers is said first.
+  m.she.keys = { most: 8, asking: PC, list: [HAND] };
+  await d.act(() => tab.open());
+  assert.match(line().textContent, /A new device wants to open Novie/);
+  m.she.runs = ['r_1'];
+  m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
+  await d.act(() => tab.open());
+  assert.match(line().textContent, /Novie has a question for you/);
+  assert.equal(line().closest('[role="alert"]') !== null, true, 'a screen reader hears it');
+  await d.click(line());
+  await d.waitFor(() => !d.q('[data-novie-keys]'), { what: 'the page' });
+  await d.waitFor(() => d.w.document.activeElement?.hasAttribute('data-novie-ask'), { what: 'her question, with the focus' });
+  // Closed without the line, the focus goes back as ever.
+  await d.act(async () => { tab.keys.show(); });
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'the window again' });
+  await d.act(async () => { tab.keys.show(false); });
+  await d.waitFor(() => !d.q('[data-novie-keys]'), { what: 'the page again' });
+}));
+
+test('no window opens over Novie’s page without that line', () => {
+  const dir = require('node:path').join(__dirname, '..', '..', 'src', 'v2', 'surfaces'), fs = require('node:fs');
+  const own = fs.readdirSync(dir).filter((f) => /^Novie.*\.tsx$/.test(f) && /<DialogContent\b/.test(fs.readFileSync(`${dir}/${f}`, 'utf8')));
+  assert.deepEqual(own, ['NovieView.tsx']);
+});
