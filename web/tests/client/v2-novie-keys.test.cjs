@@ -483,6 +483,7 @@ test('a window he has opened over the page says who asks behind it, stays, and l
   await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'the window again' });
   await d.act(async () => { tab.keys.show(false); });
   await d.waitFor(() => !d.q('[data-novie-keys]'), { what: 'the page again' });
+  await d.settle(80); // the window hands the focus back a moment later
 }));
 
 test('no window opens over Novie’s page without that line', () => {
