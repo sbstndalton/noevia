@@ -83,7 +83,9 @@ async function view(browser, { w, h, lang, phone = false }) {
           await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
         }
         if (name === 'add') { await p.route('**/api/model-manager/search?*', (route) => route.fulfill({ json: FOUND })); await p.route('**/api/model-manager/search/repo?*', (route) => route.fulfill({ json: { repo: FOUND.results[0].id, groups: GROUPS, gated: '' } })); }
-        await p.clock.install({ time: NOW }); await p.goto(`${base}/ui-v2.html${hash}`); await p.clock.runFor(3000); await wait(1200);
+        await p.clock.install({ time: NOW }); await p.goto(`${base}/ui-v2.html${hash}`); await p.clock.runFor(3000);
+        // Until the page stands: its text stays the same and nothing is still being fetched for it. A fixed time is too short on a busy machine.
+        for (let i = 0, was = '', same = 0; i < 100 && same < 4; i += 1) { await p.clock.runFor(300); await wait(250); const now = await p.evaluate(() => (document.querySelector('[data-lazy-loading]') ? '' : document.body.innerText)); same = now.length > 60 && now === was ? same + 1 : 0; was = now; }
         await p.addStyleTag({ content: '*, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important }' });
         if (name === 'novie' || name === 'files') {
           const unlock = p.locator('[data-novie-unlock]'); await unlock.click({ timeout: 5000 }).catch(() => { /* it is open already */ });
