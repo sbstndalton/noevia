@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
 // 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
-// on their way to Novie, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
+// on their way to Novie, a tick list of hers (its card in the talk, and open), and "Add a model" with one result open. A real browser over the stub server, made-up content only.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -10,7 +10,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')), SHOTS = process.env.QA_SHOTS || '', SCALE = Number(process.env.SCALE || 200);
 let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
-const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['add', '#/engine/get']];
+const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -39,6 +39,9 @@ const measure = () => {
   const holds = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement) { const s = getComputedStyle(p); if (/fixed|sticky|absolute/.test(s.position)) return null; if (/auto|scroll/.test(s.overflowY)) return p; } return null; };
   const page = texts.map((t) => ({ ...t, in: holds(t.e) })).filter((t) => t.in);
   for (let i = 0; i < page.length; i += 1) for (let j = i + 1; j < page.length; j += 1) { const a = page[i], c = page[j]; if (a.in !== c.in || a.e === c.e) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
+  // Scrolled to its end, an open sheet ends with its last part, not with an empty page.
+  const sheet = document.querySelector('[data-slot="drawer-content"]'), atEnd = sheet && sheet.scrollHeight > sheet.clientHeight + 40 && sheet.scrollTop > 0 && sheet.scrollTop + sheet.clientHeight > sheet.scrollHeight - 4;
+  const after = atEnd ? Math.round(sheet.getBoundingClientRect().bottom - Math.max(...[...sheet.children].map((e) => e.getBoundingClientRect().bottom))) : 0;
   // The writing box is whole and in reach, above the bar.
   const write = document.querySelector('.composer')?.getBoundingClientRect(), bar = document.querySelector('.tabbar')?.getBoundingClientRect();
   if (write && write.height && write.bottom > (bar?.height ? bar.top : innerHeight) + 1) cut.push(`the writing box, by ${Math.round(write.bottom - (bar?.height ? bar.top : innerHeight))} px`);
@@ -57,7 +60,7 @@ const measure = () => {
   const still = top.filter((t, i) => t.size < once[i] * 1.15 && !t.e.closest('.tabbar, .dt-day, .tbadge, .slim-badge, svg')).map((t) => `${t.words} stays ${t.size}px`);
   // One word broken in two lines without a hyphen: only where there was no other way.
   const small = top.filter((t) => t.size < 16 && !t.e.closest('.tabbar, .dt-day, .tbadge, .slim-badge, svg')).map((t) => `${t.words} ${t.size}px`);
-  return { side: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth, off: [...new Set([...cut.map((w) => `cut: ${w}`), ...top.filter(({ b }) => b.right > innerWidth + 1 || b.left < -1).map((t) => t.words)])], over: [...new Set(over)], tight: [...new Set(tight)], small: [...new Set([...small, ...still])].slice(0, 8), burst: [...new Set([...burst, ...marks])].slice(0, 12), seen: top.length };
+  return { side: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth, off: [...new Set([...cut.map((w) => `cut: ${w}`), ...top.filter(({ b }) => b.right > innerWidth + 1 || b.left < -1).map((t) => t.words)])], over: [...new Set(over)], tight: [...new Set(tight)], small: [...new Set([...small, ...still])].slice(0, 8), burst: [...new Set([...burst, ...marks])].slice(0, 12), seen: top.length, after };
 };
 
 async function view(browser, { w, h, lang, phone = false }) {
@@ -76,7 +79,7 @@ async function view(browser, { w, h, lang, phone = false }) {
     await Promise.all(PAGES.map(async ([name, hash]) => {
       const ctx = await open(), p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${at} ${name}: page error ${e.message}`));
       try {
-        if (name === 'novie' || name === 'files') {
+        if (['novie', 'files', 'card', 'list'].includes(name)) {
           const { key } = await (await ctx.request.post(`${base}/api/qa-novie-tab`, { data: {} })).json(), cdp = await ctx.newCDPSession(p);
           await cdp.send('WebAuthn.enable');
           const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
@@ -87,13 +90,26 @@ async function view(browser, { w, h, lang, phone = false }) {
         // Until the page stands: its text stays the same and nothing is still being fetched for it. A fixed time is too short on a busy machine.
         for (let i = 0, was = '', same = 0; i < 100 && same < 4; i += 1) { await p.clock.runFor(300); await wait(250); const now = await p.evaluate(() => (document.querySelector('[data-lazy-loading]') ? '' : document.body.innerText)); same = now.length > 60 && now === was ? same + 1 : 0; was = now; }
         await p.addStyleTag({ content: '*, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important }' });
-        if (name === 'novie' || name === 'files') {
+        if (['novie', 'files', 'card', 'list'].includes(name)) {
           const unlock = p.locator('[data-novie-unlock]'); await unlock.click({ timeout: 5000 }).catch(() => { /* it is open already */ });
           await p.clock.runFor(3000); await p.locator('.nt textarea').waitFor({ timeout: 10000 });
           if (name === 'files') {
             await p.locator('[data-novie-files]').setInputFiles([{ name: 'lemon.png', mimeType: 'image/png', buffer: LEMON }, { name: 'a-made-up-shopping-list-with-a-very-long-name.txt', mimeType: 'text/plain', buffer: Buffer.from('lemons, sugar, water') }]);
             for (let i = 0; i < 40 && await p.locator('[data-novie-file="there"]').count() < 2; i += 1) { await p.clock.runFor(500); await wait(100); }
             check(await p.locator('[data-novie-file="there"]').count() === 2, `${at} files: two files stand above the box`);
+          }
+          if (name === 'card' || name === 'list') {
+            await p.locator('.nt textarea').fill('#list Made up: Wochenendeinkauf'); await p.locator('[data-novie-send]').click(); const card = p.locator('[data-novie-thing-card]').first();
+            for (let i = 0; i < 40 && !await card.count(); i += 1) { await p.clock.runFor(500); await wait(100); }
+            check(await card.count() === 1, `${at} ${name}: her list has a card in the talk`); await p.clock.runFor(1500); await wait(300);
+            if (name === 'list') {
+              await card.click(); const add = p.locator('[data-novie-thing-add]').first(); await add.waitFor({ timeout: 10000 }); await add.fill('Something made up with a long name'); await add.press('Enter');
+              const there = p.locator('[data-novie-thing-item]').filter({ hasText: 'long name' }); for (let i = 0; i < 30 && !await there.count(); i += 1) { await p.clock.runFor(500); await wait(100); }
+              check(await there.count() === 1, `${at} list: a new item stands in it`);
+              // Head and foot leave the items room: what scrolls them is at least a third of the screen.
+              const room = await there.evaluate((e) => { let q = e.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; return Math.round(q.clientHeight / innerHeight * 100); });
+              check(room >= 33, `${at} list: its items have room (${room} % of the screen)`);
+            }
           }
           if (name === 'novie') { await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900); }
         }
@@ -106,7 +122,7 @@ async function view(browser, { w, h, lang, phone = false }) {
         const all = { side: 0, off: [], over: [], tight: [], small: [], burst: [], seen: 0 };
         for (const part of name === 'picker' ? [0] : [0, 0.5, 1]) {
           await p.evaluate((x) => { const e = [...document.querySelectorAll('*')].filter((o) => o.scrollHeight > o.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(o).overflowY) && o.clientHeight > 150).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]; if (e) e.scrollTop = x * (e.scrollHeight - e.clientHeight); }, part); if (name === 'add' && part === 0.5) await p.locator('[data-quant-row]').first().evaluate((e) => e.scrollIntoView({ block: 'center' })); await wait(150);
-          const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; for (const k of ['off', 'over', 'tight', 'small', 'burst']) all[k] = [...new Set([...all[k], ...m[k]])];
+          const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; if (m.after > 60) all.off.push(`an open sheet ends in ${m.after} px of nothing`); for (const k of ['off', 'over', 'tight', 'small', 'burst']) all[k] = [...new Set([...all[k], ...m[k]])];
           if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `text-${SCALE}-${at}-${name}${part ? `-${part * 2}` : ''}.png`) }); }
         }
         if (SCALE === 100) { if (SHOTS) fs.writeFileSync(path.join(SHOTS, `text-100-${at}-${name}.json`), JSON.stringify(await p.evaluate(() => [...document.body.querySelectorAll('*')].filter((e) => !e.closest('script, style, wbr')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [`${e.tagName}.${String(e.className?.baseVal ?? e.className).slice(0, 40)}`, [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 20) / 20).join(), s.fontSize, s.lineHeight].join(' | '); })))); return; }
