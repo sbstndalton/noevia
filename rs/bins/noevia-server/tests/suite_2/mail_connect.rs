@@ -517,7 +517,8 @@ async fn feature_flag_and_access_gate_are_strictly_owner_browser_session() {
     assert_eq!(feat.status, 200);
     assert_eq!(feat.json()["flags"]["mail"], json!(true));
 
-    // Everyone else sees no "mail" flag and gets 404 on /api/mail/*.
+    // Everyone else sees no "mail" flag and gets 404 on /api/mail/*. A cross-site or foreign-origin
+    // request is refused with 403 by the server-wide origin check before the mail routes see it.
     let others: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("member", vec![("cookie", MEMBER), ("origin", OURS), ("sec-fetch-site", "same-origin"), ("x-csrf-token", "csrf")]),
         ("other admin", vec![("cookie", OTHER_ADMIN), ("origin", OURS), ("sec-fetch-site", "same-origin"), ("x-csrf-token", "csrf")]),
@@ -532,6 +533,7 @@ async fn feature_flag_and_access_gate_are_strictly_owner_browser_session() {
     ];
 
     for (who, hdrs) in &others {
+        let refused = if matches!(*who, "cross-site read" | "wrong origin") { 403 } else { 404 };
         if matches!(*who, "member" | "other admin" | "device token" | "legacy shared token") {
             let f = call(on.addr, "GET", "/api/features", hdrs, "").await;
             assert_eq!(f.status, 200, "{who}: {}", f.body);
@@ -539,13 +541,13 @@ async fn feature_flag_and_access_gate_are_strictly_owner_browser_session() {
         }
         if !matches!(*who, "missing csrf" | "wrong csrf" | "wrong origin" | "write no origin or fetch site") {
             let r = call(on.addr, "GET", "/api/mail/accounts", hdrs, "").await;
-            assert_eq!(r.status, 404, "{who} GET accounts");
+            assert_eq!(r.status, refused, "{who} GET accounts");
             assert_eq!(r.cache_control(), Some("no-store"));
         }
         let c = call(on.addr, "POST", "/api/mail/accounts/his/connect", hdrs, "").await;
-        assert_eq!(c.status, 404, "{who} POST connect");
+        assert_eq!(c.status, refused, "{who} POST connect");
         let d = call(on.addr, "DELETE", "/api/mail/accounts/his", hdrs, "").await;
-        assert_eq!(d.status, 404, "{who} DELETE");
+        assert_eq!(d.status, refused, "{who} DELETE");
     }
     assert!(svc.received().is_empty(), "mail service must never be called on refused requests");
 }
@@ -605,7 +607,11 @@ async fn full_flow_pkce_host_header_independence_and_no_secret_leaks() {
     // Embedded / fetched / HEAD / POST / DELETE callback requests are rejected and DO NOT consume state.
     let back_path = format!("/api/mail/google/back?code={CODE_MARKER}&state={state}");
     for method in ["HEAD", "POST", "DELETE"] {
-        let res = call(on.addr, method, &back_path, &nav_headers(ADMIN), "").await;
+        // Only a GET navigation may come from another site.
+        let cross = call(on.addr, method, &back_path, &nav_headers(ADMIN), "").await;
+        assert_eq!(cross.status, 403, "cross-site {method}");
+        let same = [("cookie", ADMIN), ("sec-fetch-site", "same-origin")];
+        let res = call(on.addr, method, &back_path, &same, "").await;
         assert_eq!(res.status, 405, "{method}");
         assert_eq!(res.headers.get("allow").and_then(|v| v.to_str().ok()), Some("GET"));
     }
@@ -1021,18 +1027,23 @@ async fn traversal_dup_params_oversized_query_race_parallel_delete_and_no_origin
         }
     };
 
-    // 1. Non-canonical traversal paths are rejected with 404 and do not consume state.
+    // 1. Non-canonical traversal paths are rejected and do not consume state:
+    // 403 from another site, 404 from our own.
     let s_trav = start_mb("his").await;
     svc.clear_received();
     assert_eq!(call(on.addr, "GET", "/api/x/../mail/accounts", &owner_read(), "").await.status, 404);
     assert_eq!(
         call(on.addr, "GET", &format!("/api/x/../mail/google/back?code=c&state={s_trav}"), &nav_headers(ADMIN), "").await.status,
-        404
+        403
     );
     assert_eq!(
         call(on.addr, "HEAD", &format!("/api/x/../mail/google/back?code=c&state={s_trav}"), &nav_headers(ADMIN), "").await.status,
-        404
+        403
     );
+    for method in ["GET", "HEAD"] {
+        let path = format!("/api/x/../mail/google/back?code=c&state={s_trav}");
+        assert_eq!(call(on.addr, method, &path, &owner_read(), "").await.status, 404, "{method}");
+    }
     assert!(svc.received().is_empty());
 
     // 2. Duplicate query params and oversized query string are rejected without calling connect.

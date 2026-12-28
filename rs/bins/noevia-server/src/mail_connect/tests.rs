@@ -204,16 +204,18 @@ fn public_origin_validation() {
 
 #[test]
 fn session_cookie_is_samesite_lax_for_oauth_return() {
-    let cookies = server_account::util::session_cookies("tok", "csrf", true);
-    let Some(session) = cookies.iter().find(|c| c.starts_with("cowork_session=")) else {
-        assert!(false, "missing cowork_session cookie");
-        return;
-    };
-    assert!(
-        session.contains("SameSite=Lax"),
-        "GET /api/mail/google/back requires SameSite=Lax on cowork_session: {session}"
-    );
-    assert!(!session.contains("SameSite=Strict"));
+    let cookies = server_account::util::session_cookies("tok", "csrf", true, true);
+    for name in ["__Host-noevia_session=", "cowork_session="] {
+        let Some(session) = cookies.iter().find(|c| c.starts_with(name)) else {
+            assert!(false, "missing {name} cookie");
+            return;
+        };
+        assert!(
+            session.contains("SameSite=Lax"),
+            "GET /api/mail/google/back requires SameSite=Lax: {session}"
+        );
+        assert!(!session.contains("SameSite=Strict"));
+    }
 }
 
 #[test]
