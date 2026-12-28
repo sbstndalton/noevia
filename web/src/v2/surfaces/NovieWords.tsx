@@ -1,14 +1,14 @@
 // What he can do with the words of the talk (surfaces/NovieChat.tsx): see when a message was written and copy it, and take a piece of her answer into the box as a quotation.
 // Nothing of it shows until he points at a message, reaches it with the keyboard, taps it or selects words.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import { Check, Copy, Quote as QuoteIcon } from 'lucide-react';
 import type { Line } from '../data/novie-tab';
+import { FloatingButton } from '../components/ui/floating-button';
 import { useT } from '../i18n';
 import { formatLongDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
-import './novie-hand.css';
+import './novie-words.css';
 
 type SaidLine = Extract<Line, { kind: 'said' }>;
 
@@ -170,12 +170,13 @@ export function QuoteButton({ talk, foot, quote }: { talk: RefObject<HTMLElement
   }, [talk, place]);
   if (!words) return null;
   const letGo = () => { pressing.current = false; };
-  return createPortal(
+  return (
     // A press must not take the selection away before it is read (Safari does, on a phone).
-    <button ref={button} type="button" className="nt-quote" data-novie-quote="" onPointerDown={(e) => { e.preventDefault(); pressing.current = true; }} onPointerCancel={letGo} onPointerLeave={letGo} onMouseDown={(e) => e.preventDefault()}
+    <FloatingButton ref={button} className="nt-quote" data-novie-quote="" onPointerDown={(e) => { e.preventDefault(); pressing.current = true; }} onPointerCancel={letGo} onPointerLeave={letGo} onMouseDown={(e) => e.preventDefault()}
       onClick={() => { letGo(); setWords(''); window.getSelection()?.removeAllRanges(); quote(words); }}>
       <QuoteIcon aria-hidden className="size-4" /> {t('novie.quote')}
-    </button>, document.body);
+    </FloatingButton>
+  );
 }
 
 /** Puts it into the box, the cursor behind it. The focus comes at once: a phone opens its keyboard only for a press. */
