@@ -269,7 +269,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     const sizes = await choice.evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().height)));
     check(sizes.length === 2 && sizes.every((h) => h >= 44), `${name}: the choice meets the 44px tap target`, sizes.join(' '));
     if (phone) await mineOne.click();
-    else { await pane.locator('[data-novie-thing-for="both"] [role=radio]').focus(); await page.keyboard.press('ArrowRight'); }
+    else { await pane.locator('[data-novie-thing-for="both"] [role=radio]').focus(); await page.keyboard.press('ArrowRight', { delay: 80 }); } // held as a finger holds it: the choice follows the key while it is down
     check(await mineOne.locator('[role=radio]').getAttribute('aria-checked') === 'true', `${name}: "only mine" is chosen ${phone ? 'by finger' : 'with the keyboard'}`);
     await noOverflow('choice');
     await shot('8-only-mine');

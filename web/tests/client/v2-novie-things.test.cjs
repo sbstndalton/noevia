@@ -2198,3 +2198,28 @@ test('a line he adds is scrolled to at once, as one of hers is; what he can not 
     }
   });
 });
+
+test('the sheet takes its own height back when the keyboard goes, also after the window has changed its size', async () => {
+  for (const turned of [false, true]) await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const { store } = await withList(d, makeSnap(), (b) => b.set.items);
+    const vv = Object.assign(new d.w.EventTarget(), { height: 852, width: 390, scale: 1, offsetTop: 0 });
+    d.w.visualViewport = vv; d.w.innerHeight = 852;
+    const proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
+    proto.getBoundingClientRect = function box() { return this.matches('[data-novie-thing-pane]') ? { x: 0, y: 300, top: 300, bottom: 852, left: 0, right: 390, width: 390, height: parseFloat(this.style.height) || 552 } : rect.call(this); };
+    try {
+      await d.mount(d.React.createElement(NovieThingHost, { store, side: false }));
+      await d.settle(50);
+      const sheet = d.q('[data-novie-thing-pane="sheet"]');
+      const seen = async (height) => { vv.height = height; await d.act(async () => { vv.dispatchEvent(new d.w.Event('resize')); }); await d.settle(60); return sheet.style.height; };
+      if (turned) for (const wide of [700, 390]) { d.w.innerWidth = wide; await d.act(async () => { d.w.dispatchEvent(new d.w.Event('resize')); }); await d.settle(20); }
+      await d.act(async () => { d.q('[data-novie-thing-add]').focus(); });
+      assert.notEqual(await seen(480), '', 'the drawer makes room for the keyboard');
+      await d.act(async () => { d.w.document.activeElement.blur(); });
+      assert.equal(await seen(852), '', `turned: ${turned}`);
+    } finally { proto.getBoundingClientRect = rect; }
+    await d.act(async () => { store.closeThing(); });
+    await d.settle(50);
+    store.dispose();
+  });
+});

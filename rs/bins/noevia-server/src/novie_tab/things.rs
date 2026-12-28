@@ -1071,8 +1071,8 @@ mod tests {
 
         // Nothing said of a mark (a page from before): it stays, and so does who may tick it.
         let kept = change(&|v| {
-            for i in 0..4 {
-                v[i].as_object_mut().unwrap().remove("whose");
+            for item in v.iter_mut() {
+                item.as_object_mut().unwrap().remove("whose");
             }
             v[1]["done"] = json!(true);
         })

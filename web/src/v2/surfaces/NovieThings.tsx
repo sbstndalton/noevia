@@ -208,9 +208,14 @@ export function NovieThingHost({ store, side, top }: { store: NovieThingsStore; 
     const seen = window.visualViewport;
     if (!sheet || !seen) return undefined;
     // When the keyboard has gone, the drawer (vaul) nails the sheet to the height it had before. What has come onto it meanwhile would be cramped: it takes its own height again.
-    const free = () => { if (window.innerHeight - (window.visualViewport ?? seen).height < 60) document.querySelector<HTMLElement>('[data-novie-thing-pane="sheet"]')?.style.removeProperty('height'); };
+    // One frame later: after the window has changed its size the drawer listens anew, and would nail it again after this.
+    let frame = 0;
+    const free = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { if (window.innerHeight - (window.visualViewport ?? seen).height < 60) document.querySelector<HTMLElement>('[data-novie-thing-pane="sheet"]')?.style.removeProperty('height'); });
+    };
     seen.addEventListener('resize', free);
-    return () => seen.removeEventListener('resize', free);
+    return () => { cancelAnimationFrame(frame); seen.removeEventListener('resize', free); };
   }, [sheet]);
 
   if (!openId) return null;
