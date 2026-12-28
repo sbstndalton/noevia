@@ -108,6 +108,22 @@ export class NovieFiles {
   }
   /** They stood in the box before a reload. */
   restore(files: { file: string; name: string; size: number }[]): void { if (files.length) { this.held = files.map(withHer); this.kept = new Set(files.map((f) => f.file)); this.put(); } }
+  /** Another talk is open: those that stand in the box of this one are kept for it (all, or the ones meant). What was still on its way stops, and goes on when he is back. */
+  aside(which: (id: string | null) => boolean = () => true): Held[] {
+    const away = this.held.filter((h) => which(h.id));
+    if (!away.length) return away;
+    this.held = this.held.filter((h) => !away.includes(h));
+    for (const h of away) { if (h.id) this.kept.delete(h.id); else { h.stop?.abort(); h.stop = null; } }
+    this.put();
+    return away;
+  }
+  /** He is back in the talk they belong to. */
+  back(files: Held[]): void {
+    if (this.closed || !files.length) return;
+    this.held = [...files, ...this.held].slice(0, MOST_FILES);
+    for (const h of files) { if (h.id) this.kept.add(h.id); else if (!h.why && h.blob) { h.part = 0; this.start(h); } }
+    this.put();
+  }
   /** This door can't take any. */
   clear(): void { if (!this.held.length) return; for (const h of this.held) h.stop?.abort(); this.held = []; this.put(); }
   private change(h: Held, next: Partial<Held>): void { Object.assign(h, next); this.put(); }
@@ -132,7 +148,7 @@ export class NovieFiles {
 
   private async carry(h: Held, heic: boolean): Promise<void> {
     const gone = () => this.closed || !this.held.includes(h);
-    if (gone() || !h.blob) return;
+    if (gone() || !h.blob || h.id) return;
     let { blob } = h;
     if (heic) {
       // Her eyes don't read HEIC, and her door would take it for an ordinary file.

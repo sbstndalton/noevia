@@ -21,6 +21,7 @@ import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { LevelButton } from './NovieLevel';
 import { NoviePictures } from './NoviePictures';
+import { FreshTalk, TalkMoved, TalksButton, useTalkPlace } from './NovieTalks';
 import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
@@ -90,7 +91,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
-    <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+    <SurfaceLayout bare runs ownHeading calm actions={isMobile && at === 'open' ? <TalksButton talks={tab.chats} /> : undefined} title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
@@ -102,7 +103,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
           {at === 'checking' ? null
             : at === 'locked' ? <Locked state={state} tab={tab} />
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
-            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
+            : <Talk key={state.talk} state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
       </div>
@@ -204,6 +205,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const followed = useRef(state.sent);
   const top = useRef(0);
   const { lines, live, card, waiting, sent, told, unread } = state;
+  useTalkPlace(scroll, tab.chats, state.talk, lines, (el) => { atEnd.current = false; top.current = el.scrollTop; });
   const saw = useCallback((id: string) => tab.saw(id), [tab]);
   const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
@@ -382,7 +384,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
-          {!lines.length && !live && <Hello name={name} />}
+          {!lines.length && !live && (state.opening ? <p role="status" className="nt-doing">{t('common.loading')}</p> : <><Hello name={name} /><FreshTalk talks={tab.chats} /></>)}
           {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
@@ -412,6 +414,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
       <NovieThingClosedNotice store={tab.things} />
+      <TalkMoved moved={state.moved} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
       <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
@@ -668,6 +671,8 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   useEffect(() => { if (answering) hearing.hidden(); }, [answering, hearing]);
   // Nor may it stay open where he can't see it: a list that lies over the page lies over its "Cancel" too. What he has said so far is written down.
   useEffect(() => { if (covered) hearing.hidden(); }, [covered, hearing]);
+  // What he says belongs to this talk: until it is written down, no other one is opened.
+  useEffect(() => { tab.speaks(at !== 'off'); return () => tab.speaks(false); }, [at, tab]);
   const listening = at === 'listening';
   // From the first moment there is a line that says so, and a way out beside it.
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');

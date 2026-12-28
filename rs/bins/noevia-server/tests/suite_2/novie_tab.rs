@@ -1995,6 +1995,135 @@ async fn he_sets_how_much_she_thinks() {
     }
 }
 
+/// A new talk, the way back, and what the list says: times and ids of his talks on this page, never a word of them, and
+/// never his Diary.
+#[tokio::test]
+async fn he_begins_a_new_talk_and_goes_back_to_an_older_one() {
+    let (_data, door, him) = tab().await;
+    let chats = || async { him.get("/chats").await.json() };
+    let ids = |v: &Value| -> Vec<String> {
+        let list = v["list"].as_array().unwrap().iter();
+        list.map(|t| t["chat"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = chats().await["now"].as_str().unwrap().to_owned();
+    // An empty one is new enough.
+    let same = him.post("/new-chat", json!({})).await.json();
+    assert_eq!(same, json!({"chat": first}));
+
+    him.say(&format!("  {MARKER}\nabout the lemon tree")).await;
+    let new = him.post("/new-chat", json!({})).await.json();
+    let new = new["chat"].as_str().unwrap().to_owned();
+    assert_ne!(new, first);
+    assert_eq!(him.get("/status").await.json()["chat"], json!(new));
+    assert_eq!(him.get("/history").await.json()["messages"], json!([]));
+    let now = chats().await;
+    assert_eq!((ids(&now).len(), &now["now"]), (2, &json!(new)));
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&now["list"][0]), ["began", "chat", "last"]);
+    // Its name in the list is made of his own first words, and looking there opens nothing.
+    let opening = him.get(&format!("/opening?chat={first}")).await.json();
+    assert_eq!(
+        opening,
+        json!({"words": format!("  {MARKER} about the lemon tree")})
+    );
+    assert_eq!(him.get("/status").await.json()["chat"], json!(new));
+    let empty = him.get(&format!("/opening?chat={new}")).await.json();
+    assert_eq!(empty, json!({"words": null}));
+
+    let back = him.post("/open-chat", json!({"chat": first})).await;
+    assert_eq!(back.json(), json!({"chat": first}));
+    let said = him.get("/history").await.json();
+    assert_eq!(said["messages"].as_array().unwrap().len(), 2);
+
+    // Nothing is broken off for another talk.
+    let (accepted, mut going) = him.say_until("#tillstop", "accepted").await;
+    for (path, body) in [
+        ("/new-chat", json!({})),
+        ("/open-chat", json!({"chat": new})),
+    ] {
+        assert_eq!(
+            code(&him.post(path, body).await),
+            (409, "busy".into()),
+            "{path}"
+        );
+    }
+    him.post("/stop", json!({"run": accepted["run"]})).await;
+    until(&mut going, "end").await;
+
+    // His Diary's talks are not in the list, whatever a door says, and can't be opened from here.
+    door.set(json!({"talks": [{"chat": "t_diary", "began": "2026-12-26T10:00:00Z", "diary": true, "history": []}]}));
+    assert!(!ids(&chats().await).contains(&"t_diary".to_owned()));
+    door.set(json!({"falsely": {"chats": [{"chat": "t_diary", "began": null, "last": "2026-12-26T10:00:00Z", "talk": "diary", "day": "2026-12-26"}]}}));
+    assert!(!ids(&chats().await).contains(&"t_diary".to_owned()));
+    door.set(json!({"falsely": null}));
+    let diary = him.post("/open-chat", json!({"chat": "t_diary"})).await;
+    assert_eq!(code(&diary), (409, "not_found".into()));
+    // Another one than he asked for is no answer.
+    door.set(json!({"falsely": {"chat": new}}));
+    let other = him.post("/open-chat", json!({"chat": first})).await;
+    assert_eq!(code(&other), (503, "door_failed".into()));
+    door.set(json!({"falsely": null}));
+
+    let heard = door.heard().len();
+    for (path, bad) in [
+        ("/new-chat", json!({"title": "x"})),
+        ("/open-chat", json!({})),
+        ("/open-chat", json!({"chat": "no id!"})),
+        ("/open-chat", json!({"chat": first, "talk": "diary"})),
+    ] {
+        let said = him.post(path, bad.clone()).await;
+        assert_eq!(code(&said), (400, "bad_request".into()), "{path} {bad}");
+    }
+    for bad in [
+        "/opening",
+        "/opening?chat=no%20id",
+        "/opening?chat=t_1&before=m_1",
+        "/opening?chat=t_1&chat=t_2",
+    ] {
+        assert_eq!(
+            code(&him.get(bad).await),
+            (400, "bad_request".into()),
+            "{bad}"
+        );
+    }
+    let locked = Him::new(him.at);
+    for path in ["/chats", "/opening?chat=t_1"] {
+        assert_eq!(code(&locked.get(path).await), (423, "locked".into()));
+    }
+    for (path, body) in [
+        ("/new-chat", json!({})),
+        ("/open-chat", json!({"chat": first})),
+    ] {
+        assert_eq!(code(&locked.post(path, body).await), (423, "locked".into()));
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    for older in [json!("chats"), json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        assert_eq!(code(&him.get("/chats").await), (400, "bad_request".into()));
+    }
+}
+
+/// The name of a long talk: its beginning is looked for a few pages back, and beyond that it has none.
+#[tokio::test]
+async fn the_beginning_of_a_talk_is_looked_for_a_few_pages_back() {
+    let (_data, door, him) = tab().await;
+    let talk = |many: usize| {
+        let line = |i: usize| json!({"message": format!("m_{i}"), "at": "2026-12-24T10:00:00Z", "who": if i % 2 == 1 { "him" } else { "novie" }, "text": format!("line {i}"), "cut": false, "pictures": 0});
+        json!((0..many).map(line).collect::<Vec<_>>())
+    };
+    door.set(json!({"talks": [
+        {"chat": "t_long", "began": null, "history": talk(260)},
+        {"chat": "t_longer", "began": null, "history": talk(301)}
+    ]}));
+    let long = him.get("/opening?chat=t_long").await.json();
+    assert_eq!(long, json!({"words": "line 1"}));
+    let longer = him.get("/opening?chat=t_longer").await.json();
+    assert_eq!(longer, json!({"words": null}));
+    let none = him.get("/opening?chat=t_nowhere").await;
+    assert_eq!(code(&none), (409, "not_found".into()));
+}
+
 /// Her pictures come back as pictures and as nothing else, to him alone, and never through a side door.
 #[tokio::test]
 async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {

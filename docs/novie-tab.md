@@ -48,6 +48,9 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | Route under `/api/novie-tab` | Does |
 |---|---|
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
+| `GET /chats` | His talks on this page, the newest first, and which one is open: ids and times, no words |
+| `GET /opening?chat=` | The first words he wrote in one of them, one line of at most 80 characters, or `null`. Opens nothing |
+| `POST /new-chat`, `POST /open-chat` | A new talk (`{}`), or back to an older one (`chat`). The answer names the one that is open then; `busy` while she answers |
 | `GET /choices` | How much she thinks: the level that is set, the levels there are, where it counts. `null` when her door can't tell |
 | `POST /choose` | `thinking`: one of those levels. The answer is what is set then |
 | `POST /unlock` | `begin`, `answer`, `lock` |
@@ -180,6 +183,26 @@ is shown and said. When no answer comes, the page asks what is set. A level with
 - An older door has no `choice`: then nothing of this is shown, and it isn't asked. With fewer than two levels there is the word without a button.
 - Which model she runs on is in the door's answer too. The app passes it on to no page.
 
+## Several talks
+
+He can begin a new talk and go back to an older one: on a phone behind one button in the head of her page, on a computer in the side list under "Our talk" (`web/src/v2/data/novie-talks.ts`,
+`surfaces/NovieTalks.tsx`; what belongs to a talk is in `novie-tab.ts`, "His talks"). A new one starts fresh, she keeps her memory, and nothing is deleted; the page says so before and after the press. One talk is
+open, on every page of his. `chat` in `status` names it, and the page goes by that, never by the press.
+
+- **Nothing is broken off for another talk.** While she answers, while a message of his waits, while she asks something, and while he is speaking into the box, the talk stays, and the page says why. Her door says the
+  same (`busy`) when she is at something this page doesn't know of.
+- **What isn't sent belongs to its talk:** the words in the box with their number, files, and what he took back. It is there again when he is back, also after a reload, and the list says where something stands.
+  A file still on its way stops and goes on when he is back.
+- **He comes back to the line where he was,** and what he had loaded is still there, as long as the page is.
+- **Something new in another talk** (an answer she had kept over a restart, for example) is shown as new there, with a dot on the button. For that the browser writes down how far he has seen each talk, by id and time. In a
+  talk this browser has never had open, nobody here knows, and nothing is claimed. The list is asked for once a minute while the page is in view.
+- **When another device opens another talk,** the page goes along with its next look at her and says so.
+- **Names.** Her door has none. A talk is called by his first words there, asked for one at a time and only for the rows he sees; the server looks three pages of 100 back at most, and beyond that the talk has its day. The names
+  live in the page's memory, go with the lock, and are in no log.
+- **His Diary's talks are never in this list.** Her door leaves them out, and the server drops any that says it is one.
+- An open list of hers beside the talk stays open: it belongs to no talk. The thinking level belongs to one, so the page asks for it again.
+- An older door has no `chats`: then none of this is shown.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
@@ -209,14 +232,15 @@ the passkey was read, when unlocking last came to nothing, and his own words tha
 
 - a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
   soon as she has read it, it has become a message of its own, or it is back in the box;
-- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, and a message that may not have arrived
+- how far he has seen each of his talks (`noevia.v2.novieTab.seen`): ids and times, no words;
+- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, in each of his talks, and a message that may not have arrived
   yet, with its number, so that it can't be said twice. A message that came back keeps its number for as long as it stands in the
   box. The draft goes as soon as she has it and a day after he last wrote. A locked page says nothing about it. When the browser
   has no room, or the draft is longer than 400,000 letters, nothing is written down, and no older draft stays in its place.
   Each of his tabs has a draft of its own and never touches another's. When a tab is gone, the next new one takes over what it
   left, into an empty box only; which tabs are still there, the browser's locks say. Without them, one tab is assumed.
 
-Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
+All go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel
@@ -281,4 +305,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-talks.cjs` for several talks; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

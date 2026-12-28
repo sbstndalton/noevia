@@ -1,0 +1,343 @@
+'use strict';
+// His talks with Novie (src/v2/data/novie-talks.ts, novie-tab.ts "His talks", surfaces/NovieTalks.tsx): a new one, the way back, and nothing of his lost or in the wrong one on the
+// way. A made-up server with several talks; no network.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const T0 = Date.parse('2026-12-28T12:00:00Z');
+const iso = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
+const refuse = (code, status = 409) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
+const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
+const line = (id, who, text, at) => ({ message: id, at: iso(at), who, text, cut: false, pictures: 0 });
+
+/** Her door as the page sees it, with three talks. Several pages can look at it. */
+function herDoor() {
+  const talks = {
+    t_now: { began: iso(T0 - 9e6), lines: [line('m_1', 'him', 'The balcony list', T0 - 9e6), line('m_2', 'novie', 'Two ferns.', T0 - 8.9e6)] },
+    t_old: { began: null, lines: [line('m_8', 'him', 'Old secretword', T0 - 9e8), line('m_9', 'novie', 'Long ago.', T0 - 8.9e8)] },
+  };
+  return { now: 't_now', talks, at: T0, choice: 0, runs: [], waiting: [], approval: null, began: undefined, answer: {}, asked: [], can: true, n: 0, unlocked: true, lines: [] };
+}
+function page(door, { tab = 't1', user = 'u1', unsent = null, uploads } = {}) {
+  const waits = [];
+  const ok = (v) => new Response(JSON.stringify(v), { status: 200, headers: { date: new Date(door.at).toUTCString() } });
+  const deps = {
+    fetch: async (url, init = {}) => {
+      const p = url.replace('/api/novie-tab', ''), body = init.body ? JSON.parse(init.body) : undefined;
+      door.asked.push(body ? { p, body } : { p });
+      const special = door.answer[p.split('?')[0]];
+      if (special) return special(body, init);
+      if (p === '/status') return ok(door.unlocked ? { unlocked: true, until: iso(door.at + 3e7), novie: door.runs.length ? 'answering' : 'awake', wakes: null, runs: door.runs, waiting: door.waiting, approval: door.approval, files: true, ...(door.can === 'one' ? {} : { chat: door.now }), ...(door.began === undefined ? {} : { began: door.began }) } : { unlocked: false });
+      if (!door.unlocked) return refuse('locked', 423);
+      if (p.startsWith('/history')) return ok({ messages: door.talks[door.now].lines, older: null });
+      if (p === '/seen') return ok({ mark: body.mark });
+      if (door.can !== true && /chat|opening/.test(p)) return refuse('bad_request', 400);
+      if (p === '/chats') return ok({ now: door.now, more: false, list: Object.entries(door.talks).map(([chat, t]) => ({ chat, began: t.began, last: t.lines.at(-1)?.at ?? t.began })).sort((a, b) => (a.last < b.last ? 1 : -1)) });
+      if (p.startsWith('/opening')) { const t = door.talks[p.split('=')[1]]; return t ? ok({ words: t.lines.find((l) => l.who === 'him')?.text ?? null }) : refuse('not_found'); }
+      if (p === '/new-chat') { if (door.runs.length) return refuse('busy'); if (door.talks[door.now].lines.length) { door.n += 1; door.now = `t_new${door.n}`; door.talks[door.now] = { began: iso(door.at), lines: [] }; } return ok({ chat: door.now }); }
+      if (p === '/open-chat') { if (door.runs.length) return refuse('busy'); if (!door.talks[body.chat]) return refuse('not_found'); door.now = body.chat; return ok({ chat: body.chat }); }
+      if (p === '/stop') return ok({ stopping: true });
+      if (p === '/send') { let stream; const res = new Response(new ReadableStream({ start(c) { stream = c; } }), { status: 200 }); door.lines.push({ body, chat: door.now, say: (...events) => { for (const e of events) stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); }, cut: () => stream.close() }); return res; }
+      return refuse('not_found');
+    },
+    touch: async () => ({ id: 'k' }), uuid: (() => { let n = 0; return () => `${tab}-id-${n += 1}`; })(), tab: () => tab, now: () => door.at,
+    later: (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; }, visible: () => true, opening: { take: () => false, still: () => false },
+    files: { upload: uploads ?? (async (_blob, said) => `f_${new URLSearchParams(said).get('name')}`), toJpeg: async (b) => b, preview: async () => null, sha256: async () => 'x', drop: async () => {}, uuid: (() => { let n = 0; return () => `k${n += 1}`; })(), rest: async () => {} },
+  };
+  return { deps, waits, make: (NovieTab) => { const it = new NovieTab(user, deps, unsent); it.subscribe(() => {}); return it; } };
+}
+/** She answers what he has sent last, in the talk it was sent in. */
+async function answers(door, text) {
+  const s = door.lines.at(-1), run = `r_${door.lines.length}`, t = door.talks[s.chat];
+  door.at += 5000;
+  t.lines = [...t.lines, line(`m_h${door.lines.length}`, 'him', s.body.text, door.at - 4000), line(`m_n${door.lines.length}`, 'novie', text, door.at)];
+  s.say({ event: 'accepted', run }, { event: 'reply', run, result: 'completed', text, cut: false, pictures: 0 }, { event: 'end' }); s.cut();
+  await tick();
+}
+const fresh = () => { for (const k of Object.keys(global.localStorage)) if (k.startsWith('noevia.v2.novieTab')) global.localStorage.removeItem(k); };
+const load = async (d) => (await d.ssr('/src/v2/data/novie-tab.ts')).NovieTab;
+const inDom = (fn) => withDom(server, {}, async (d) => { fresh(); await fn(await load(d), d); });
+const rows = (tab) => tab.chats.snapshot().rows;
+const row = (tab, chat) => rows(tab).find((r) => r.chat === chat);
+const said = (tab) => tab.snapshot().lines.filter((l) => l.kind === 'said').map((l) => l.text);
+const posts = (door) => door.asked.filter((a) => /-chat$/.test(a.p)).map((a) => a.p);
+
+test('the others are listed, called by his first words, and one press goes there and back', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  assert.deepEqual([tab.chats.snapshot().can, tab.chats.snapshot().now, rows(tab).map((r) => r.chat)], [true, 't_now', ['t_old']]);
+  assert.equal(row(tab, 't_old').words, undefined, 'nothing is looked up before the row is in sight');
+  tab.chats.name(['t_old']); await tick();
+  tab.chats.name(['t_old']); await tick();
+  assert.equal(row(tab, 't_old').words, 'Old secretword');
+  assert.equal(door.asked.filter((a) => a.p.startsWith('/opening')).length, 1, 'once');
+  assert.equal(await tab.chats.go('t_old'), true);
+  assert.deepEqual([tab.snapshot().talk, said(tab), tab.snapshot().opening, tab.snapshot().moved], ['t_old', ['Old secretword', 'Long ago.'], false, false]);
+  assert.equal(await tab.chats.go(null), true);
+  assert.deepEqual([tab.snapshot().talk, said(tab), rows(tab).map((r) => r.chat)], ['t_new1', [], ['t_now', 't_old']]);
+  // An empty one is new already.
+  assert.equal(await tab.chats.go(null), false);
+  assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk], ['same', 't_new1']);
+  assert.equal(await tab.chats.go('t_gone'), false);
+  assert.equal(tab.chats.snapshot().why, 'gone');
+}));
+
+test('a draft belongs to its talk, there and back, over a reload, and in a tab that takes over', () => inDom(async (NovieTab) => {
+  const door = herDoor(), one = page(door), tab = one.make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('for the balcony');
+  await tab.chats.go('t_old');
+  assert.equal(tab.snapshot().draft, '');
+  assert.equal(row(tab, 't_now').draft, true);
+  tab.type('for long ago');
+  await tab.chats.go('t_now');
+  assert.deepEqual([tab.snapshot().draft, row(tab, 't_old').draft], ['for the balcony', true]);
+  // The same tab, loaded again; another device has opened the old one meanwhile.
+  door.now = 't_old';
+  const again = page(door).make(NovieTab);
+  await again.open(); await tick();
+  assert.deepEqual([again.snapshot().talk, again.snapshot().draft], ['t_old', 'for long ago']);
+  await again.chats.go('t_now');
+  assert.equal(again.snapshot().draft, 'for the balcony');
+  // The browser threw the tab away: a new one takes over what it left, each to its talk.
+  const next = page(door, { tab: 't2' }).make(NovieTab);
+  await next.open(); await tick();
+  await next.chats.go('t_old');
+  assert.equal(next.snapshot().draft, 'for long ago');
+  await next.chats.go('t_now');
+  assert.equal(next.snapshot().draft, 'for the balcony');
+  // Nothing in the boxes: nothing is written down.
+  next.type(''); await next.chats.go('t_old'); next.type('');
+  assert.equal(global.localStorage.getItem('noevia.v2.novieTab.draft:t2'), null);
+}));
+
+test('an older draft without a talk stays in the box of the open one; one a day old goes, the others stay', () => inDom(async (NovieTab) => {
+  const door = herDoor(), put = (v) => global.localStorage.setItem('noevia.v2.novieTab.draft:t1', JSON.stringify({ user: 'u1', ...v }));
+  put({ text: 'from before', at: door.at });
+  let tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  assert.equal(tab.snapshot().draft, 'from before');
+  put({ text: 'too old', at: door.at - 9e7, talk: 't_now', others: [{ talk: 't_old', text: 'still good', at: door.at }, { talk: 5, text: 'bad', at: door.at }] });
+  tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  assert.equal(tab.snapshot().draft, '');
+  await tab.chats.go('t_old');
+  assert.equal(tab.snapshot().draft, 'still good');
+}));
+
+test('while she answers, a message waits or she asks something, nothing changes and nothing is lost', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('first'); const a = tab.send(); await tick();
+  door.lines[0].say({ event: 'accepted', run: 'r_1' }); door.runs = ['r_1']; await tick();
+  tab.type('second'); const b = tab.send(); await tick();
+  door.lines[1].say({ event: 'accepted', run: 'r_2' }); door.runs = ['r_1', 'r_2']; await tick();
+  tab.type('a third, not sent');
+  for (const to of [null, 't_old']) {
+    assert.equal(await tab.chats.go(to), false);
+    assert.equal(tab.chats.snapshot().why, 'answers');
+  }
+  door.lines[0].say({ event: 'approval', run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: '', choices: ['once', 'deny'], expires: iso(door.at + 3e5) }); await tick();
+  assert.equal(await tab.chats.go(null), false);
+  assert.equal(tab.chats.snapshot().why, 'asks');
+  assert.deepEqual(posts(door), [], 'her door is not even asked, and nothing is stopped');
+  assert.ok(!door.asked.some((x) => x.p === '/stop'));
+  const s = tab.snapshot();
+  assert.deepEqual([s.talk, s.live.run, s.waiting.map((w) => w.text), s.draft, s.card.request], ['t_now', 'r_1', ['second'], 'a third, not sent', 'a_1']);
+  // Speaking: what he says is meant for this talk.
+  door.lines[0].cut(); door.lines[1].cut(); void a; void b; tab.close();
+  const door2 = herDoor(), other = page(door2).make(NovieTab);
+  await other.open(); await tick();
+  other.speaks(true);
+  assert.equal(await other.chats.go(null), false);
+  assert.equal(other.chats.snapshot().why, 'speaks');
+  other.speaks(false);
+  assert.equal(await other.chats.go(null), true);
+}));
+
+test('her door says no: she is at something this page did not know of', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('mine'); door.runs = ['r_9'];
+  assert.equal(await tab.chats.go(null), false);
+  assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().live.run], ['answers', 't_now', 'mine', 'r_9'], 'and the page has looked: there is her answer');
+}));
+
+test('the line broke on the way: the page shows the talk that is really open', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('stays here');
+  door.answer['/open-chat'] = (b) => { door.now = b.chat; throw new TypeError('Load failed'); };
+  assert.equal(await tab.chats.go('t_old'), true, 'it had arrived');
+  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().moved], ['t_old', '', false]);
+  door.answer['/open-chat'] = () => { throw new TypeError('Load failed'); };
+  assert.equal(await tab.chats.go('t_now'), false);
+  assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk], ['failed', 't_old']);
+}));
+
+test('a message that may not have arrived keeps its number in its talk, and lends it to no other', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  door.answer['/send'] = () => refuse('away', 503);
+  tab.type('Hello'); await tab.send(); await tick();
+  assert.equal(tab.snapshot().draft, 'Hello');
+  await tab.chats.go(null);
+  tab.type('Hello'); await tab.send(); await tick();
+  await tab.chats.go('t_now');
+  await tab.send(); await tick();
+  assert.deepEqual(door.asked.filter((x) => x.p === '/send').map((x) => x.body.message_id), ['t1-id-1', 't1-id-2', 't1-id-1']);
+}));
+
+test('files not yet sent stay with their talk, also after a reload; one on its way goes on when he is back', () => inDom(async (NovieTab) => {
+  const door = herDoor(); let hold = true; const begun = [];
+  const uploads = (_b, s, _p, stop) => { const name = new URLSearchParams(s).get('name'); begun.push(name); return name === 'slow.txt' && hold ? new Promise((_, no) => { stop.addEventListener('abort', () => no(Object.assign(new Error('gone'), { code: 'lost' }))); }) : Promise.resolve(`f_${name}`); };
+  const tab = page(door, { uploads }).make(NovieTab);
+  await tab.open(); await tick();
+  tab.files.add([new File(['a'], 'a.txt'), new File(['b'], 'slow.txt')]); await tick();
+  const names = (t) => t.snapshot().files.map((f) => `${f.name} ${f.id ? 'there' : 'going'}`);
+  assert.deepEqual(names(tab), ['a.txt there', 'slow.txt going']);
+  await tab.chats.go('t_old');
+  assert.deepEqual([names(tab), row(tab, 't_now').draft], [[], true]);
+  tab.files.add([new File(['c'], 'c.txt')]); await tick();
+  hold = false;
+  await tab.chats.go('t_now'); await tick();
+  assert.deepEqual(names(tab), ['a.txt there', 'slow.txt there']);
+  assert.deepEqual(begun, ['a.txt', 'slow.txt', 'c.txt', 'slow.txt']);
+  const again = page(door).make(NovieTab);
+  await again.open(); await tick();
+  assert.deepEqual(names(again), ['a.txt there', 'slow.txt there']);
+  await again.chats.go('t_old');
+  assert.deepEqual(names(again), ['c.txt there']);
+}));
+
+test('something that comes into another talk is new there, until he has seen it', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('And the basil?'); const sent = tab.send(); await tick(); await answers(door, 'Sunny side.'); await sent; await tick();
+  await tab.chats.go('t_old');
+  assert.deepEqual(rows(tab).map((r) => [r.chat, r.news]), [['t_now', false]], 'he had seen all of it');
+  door.at += 60_000;
+  door.talks.t_now.lines.push(line('m_late', 'novie', 'I had it after all.', door.at));
+  await tab.chats.look();
+  assert.equal(row(tab, 't_now').news, true);
+  // Also after a reload, and gone once he was there.
+  const again = page(door).make(NovieTab);
+  await again.open(); await tick();
+  assert.equal(row(again, 't_now').news, true);
+  await again.chats.go('t_now');
+  assert.ok(said(again).includes('I had it after all.'));
+  await again.chats.go('t_old');
+  assert.equal(row(again, 't_now').news, false);
+  // One this browser has never had open says nothing of itself: nobody knows here whether he has seen it.
+  door.talks.t_else = { began: iso(door.at), lines: [line('m_e', 'novie', 'x', door.at)] };
+  await again.chats.look();
+  assert.equal(row(again, 't_else').news, false);
+}));
+
+test('what she wrote first and he has not seen stays new in the talk he leaves', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  door.talks.t_now.lines.push({ ...line('m_b', 'novie', 'By the way', door.at - 5000), began: true });
+  door.began = { message: 'm_b', at: iso(door.at - 5000), mark: String(door.at - 5000), seen: false };
+  await tab.open(); await tick();
+  assert.deepEqual(tab.snapshot().unread, ['m_b']);
+  door.answer['/open-chat'] = (b) => { door.now = b.chat; door.began = null; return new Response(JSON.stringify({ chat: b.chat })); };
+  await tab.chats.go('t_old');
+  assert.equal(row(tab, 't_now').news, true);
+  assert.deepEqual(tab.snapshot().unread, []);
+}));
+
+test('another device opens another talk: the page goes along, says so, and his words stay where he wrote them', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('half a sentence');
+  door.now = 't_old';
+  tab.speaks(true); await tab.look();
+  assert.equal(tab.snapshot().talk, 't_now', 'not while he speaks');
+  tab.speaks(false); await tab.open(); await tick();
+  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().moved, said(tab)[0]], ['t_old', '', true, 'Old secretword']);
+  assert.equal(row(tab, 't_now').draft, true);
+  tab.type('x');
+  assert.equal(tab.snapshot().moved, false);
+}));
+
+test('locked: no name, no line and no list stays; his words do. In the browser are ids and times only', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.chats.name(['t_old']); await tick();
+  await tab.chats.go('t_old'); tab.type('mine'); await tab.chats.go('t_now');
+  const kept = Object.keys(global.localStorage).map((k) => `${k} ${global.localStorage.getItem(k)}`).join('\n');
+  assert.doesNotMatch(kept, /secretword|Long ago|ferns/);
+  assert.match(kept, /novieTab\.seen/);
+  door.unlocked = false; await tab.open();
+  assert.equal(tab.snapshot().at, 'locked');
+  assert.deepEqual([tab.chats.snapshot().can, rows(tab)], [false, []]);
+  const { inspect } = require('node:util');
+  assert.doesNotMatch(inspect(tab, { depth: 8 }), /secretword|Long ago|ferns/);
+  door.unlocked = true; await tab.open(); await tick();
+  await tab.chats.go('t_old');
+  assert.equal(tab.snapshot().draft, 'mine');
+  // A sign-out takes all of it.
+  tab.close();
+  const { clearNovieHints } = await server.ssrLoadModule('/src/shared/novie-hints.ts');
+  clearNovieHints();
+  assert.deepEqual(Object.keys(global.localStorage).filter((k) => k.startsWith('noevia.v2.novieTab')), []);
+}));
+
+test('an older door: no list, and it is not asked about one when it names no talk', () => inDom(async (NovieTab) => {
+  const door = herDoor(); door.can = false;
+  const tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  assert.equal(tab.chats.snapshot().can, false);
+  door.can = 'one'; door.asked = [];
+  const older = page(door, { tab: 't3' }).make(NovieTab);
+  await older.open(); await tick();
+  assert.equal(older.chats.snapshot().can, false);
+  assert.ok(!door.asked.some((a) => a.p === '/chats'));
+  older.type('Hello'); void older.send(); await tick();
+  assert.equal(door.lines.length, 1, 'and the talk goes on');
+}));
+
+test('the session ran out: what stands in the boxes is there again after signing in', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('one'); await tab.chats.go('t_old'); tab.type('two');
+  const unsent = tab.unsent(); tab.close(); fresh();
+  const next = page(door, { unsent }).make(NovieTab);
+  await next.open(); await tick();
+  assert.equal(next.snapshot().draft, 'two');
+  await next.chats.go('t_now');
+  assert.equal(next.snapshot().draft, 'one');
+}));
+
+test('on the page: the side list on a computer, the words of a new talk, and why a press came to nothing', async () => {
+  const door = herDoor();
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    fresh();
+    d.w.matchMedia = (q) => ({ matches: q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), { TalksRail } = await d.ssr('/src/v2/surfaces/NovieTalks.tsx'), { setActiveTalks } = await d.ssr('/src/v2/data/novie-talks.ts');
+    const tab = page(door).make(await load(d)), h = d.React.createElement; let went = 0;
+    setActiveTalks(tab.chats);
+    try {
+      await d.mount(h('div', null, h('nav', null, h(TalksRail, { onNavigate: () => { went += 1; } })), h(NovieChat, { tab })));
+      await d.waitFor(() => d.q('[data-novie-talk="t_old"]')?.textContent.includes('Old secretword'), { what: 'his first words' });
+      const begin = d.q('[data-novie-talk-begin]');
+      assert.match(d.w.document.getElementById(begin.getAttribute('aria-describedby')).textContent, /keeps her memory\. Only the talk starts fresh, and this one stays in the list/);
+      assert.ok(!d.q('[data-novie-fresh]'));
+      door.runs = ['r_9'];
+      await d.click(begin);
+      await d.waitFor(() => d.q('[data-novie-talks-why="answers"]'), { what: 'why not' });
+      assert.match(d.q('[data-novie-talks-why]').textContent, /When she is done, or after Stop/);
+      door.runs = []; await d.act(async () => { await tab.open(); });
+      await d.click(begin);
+      await d.waitFor(() => d.q('[data-novie-fresh]'), { what: 'the new one' });
+      assert.match(d.q('.nt').textContent, /This talk starts fresh\. Novie keeps her memory/);
+      assert.equal(went, 2, 'a press in the side list brings him to her page');
+      assert.deepEqual([...d.w.document.querySelectorAll('[data-novie-talk]')].map((e) => e.dataset.novieTalk), ['t_now', 't_old']);
+    } finally { setActiveTalks(null); tab.close(); }
+  });
+});

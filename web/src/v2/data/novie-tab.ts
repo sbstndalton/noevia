@@ -18,7 +18,7 @@
 // words are somewhere he sees them: in the talk, among what waits, or in the box again.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
-import { dropHint, keepDraft, keepFiles, keepHint, keptDraft, keptFiles, keptHints, leftDraft, leftFiles, thisTab, type KeptDraft } from '../../shared/novie-hints';
+import { dropHint, keepDraft, keepFiles, keepHint, keepSeen, keptDraft, keptFiles, keptHints, keptSeen, leftDraft, leftFiles, thisTab, type KeptDraft, type KeptWords } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
 import type { Heard, HearWhy } from './hearing';
 import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type Held } from './novie-files';
@@ -26,6 +26,7 @@ import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { NovieKeys, thisDevice } from './novie-keys';
 import { NovieLevel } from './novie-level';
+import { NovieTalks, setActiveTalks, type StayWhy } from './novie-talks';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -127,6 +128,12 @@ export interface NovieState {
   begins: boolean;
   /** As she was at the last look; null when nobody knows. */
   doing: Doing | null;
+  /** The talk that is open (novie-talks.ts); null with an older door. */
+  talk: string | null;
+  /** It was opened just now, and what was said there isn't here yet. */
+  opening: boolean;
+  /** Another device of his opened it while he was in another one here. */
+  moved: boolean;
   live: Live | null;
   /** What goes with his next message, and whether her door takes files at all. */
   files: Attached[];
@@ -223,10 +230,16 @@ interface Hint { id: string; text: string; line: Said; since: number; run: strin
 
 /** `since`: when it left, by the server's clock. */
 interface Mine { id: string; text: string; since?: number; files?: string }
-interface Unsent { userId: string; draft: string; kept: Mine | null }
+interface Unsent { userId: string; draft: string; kept: Mine | null; talk: string | null; others: Map<string, Parked> }
+/** What stays with a talk while another one is open: his words and files that she doesn't have, the answers still to come, and what was loaded. */
+interface Parked {
+  draft: string; at: number; kept: Mine | null; unknown: { id: string; text: string; since: number } | null; cameBack: Pick<Talk, 'text' | 'since' | 'nth'>[]; aside: Talk[]; tookBack: string | null; files: Held[]; owed: Owed[];
+  known: Said[]; lines: Line[]; deep: boolean; older: string | null; begins: boolean;
+}
+const EMPTY: Omit<Parked, 'at'> = { draft: '', kept: null, unknown: null, cameBack: [], aside: [], tookBack: null, files: [], owed: [], known: [], lines: [], deep: false, older: null, begins: false };
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, talk: null, opening: false, moved: false, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -296,6 +309,15 @@ export class NovieTab {
   readonly things: NovieThingsStore;
   /** How much she thinks. */
   readonly level: NovieLevel;
+  readonly chats: NovieTalks;
+  private readonly parked = new Map<string, Parked>();
+  /** The talk that what stands in the box was written in, before it is known which one is open. */
+  private boxOf: string | null = null;
+  private readonly fileOf = new Map<string, string>();
+  /** On the way to another talk by his own press. */
+  private moving = false;
+  /** The microphone is on, or what he said is being written down. */
+  private speaking = false;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     this.keys = new NovieKeys({
@@ -303,32 +325,46 @@ export class NovieTab {
       now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(), changed: () => this.tell(), begins: () => this.set({ unlockWhy: null }),
     });
     this.level = new NovieLevel({ ask: (method, path, body) => this.ask(method, path, body), locked: () => this.lock() });
+    this.chats = new NovieTalks({
+      ask: (method, path, body) => this.ask(method, path, body), locked: () => this.lock(), now: deps.now, visible: deps.visible, move: (chat) => this.move(chat),
+      drafts: () => new Set([...this.parked].filter(([, p]) => p.draft.trim() || p.files.length).map(([chat]) => chat)), seen: () => keptSeen(userId),
+    });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
-    this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now() })), gone));
+    this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now(), ...(this.talk ? { talk: this.talk } : {}) })), gone));
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now(), tab = deps.tab();
     this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
     const files = keptFiles(userId, tab, now);
+    this.filesOf(files);
     this.files.restore(files.map((f) => ({ file: f.id, name: f.name, size: f.size })));
-    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft, files: this.state.files }; this.keepWords(); return; }
+    if (unsent) { this.kept = unsent.kept; this.boxOf = unsent.talk; for (const [chat, p] of unsent.others) this.parked.set(chat, p); this.state = { ...START, draft: unsent.draft, files: this.state.files }; this.keepWords(); return; }
     const draft = keptDraft(userId, tab, now);
     if (draft) this.takeDraft(draft); else void this.takeLeft();
     if (!files.length) void this.takeLeftFiles();
   }
 
   private takeDraft(draft: KeptDraft): void {
+    // Of the other talks what is here already stays: it is newer.
+    for (const { talk, ...words } of draft.others ?? []) if (!this.parked.get(talk)?.draft.trim()) this.parkWords(talk, words);
+    if (draft.talk && this.talk && draft.talk !== this.talk) { this.parkWords(draft.talk, draft); return; }
+    this.boxOf = draft.talk ?? null;
     this.state = { ...this.state, draft: draft.text };
-    this.written = JSON.stringify([draft.text, draft.sent?.id]);
     if (draft.sent) { const { id, text, since } = draft.sent; this.kept = { id, text, since }; this.unknown = { id, text, since, back: true }; }
+    this.written = this.wordsNow()[1];
   }
+  private parkWords(talk: string, { text, at, sent }: KeptWords): void {
+    if (text.trim()) this.parked.set(talk, { ...EMPTY, ...this.parked.get(talk), draft: text, at, ...(sent ? { kept: sent, unknown: sent } : {}) });
+  }
+  private filesOf(files: { id: string; talk?: string }[]): void { for (const f of files) if (typeof f.talk === 'string') this.fileOf.set(f.id, f.talk); }
   /** What he left in a tab that is gone. Never over anything that stands here already. */
   private async takeLeft(): Promise<void> {
-    const draft = await leftDraft(this.userId, this.deps.tab(), this.deps.now(), () => !this.closed && !this.state.draft && !this.kept && !this.going().length);
+    const draft = await leftDraft(this.userId, this.deps.tab(), this.deps.now(), () => !this.closed && !this.state.draft && !this.kept && !this.going().length && ![...this.parked.values()].some((p) => p.draft));
     if (!draft) return;
     this.takeDraft(draft);
     this.set({});
+    this.chats.drawn();
     // The page is open already: does she have it?
     if (draft.sent && this.state.at === 'open' && !this.asking) void this.refresh(true);
   }
@@ -336,14 +372,18 @@ export class NovieTab {
   private async takeLeftFiles(): Promise<void> {
     const files = await leftFiles(this.userId, this.deps.tab(), this.deps.now(), () => !this.closed && this.files.count === 0);
     if (!files.length) return;
+    this.filesOf(files);
     this.files.restore(files.map((f) => ({ file: f.id, name: f.name, size: f.size })));
+    if (this.talk) this.sortFiles(this.talk);
+    this.chats.drawn();
   }
 
   /** What he wrote and she does not have: the box, and a message that was on its way. */
   unsent(): Unsent | null {
     const going = this.going().filter((t) => !t.run);
     const words = joined([...this.told.filter((h) => h.how === 'going' || h.how === 'asking').map((h) => h.text), ...going.map((t) => t.text), this.state.draft]);
-    return words ? { userId: this.userId, draft: words, kept: this.kept ?? (going[0] ? { id: going[0].id, text: going[0].text, since: going[0].since } : null) } : null;
+    const others = new Map([...this.parked].filter(([, p]) => p.draft.trim()).map(([chat, p]) => [chat, { ...EMPTY, at: p.at, draft: p.draft, kept: p.kept, unknown: p.unknown }]));
+    return words || others.size ? { userId: this.userId, talk: this.talk ?? this.boxOf, others, draft: words, kept: this.kept ?? (going[0] ? { id: going[0].id, text: going[0].text, since: going[0].since } : null) } : null;
   }
   private going(): Talk[] { return this.now ? [this.now, ...this.talks] : this.talks; }
 
@@ -360,14 +400,21 @@ export class NovieTab {
   /** What he has typed and she doesn't have outlives a reload. What waits with her, her door has; a hint is kept by itself. A message that came back keeps its number for as long
    *  as it stands in the box: it can still arrive, and must not be said twice after a second reload either. */
   private keepWords(): void {
+    const [kept, now] = this.wordsNow();
+    if (now === this.written || (!kept && !this.written)) return;
+    this.written = kept ? now : '';
+    keepDraft(this.userId, this.deps.tab(), kept);
+  }
+  /** What there is to write down, and what tells it from the last time. */
+  private wordsNow(): [KeptDraft | null, string] {
     const { draft } = this.state, { unknown, kept } = this;
     const [first, ...more] = this.going().filter((t) => !t.run && !t.taking), back = unknown?.back ? { ...unknown, since: unknown.said ?? unknown.since } : kept && (draft.trim() === kept.text || draft.startsWith(`${kept.text}\n\n`)) ? kept : null;
     const text = joined([...(first ? [first, ...more].map((t) => t.text) : []), draft]), id = first?.id ?? back?.id;
-    const now = JSON.stringify([text, id]);
-    if (now === this.written || (!text && !this.written)) return;
-    this.written = text ? now : '';
+    const talk = this.talk ?? this.boxOf;
+    const others = [...this.parked].filter(([, p]) => p.draft.trim()).map(([chat, p]) => ({ talk: chat, text: p.draft, at: p.at, ...(p.unknown ? { sent: p.unknown } : {}) }));
+    const now = JSON.stringify([text, id, talk, others]);
     const since = first?.since ?? back?.since ?? this.deps.now() + this.skew;
-    keepDraft(this.userId, this.deps.tab(), text ? { text, at: this.deps.now(), ...(id ? { sent: { id, text: first?.text ?? back!.text, since } } : {}) } : null);
+    return [text || others.length ? { text, at: this.deps.now(), ...(text && id ? { sent: { id, text: first?.text ?? back!.text, since } } : {}), ...(talk ? { talk } : {}), ...(others.length ? { others } : {}) } : null, now];
   }
   /** What the menus may know: only what is really known. */
   private tell(): void {
@@ -385,7 +432,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.level.close(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.level.close(); this.chats.close(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -470,6 +517,7 @@ export class NovieTab {
     const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
     const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' || this.awayUntil() ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
     // A new device waits five minutes at most: it is seen also while she answers, sleeps or is away.
+    if (this.listeners.size && this.state.at === 'open') this.chats.glance();
     if (this.listeners.size && this.state.at === 'open' && now - this.askedAt >= AWAKE_MS - 500) void this.keys.glance(AWAKE_MS - 500);
     // From the asking, not from the answer: one that takes a second would let every other look go by.
     return now - this.askedAt >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
@@ -479,8 +527,9 @@ export class NovieTab {
   back(): Promise<void> { return this.listeners.size ? Promise.resolve() : this.look(); }
 
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
-  private async refresh(whole: boolean, quiet = false): Promise<void> {
-    if (this.closed || this.now?.stream) return;
+  private async refresh(anew: boolean, quiet = false): Promise<void> {
+    let whole = anew;
+    if (this.closed || this.now?.stream || this.moving) return;
     this.hush();
     const turn = this.turn;
     const late = () => this.closed || this.turn !== turn;
@@ -494,6 +543,10 @@ export class NovieTab {
       const answered = this.deps.now();
       if (late()) return;
       if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
+      const chat = status.chat ?? null;
+      // Another device of his went to another talk, and here he is just speaking into the box of this one: that comes first.
+      if (chat && this.talk && chat !== this.talk && this.speaking) { this.asking = false; this.again(RETRY_MS[0]); return; }
+      if (chat && this.enter(chat)) whole = true;
       this.keys.told(status.keys);
       this.level.told(status.choice, status.chat ?? null);
       const runs = status.runs ?? [], [run] = runs;
@@ -521,10 +574,12 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { opening: false, lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
+      this.sawTalk();
+      this.chats.told(chat, anew);
       this.things.syncStatus(thingRevsOf(status.things));
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
@@ -708,10 +763,118 @@ export class NovieTab {
     this.hush();
     this.keys.locked();
     this.level.forget();
+    this.chats.forget();
+    for (const [chat, p] of this.parked) this.parked.set(chat, { ...p, known: [], lines: [], deep: false, older: null, begins: false });
     this.things.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
     this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+  }
+
+  // ── His talks ─────────────────────────────────────────────────────────────────────────────
+
+  private talk: string | null = null;
+  /** Why he can't go to another talk now. Nothing is broken off for it: her answer, what waits and her question stay his to end. */
+  private stays(): StayWhy | null {
+    if (this.state.card) return 'asks';
+    if (this.state.live || this.now || this.talks.length || this.state.more || this.told.some((h) => h.how !== 'read')) return 'answers';
+    return this.speaking ? 'speaks' : null;
+  }
+  /** The microphone at the box: what he says belongs to the talk he says it in. */
+  speaks(on: boolean): void { this.speaking = on; }
+
+  /** To another talk, or a new one. Her door has the last word, and what it says is what the page shows. */
+  private async move(to: string | null): Promise<StayWhy | null> {
+    const why = this.stays(), before = this.talk;
+    if (why || this.state.at !== 'open' || this.closed) return why ?? 'failed';
+    this.hush();
+    this.moving = true;
+    let failed: StayWhy | null = null;
+    try {
+      const { chat } = await this.ask<{ chat: string }>('POST', to ? '/open-chat' : '/new-chat', to ? { chat: to } : {});
+      if (this.closed) return null;
+      if (chat === before) failed = to ? null : 'same'; else { this.enter(chat); this.set({ moved: false }); }
+    } catch (e) {
+      const { code } = codeOf(e);
+      if (code === 'locked') { this.moving = false; this.lock(); return null; }
+      failed = code === 'busy' ? 'answers' : code === 'not_found' ? 'gone' : 'failed';
+    } finally { this.moving = false; }
+    // Also when nobody knows whether it worked: `status` names the one that is open.
+    await this.refresh(true);
+    if (this.talk !== before) this.set({ moved: false });
+    return failed === 'failed' && this.talk !== before ? null : failed;
+  }
+
+  /** This talk is open from here on. What stood in the box and wasn't sent stays with the one before, and what stood in this one is there again. */
+  private enter(chat: string): boolean {
+    if (chat === this.talk) return false;
+    const before = this.talk;
+    if (before) this.sawTalk();
+    this.talk = chat;
+    if (before === null) {
+      // The first look after loading: what this device kept may belong to another talk.
+      this.sortFiles();
+      const p = this.parked.get(chat);
+      if (this.boxOf && this.boxOf !== chat) { this.park(this.boxOf); this.unpark(chat); } else if (p) {
+        this.parked.delete(chat);
+        if (p.draft.trim()) { this.kept ??= p.kept; this.unknown ??= p.unknown && { ...p.unknown, back: true }; this.set({ draft: joined([p.draft, this.state.draft]) }); }
+        this.files.back(p.files);
+      }
+      this.boxOf = null;
+      this.set({ talk: chat });
+      return true;
+    }
+    this.park(before);
+    this.unpark(chat);
+    this.set({ moved: true });
+    this.chats.drawn();
+    return true;
+  }
+  private park(chat: string): void {
+    const going = this.going().filter((t) => !t.run), told = this.told.filter((h) => h.how === 'going' || h.how === 'asking'), { unknown } = this;
+    for (const t of [...this.going(), ...this.told]) t.stream?.abort();
+    for (const h of told) dropHint(this.userId, h.id);
+    const [first] = going, since = unknown?.said ?? unknown?.since;
+    const words = joined([...told.map((h) => h.text), ...going.map((t) => t.text), this.state.draft]);
+    this.parked.set(chat, {
+      draft: words, at: this.deps.now(), files: [...going.flatMap((t) => t.files), ...this.files.aside(), ...(this.parked.get(chat)?.files ?? [])], cameBack: this.cameBack, aside: this.aside, tookBack: this.state.tookBack, owed: this.owed,
+      kept: first ? { id: first.id, text: first.text, since: first.since } : this.kept, unknown: unknown && since !== undefined && words.startsWith(unknown.text) ? { id: unknown.id, text: unknown.text, since } : null,
+      known: this.known, lines: this.state.lines, deep: this.deep, older: this.state.older, begins: this.state.begins,
+    });
+  }
+  private unpark(chat: string): void {
+    const p = this.parked.get(chat) ?? { ...EMPTY, at: 0 }, fresh = !this.parked.has(chat);
+    this.parked.delete(chat);
+    this.chats.returned = chat;
+    this.now = null; this.talks = []; this.told = []; this.had = []; this.stopped = null; this.hintWait?.(); this.hintWait = null;
+    this.kept = p.kept; this.unknown = p.unknown && { ...p.unknown, back: true }; this.cameBack = p.cameBack; this.aside = p.aside; this.owed = p.owed;
+    this.known = p.known; this.deep = p.deep; this.gap = true; this.sought = null; this.refetched.clear();
+    this.set({ talk: chat, opening: fresh || !p.lines.length, lines: p.lines, older: p.older, begins: p.begins, loadingOlder: false, live: null, card: null, cardWhy: null, cardBusy: false, sent: null, told: [], waiting: [], more: 0, unread: [], note: null, draft: p.draft, tookBack: p.tookBack });
+    this.files.back(p.files);
+  }
+  /** Files from before a reload that stood in the box of another talk. */
+  private sortFiles(chat?: string): void {
+    for (const talk of new Set(this.fileOf.values())) {
+      if (talk === chat) continue;
+      const files = this.files.aside((id) => id !== null && this.fileOf.get(id) === talk);
+      if (files.length) { const p = this.parked.get(talk); this.parked.set(talk, { ...EMPTY, at: this.deps.now(), ...p, files: [...(p?.files ?? []), ...files] }); }
+    }
+    this.fileOf.clear();
+  }
+  /** How far he has seen this talk here: to its end, or to right before the first of hers that he hasn't had before him. */
+  private sawTalk(): void {
+    if (!this.talk || this.state.at !== 'open' || !this.deps.visible() || !this.listeners.size) return;
+    let upTo = 0, before = Infinity;
+    const known = new Set(this.known.map((l) => l.id));
+    for (const l of this.state.lines) {
+      if (l.kind !== 'said') continue;
+      // What the page wrote down itself has this device's time.
+      const at = Date.parse(l.at) + (known.has(l.id) ? 0 : this.skew);
+      if (this.state.unread.includes(l.id)) before = Math.min(before, at - 1000);
+      upTo = Math.max(upTo, at);
+    }
+    const seen = Math.min(upTo, before);
+    if (seen > 0) keepSeen(this.userId, this.talk, seen);
   }
 
   // ── What she writes first ────────────────────────────────────────────────────────────────
@@ -881,13 +1044,14 @@ export class NovieTab {
 
   // ── Talking ───────────────────────────────────────────────────────────────────────────────
 
-  type(draft: string): void { this.set({ draft, ...(this.state.note ? { note: null } : {}) }); }
+  type(draft: string): void { this.set({ draft, ...(this.state.moved ? { moved: false } : {}), ...(this.state.note ? { note: null } : {}) }); }
 
   async send(): Promise<void> {
     if (this.closed) return;
     // He has just chosen how much she thinks: this message is meant for that. A door that doesn't answer keeps it a few seconds at most.
     const choosing = this.level.settled();
     if (choosing) { let off = () => {}; await Promise.race([choosing, new Promise<void>((r) => { off = this.deps.later(r, LEVEL_MS); })]); off(); if (this.closed) return; }
+    if (this.moving) return; // his words stay in the box of the talk he is leaving
     if (this.state.live?.lost && (this.state.draft.trim() || this.files.count)) {
       // First what became of the answer that broke off; then his next words, in their order. If she is still at it, they wait in the box.
       await this.refresh(true);
@@ -1148,6 +1312,7 @@ export class NovieTab {
   private async finish(): Promise<void> {
     this.now = null;
     this.set({ live: null, card: null, doing: null });
+    this.sawTalk();
     if (await this.next()) return;
     const ms = Math.min(this.owedMs(), this.gap ? 2000 : Infinity);
     if (ms === 0) await this.refresh(true); else if (ms < Infinity) this.again(ms);
@@ -1467,6 +1632,7 @@ export function novieTabOf(userId: string): NovieTab {
   if (current?.userId !== userId) {
     current?.close();
     current = new NovieTab(userId, undefined, unsent?.userId === userId ? unsent : null);
+    setActiveTalks(current.chats);
     unsent = null;
     // Also while he is on another page: her sign in the menus says how she is.
     looking ??= setInterval(() => { void current?.glance(); }, GLANCE_MS);
@@ -1481,12 +1647,13 @@ export function novieTabOf(userId: string): NovieTab {
 registerNovieClearer((how, userId) => {
   if (how === 'signed-in') {
     if (unsent && unsent.userId !== userId) unsent = null;
-    if (current && current.userId !== userId) { current.close(); clearActiveNovieThings(); current = null; }
+    if (current && current.userId !== userId) { current.close(); clearActiveNovieThings(); setActiveTalks(null); current = null; }
     return;
   }
   if (how === 'ran-out') unsent = current?.unsent() ?? unsent; else if (how === 'left' || current) unsent = null;
   current?.close();
   clearActiveNovieThings();
+  setActiveTalks(null);
   current = null;
 });
 

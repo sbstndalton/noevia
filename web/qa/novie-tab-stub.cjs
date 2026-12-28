@@ -86,6 +86,31 @@ module.exports = (on, port, hears = false) => {
       said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
       return;
     }
+    if (route === 'GET /chats') {
+      if (!pass) { locked(); return; }
+      // As the front does: whatever a door lists, nothing of his Diary.
+      await one({ do: 'chats', pass }, (x) => said(200, { now: x.now, list: x.list.filter((c) => !('talk' in c) && !('day' in c)).map(({ chat, began, last }) => ({ chat, began, last })), more: x.more }));
+      return;
+    }
+    if (route === 'POST /new-chat' || route === 'POST /open-chat') {
+      if (!pass) { locked(); return; }
+      await one({ do: route === 'POST /new-chat' ? 'new_chat' : 'open_chat', pass, ...b }, (x) => (b.chat && x.chat !== b.chat ? refuse({ event: 'error', code: 'door_failed', retry_after: null }) : said(200, { chat: x.chat })));
+      return;
+    }
+    if (route === 'GET /opening') {
+      if (!pass) { locked(); return; }
+      let more = { chat: query.get('chat') }, first = null;
+      for (let n = 0; n < 3; n += 1) {
+        const lines = await all({ do: 'history', pass, limit: 100, ...more });
+        if (lines[0].event === 'error') { refuse(lines[0]); return; }
+        first = lines.find((l) => l.event === 'message' && l.who === 'him' && l.text.trim())?.text.replace(/\s/g, ' ') ?? first;
+        const { older } = lines.find((l) => l.event === 'page');
+        if (!older) { said(200, { words: first && [...first].length > 80 ? `${[...first].slice(0, 79).join('')}\u2026` : first }); return; }
+        more = { before: older };
+      }
+      said(200, { words: null });
+      return;
+    }
     if (route === 'GET /choices' || route === 'POST /choose') {
       if (!pass) { locked(); return; }
       await one({ do: route === 'GET /choices' ? 'choices' : 'choose', pass, ...(route === 'GET /choices' ? {} : b) }, (x) => said(200, { thinking: x.thinking ?? null }));

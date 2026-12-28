@@ -42,7 +42,10 @@ const SHAPES = {
   stop: [[{ run: anId }]],
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
-  history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
+  history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }], [{ limit: whole(1, 100), chat: anId }, pass]],
+  chats: [[{}, pass]],
+  new_chat: [[{}, pass]],
+  open_chat: [[{ chat: anId }, pass]],
   status: [[{}, pass]],
   picture: [[{ picture: anId, ...pass }]],
   choices: [[{}, pass]],
@@ -170,7 +173,15 @@ const diffLists = (prevValues, nextValues) => {
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, dropped: [], added: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0 };
+  /** His talks on this page; `diary` is one of his Diary, which is in no list and can't be opened. What belongs to the open one, `door` has under its own name. */
+  const aTalk = ({ chat = id('t'), began = null, history = [], diary = false } = {}) => ({ chat, began, history, diary, begun: null, seenTo: '0000000000000' });
+  const talks = [aTalk()];
+  let present = talks[0];
+  for (const k of ['chat', 'history', 'begun', 'seenTo']) Object.defineProperty(door, k, { enumerable: true, get: () => present[k], set: (v) => { present[k] = v; } });
+  const listed = (chat) => { const it = talks.find((x) => x.chat === chat && !x.diary); if (!it) throw new Problem('not_found'); return it; };
+  const notBusy = () => { if (runs.size || door.kept.length) throw new Problem('busy'); };
+  const toTalk = (it) => { if (it !== present) { present = it; door.thinking = 'low'; } return [{ event: 'chat', chat: door.falsely?.chat ?? it.chat, began: it.began }]; };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   const files = new Map(), pictures = new Map(), things = new Map(), rawThings = new Map();
   let hadThings = false;
@@ -205,11 +216,12 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const notShut = () => { if (shut > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((shut - Date.now()) / 1000) }); };
   /** `older`: 'keys' is the last one before `add_key`, and has all the rest; true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
    *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first,
-   *  'choices' one that only can't say how much she thinks. */
+   *  'choices' one that only can't say how much she thinks, 'chats' one with a single talk. */
   const lacks = (what) => {
-    if (what === 'choices') return !!door.older && door.older !== 'keys';
-    if (what === 'keys') return !!door.older && door.older !== 'choices';
-    const older = ['keys', 'choices'].includes(door.older) ? null : door.older;
+    if (what === 'choices') return !!door.older && door.older !== 'keys' && door.older !== 'chats';
+    if (what === 'chats') return !!door.older && door.older !== 'keys' && door.older !== 'choices';
+    if (what === 'keys') return !!door.older && door.older !== 'choices' && door.older !== 'chats';
+    const older = ['keys', 'choices', 'chats'].includes(door.older) ? null : door.older;
     return older === true || (what === 'began' && !!older) || (what === 'files' && (older === 'days' || older === 'steer' || !!door.noFiles)) || (older === 'waiting' && what === 'steer') || (older === 'days' && what !== 'steps' && what !== 'days');
   };
   const named = (f) => ({ file: f.id, name: f.name, size: f.size });
@@ -248,6 +260,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
 
   /** Her side of one message. `say` reaches whoever still listens; she goes on without anybody. */
   async function play(run, his) {
+    /** The talk he wrote it in: what comes late belongs there, whichever is open by then. */
+    const here = present;
     const say = (event, fields = {}) => run.tell({ event, ...fields });
     const has = (word) => his.includes(`#${word}`);
     const words = async (all, ms = stepMs) => { for (const w of all.match(/\S+\s*/g) || []) { if (run.stopped) return false; run.said += w; say('text', { add: w }); await wait(ms); } return true; };
@@ -274,7 +288,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       say('tool', { name, state: 'completed' }); say('step', { ...step, state: 'done' });
       // What he has told her meanwhile she reads now, one after the other: a message of its own, after the step.
       const h = run.hints.shift();
-      if (h) { run.read.push(h.text); door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
+      if (h) { run.read.push(h.text); here.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
       run.isAt('thought');
     };
     say(run.late ? 'queued' : 'accepted', { run: run.id });
@@ -291,7 +305,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       return;
     }
     run.begun = !has('asleep');
-    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: run.shown.length, files: run.names, shown: run.shown });
+    here.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: run.shown.length, files: run.names, shown: run.shown });
     door.seenTo = String(Date.now()); // his own message says that he has seen what she began before it
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); while (has('night') && !run.stopped && door.novie === 'asleep') await wait(stepMs); run.begun = true; }
     if (has('cut')) run.hangUp();
@@ -355,11 +369,11 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       }
     }
     const missed = has('missing') ? 1 : 0;
-    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn, ...(madeThings.length ? { things: madeThings } : {}) });
+    const hers = (t) => here.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn, ...(madeThings.length ? { things: madeThings } : {}) });
     if (result !== 'failed') code = null;
     if ((all || !run.read.length) && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
-    if (code === 'kept') { const i = door.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = door.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); door.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
+    if (code === 'kept') { const i = here.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = here.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); here.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
     if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);
     runs.delete(run.id);
     // Not read before the end: her next message now, once. After a Stop it went nowhere, and he is told.
@@ -372,6 +386,13 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   /** What is set. Which model it is, the app passes on to nobody. */
   const set = () => ({ model: { now: MARKER, name: MARKER, list: [], holds: 'everywhere' }, ...(door.levels ? { thinking: { now: door.thinking, list: door.levels, holds: 'talk', rereads: true } } : {}) });
   const answers = {
+    chats(body) {
+      needPass(body);
+      const last = (x) => x.history.at(-1)?.at ?? x.began ?? stamp(Date.now()), list = talks.filter((x) => !x.diary).map((x) => ({ chat: x.chat, began: x.began, last: last(x) })).sort((a, b) => (a.last < b.last ? 1 : -1));
+      return [{ event: 'chats', now: present.chat, list: [...list, ...(door.falsely?.chats ?? [])].slice(0, 100), more: list.length > 100 }];
+    },
+    new_chat(body) { needPass(body); notBusy(); if (present.history.length) talks.push(aTalk({ began: stamp(Date.now()) })); return toTalk(present.history.length ? talks.at(-1) : present); },
+    open_chat(body) { needPass(body); const it = listed(body.chat); notBusy(); return toTalk(it); },
     choices(body) { needPass(body); return [{ event: 'choices', ...set() }]; },
     choose(body) {
       needPass(body);
@@ -404,10 +425,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     history(body) {
       needPass(body);
       if (body.before && !pages.has(body.before)) throw new Problem('not_found');
-      const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
+      const { of, end } = body.before ? pages.get(body.before) : ((it) => ({ of: it, end: it.history.length }))(body.chat ? listed(body.chat) : present), start = Math.max(0, end - body.limit);
       let older = null;
-      if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map(({ began, shown, files: keptFiles, things: msgThings, ...m }) => {
+      if (start > 0) { older = id('m'); pages.set(older, { of, end: start }); }
+      return [...of.history.slice(start, end).map(({ began, shown, files: keptFiles, things: msgThings, ...m }) => {
         const live = !lacks('things') && m.who === 'novie' ? openRefs(msgThings) : [];
         return { event: 'message', ...m, ...(lacks('files') ? {} : { files: keptFiles ?? [] }), ...(lacks('picture') ? {} : { shown: shown ?? [] }), ...(live.length ? { things: live } : {}), ...(began && !lacks('began') ? { began } : {}) };
       }), { event: 'page', older }];
@@ -589,7 +610,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || ((what === 'choices' || what === 'choose') && lacks('choices')) || (what === 'add_key' && lacks('keys')) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || ((what === 'choices' || what === 'choose') && lacks('choices')) || (((what === 'history' && 'chat' in rest) || ['chats', 'new_chat', 'open_chat'].includes(what)) && lacks('chats')) || (what === 'add_key' && lacks('keys')) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what === 'file') return takeFile(rest, out, done, fail);
@@ -643,6 +664,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
     for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'thinking', 'levels', 'choice']) if (k in what) door[k] = what[k];
+    // Talks from before; `goTo` is another device of his that opens one, `later` something of hers that comes into one that isn't open.
+    for (const one of what.talks ?? []) talks.push(aTalk(one));
+    if (what.goTo) toTalk(what.goTo === 'new' ? talks[talks.push(aTalk({ began: stamp(Date.now()) })) - 1] : listed(what.goTo));
+    if (what.later) listed(what.later.chat).history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: what.later.text, cut: false, pictures: 0 });
     if (what.forget) door.passes.clear();
     if (what.forgetPages) pages.clear();
     if (what.forgetFiles) files.clear();

@@ -42,6 +42,7 @@ import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
 import { useNovieHome } from './novie-home';
 import { useHer } from '../data/novie-mood';
+import { TalksRail } from '../surfaces/NovieTalks';
 import { NovieThingsRailRows } from '../surfaces/NovieThings';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
@@ -1110,7 +1111,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
 }
 
 /** Novie's menu: her computer and her place; then one way to what the old page still holds until it has a new home. */
-function HerList({ surface, nav, place, computer, extra }: { surface: Surface | null; nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+function HerList({ surface, nav, sheet, place, computer, extra }: { surface: Surface | null; nav: Nav; /** In the phone's menu: there the head of her page has his talks. */ sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const parts = useHashParts();
   const onHers = surface === 'agents';
@@ -1119,6 +1120,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const { keys, showKeys } = useHer();
   return (
     <>
+      {!sheet && <TalksRail onNavigate={() => nav('agents')} />}
       <NovieThingsRailRows onNavigate={() => nav('agents')} />
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
@@ -1195,7 +1197,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   const novie = useNovieHome().on;
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} place={place} computer={computer} extra={extra} />
+      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />

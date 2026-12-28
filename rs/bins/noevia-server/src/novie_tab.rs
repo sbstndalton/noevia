@@ -433,6 +433,16 @@ struct Choose {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NewChat {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenChat {
+    chat: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Seen {
     mark: Mark,
     chat: Option<Id>,
@@ -519,6 +529,13 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("GET", "/choices") => ("choices", choices(&settings, pass).await),
         ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
+        ("GET", "/chats") => ("chats", chats(&settings, pass).await),
+        ("GET", "/opening") => (
+            "opening",
+            opening(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("POST", "/new-chat") => ("new-chat", new_chat(&settings, pass, body).await),
+        ("POST", "/open-chat") => ("open-chat", open_chat(&settings, pass, body).await),
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -764,6 +781,88 @@ async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
         } => ok(json!({"thinking": thinking})),
         _ => Err(Refusal::Odd),
     }
+}
+
+/// His talks with her on this page, the newest first, and which one is open. No words of them.
+async fn chats(settings: &Settings, pass: Option<Pass>) -> Reply {
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("chats", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Chats { now, list, more } => {
+            ok(json!({"now": now, "list": list, "more": more}))
+        }
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// A new one. The door says no while she answers, and gives an empty one back as it is.
+async fn new_chat(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let NewChat {} = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("new_chat", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Chat { chat } => ok(json!({"chat": chat})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Back to an older one, and to no other than he asked for.
+async fn open_chat(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let OpenChat { chat: asked } = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("open_chat", json!({"pass": pass.secret(), "chat": asked}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Chat { chat } if chat == asked => ok(json!({"chat": chat})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// How many pages of a talk are looked through for its beginning.
+const BACK: usize = 3;
+
+/// The first words he wrote in a talk, for its name in his list: her door has no names for them. One short line, and
+/// `null` when the beginning is too far back or has no words of his. Looking opens nothing.
+async fn opening(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut chat = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "chat" if chat.is_none() => {
+                chat = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?);
+            }
+            _ => return Err(bad_request()),
+        }
+    }
+    let chat = chat.ok_or_else(bad_request)?;
+    let _place = place(&settings.shorts).await?;
+    let mut fields = json!({"pass": pass.secret(), "limit": 100, "chat": chat});
+    let mut first: Option<door::Words<80>> = None;
+    for _ in 0..BACK {
+        let (mut here, mut end) = (None, None);
+        for event in door::once(settings, Ask::new("history", fields)).await? {
+            match event {
+                Event::Message { who, text, .. } if end.is_none() => {
+                    if here.is_none() && matches!(who, door::Who::Him) {
+                        here = Some(door::Words::from(text)).filter(|w| !w.is_blank());
+                    }
+                }
+                Event::Page { older } if end.is_none() => end = Some(older),
+                _ => return Err(Refusal::Odd),
+            }
+        }
+        first = here.or(first);
+        match end.ok_or(Refusal::Odd)? {
+            None => return ok(json!({"words": first})),
+            // The way back belongs to its talk: with it the talk isn't named again.
+            Some(older) => {
+                fields = json!({"pass": pass.secret(), "limit": 100, "before": older});
+            }
+        }
+    }
+    ok(json!({"words": null}))
 }
 
 /// He has seen what she began, up to `mark`. Kept by the door, for all his devices.
