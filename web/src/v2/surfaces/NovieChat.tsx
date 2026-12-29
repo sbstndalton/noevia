@@ -19,6 +19,7 @@ import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { Message, QuoteButton, quoteIntoBox } from './NovieWords';
 import { NoviePictures } from './NoviePictures';
 import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
@@ -199,6 +200,8 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
   );
 }
 
+/** The last message of his that begins above what he sees now. */
+const hisBefore = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-novie-message][data-who="him"]')].reverse().find((m) => m.offsetTop < el.scrollTop - 1);
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
@@ -222,6 +225,10 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const under = useMemo(() => (drawn.current = drawnUnder(drawn.current, lines)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
+  // Further up: the way to his message before this place, and back to the end.
+  const [ways, setWays] = useState({ up: false, before: false });
+  const [metAgain, setMetAgain] = useState('');
+  const quote = useCallback((words: string) => quoteIntoBox(tab, words), [tab]);
   /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
   const asleep = live && !live.lost && live.began === false ? live.asleepUntil : null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
@@ -248,6 +255,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     // The line lies over the talk. Where the top of her question shows already, it stands right above that, never on a button of it.
     way.current?.style.setProperty('--shows', `${ask && ask.top > view.bottom - 48 ? Math.max(0, Math.ceil(view.bottom - ask.top)) : 0}px`);
     setBelow(hidden ? 'question' : fresh.current ? 'new' : null);
+    const up = stillBelow(el) >= 48, before = !!hisBefore(el);
+    setWays((was) => (was.up === up && was.before === before ? was : { up, before }));
   }, []);
   // He has moved up and the browser has not said so yet: her next word must not take him back. With another box or window than before it can also be the browser,
   // which cuts the place when the talk gets more room for a moment: then only his hand on it says that it was him.
@@ -378,6 +387,31 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
     el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
+  const toHis = () => {
+    const el = scroll.current, his = el && hisBefore(el);
+    if (!el || !his) return false;
+    atEnd.current = false;
+    el.scrollTop = Math.max(0, his.offsetTop - 24);
+    setMetAgain((his.querySelector('.msg-u')?.textContent ?? '').slice(0, 120));
+    remember();
+    lookBelow();
+    return true;
+  };
+  // His message before may not be loaded yet: he gets there as soon as the earlier ones are drawn.
+  const goesBack = useRef(false);
+  useLayoutEffect(() => { if (goesBack.current && toHis()) goesBack.current = false; });
+  const back = () => { if (toHis() || !state.older) return; goesBack.current = true; void older().finally(() => window.setTimeout(() => { goesBack.current = false; }, 300)); };
+  const backToEnd = () => { const el = scroll.current; if (!el) return; toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
+  /** He has tapped a message for its time and "Copy": that moves nothing, and what he asked for is in view. */
+  const tapped = useCallback((row: HTMLElement | null) => {
+    touched.current = performance.now();
+    const el = scroll.current, box = way.current?.getBoundingClientRect().top;
+    if (!el || !row || box === undefined) return;
+    // Where the way to his messages stands above the box, the row ends above that: "Copy" would lie under it.
+    const ways = way.current?.parentElement?.querySelector('[data-novie-ways][data-up]')?.getBoundingClientRect(), last = (row.querySelector('button') ?? row).getBoundingClientRect();
+    const low = ways && last.right > ways.left && last.left < ways.right ? Math.min(box, ways.top) : box, cut = Math.ceil(last.bottom - low);
+    if (cut > 0) el.scrollTop += cut;
+  }, []);
   const older = async () => {
     remember();
     loads.current = true;
@@ -395,13 +429,13 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} tapped={tapped} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
             <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
-              {live.text && <div dir="auto" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
+              {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
               <Doing state={state} />
             </article>
           )}
@@ -417,12 +451,22 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
         </div>
       </div>
       <div ref={foot} className="run-foot nt-foot-run"
-        onFocus={(e) => { held.current = e.target.closest('.nt-queue, .nt-waits') ? e.target : null; }}
+        onFocus={(e) => { held.current = e.target.closest('.nt-queue, .nt-waits, .nt-jump') ? e.target : null; }}
         onBlur={(e) => { const was = e.target; window.setTimeout(() => { if (was.isConnected && held.current === was) held.current = null; }, 0); }}>
       <p role="status" className="sr-only" data-novie-waits-said="">{waitingFor > 0 && t.plural('novie.waits.short', waitingFor)}</p>
       <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
+      {!card && (ways.up || ways.before || (state.older && lines.length > 0)) && (
+        <div className="nt-jump">
+          <div data-novie-ways="" data-up={ways.up ? '' : undefined}>
+            <button type="button" data-novie-jump="his" aria-label={t('novie.jump.his')} title={t('novie.jump.his')} aria-disabled={!ways.before && !state.older} onClick={back}><ArrowUp aria-hidden className="size-4" /></button>
+            <button type="button" data-novie-jump="end" aria-label={t('novie.jump.end')} title={t('novie.jump.end')} aria-disabled={!ways.up} onClick={backToEnd}><ArrowDown aria-hidden className="size-4" /></button>
+          </div>
+          <p role="status" className="sr-only" data-novie-met="">{metAgain}</p>
+        </div>
+      )}
+      {!card && <QuoteButton talk={scroll} foot={way} quote={quote} />}
       <NovieThingClosedNotice store={tab.things} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
       <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
@@ -571,10 +615,10 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw, gone, things: thingsStore, side }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; things: NovieThingsStore; side: boolean }) {
+const Said = memo(function Said({ line, when, next, saw, gone, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
-  const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
+  const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />;
@@ -583,16 +627,20 @@ const Said = memo(function Said({ line, when, next, saw, gone, things: thingsSto
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? <>{(line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)) && <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>}{went}{pictures}</>
+        ? (line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)
+          ? <><Message line={line} tapped={tapped}><div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div></Message>{went}{pictures}</>
+          : pictures ? <>{went}<Message line={line} tapped={tapped}>{pictures}</Message></> : <Message line={line} tapped={tapped}>{went}</Message>)
         : (
-          <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
-            {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{cards}{over}</Began> : <>{words}{pictures}{cards}</>}
-            {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
-            {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
-          </article>
+          <Message line={line} tapped={tapped} after={!line.began && over}>
+            <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
+              {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{cards}{over}</Began> : <>{words}{pictures}{cards}</>}
+              {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
+              {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
+            </article>
+          </Message>
         )}
       {next && <p className="nt-under" role="status" data-novie-next="">{t(TOLD.next)}</p>}
-      {!line.began && over}
+      {line.who === 'him' && over}
     </>
   );
 });

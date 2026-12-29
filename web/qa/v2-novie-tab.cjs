@@ -524,7 +524,7 @@ async function writesFirst(browser) {
       await page.waitForTimeout(300);
       const read = await state(page, 'first bud');
       check(!read.dot && read.menu === 0 && read.below < 48 && await seen() === 1, `${at}: it was before him, so the dot is gone and her door knows`, { read, seen: await seen() });
-      check(/^(Today|Yesterday), /.test(await page.evaluate(() => document.querySelector('[data-novie-began]').previousElementSibling?.textContent ?? '')), `${at}: when that was stands above it`);
+      check(/^(Today|Yesterday), /.test(await page.evaluate(() => document.querySelector('[data-novie-began]').closest('[data-novie-message]').previousElementSibling?.textContent ?? '')), `${at}: when that was stands above it`);
       await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-1-read.png`) });
 
       // He reads further up.

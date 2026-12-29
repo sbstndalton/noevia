@@ -3158,7 +3158,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3353,7 +3353,7 @@ test('on the page: a dot beside it and a word for a screen reader, its time abov
     assert.match(dot().textContent, /^New$/);
     assert.equal(d.q('[data-novie-wrote-said]').textContent, 'Novie has written to you.');
     assert.equal(d.qa('[data-novie-began]').length, 1);
-    assert.match(d.q('[data-novie-began]').previousElementSibling.textContent, /^Today, /, 'when that was');
+    assert.match(d.q('[data-novie-began]').closest('[data-novie-message]').previousElementSibling.textContent, /^Today, /, 'when that was');
     assert.ok(of('start').compareDocumentPosition(of('end')) & 4);
     assert.deepEqual(toldSeen(m), []);
     const words = d.q('[data-novie-began] strong');
