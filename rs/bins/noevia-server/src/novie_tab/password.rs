@@ -379,7 +379,8 @@ mod tests {
         let home = "192.168.7.7"; // host-hygiene: allow private-ipv4 -- a made-up address for this test
         assert_eq!(at(&[], home).as_deref(), Some("home"));
         assert_eq!(at(&[], "::ffff:10.0.0.9").as_deref(), Some("home")); // host-hygiene: allow private-ipv4 -- a made-up address for this test
-                                                                         // Whoever comes through the tunnel is not at home, whatever else he says.
+
+        // Whoever comes through the tunnel is not at home, whatever else he says.
         let ray = ("cf-ray", "1");
         assert_eq!(at(&[ray], home).as_deref(), Some("internet"));
         let forged = ("x-forwarded-for", "192.168.7.8"); // host-hygiene: allow private-ipv4 -- a made-up address for this test

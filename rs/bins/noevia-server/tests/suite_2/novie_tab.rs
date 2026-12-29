@@ -2225,6 +2225,163 @@ async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }
 
+fn header<'a>(said: &'a Said, name: &str) -> &'a str {
+    let found = said.headers.iter().find(|(k, _)| k == name);
+    found.map_or("", |(_, v)| v)
+}
+
+impl Him {
+    /// A file she made, asked for with the name to save it under, written like a query.
+    async fn made(&self, id: &str, name: &str) -> Said {
+        let mut headers = self.headers();
+        headers.push(("x-novie-file", name));
+        let path = format!("/api/novie-tab/made?made={id}");
+        call(self.at, "GET", &path, &headers, "").await
+    }
+}
+
+/// Whatever is in a file she made, it leaves as something to save, of a type from our own list: a page and a drawing
+/// of hers never as what they are.
+#[tokio::test]
+async fn what_she_made_comes_as_something_to_save_and_never_as_a_page() {
+    let (_data, door, him) = tab().await;
+    let said = him.say("#files please").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    let made = reply["made"].as_array().unwrap();
+    let names: Vec<_> = made.iter().map(|m| (&m["name"], &m["type"])).collect();
+    assert_eq!(
+        json!(names),
+        json!([
+            ["plan.md", "text/markdown"],
+            ["counter.html", "text/html"],
+            ["lemon.svg", "image/svg+xml"],
+            ["plan.pdf", "application/pdf"],
+            ["seeds.bin", "application/octet-stream"]
+        ])
+    );
+    let history = him.get("/history").await.json();
+    assert_eq!(
+        history["messages"][0].get("made"),
+        None,
+        "not under his own"
+    );
+    assert_eq!(history["messages"][1]["made"], reply["made"]);
+    for (file, kind) in made.iter().zip([
+        "text/plain; charset=utf-8",
+        "text/plain; charset=utf-8",
+        "text/plain; charset=utf-8",
+        "application/pdf",
+        "application/octet-stream",
+    ]) {
+        let id = file["made"].as_str().unwrap();
+        let got = him.made(id, "name=Pl%C3%A4ne.md").await;
+        assert_eq!(got.status, 200, "{file}");
+        assert_eq!(header(&got, "content-type"), kind, "{file}");
+        assert_eq!(header(&got, "x-content-type-options"), "nosniff");
+        assert_eq!(
+            header(&got, "content-security-policy"),
+            "default-src 'none'; sandbox"
+        );
+        assert_eq!(header(&got, "x-frame-options"), "DENY");
+        assert!(header(&got, "cache-control").starts_with("no-store"));
+        assert_eq!(
+            header(&got, "content-disposition"),
+            "attachment; filename=\"Pl_ne.md\"; filename*=UTF-8''Pl%C3%A4ne.md"
+        );
+        if file["name"] != "seeds.bin" {
+            assert_eq!(json!(got.text.len()), file["size"]);
+        }
+    }
+    // The name in the header is his page's word: nothing in it can add a header, turn letters or lead anywhere.
+    let id = made[1]["made"].as_str().unwrap();
+    for (name, whole) in [
+        (
+            "name=..%2F..%2Fx%22%3B%0D%0AX-Bad%3A%201.html",
+            "x%22%3BX-Bad%3A%201.html",
+        ),
+        ("name=photo%E2%80%AEgpj.exe", "photogpj.exe"),
+        ("name=%2F", "file"),
+        ("nothing", "file"),
+        ("", "file"),
+    ] {
+        let got = him.made(id, name).await;
+        let said = header(&got, "content-disposition");
+        assert!(said.starts_with("attachment; filename=\""), "{said}");
+        assert!(
+            said.ends_with(&format!("\"; filename*=UTF-8''{whole}")),
+            "{said}"
+        );
+        assert_eq!(said.matches('"').count(), 2, "{said}");
+        assert_eq!(header(&got, "x-bad"), "");
+        assert_eq!(header(&got, "content-type"), "text/plain; charset=utf-8");
+    }
+    let bare = him.get(&format!("/made?made={id}")).await;
+    assert!(header(&bare, "content-disposition").ends_with("''file"));
+
+    // Only by an id, only unlocked, and nothing else reaches the door.
+    let heard = door.heard().len();
+    for wrong in [
+        "/made",
+        "/made?made=../x",
+        "/made?made=a_1&path=x",
+        "/made?picture=a_1",
+        "/made?made=",
+    ] {
+        assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.made(id, "").await), (423, "locked".into()));
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+}
+
+/// The size is counted as it comes, a broken line is no file, and one that is gone says so.
+#[tokio::test]
+async fn a_file_of_hers_is_whole_and_no_larger_than_five_megabytes_or_none() {
+    let (_data, door, him) = tab().await;
+    const MOST: usize = 5 * 1024 * 1024;
+    // The first is one she could give him; a door that isn't hers any more says little of the others.
+    door.set(json!({"attach": [
+        {"name": "most.txt", "fill": MOST},
+        {"name": "more.txt", "fill": MOST + 1, "says": {"size": 10}},
+        {"name": "endless.txt", "fill": MOST * 4, "says": {"size": 10}},
+        {"name": "empty.txt", "data": ""},
+    ]}));
+    let said = him.say("four, please").await;
+    let made = &said.iter().find(|e| e["event"] == "reply").unwrap()["made"];
+    let id = |n: usize| made[n]["made"].as_str().unwrap();
+    let most = him.made(id(0), "").await;
+    assert_eq!((most.status, most.text.len()), (200, MOST));
+    for over in [1, 2] {
+        let got = him.made(id(over), "").await;
+        assert_eq!(code(&got), (413, "too_large".into()));
+        assert!(got.text.len() < 200);
+    }
+    let empty = him.made(id(3), "").await;
+    assert_eq!((empty.status, empty.text.as_str()), (200, ""));
+    for (how, word) in [("piece", "door_failed"), ("breaks", "lost")] {
+        door.set(json!({"falsely": how}));
+        let got = him.made(id(0), "").await;
+        assert_eq!(code(&got), (503, word.into()));
+        assert!(got.text.len() < 200, "nothing of it is handed on");
+    }
+    door.set(json!({"falsely": null, "forgetMade": true}));
+    assert_eq!(code(&him.made(id(0), "").await), (409, "not_found".into()));
+    let still = him.get("/history").await.json();
+    assert_eq!(still["messages"][1]["made"][0]["name"], "most.txt");
+
+    // A door from before this: no field, and the talk goes on.
+    door.set(json!({"older": "made"}));
+    assert_eq!(
+        code(&him.made(id(0), "").await),
+        (400, "bad_request".into())
+    );
+    let old = him.get("/history").await.json();
+    assert_eq!(old["messages"][1].get("made"), None);
+    let said = him.say("#files").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply.get("made"), None);
+}
+
 /// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
 /// comes last. Both share one cookie, so A's answer must leave it alone.
 #[tokio::test]
@@ -2388,10 +2545,12 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
             .await;
         told.push(("send", said));
     }
-    let (card, _rest) = him
+    let (card, rest) = him
         .say_until(&format!("{MARKER} #command"), "approval")
         .await;
     told.push(("deny", him.post("/approval", question(&card, "deny")).await));
+    // To its end: what she attaches below belongs to the answer after this one.
+    rest.collect().await.unwrap();
     // Refused, with the word in it: the answer must not quote it.
     for (route, body) in [
         (
@@ -2420,6 +2579,19 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     assert!(history.text.contains(MARKER), "she does remember");
     told.push(("history", history));
     told.push(("status", him.get("/status").await));
+    // A file she made, with the word in its name and in it, fetched and refused.
+    let attach = json!([{"name": format!("{MARKER}.html"), "data": format!("<p>{MARKER}</p>")}]);
+    door.set(json!({"attach": attach}));
+    let said = him.say("one file").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    let made_id = reply["made"][0]["made"].as_str().unwrap().to_owned();
+    let name = format!("name={MARKER}.html");
+    let made = him.made(&made_id, &name).await;
+    assert!(made.status == 200 && made.text.contains(MARKER));
+    told.push(("made", made));
+    let bad = him.made(&format!("{MARKER}/"), &name).await;
+    assert!(bad.status == 400 && !bad.text.contains(MARKER));
+    told.push(("made", bad));
     // A further device: its name, the number and the key it brings.
     let (asked, made) = key::ask(&him, &door, MARKER).await;
     let new_key = made["credential"]["id"].as_str().unwrap().to_owned();
@@ -2471,6 +2643,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         DOORS_MARKER,
         pass.as_str(),
         new_key.as_str(),
+        made_id.as_str(),
         "Bertha",
         "made-up-folder",
         "rm -rf",
@@ -2507,6 +2680,8 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         "stop not_found",
         "key ok",
         "key bad_request",
+        "made ok",
+        "made bad_request",
     ] {
         assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
     }

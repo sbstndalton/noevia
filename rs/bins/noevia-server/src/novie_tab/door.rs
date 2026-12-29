@@ -5,6 +5,7 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
+use super::made;
 use super::things::{By, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -817,6 +818,9 @@ pub enum Event {
         /// Live things attached to this message (at most 4). Not with an older door.
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRefs>,
+        /// Files she gave him in this answer. Not with an older door, and not when there are none.
+        #[serde(default, deserialize_with = "if_good")]
+        made: Option<made::List>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
         #[serde(default, deserialize_with = "if_good")]
@@ -848,6 +852,8 @@ pub enum Event {
         shown: Option<Vec<Shown>>,
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRefs>,
+        #[serde(default, deserialize_with = "if_good")]
+        made: Option<made::List>,
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
@@ -879,7 +885,7 @@ pub enum Event {
         file: Id,
         have: u64,
     },
-    /// A part of a picture.
+    /// A part of a picture, or of a file she made.
     Piece {
         at: u64,
         data: String,
@@ -1020,6 +1026,7 @@ impl Event {
                 pictures,
                 shown,
                 things,
+                made,
                 code,
                 steps,
                 seconds,
@@ -1033,6 +1040,7 @@ impl Event {
                 {
                     o.insert("things".into(), json!(things));
                 }
+                made::tell(made.as_ref(), &mut v);
                 v
             }
             Event::Alive => json!({"event": "alive"}),

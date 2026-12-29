@@ -1,0 +1,138 @@
+// Files Novie made and gave him (surfaces/NovieMade.tsx; server: rs/bins/noevia-server/src/novie_tab/made.rs). Nothing is fetched before he presses, and what was
+// fetched lives in this object only while it is open: no storage, no address of its own, gone with a lock and a sign-out.
+import { cleanFileName } from './novie-files';
+import { drawable, MOST as WALLED } from '../lib/wall';
+
+/** What her door says is in a file, by what is in it. The page never goes by the name. */
+export type MadeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'application/pdf' | 'image/svg+xml' | 'text/html' | 'text/markdown' | 'text/plain' | 'application/octet-stream';
+export interface Made { made: string; name: string; type: MadeType; size: number }
+/** `picture`, `words` and `walled` can be looked at here; the rest is only for saving. */
+export const LOOKS: Record<MadeType, 'picture' | 'words' | 'walled' | null> = {
+  'image/png': 'picture', 'image/jpeg': 'picture', 'image/gif': 'picture', 'image/webp': 'picture', 'text/markdown': 'words', 'text/plain': 'words', 'text/html': 'walled', 'image/svg+xml': 'walled',
+  'application/pdf': null, 'application/octet-stream': null,
+};
+/** Under one message, and the largest one. */
+const UNDER = 10;
+const LARGEST = 5 * 1024 * 1024;
+
+/** Only what the page can use, with a name that hides and turns nothing. An older door names none, and then there is no field. */
+export function madeOf(raw: unknown): { made?: Made[] } {
+  const made: Made[] = [];
+  for (const x of Array.isArray(raw) ? raw as Partial<Made>[] : []) {
+    if (typeof x?.made !== 'string' || !/^[\w-]{1,64}$/.test(x.made) || typeof x.name !== 'string' || !Number.isSafeInteger(x.size) || x.size! < 0 || made.length === UNDER || made.some((m) => m.made === x.made)) continue;
+    made.push({ made: x.made, name: cleanFileName(x.name), type: typeof x.type === 'string' && Object.hasOwn(LOOKS, x.type) ? x.type : 'application/octet-stream', size: x.size! });
+  }
+  return made.length ? { made } : {};
+}
+
+/** `gone`: her door no longer has it. `lost`: it didn't arrive, and can be asked for again. */
+export type MadeFault = 'gone' | 'lost';
+/** The bytes, and what the server found in them. */
+interface Got { bytes: Uint8Array<ArrayBuffer>; type: string }
+export interface MadeState {
+  open: { it: Made; how: 'fetching' | 'here' | MadeFault; got: Got | null } | null;
+  /** What became of the last press on a card. */
+  cards: Record<string, 'fetching' | MadeFault>;
+}
+
+/** What is drawn for a file that is here. The door's word and the server's own look at the bytes must agree; otherwise it is only for saving. */
+export type Drawn = { as: 'picture'; src: string } | { as: 'words'; text: string; /** All of it, when only the beginning is shown. */ whole: string | null } | { as: 'page' | 'drawing'; code: string } | { as: 'empty' | 'large' | 'cannot' };
+export function drawnFrom(it: Made, { bytes, type }: Got): Drawn {
+  const look = LOOKS[it.type];
+  if (!bytes.length) return { as: 'empty' };
+  if (look === 'picture') return LOOKS[type as MadeType] === 'picture' ? { as: 'picture', src: `data:${type};base64,${base64(bytes)}` } : { as: 'cannot' };
+  if (look === null || !/^text\/plain\b/.test(type)) return { as: 'cannot' };
+  const text = new TextDecoder().decode(bytes);
+  if (look === 'words') return text.length > WALLED ? { as: 'words', text: text.slice(0, WALLED), whole: text } : { as: 'words', text, whole: null };
+  if (text.length > WALLED) return { as: 'large' };
+  const as = drawable(text, it.type === 'text/html' ? 'html' : 'svg');
+  return as ? { as, code: text } : { as: 'empty' };
+}
+function base64(bytes: Uint8Array): string {
+  let all = '';
+  for (let at = 0; at < bytes.length; at += 0x8000) all += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(all);
+}
+
+export interface MadeDeps {
+  fetch: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Her door wants a touch first. */
+  locked: () => void;
+  save: (bytes: Uint8Array<ArrayBuffer>, name: string) => void;
+}
+const EMPTY: MadeState = { open: null, cards: {} };
+class NotThere extends Error { constructor(readonly why: MadeFault) { super(why); } }
+
+export class NovieMadeStore {
+  private state = EMPTY;
+  private readonly listeners = new Set<() => void>();
+  private looking: AbortController | null = null;
+  private readonly saving = new Map<string, AbortController>();
+
+  constructor(private readonly deps: MadeDeps) {}
+
+  subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  snapshot = (): MadeState => this.state;
+  private set(state: MadeState): void { this.state = state; for (const fn of [...this.listeners]) fn(); }
+  private card(it: Made, how: MadeState['cards'][string] | null): void {
+    const { [it.made]: _, ...cards } = this.state.cards;
+    this.set({ ...this.state, cards: how ? { ...cards, [it.made]: how } : cards });
+  }
+
+  /** He pressed it: large, over the talk. */
+  async look(it: Made): Promise<void> {
+    this.looking?.abort();
+    const mine = this.looking = new AbortController();
+    this.card(it, null);
+    this.set({ ...this.state, open: { it, how: 'fetching', got: null } });
+    try {
+      const got = await this.fetched(it, mine.signal);
+      if (!mine.signal.aborted) this.set({ ...this.state, open: { it, how: 'here', got } });
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      const why = e instanceof NotThere ? e.why : 'lost';
+      this.set({ ...this.state, open: { it, how: why, got: null } });
+      if (why === 'gone') this.card(it, why);
+    }
+  }
+  shut(): void { this.looking?.abort(); this.looking = null; this.set({ ...this.state, open: null }); }
+
+  async save(it: Made): Promise<void> {
+    const { open } = this.state;
+    if (open?.it.made === it.made && open.got) { this.deps.save(open.got.bytes, it.name); return; }
+    if (this.saving.has(it.made)) return;
+    const mine = new AbortController();
+    this.saving.set(it.made, mine);
+    this.card(it, 'fetching');
+    try {
+      const { bytes } = await this.fetched(it, mine.signal);
+      if (mine.signal.aborted) return;
+      this.card(it, null);
+      this.deps.save(bytes, it.name);
+    } catch (e) {
+      if (!mine.signal.aborted) this.card(it, e instanceof NotThere ? e.why : 'lost');
+    } finally { if (this.saving.get(it.made) === mine) this.saving.delete(it.made); }
+  }
+
+  /** A lock, a sign-out: nothing of a file stays, and what is on its way is dropped. */
+  clear(): void {
+    this.looking?.abort(); this.looking = null;
+    for (const s of this.saving.values()) s.abort();
+    this.saving.clear();
+    this.set(EMPTY);
+  }
+
+  private async fetched(it: Made, signal: AbortSignal): Promise<Got> {
+    // The name goes in a header, not in the address: that can end up in a log.
+    const res = await this.deps.fetch(`/api/novie-tab/made?made=${encodeURIComponent(it.made)}`, { cache: 'no-store', signal, headers: { 'x-novie-file': new URLSearchParams({ name: it.name }).toString() } });
+    if (!res.ok) {
+      const said = await res.json().catch(() => null) as { code?: unknown } | null;
+      if (said?.code === 'locked' && !signal.aborted) this.deps.locked();
+      throw new NotThere(said?.code === 'not_found' ? 'gone' : 'lost');
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    // Her door says the exact size: another one is not her file, or not all of it.
+    if (bytes.length !== it.size || bytes.length > LARGEST) throw new NotThere('lost');
+    return { bytes, type: res.headers.get('content-type') ?? '' };
+  }
+}

@@ -18,6 +18,7 @@
 pub mod door;
 pub mod hear;
 mod key;
+pub mod made;
 mod password;
 pub mod things;
 
@@ -70,6 +71,8 @@ const PICTURES: usize = 4;
 const PICTURE_PLACE: Duration = Duration::from_secs(30);
 /// The largest picture she shows is 5 MB; this is that with some room.
 const PICTURE: usize = 6 * 1024 * 1024;
+/// Files she made, one for each press of his.
+const MADE: usize = 3;
 /// The door ends every answer after three hours.
 const LONGEST_TALK: Duration = Duration::from_secs(3 * 3600 + 600);
 const LONGEST_PASS_S: i64 = 12 * 3600;
@@ -104,6 +107,7 @@ pub struct Settings {
     carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
+    made: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -152,6 +156,7 @@ impl Settings {
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
+            made: Arc::new(Semaphore::new(MADE)),
         }))
     }
 
@@ -519,6 +524,16 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/made") => (
+            "made",
+            made::get(
+                &settings,
+                pass,
+                parts.uri.query().unwrap_or_default(),
+                &parts.headers,
+            )
+            .await,
+        ),
         ("GET", "/things") => (
             "things",
             things::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -804,6 +819,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 files,
                 shown,
                 things,
+                made,
                 began,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
@@ -814,6 +830,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                     {
                         m.insert("things".into(), json!(things));
                     }
+                    made::tell(made.as_ref(), &mut m);
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
