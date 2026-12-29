@@ -1,6 +1,6 @@
 """Where a day begins in a Diary file, and whose each line is. One rule for everything here that reads days and for the
 deletion; the page has it as `dayOfHeading` and `splitDays` (web/src/shared/diary-data.ts). Both are held to one table,
-tests/fixtures/day-headings.json."""
+web/tests/fixtures/day-headings.json."""
 from __future__ import annotations
 
 import re

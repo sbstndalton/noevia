@@ -15,7 +15,7 @@ export function dateInText(text: string): string | null {
   return !Number.isNaN(d.valueOf()) && localDay(d) === result ? result : null;
 }
 // A date, a weekday before it if there is one, and a title after a dash, a colon, a comma or in brackets. The same rule as services/diary/agent/days.py, by which the
-// service reads and deletes: both are held to services/diary/tests/fixtures/day-headings.json.
+// service reads and deletes: both are held to web/tests/fixtures/day-headings.json.
 const DAY_HEADING = new RegExp(`^#{1,2} +(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,? +)?((?:[0-9]{4}-[0-9]{2}-[0-9]{2})|(?:${monthNames.join('|')}) [0-9]{1,2}, [0-9]{4})(?=[ \\t\\r]*$|[ \\t]*[\u2014\u2013:,(]|[ \\t]+-[ \\t])`);
 /** The day this line begins, or null. A heading that only mentions a date begins none. */
 export function dayOfHeading(line: string): string | null { const m = DAY_HEADING.exec(line); return m ? dateInText(m[1]) : null; }

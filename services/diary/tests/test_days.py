@@ -8,7 +8,7 @@ import pytest
 from agent import days
 from agent.corpus_store import _split_month_days
 
-TABLE = json.loads((Path(__file__).parent / "fixtures" / "day-headings.json").read_text(encoding="utf-8"))
+TABLE = json.loads((Path(__file__).resolve().parents[3] / "web" / "tests" / "fixtures" / "day-headings.json").read_text(encoding="utf-8"))
 iso = lambda d: d and d.isoformat()  # noqa: E731
 
 

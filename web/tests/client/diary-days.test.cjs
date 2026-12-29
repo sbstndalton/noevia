@@ -1,9 +1,9 @@
 'use strict';
-// Where a day of the Diary begins, and whose the lines are: the page reads by the same table as the service and its deletion (services/diary/tests/fixtures/day-headings.json).
+// Where a day of the Diary begins, and whose the lines are: the page reads by the same table as the service and its deletion (tests/fixtures/day-headings.json, read by services/diary/tests/test_days.py too).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer } = require('./v2-dom-harness.cjs');
-const TABLE = require('../../../services/diary/tests/fixtures/day-headings.json');
+const TABLE = require('../fixtures/day-headings.json');
 
 let server, dates, talk;
 test.before(async () => { server = await startServer(); dates = await server.ssrLoadModule('/src/shared/diary-data.ts'); talk = await server.ssrLoadModule('/src/v2/lib/diary-talk.ts'); });
