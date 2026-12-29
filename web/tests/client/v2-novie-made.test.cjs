@@ -41,7 +41,7 @@ function madeUp(files = [], more = {}) {
   return { she, asked, saved, deps, say, cut: () => line.close(), fetched: () => asked.filter((a) => a.p.startsWith('/made')) };
 }
 async function page(d, m) {
-  globalThis.DOMParser = d.w.DOMParser;
+  globalThis.DOMParser = d.w.DOMParser; globalThis.XMLSerializer = d.w.XMLSerializer;
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), tab = new NovieTab('u1', m.deps);
   tab.made.deps.save = (bytes, name) => m.saved.push([name, Buffer.from(bytes).toString()]);
   await d.mount(d.React.createElement(NovieChat, { tab }));
@@ -95,18 +95,21 @@ test('words are shown as words, all of them can be copied, and nothing in them b
 test('a web page and a drawing stand only behind the wall, without scripts; a picture is large; the name decides nothing', async () => {
   const evil = '<h1 style="color:red">Lemons</h1><script>window.__bad=1</script><a href="//x.y">out</a>', svg = '<svg viewBox="0 0 9 9" onload="window.__bad=1"><a href="//x.y"><circle r="4"/></a></svg>';
   await withDom(server, {}, async (d) => {
-    const { walled, asPicture, MOST } = await d.ssr('/src/v2/lib/wall.ts');
+    const { walled, easel, MOST } = await d.ssr('/src/v2/lib/wall.ts'), drawn = []; easel.paint = async (from, w, h) => { drawn.push([from, w, h]); if (/refuse/.test(from)) throw new Error('no'); return /half/.test(from) ? `data:image/svg+xml,${from}` : 'data:image/png;base64,AAAA'; };
     const m = madeUp([file(1, 'holiday.png', 'text/html', evil), file(2, 'lemon.svg', 'image/svg+xml', svg), file(3, 'page.html', 'text/plain', evil), file(4, 'lemon.txt', 'image/png', LEMON),
-      file(5, 'lies.png', 'image/png', evil, { as: 'text/plain; charset=utf-8' }), file(6, 'lies.html', 'text/html', LEMON, { as: 'image/png' }), file(7, 'big.html', 'text/html', `<p>${'a'.repeat(MOST)}`)]);
+      file(5, 'lies.png', 'image/png', evil, { as: 'text/plain; charset=utf-8' }), file(6, 'lies.html', 'text/html', LEMON, { as: 'image/png' }), file(7, 'big.html', 'text/html', `<p>${'a'.repeat(MOST)}`), file(8, 'no.svg', 'image/svg+xml', '<svg viewBox="0 0 9 9"><!-- refuse --></svg>'), file(9, 'half.svg', 'image/svg+xml', '<svg viewBox="0 0 9 9"><!-- half --></svg>'), file(10, 'broken.svg', 'image/svg+xml', '<svg><g></svg>')]);
     await page(d, m);
     const nothing = () => assert.equal(d.qa('h1[style], svg[viewBox="0 0 9 9"], a[href="//x.y"]').length, 0, 'nothing of hers in our own page');
     let open = await look(d, 0); const frame = open.querySelector('iframe');
     assert.deepEqual([frame.getAttribute('sandbox'), frame.getAttribute('srcdoc') === walled(evil), frame.getAttribute('src'), frame.getAttribute('referrerpolicy')], ['', true, null, 'no-referrer']);
     assert.match(open.textContent, /Closed off/); assert.match(open.querySelector('[data-novie-still]').textContent, /scripts don’t run here/); nothing(); await shut(d);
-    open = await look(d, 1); assert.equal(open.querySelector('img').getAttribute('src'), asPicture(svg)); nothing(); await shut(d);
+    open = await look(d, 1); await d.waitFor(() => d.q('.nt-drawing img')); assert.equal(open.querySelector('img').getAttribute('src'), 'data:image/png;base64,AAAA', 'points only'); assert.equal(drawn.length, 1); assert.ok(!d.w.document.body.innerHTML.includes('data:image/svg'));
+    const drawing = open.querySelector('.nt-drawing'), menu = new d.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }); await d.act(async () => { drawing.dispatchEvent(menu); }); assert.deepEqual([menu.defaultPrevented, drawing.querySelector('img').getAttribute('draggable')], [true, 'false'], 'only to be looked at'); nothing(); await shut(d);
     open = await look(d, 2); assert.equal(open.querySelector('.nt-made-words').textContent, evil, 'text called page.html is text'); assert.equal(open.querySelector('iframe'), null); nothing(); await shut(d);
     open = await look(d, 3); assert.equal(open.querySelector('img.nt-large').getAttribute('src'), `data:image/png;base64,${LEMON.toString('base64')}`); await shut(d);
     for (const n of [4, 5]) { open = await look(d, n); assert.match(open.textContent, /can’t be shown here\. You can save it/); assert.equal(open.querySelector('img, iframe, pre'), null); assert.ok(open.querySelector('[data-novie-made-save]')); nothing(); await shut(d); }
+    for (const n of [7, 8, 9]) { open = await look(d, n); await d.waitFor(() => d.q('[data-novie-undrawn]')); assert.match(open.textContent, /This drawing can’t be shown/); assert.equal(open.querySelector('img'), null, 'never the drawing itself'); await press(d, open.querySelector('[data-novie-made-save]')); await shut(d); }
+    assert.deepEqual(m.saved.map(([n]) => n), ['no.svg', 'half.svg', 'broken.svg'], 'but it can be saved');
     open = await look(d, 6); assert.match(open.textContent, /Too large to show here/); assert.equal(open.querySelector('iframe'), null); assert.equal(d.w.__bad, undefined);
   });
 });
@@ -155,6 +158,40 @@ test('a question of hers is never hidden behind an open file: a line in its wind
     await d.act(async () => { await tab.refresh(true); await tick(20); });
     const line = await d.waitFor(() => d.q('[data-novie-made-open] [data-novie-behind="question"]')); assert.equal(d.q('.nt-made-words').textContent, '# Plan', 'he reads on until he presses it');
     await press(d, line); await d.waitFor(() => !d.q('[data-novie-made-open]')); await d.waitFor(() => d.w.document.activeElement?.hasAttribute('data-novie-ask'));
+  });
+});
+
+test('a drawing keeps its proportions, is sharp, and never has more points than a phone can hold', async () => {
+  await withDom(server, {}, async (d) => {
+    const { pointsOf } = await d.ssr('/src/v2/lib/wall.ts'), of = (...a) => { const { w, h } = pointsOf(...a); return [w, h]; };
+    assert.deepEqual(of('120', '80px', null, 1), [1200, 800]); assert.deepEqual(of(null, null, '0 0 120 80', 2), [2400, 1600]); assert.deepEqual(of('100%', '100%', '0,0,120,80', 1), [1200, 800]); assert.deepEqual(of('60', null, '0 0 120 80', 1), [1200, 800]);
+    assert.deepEqual(of(null, null, null, 1), [1146, 860], 'no size at all'); assert.deepEqual(of('0', '-3', '0 0 0 0', 1), [1146, 860]);
+    for (const a of [['120', '80', null, 9], ['1e9', '1e9', null, 3], ['1', '1e9', null, 3], ['1e9', '1', null, 3], ['1e300', '1e300', '0 0 1e300 1e300', 3], [null, null, 'x y z', NaN]]) { const [w, h] = of(...a); assert.ok(w >= 1 && h >= 1 && w <= 8192 && h <= 8192 && w * h <= 8_000_000, `${a}: ${w} x ${h}`); }
+  });
+});
+
+test('leaving her page closes the open file, and a sign-out leaves nothing of any', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp([file(1, 'plan.md', 'text/markdown', '# Plan'), file(2, 'b.bin', 'application/octet-stream', 'abc')]), tab = await page(d, m), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    await look(d, 0); assert.ok(tab.made.snapshot().open.got);
+    await d.mount(d.React.createElement('p', null, 'Elsewhere')); assert.equal(tab.made.snapshot().open, null, 'its bytes are gone');
+    await d.mount(d.React.createElement(NovieChat, { tab })); await d.waitFor(() => card(d, 0)); assert.equal(d.q('[data-novie-made-open]'), null, 'it does not stand there again');
+    await look(d, 0); let go; m.she.answer = () => new Promise((r) => { go = () => r(new Response('abc', { headers: { 'content-type': 'application/octet-stream' } })); });
+    await d.act(async () => { void tab.made.save({ made: 'a_0000000002', name: 'b.bin', type: 'application/octet-stream', size: 3 }); await tick(); });
+    await d.act(async () => { tab.close(); go(); await tick(20); });
+    assert.deepEqual([tab.made.snapshot(), m.fetched().at(-1).signal.aborted, m.saved], [{ open: null, cards: {} }, true, []]);
+  });
+});
+
+test('stopped before a word, her file stays where he saw it until the history names it, and then stands there once', async () => {
+  await withDom(server, {}, async (d) => {
+    const plan = file(1, 'plan.md', 'text/markdown', '# Plan'), { data, ...entry } = plan, m = madeUp([plan]);
+    m.she.messages = [{ ...m.she.messages[1], made: undefined }]; const tab = await page(d, m), again = async () => { await d.act(async () => { await tab.refresh(true); await tick(20); }); };
+    await d.act(async () => { tab.type('A plan'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'stopped', code: null, text: '', cut: false, pictures: 0, shown: [], made: [entry] }, { event: 'end' }); m.cut(); await tick(20); });
+    const at = () => new Date().toISOString(); m.she.messages = [...m.she.messages, { message: 'm_3', at: at(), who: 'him', text: 'A plan', cut: false, pictures: 0 }];
+    for (let i = 0; i < 2; i += 1) { await again(); assert.equal(d.qa('[data-novie-made-file]').length, 1); assert.ok(d.q('[data-line="m_3"]').compareDocumentPosition(card(d, 0)) & 4, 'under his message'); }
+    m.she.messages = [...m.she.messages, { message: 'm_4', at: at(), who: 'him', text: 'And now?', cut: false, pictures: 0 }, { message: 'm_5', at: at(), who: 'novie', text: 'Here.', cut: false, pictures: 0, made: [entry] }];
+    await again(); assert.equal(d.qa('[data-novie-made-file]').length, 1); assert.ok(d.q('[data-line="m_5"] [data-novie-made-file]'));
   });
 });
 

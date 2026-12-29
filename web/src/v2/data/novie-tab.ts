@@ -255,6 +255,8 @@ export class NovieTab {
   private told: Hint[] = [];
   /** The hints she has read since his last message: in the talk they are lines like any other. */
   private had: Hint[] = [];
+  /** Files of an answer that he stopped before a word of it. The history has no message for that one: it names them under her next. */
+  private unnamed: { mine: Said; line: Said }[] = [];
   /** The answer he stopped last. */
   private stopped: string | null = null;
   private hintWait: (() => void) | null = null;
@@ -519,7 +521,7 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withUnnamed(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn)))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
@@ -674,6 +676,16 @@ export class NovieTab {
     });
     return lines;
   }
+  /** Such files stay where he saw them until the history names them. */
+  private withUnnamed(all: Line[]): Line[] {
+    const named = new Set(this.known.flatMap((l) => l.made ?? []).map((m) => m.made)), lines = [...all];
+    this.unnamed = this.unnamed.filter(({ mine, line }) => {
+      const made = line.made!.filter((m) => !named.has(m.made)), at = lines.findIndex((l) => isIt(l, { id: mine.id, text: mine.text, since: Date.parse(mine.at) + this.skew }));
+      if (made.length && at >= 0) lines.splice(at + 1, 0, { ...line, made });
+      return made.length > 0;
+    });
+    return lines;
+  }
   /** When to look for an answer that is still to come: at once, in a while, or never. */
   private owedMs(): number {
     const plannedWait = !!this.awayUntil() || (this.state.mood === 'asleep' && !!futureIso(this.state.wakes, this.clock()));
@@ -709,7 +721,7 @@ export class NovieTab {
     this.things.clear();
     this.made.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
-    if (!this.state.live?.attached) { this.known = []; this.deep = false; }
+    if (!this.state.live?.attached) { this.known = []; this.deep = false; this.unnamed = []; }
     this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
@@ -1302,6 +1314,7 @@ export class NovieTab {
         const line = replyOf(e, this.deps.now());
         const mine = [...this.state.lines].reverse().find((l): l is Said => l.kind === 'said' && l.who === 'him');
         if (mine) this.owe(mine, line);
+        if (mine && line.made && line.result === 'stopped' && !line.text.trim()) this.unnamed.push({ mine, line });
         const read = this.told.filter((h) => h.how === 'read' && h.run === String(e.run));
         for (const h of read) h.next = line.result === 'stopped' && !h.used;
         this.had.push(...read);

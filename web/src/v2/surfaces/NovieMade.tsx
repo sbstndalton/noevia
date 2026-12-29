@@ -1,6 +1,6 @@
 // Files Novie made and gave him, under her message: one small card each, with its name, what it is and how large. A press fetches it, never before. Words are shown as
 // words, a picture large, a web page or a drawing only behind the wall (lib/wall.ts), without scripts; everything can be saved.
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Dialog } from '../components/ui/dialog';
@@ -54,6 +54,8 @@ function Card({ it, how, store }: { it: Made; how: MadeState['cards'][string] | 
 /** The one that is open. It stands beside the talk, not in it: a line that is drawn anew must not shut what he reads. */
 export function NovieMadeOpen({ store }: { store: NovieMadeStore }) {
   const t = useT(), about = useAbout(), { open } = useMade(store);
+  // He leaves her page: it doesn't stand there again when he comes back, and its bytes go.
+  useEffect(() => () => store.shut(), [store]);
   return (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) store.shut(); }}>
       {open && (

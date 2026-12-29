@@ -201,7 +201,8 @@ comes from the page in a header, because her door gives only the bytes here and 
 |---|---|
 | Markdown, text (code too) | The words as they are, with Copy. Of more than 512 KB only the beginning, and it says so |
 | PNG, JPEG, WebP, GIF | Large |
-| Web page, SVG | Behind the wall of the previews (`web/src/v2/lib/wall.ts`): no scripts, nothing loaded or sent. Not over 512 KB |
+| Web page | Behind the wall of the previews (`web/src/v2/lib/wall.ts`): no scripts, nothing loaded or sent. Not over 512 KB |
+| SVG | A photograph of it: drawn once onto a canvas by the same file, and shown as a PNG. One that moves stands still. When it can't be drawn it can only be saved. Not over 512 KB |
 | PDF | Save only, and it says so |
 | Anything else | Save only |
 
