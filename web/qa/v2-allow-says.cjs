@@ -100,7 +100,9 @@ async function one(browser, view) {
     ({ id, was } = await asks('#command')); await on(); await passkey('no'); await press(allow); await wait(400);
     const phone = page.locator('[data-novie-ask] [data-novie-phone]');
     check(await text(why) === say.no && (await card.innerText()).includes(say.elsewhere) && await none(was), `${at}: no passkey came: nothing allowed, and where he can allow it`, { why: await text(why), answers: await answers() });
-    await shot('no-key'); await passkey(null);
+    await shot('no-key');
+    await allow.evaluate((el) => { const row = el.closest('.nt-acts'); row.style.position = 'relative'; row.style.top = '10px'; el.click(); row.style.position = ''; row.style.top = ''; }); await wait(200);
+    check((await text(why)).includes(say.moved) && await none(was), `${at}: a press after that which doesn’t count says so, and not the older reason`, await text(why)); await passkey(null);
     if (await phone.count()) { await press(phone); await allowed(id, was, '"Use my phone" asks once more, and allows it, once'); check((await page.evaluate(() => window.qaAsked.at(-1))).join() === 'hybrid', `${at}: and the browser was asked to begin with the phone`); }
     else { console.log(`NOTE ${at}: this browser offers no phone`); await press(allow); await allowed(id, was, 'once more, and it is allowed'); }
 

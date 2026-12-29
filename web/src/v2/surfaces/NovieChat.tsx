@@ -711,7 +711,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
         <p role="status" className="nt-reason empty:hidden" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
-        <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : state.cardBusy || over ? '' : missed === 'moved' ? t('common.pressMoved') : missed === 'unread' ? t('novie.ask.readFirst') : ''}</p>
+        <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst') : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
         {stuck && !noKey && !locked && may(card) && (
           <div className="nt-key" data-novie-key="">
             <p>{t('novie.ask.elsewhere')}</p>
