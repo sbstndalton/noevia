@@ -531,6 +531,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.del.byHand": "Wat je buiten het gesprek in deze dag hebt geschreven, wordt ook verwijderd.",
   "diary.del.noUndo": "Dit kan niet ongedaan worden gemaakt.",
   "diary.del.elsewhere": "Een antwoord dat op een andere dag staat, blijft daar.",
+  "diary.del.elsewhereNote": "Een antwoord dat op een andere dag staat, blijft daar, net als de samenvatting ervan, die dit kan noemen.",
   "diary.del.mention": "Andere antwoorden kunnen het nog noemen.",
   "diary.del.copies": "De nachtelijke kopieën thuis vergeten het normaal binnen 7 dagen. Oudere veiligheidskopieën daar kunnen het langer bewaren.",
   "diary.del.versions": "Als je opslag eerdere versies van bestanden bewaart, blijven die daar.",

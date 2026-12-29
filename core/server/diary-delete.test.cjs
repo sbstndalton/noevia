@@ -217,6 +217,22 @@ test('an answer over midnight: the one on the other day stays, words and all; a 
   assert.deepEqual([two.row(2).answer, two.row(2).message, two.svc.file.has(ID(2))], [{ state: 'failed', code: 'answerDeleted' }, 'words 2', true]);
 });
 
+test('the page is told whether an answer on another day has a note, and the record does not change', async (t) => {
+  for (const [how, want] of [['a note', true], ['being written', true], ['no note', undefined], ['failed', undefined]]) {
+    const d = diary(t); const call = d.svc.call;
+    if (how === 'being written') d.svc.holdNote = true;
+    if (how === 'no note') d.svc.call = (route, b, x) => (route.endsWith('/summary') ? json({ ok: true, xid: b.id, text: '', edited: false, none: true }) : call(route, b, x));
+    if (how === 'failed') d.svc.call = (route, ...x) => (route.endsWith('/summary') ? json({}, 502) : call(route, ...x));
+    d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3, NEXT); d.svc.hold = false; d.svc.open.shift()(); await settle(); await d.later(60_000);
+    // Read as it lies there: a missing note would be made up for otherwise.
+    const kept = fs.readFileSync(d.path(2), 'utf8'), row = (await d.read()).find((r) => N(r.id) === 2);
+    assert.deepEqual([how, row.answer], [how, { state: 'with', id: ID(3), day: NEXT, ...(want ? { note: true } : {}) }]);
+    assert.equal(fs.readFileSync(d.path(2), 'utf8'), kept);
+    for (const go of d.svc.notes) go(); await settle();
+  }
+  const same = await together(t); assert.equal((await same.read()).some((r) => r.answer.note), false, 'on the same day the page sees it itself');
+});
+
 test('a double press is one deletion; pressed again later it is still deleted, and nothing else', async (t) => {
   const d = diary(t); await d.send(1); await d.send(2);
   assert.deepEqual(await Promise.all([d.delete(1), d.delete(1)]), [{ status: 200, deleted: true }, { status: 200, deleted: true }]);

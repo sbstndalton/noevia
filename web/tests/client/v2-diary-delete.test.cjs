@@ -106,6 +106,14 @@ test('one of several with one answer: it says so, and the others say what became
   });
 });
 
+test('an answer on another day stays, and its summary is named only when it has one: for the message and for the day', async () => {
+  for (const [note, has, not] of [[true, /stays there, and so does its summary, which may mention this\./, /stays there\./], [undefined, /An answer that stands on another day stays there\./, /its summary/]]) for (const ask of [(t) => askMessage(t, 2), askDay]) {
+    const p = two(); Object.assign(p.st.records.get(id(2)), { answer: { state: 'with', id: id(9), day: shift(TODAY, 1), ...(note ? { note } : {}) }, content: '', summary: { state: 'none' } }); p.entry(id(2)).assistant = '';
+    await diary(p, async (t) => { await opened(t, 2); await ask(t); assert.match(words(t), has); assert.doesNotMatch(words(t), not); });
+  }
+  await diary(two(), async (t) => { await opened(t, 2); await askDay(t); assert.doesNotMatch(words(t), /another day/); });
+});
+
 test('a message without an answer: only his words are named', async () => {
   const p = two(); Object.assign(p.st.records.get(id(2)), { answer: { state: 'failed', code: 'modelFailed' }, content: '', summary: { state: 'none' } }); p.entry(id(2)).assistant = '';
   await diary(p, async (t) => { await opened(t, 2); await askMessage(t, 2); assert.match(words(t), /Your words are deleted from your Diary\. This/); });

@@ -531,6 +531,7 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.del.byHand": "O que você escreveu neste dia fora da conversa também é excluído.",
   "diary.del.noUndo": "Isso não pode ser desfeito.",
   "diary.del.elsewhere": "Uma resposta que está em outro dia fica lá.",
+  "diary.del.elsewhereNote": "Uma resposta que está em outro dia fica lá, assim como o resumo dela, que pode mencionar isto.",
   "diary.del.mention": "Outras respostas ainda podem mencionar isso.",
   "diary.del.copies": "As cópias noturnas em casa normalmente esquecem isso em até 7 dias. Cópias de segurança mais antigas podem guardá-lo lá por mais tempo.",
   "diary.del.versions": "Se o seu armazenamento guarda versões anteriores dos arquivos, elas ficam lá.",

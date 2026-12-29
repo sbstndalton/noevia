@@ -531,6 +531,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.del.byHand": "Auch was du außerhalb des Gesprächs in diesen Tag geschrieben hast, wird gelöscht.",
   "diary.del.noUndo": "Das lässt sich nicht rückgängig machen.",
   "diary.del.elsewhere": "Eine Antwort, die an einem anderen Tag steht, bleibt dort.",
+  "diary.del.elsewhereNote": "Eine Antwort, die an einem anderen Tag steht, bleibt dort, ebenso ihre Zusammenfassung, die das hier erwähnen kann.",
   "diary.del.mention": "Andere Antworten können es noch erwähnen.",
   "diary.del.copies": "Die nächtlichen Kopien zu Hause vergessen es normalerweise innerhalb von 7 Tagen. Ältere Sicherheitskopien dort können es länger behalten.",
   "diary.del.versions": "Falls dein Speicher frühere Versionen seiner Dateien aufhebt, bleiben sie dort.",

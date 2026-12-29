@@ -531,6 +531,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.del.byHand": "Det du har skrivit i den här dagen utanför samtalet raderas också.",
   "diary.del.noUndo": "Det går inte att ångra.",
   "diary.del.elsewhere": "Ett svar som står på en annan dag blir kvar där.",
+  "diary.del.elsewhereNote": "Ett svar som står på en annan dag blir kvar där, liksom sammanfattningen, som kan nämna det här.",
   "diary.del.mention": "Andra svar kan fortfarande nämna det.",
   "diary.del.copies": "De nattliga kopiorna hemma glömmer det normalt inom 7 dagar. Äldre säkerhetskopior där kan behålla det längre.",
   "diary.del.versions": "Om din lagring sparar tidigare versioner av sina filer blir de kvar där.",

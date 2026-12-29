@@ -531,6 +531,7 @@ export const EN_GB_DIARY = {
   "diary.del.byHand": "What you wrote into this day outside the conversation goes too.",
   "diary.del.noUndo": "This can’t be undone.",
   "diary.del.elsewhere": "An answer that stands on another day stays there.",
+  "diary.del.elsewhereNote": "An answer that stands on another day stays there, and so does its summary, which may mention this.",
   "diary.del.mention": "Other answers may still mention it.",
   "diary.del.copies": "The nightly copies at home normally forget it within 7 days. Older safety copies there may keep it longer.",
   "diary.del.versions": "If your storage keeps earlier versions of its files, they stay there.",

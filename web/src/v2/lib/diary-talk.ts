@@ -94,6 +94,8 @@ export interface Turn {
   shortened: boolean;
   /** The message under which the answer to this one stands, or is being written. */
   lead: string | null;
+  /** That answer stands on another day and has a summary there. */
+  leadNote: boolean;
   /** No answer came, and the server tries again by itself. */
   again: boolean;
   /** Who answered, only as the server says it. */
@@ -125,7 +127,7 @@ export interface Exchange {
   running: boolean;
   /** null: a record from before his words were saved first; it says nothing about them. */
   words: { state: 'pending' | 'saved' | 'queued' | 'failed'; code: string | null } | null;
-  answer: { state: AnswerState; by: string | null; shortened: boolean; code: string | null; reason: string | null; lead?: string | null; again?: boolean };
+  answer: { state: AnswerState; by: string | null; shortened: boolean; code: string | null; reason: string | null; lead?: string | null; note?: boolean; again?: boolean };
   summary: { state: SummaryState; text: string; edited: boolean; code: string | null };
   content: string;
   deleting?: Deleting | null;
@@ -168,17 +170,17 @@ export function readExchange(raw: unknown): Exchange | null {
   }
   // An answer without a word is none, whatever it is called.
   if (answer === 'complete' && !content.trim()) { answer = 'failed'; aCode = aCode ?? 'modelFailed'; }
-  return { ...base, words: { state: words, code: wCode }, answer: { state: answer, by: word(a.by), shortened: a.shortened === true, code: aCode, reason: word(a.reason), lead: text(answer === 'with' ? a.id : answer === 'waiting' ? a.with : '').toLowerCase() || null, again: a.again === true },
+  return { ...base, words: { state: words, code: wCode }, answer: { state: answer, by: word(a.by), shortened: a.shortened === true, code: aCode, reason: word(a.reason), lead: text(answer === 'with' ? a.id : answer === 'waiting' ? a.with : '').toLowerCase() || null, note: a.note === true, again: a.again === true },
     summary: { state: summary, text: text(s.text), edited: s.edited === true, code: sCode } };
 }
 
 const blank = (id: string, kind: Turn['kind'], time: string | null, words: string): Turn => ({ id, kind, time, topic: '', added: null, words, wordsState: 'saved', wordsCode: null, answer: '', answerState: 'none', answerCode: null, answerReason: null,
-  shortened: false, lead: null, again: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, deleting: null, answers: 1, ownSummary: false, block: '' });
+  shortened: false, lead: null, leadNote: false, again: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, deleting: null, answers: 1, ownSummary: false, block: '' });
 
 function withExchange(turn: Turn, x: Exchange | undefined): Turn {
   if (!x) return turn;
   const answered = x.answer.state;
-  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, ownSummary: !!turn.summary && x.summary.state === 'saved' && !same(turn.summary, plainEntryText(x.summary.text)), answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
+  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, ownSummary: !!turn.summary && x.summary.state === 'saved' && !same(turn.summary, plainEntryText(x.summary.text)), answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, leadNote: x.answer.note === true, again: x.answer.again === true, by: x.answer.by,
     summary: turn.summary || x.summary.text, summaryState: turn.summary ? 'saved' : x.summary.state === 'saved' ? 'none' : x.summary.state, edited: x.summary.edited };
 }
 

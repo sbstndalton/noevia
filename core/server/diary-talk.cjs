@@ -86,6 +86,13 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
 
   const recordAt = (dir, rel) => path.join(dir, 'diary-conversations', rel);
   const fileOf = (dir, day, id) => path.join(dir, 'diary-conversations', day, `${id}.json`);
+  /** A message whose answer stands on another day, which the page doesn't have: `answer.note` when that answer has a note, or one is being written. Told only, never kept. */
+  const withNote = (dir, row) => {
+    if (row.answer?.state !== 'with' || row.answer.day === row.day) return row;
+    let note = null;
+    try { note = readRow(recordAt(dir, `${row.answer.day}/${row.answer.id}.json`))?.summary; } catch { /* nothing is said of it */ }
+    return note?.state === 'running' || (note?.state === 'saved' && note.text) ? { ...row, answer: { ...row.answer, note: true } } : row;
+  };
 
   /** What the page sent, checked; throws what to refuse it with. */
   function asked(body) {
@@ -469,7 +476,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
         if (!validDay(body.entryDay)) throw refusal(400, 'invalid', 'entryDay must be a day.');
         await Promise.all(recordsOf(dir, body.entryDay).map((row) => (row.save === SAVE && ID.test(row.id) && row.day === body.entryDay && row.words?.state === 'queued' && !live.has(fileOf(dir, row.day, row.id)) ? askWaiting(dir, row, call) : null)));
         const dayOf = recordsOf(dir, body.entryDay); // as they are now: one may have been deleted meanwhile
-        json(res, 200, { exchanges: dayOf.map((row) => (row.deleting && eraser.now(dir, row) ? { ...row, deletingNow: true } : row)).map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
+        json(res, 200, { exchanges: dayOf.map((row) => withNote(dir, row)).map((row) => (row.deleting && eraser.now(dir, row) ? { ...row, deletingNow: true } : row)).map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
         void opened(dir, dayOf.filter((row) => row.save === SAVE && ID.test(row.id) && row.day === body.entryDay), call).catch((e) => log(`[diary] missing summaries could not be made (${e?.code || e?.name || 'error'})`));
         return undefined;
       }

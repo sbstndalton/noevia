@@ -26,12 +26,13 @@ function said(turn: Turn | null, state: TalkState, storage: StorageHealth): { go
     const at = lead(turn), many = at?.answers ?? 1;
     goes.push(at && many === 1 ? 'diary.del.all' : 'diary.del.words');
     if (at && many > 1) goes.push(many);
-    if (at === null) stays.push('diary.del.elsewhere');
+    if (at === null) stays.push(turn.leadNote ? 'diary.del.elsewhereNote' : 'diary.del.elsewhere');
     if (at && at !== turn && at.ownSummary) stays.push('diary.del.ownSummary');
   } else {
     goes.push('diary.del.day');
     if (state.readFailed || turns.some((x) => x.kind === 'page' || !x.recorded || x.old)) goes.push('diary.del.byHand');
-    if (turns.some((x) => lead(x) === null)) stays.push('diary.del.elsewhere');
+    const away = turns.filter((x) => lead(x) === null);
+    if (away.length) stays.push(away.some((x) => x.leadNote) ? 'diary.del.elsewhereNote' : 'diary.del.elsewhere');
   }
   const h = storage.health, status = h.state === 'ok' || h.state === 'slow' ? h.status : null;
   stays.push('diary.del.mention', 'diary.del.copies');
