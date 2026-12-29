@@ -683,11 +683,10 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = !state.byTap && typeof window.PublicKeyCredential !== 'function';
   useEffect(() => setMissed(null), [questionOf(card)]); // other words under the same number: nobody has pressed on these yet
   const lead = () => (says === 'above' ? showStart(start.current, end.current) : showEnd(end.current, start.current));
-  const miss = (what: Missed) => { setMissed((was) => (what === 'read' ? (was === 'unread' ? null : was) : what)); if (what === 'unread') setLeads((n) => n + 1); };
+  const miss = (what: Missed) => { setMissed((was) => (what === 'counted' ? null : what === 'read' ? (was === 'unread' ? null : was) : what)); if (what === 'unread') setLeads((n) => n + 1); };
   // Only once the line that says so is drawn: it makes the row with the answers higher, and that row would lie over the end he was just led to.
   const [leads, setLeads] = useState(0);
   useLayoutEffect(() => { if (leads) lead(); }, [leads]);
-  const allow = (byPhone: boolean) => { setMissed(null); void tab.allow(byPhone); };
   /** His passkey didn't come: maybe this device has none for her. */
   const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   const command = showDirectionControls(card.command);
@@ -699,6 +698,8 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
       {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
       {!may(card) && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
+      {/* Before he presses, and not in the row that stays in sight: on a small phone that would lie over the command. That there is no passkey for her here is something no browser tells. */}
+      {may(card) && (locked || noKey) && <p className="nt-reason" data-novie-ask-key={noKey ? 'cannot' : 'locked'}>{t(noKey ? 'novie.key.cannot' : 'novie.ask.unlock')}</p>}
       <div className="nt-foot">
         {/* The line goes away once he has been there: the focus stays with the question, not nowhere. */}
         {more && (
@@ -706,10 +707,8 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
             {says === 'above' ? <><ArrowUp aria-hidden className="size-4" /> {t('common.beginsAbove')}</> : <><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</>}
           </button>
         )}
-        {/* Before he presses. That there is no passkey for her on this device is something no browser tells. */}
-        {may(card) && (locked || noKey) && <p className="nt-reason" data-novie-ask-key={noKey ? 'cannot' : 'locked'}>{t(noKey ? 'novie.key.cannot' : 'novie.ask.unlock')}</p>}
         <div className="nt-acts">
-          {may(card) && !locked && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => allow(false)}>{t('novie.ask.allow')}</ApproveButton>}
+          {may(card) && !locked && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
@@ -718,7 +717,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
         {stuck && !noKey && !locked && may(card) && (
           <div className="nt-key" data-novie-key="">
             <p>{t('novie.ask.elsewhere')}</p>
-            {phone && <ApproveButton quiet data-novie-phone="" unread={says !== 'seen'} onClick={() => allow(true)}><Smartphone aria-hidden /> {t('novie.key.button')}</ApproveButton>}
+            {phone && <ApproveButton quiet data-novie-phone="" unread={says !== 'seen'} onClick={() => void tab.allow(true)}><Smartphone aria-hidden /> {t('novie.key.button')}</ApproveButton>}
           </div>
         )}
       </div>

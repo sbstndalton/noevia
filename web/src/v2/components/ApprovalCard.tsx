@@ -17,8 +17,9 @@ const Folding = createContext<(by: 1 | -1) => void>(() => undefined);
 const Folded = createContext(false);
 /** A card that says which question it is (`asks`): whether the end of its request was in view, and the line that leads there. null: a card with a rule of its own. */
 const Reading = createContext<{ seen: boolean; way?: string } | null>(null);
-/** What a press on Allow says when it allowed nothing: it came too early or the button moved, or he hasn't had the whole request before him. `read`: now he has. */
-export type Missed = 'moved' | 'unread' | 'read';
+/** What a press on Allow says when it allowed nothing: it came too early or the button moved, or he hasn't had the whole request before him. `read`: now he has. `counted`: a press on any answer counted, so what an earlier
+ *  one said is over. */
+export type Missed = 'moved' | 'unread' | 'read' | 'counted';
 const Tell = createContext<(why: Missed) => void>(() => undefined);
 /** Which question the buttons answer. */
 const Asked = createContext('');
@@ -67,7 +68,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
   const card = useRef<HTMLElement>(null);
   const [said, setSaid] = useState<{ which: string; why: Missed } | null>(null);
   const tell = (why: Missed) => {
-    setSaid((was) => (why === 'read' ? (was?.why === 'unread' ? null : was) : { which, why }));
+    setSaid((was) => (why === 'counted' ? null : why === 'read' ? (was?.why === 'unread' ? null : was) : { which, why }));
     if (why === 'unread') setLeads((n) => n + 1);
   };
   // Once the line that says so is drawn: it takes room.
@@ -119,20 +120,25 @@ function Around({ unread, children }: { unread: boolean; children: ReactNode }) 
   useEffect(() => { if (!unread) last.current('read'); }, [unread]);
   return <span data-allow-around="" className="inline-flex min-w-0 max-w-full" onClick={unread ? () => tell('unread') : undefined}>{children}</span>;
 }
+/** An answer that counted takes back what a press before it said. */
+function useCounted(onClick: Press['onClick']): Press['onClick'] {
+  const tell = useContext(Tell);
+  return (e) => { tell('counted'); onClick?.(e); };
+}
 /** The buttons. A press counts only after they stood still for a moment. */
 export function ApproveButton({ onClick, unread = false, quiet = false, ...props }: AllowPress & { quiet?: boolean }) {
   const { shut, way } = useShut(), tell = useContext(Tell);
-  const armed = useArmed('once', useContext(Asked), onClick, () => tell('moved'));
+  const armed = useArmed('once', useContext(Asked), useCounted(onClick), () => tell('moved'));
   return <Around unread={shut || unread}><Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || unread || props.disabled} className={cn(TOUCH, props.className)} variant={quiet ? 'secondary' : 'brand'} /></Around>;
 }
 export function DenyButton({ onClick, ...props }: Press) {
-  const armed = useArmed('decline', useContext(Asked), onClick);
+  const armed = useArmed('decline', useContext(Asked), useCounted(onClick));
   return <Button type="button" size="sm" {...props} {...armed} className={cn(TOUCH, props.className)} variant="secondary" />;
 }
 /** The wider permission ("Allow for this chat"): there when it applies, never the loudest. */
 export function AllowMoreButton({ onClick, unread = false, ...props }: AllowPress) {
   const { shut, way } = useShut(), tell = useContext(Tell);
-  const armed = useArmed('always', useContext(Asked), onClick, () => tell('moved'));
+  const armed = useArmed('always', useContext(Asked), useCounted(onClick), () => tell('moved'));
   return <Around unread={shut || unread}><Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || unread || props.disabled} className={cn(TOUCH, props.className)} variant="ghost" /></Around>;
 }
 

@@ -62,6 +62,8 @@ async function one(browser, view) {
     const press = (button) => pressed(button, { touch, cdp });
     const answers = async () => (await door()).heard.filter((x) => x.do === 'approval' && x.step === 'answer').map((x) => `${x.choice} ${x.request}`);
     const on = async () => { await page.waitForFunction(() => { const b = document.querySelector('[data-novie-allow]'); return b && !b.disabled; }, null, { timeout: 8000 }); };
+    /** Where it doesn't fit, by the line that leads there. */
+    const read = async () => { const way = page.locator('[data-novie-more]'); for (let i = 0; i < 6 && await allow.isDisabled(); i += 1) { if (await way.count()) await way.click(); await wait(400); } await on(); };
     const asks = async (word) => {
       await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
       await page.locator('[data-novie-box]').fill(word); await page.locator('[data-novie-send]').click(); await card.waitFor({ timeout: 15000 }); await wait(700);
@@ -126,13 +128,14 @@ async function one(browser, view) {
 
     // A browser without passkeys, for whatever reason: he reads it before he presses.
     await page.evaluate(() => { window.PublicKeyCredential = undefined; });
-    ({ id, was } = await asks('#command')); await on();
+    ({ id, was } = await asks('#command')); await read();
     check(await page.locator('[data-novie-ask-key="cannot"]').count() === 1 && (await card.innerText()).includes(say.cannot), `${at}: a browser without passkeys: it says so before he presses`);
     await shot('cannot'); await press(allow); await wait(500);
     check((await text(why)).includes(say.failed) && await none(was), `${at}: and pressing it says so once more`, { why: await text(why), answers: await answers() });
 
-    // Locked: "Deny" alone, and why.
-    await passkey('no'); await ctx.clearCookies({ name: 'noevia_novie_pass' }); await page.reload(); await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 }); await card.waitFor({ timeout: 10000 }); await wait(700);
+    // The unlock is over while she asks: "Deny" alone, and why.
+    await passkey(null); await page.reload(); await unlocked(); await card.waitFor({ timeout: 10000 }); await read(); await door({ forget: true }); await press(allow);
+    await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 8000 }); await card.waitFor({ timeout: 8000 }); await wait(700);
     check(await allow.count() === 0 && await deny.isEnabled() && (await card.innerText()).includes(say.locked), `${at}: locked: "Deny" alone, and what allowing takes`, await card.innerText());
     await shot('locked'); const side = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); check(side <= 0, `${at}: nothing sideways`, side);
     await press(deny); check(await gone() && (await answers()).slice(was.length).join() === `deny ${id}`, `${at}: and "Deny" works there`, await answers());

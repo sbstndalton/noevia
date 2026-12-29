@@ -193,6 +193,8 @@ class Refused extends Error {
 }
 
 const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'need_passkey', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'not_read', 'unfinished', 'busy', 'wrong_number', 'key_known', 'keys_full']);
+/** After these nobody knows whether what was sent arrived. */
+const UNKNOWN = new Set<Code>(['lost', 'away', 'door_failed', 'update']);
 const refusedBy = (body: unknown): Refused => {
   const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown; left?: unknown };
   return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null, typeof b.left === 'number' ? b.left : null);
@@ -1392,17 +1394,20 @@ export class NovieTab {
     const which = { run: card.run, request: card.request, generation: card.generation, choice };
     const byTap = choice === 'once' && this.state.byTap;
     this.set({ cardBusy: true, cardTouch: choice === 'once' && !byTap, cardWhy: null });
+    /** His answer is on its way: from here on no word from her doesn't mean that she didn't get it. */
+    let sent = false;
     try {
       const touch = choice === 'once' && !byTap ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which }), phone) : {};
       // She asks something else by now: his yes was for the words he had read.
       if (this.state.card && !this.shows(card)) { this.set({ cardWhy: 'changed' }); return; }
       if (this.shows(card)) this.set({ cardTouch: false });
+      sent = true;
       const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', ...which, ...touch });
       if (done.choice !== choice) throw new Refused('door_failed');
       if (!this.state.card || this.shows(card)) this.decided(card, choice);
     } catch (e) {
       const { code } = codeOf(e);
-      if (!this.shows(card)) { if (this.state.card) this.set({ cardWhy: 'changed' }); return; }
+      if (!this.shows(card)) { if (this.state.card) this.set({ cardWhy: sent && UNKNOWN.has(code) ? 'lost' : 'changed' }); return; }
       if (code === 'approval_over' || code === 'not_found') { this.answered.set(card.request, questionOf(card)); this.set({ card: null, note: { code: 'approval_over', cameBack: false, retryAfter: null } }); return; }
       // Not by a tap after all (switched off, or a talk of his Diary): the same press goes on to his passkey.
       if (byTap && code === 'need_passkey') { this.set({ byTap: false, cardBusy: false }); await this.answer('once', phone); return; }

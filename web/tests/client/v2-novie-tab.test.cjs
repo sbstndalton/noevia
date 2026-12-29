@@ -1726,6 +1726,37 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
   });
 });
 
+test('his answer was on its way and no word came back, and she asks the next thing: nobody says that nothing was allowed', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const [how, answer, why] of [
+      ['the line broke', () => { throw new TypeError('Failed to fetch'); }, 'lost'], ['her door is away', () => refuse('away', 503), 'lost'], ['something odd came back', () => refuse('door_failed', 503), 'lost'],
+      ['her door said no', () => refuse('touch_refused', 403), 'changed'],
+    ]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps); Object.assign(m.she, { runs: ['r_1'], approval: card(), once_touch: false }); await tab.open(); await tick();
+      let go; const held = new Promise((r) => { go = r; });
+      m.she.answer['/approval answer'] = async () => { await held; return answer(); };
+      const allowing = tab.allow(); await tick();
+      m.she.approval = card({ request: 'a_2', command: 'ls' }); await tab.open(); await tick();
+      go(); await allowing;
+      assert.deepEqual([tab.snapshot().card.request, tab.snapshot().cardWhy], ['a_2', why], how);
+    }
+  });
+});
+
+test('what an earlier press said does not hide why "Deny" came to nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    await page(d, m);
+    const why = () => d.q('[data-novie-ask] .nt-why').textContent;
+    await d.click(d.q('[data-allow-around]'));
+    assert.equal(why(), 'Read it to the end first');
+    m.she.answer['/approval answer'] = () => refuse('too_many', 429);
+    await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
+    assert.equal(why(), 'Too much at once.');
+  });
+});
+
 test('"Allow once" by a tap: only while her door says so, once, for this question, and never by itself', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d), which = { run: 'r_1', request: 'a_1', generation: 7 };
