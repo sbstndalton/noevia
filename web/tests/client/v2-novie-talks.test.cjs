@@ -378,6 +378,95 @@ test('an older door, and his message went into the talk another device had just 
   assert.deepEqual(await go((door) => { door.talks.t_old.lines.push(line('m_x', 'him', 'Water the ferns', door.at - 62_000), line('m_y', 'novie', 'Which ones?', door.at - 61_000)); }), ['t_old', false]);
 }));
 
+test('a request that never answers: Send is his again after a few seconds, his words are in the box, and the page goes on', () => inDom(async (NovieTab) => {
+  const door = herDoor(), pg = page(door), tab = pg.make(NovieTab), never = () => new Promise(() => {});
+  /** The time is up for whatever waits so long. */
+  const pass = async (ms) => { const due = pg.waits.filter((w) => !w.off && w.ms === ms); assert.ok(due.length, `nothing waits ${ms} ms`); for (const w of due) { w.off = true; void w.fn(); } await tick(); };
+  await tab.open(); await tick();
+  tab.type('one'); const s = tab.send(); await tick();
+  door.lines[0].say({ event: 'accepted', run: 'r_1' }); door.runs = ['r_1']; await tick();
+  door.answer['/status'] = () => { throw new TypeError('Load failed'); }; door.lines[0].cut(); await s; await tick();
+  assert.equal(tab.snapshot().live.lost, true);
+  door.answer['/status'] = never;
+  tab.type('two'); const two = tab.send(); await tick();
+  assert.equal(tab.snapshot().holding, true);
+  await pass(5000); await two;
+  assert.deepEqual([tab.snapshot().holding, tab.snapshot().draft, tab.snapshot().note.code, sent(door).length], [false, 'two', 'lost', 1]);
+  // The question itself ends as well, and the page asks again.
+  await pass(45_000);
+  delete door.answer['/status']; door.runs = [];
+  void tab.send(); await tick();
+  assert.deepEqual(sent(door).map((x) => x[0]), ['one', 'two']);
+  // The message itself gets no answer: the page finds out what became of it, and what he writes next is not stuck behind it.
+  await answers(door, 'Yes.'); await tick();
+  door.answer['/send'] = never;
+  tab.type('three'); void tab.send(); await tick();
+  await pass(60_000);
+  assert.deepEqual([tab.snapshot().draft, tab.snapshot().note.code, tab.snapshot().live], ['three', 'lost', null]);
+  // It may have arrived all the same: the same words go out under the same number, other words under a new one.
+  const numbers = () => door.asked.filter((a) => a.p === '/send').map((a) => a.body.message_id);
+  door.answer['/send'] = () => refuse('away', 503);
+  await tab.send(); await tick();
+  assert.equal(numbers().at(-1), numbers().at(-2), 'the same');
+  tab.type('three, changed'); await tab.send(); await tick();
+  assert.notEqual(numbers().at(-1), numbers().at(-2), 'another message');
+}));
+
+test('she thinks for minutes before her first word: her door keeps saying that it is there, and that is no broken line', () => inDom(async (NovieTab) => {
+  const door = herDoor(), pg = page(door), tab = pg.make(NovieTab), quiet = () => pg.waits.filter((w) => !w.off && w.ms === 60_000);
+  await tab.open(); await tick();
+  tab.type('a hard one'); const s = tab.send(); await tick();
+  const [first, ...more] = quiet();
+  assert.equal(more.length, 0, 'from here on only the silence counts, not the wait for a first word');
+  door.lines[0].say({ event: 'accepted', run: 'r_1' }); await tick();
+  assert.equal(first.off, true);
+  for (let i = 0; i < 20; i += 1) { const [was] = quiet(); door.at += 15_000; door.lines[0].say({ event: 'alive' }); await tick(2); assert.equal(was.off, true, `after ${i} signs of life the count begins anew`); assert.equal(quiet().length, 1); }
+  assert.deepEqual([tab.snapshot().live.run, tab.snapshot().live.lost, tab.snapshot().draft], ['r_1', false, '']);
+  await answers(door, 'There it is.'); await s; await tick();
+  assert.equal(said(tab).at(-1), 'There it is.');
+}));
+
+test('a slow line: a file on its way has no limit of ours, and an answer that has begun may take its time', () => inDom(async (NovieTab) => {
+  const door = herDoor(), pg = page(door, { uploads: () => new Promise(() => {}) }), tab = pg.make(NovieTab);
+  await tab.open(); await tick();
+  const before = pg.waits.filter((w) => !w.off).length;
+  tab.addFiles([new File(['a'], 'big.mov')]); await tick();
+  assert.equal(tab.snapshot().files[0].why, null);
+  assert.equal(pg.waits.filter((w) => !w.off).length, before, 'nothing counts against it');
+  // The history begins to come, and takes a minute.
+  const g = gate();
+  door.answer['/history'] = () => { const all = JSON.stringify({ messages: door.talks.t_now.lines, older: null }); return new Response(new ReadableStream({ async start(c) { c.enqueue(new TextEncoder().encode(all.slice(0, 20))); await g.until; c.enqueue(new TextEncoder().encode(all.slice(20))); c.close(); } }), { status: 200 }); };
+  const open = tab.open(); await tick();
+  assert.deepEqual(pg.waits.filter((w) => !w.off && w.ms <= 60_000).map((w) => w.ms), [], 'the short limits are over');
+  g.go(); await open; await tick();
+  assert.deepEqual(said(tab), ['The balcony list', 'Two ferns.']);
+}));
+
+test('"Your last message went into this talk" is about his last one, and his words do not stay in memory after a lock', () => inDom(async (NovieTab) => {
+  const start = async () => {
+    const door = herDoor(); door.checks = false;
+    const tab = page(door).make(NovieTab);
+    await tab.open(); await tick();
+    door.now = 't_old'; tab.type('Water the MARKERferns'); const s = tab.send(); await tick();
+    await answers(door, 'Done, both of them.'); await s; await tick();
+    return { door, tab };
+  };
+  // A later one was refused: that one went nowhere.
+  const { door, tab } = await start();
+  door.answer['/send'] = () => refuse('too_many', 429);
+  tab.type('And the lime'); await tab.send(); await tick();
+  await tab.open(); await tick();
+  assert.deepEqual([tab.snapshot().talk, tab.snapshot().moved?.went], ['t_old', undefined]);
+  tab.close(); fresh();
+  const { inspect } = require('node:util');
+  for (const how of ['lock', 'close']) {
+    const it = await start();
+    if (how === 'lock') { it.door.unlocked = false; await it.tab.open(); await tick(); assert.equal(it.tab.snapshot().at, 'locked'); } else it.tab.close();
+    assert.doesNotMatch(inspect(it.tab, { depth: 6 }), /MARKERferns/, how);
+    it.tab.close(); fresh();
+  }
+}));
+
 test('while a talk is on its way nothing is typed, sent or said into the one he leaves', () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();

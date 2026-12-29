@@ -198,6 +198,8 @@ open, on every page of his. `chat` in `status` names it, and the page goes by th
   one is open; for an older one the server asks `status` right before, which leaves a small gap: a talk that another device opens in that very moment gets his message. The page says so when that talk's history proves it (his words, from the time they were under way, with the answer
   this page has read), and never as a guess. Is it another one, the answer is `other_chat` and nothing was sent: his words stay with the talk he wrote them in, the page goes
   along, says which talk is open now and where his words are, and one press leads back. A send that waits (for a level on its way, for what became of a broken answer) takes the words of the press and nothing else, and a second press meanwhile is the same message.
+  It waits five seconds at most; then Send is his again and his words are in the box. No request of the page waits for ever: a short one ends as a broken line does when no answer has begun after 45 seconds, a message when its line says nothing for 60. Her door says every 15 seconds that it is there, however long she thinks; and what
+  has begun to come may take five minutes. An upload has no such limit.
 - **While another talk is on its way** nothing can be typed, sent or said, and the page says so.
 - **What isn't sent belongs to its talk:** the words in the box with their number, files, and what he took back. It is there again when he is back, also after a reload, and the list says where something stands.
   A file still on its way stops and goes on when he is back.

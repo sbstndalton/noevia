@@ -150,6 +150,18 @@ test('nobody knows whether it worked: the history says it, and his words are som
   }
 }));
 
+test('no answer ever comes: after a minute it is a broken line, his words are where he wrote them, and he can go on', () => inDom(async (NovieTab) => {
+  const m = made(), tab = m.make(NovieTab);
+  await tab.open(); await tick();
+  tab.startEdit(); tab.typeEdit('The green one');
+  m.she.answer['/change'] = () => new Promise(() => {});
+  const done = tab.sendEdit(); void tab.sendEdit(); await tick();
+  assert.equal(m.she.asked.filter((a) => a.p === '/change').length, 1, 'pressed twice is once');
+  for (const w of m.waits.filter((x) => !x.off && x.ms === 60_000)) { w.off = true; w.fn(); }
+  await done; await tick();
+  assert.deepEqual([tab.snapshot().redoing, tab.snapshot().edit.text, tab.snapshot().note.code], [null, 'The green one', 'lost']);
+}));
+
 test('it is no longer his last message while he writes: his words go into the box', () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
