@@ -58,6 +58,28 @@ test('it is there only for an account the server names, and only once it is swit
   }
 });
 
+test('her tasks: their place and number as they are told, the place again before anybody has told it, and no number then', async () => {
+  const badge = (d) => d.q('[data-phone-tab="tasks"] .one-badge')?.textContent ?? null;
+  const tell = async (d, what) => { const { tellNavTasks } = await d.ssr('/src/v2/shell/nav-tasks.ts'); await d.act(async () => { tellNavTasks(what); }); };
+  await app({ hash: '#/agents' }, async (d) => {
+    await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
+    assert.ok(!bar(d).includes('tasks'), 'nobody has said that there are any');
+    await tell(d, { on: true, count: 2 });
+    assert.deepEqual([bar(d).slice(0, 3), badge(d)], [['agent', 'tasks', 'screen'], '2']);
+    assert.match(d.q('[data-phone-tab="tasks"] .sr-only').textContent, /2/, 'and it is said');
+    await tell(d, { on: true, count: 0 }); assert.equal(badge(d), null, 'nothing waits: no number');
+    await tell(d, { on: true, count: null }); assert.deepEqual([bar(d).includes('tasks'), badge(d)], [true, null], 'not known: no number');
+    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.hasTasks.u1')), true);
+    await tell(d, { on: false, count: null }); assert.ok(!bar(d).includes('tasks'), 'a door without them');
+    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.hasTasks.u1')), false);
+    await tell(d, null);
+  });
+  await app({ hash: '#/diary', store: { [WANTED]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => {
+    assert.deepEqual([bar(d).includes('tasks'), badge(d)], [true, null], 'there before he has unlocked her, without a number');
+  });
+  await app({ hash: '#/diary', flags: { oneNav: true }, store: { [WANTED]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => assert.ok(!bar(d).includes('tasks'), 'without Novie never'));
+});
+
 test('a phone: her bar with Code beside it, Settings at the end of the header, and every press leads where it says', async () => {
   await app({ hash: '#/agents' }, async (d) => {
     await d.waitFor(() => bar(d).includes('code'), { what: 'Code beside the bar' });

@@ -46,7 +46,7 @@ import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } f
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
 import { useNavLook } from './nav-look';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
-import { useTaskCount, useTasksOn } from './nav-tasks';
+import { useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
 import { NovieSays, NovieSign } from '../components/NovieSign';
@@ -186,9 +186,10 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
+  const { on: hasTasks, count } = useNavTasks(userId);
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
-    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: useTasksOn(), count: useTaskCount(), last,
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks, count, last,
   };
   // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
