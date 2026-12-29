@@ -119,7 +119,11 @@ for (const way of WAYS) test(`the Diary talk, from the app to the file and back,
   assert.equal(said().includes(ANSWER), false);
   // Six at the same moment: every one is saved once, whatever the service had to refuse in between.
   const many = await Promise.all([1, 2, 3, 4, 5, 6].map(async (n) => { const id = crypto.randomUUID(); return [n, id, await ask({ exchangeId: id, entryDay, entryTime, message: `at once ${n}` })]; }));
-  assert.deepEqual(many.map(([, , r]) => shape(r)), many.map(() => ['words', 'answered', 'summary', 'done']), JSON.stringify(many.map(([, , r]) => r.events.at(-2))));
+  // The first is answered at once; what comes meanwhile waits in the mailbox and gets its answer together, by itself (diary-mailbox.cjs).
+  for (const [, , r] of many) assert.ok([['words', 'answered', 'summary', 'done'], ['words', 'waiting', 'done']].some((s) => JSON.stringify(s) === JSON.stringify(shape(r))), JSON.stringify(shape(r)));
+  const settled = async () => (await ask({ entryDay, read: true })).refused.body.exchanges.filter((e) => many.some(([, id]) => id === e.id)).every((e) => e.answer.state === 'with' || (e.answer.state === 'complete' && e.summary.state === 'saved'));
+  for (let i = 0; i < 60 && !(await settled()); i++) await sleep(1000);
+  assert.equal(await settled(), true, 'every one has its answer, alone or with the others');
   const after = (await get(`/api/day?month=${month}`)).body.log; assert.deepEqual(many.map(([n]) => after.split(`at once ${n}\n`).length), many.map(() => 2));
   // Taken off the list: the page of before reads his words and the summaries from the file, and the old way of writing goes on.
   process.env.NOEVIA_DIARY_TALK = OTHER; assert.equal((await ask({ entryDay, read: true })).refused.body.code, 'off');
@@ -139,7 +143,7 @@ async function madeUpStorage(t) {
     if (req.method === 'PROPFIND') {
       if (!file && !dirs.has(at)) return end(404);
       const kids = dirs.has(at) && req.headers.depth !== '0' ? [...dirs, ...files.keys()].filter((p) => p !== at && path.posix.dirname(p) === at) : [];
-      const one = (p) => { const f = files.get(p); return `<d:response><d:href>${encodeURI(p)}${f ? '' : '/'}</d:href><d:propstat><d:prop>${f ? `<d:resourcetype/><d:getetag>"${f.tag}"</d:getetag><d:getcontentlength>${f.data.length}</d:getcontentlength>` : '<d:resourcetype><d:collection/></d:resourcetype>'}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`; };
+      const one = (p) => { const f = files.get(p); return `<d:response><d:href>${encodeURI(p)}${f || p === '/' ? '' : '/'}</d:href><d:propstat><d:prop>${f ? `<d:resourcetype/><d:getetag>"${f.tag}"</d:getetag><d:getcontentlength>${f.data.length}</d:getcontentlength>` : '<d:resourcetype><d:collection/></d:resourcetype>'}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`; };
       return end(207, { 'Content-Type': 'application/xml' }, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${[at, ...kids].map(one).join('')}</d:multistatus>`);
     }
     if (req.method === 'MKCOL') { if (dirs.has(at)) return end(405); if (!dirs.has(path.posix.dirname(at))) return end(409); dirs.add(at); return end(201); }
