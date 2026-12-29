@@ -348,4 +348,6 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.short.over": "A Novie terminou de encurtar.",
   "novie.short.busy": "A Novie ainda está fazendo algo nesta conversa. Depois você pode encurtá-la.",
   "novie.short.failed": "Não deu certo. A conversa está como estava.",
+  "novie.talks.went": "Sua última mensagem foi para esta conversa.",
+  "novie.file.leftOut": "Esse arquivo não foi adicionado, porque outra conversa estava sendo aberta. Adicione de novo.",
 };

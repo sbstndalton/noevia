@@ -754,7 +754,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const [dropping, setDropping] = useState(false);
   const dragDepth = useRef(0);
   useEffect(() => { if (!state.takesFiles) { dragDepth.current = 0; setDropping(false); } }, [state.takesFiles]);
-  const add = (chosen: File[]) => { if (chosen.length) setTooMany(!tab.files.add(chosen)); };
+  const add = (chosen: File[]) => { if (chosen.length) setTooMany(!tab.addFiles(chosen)); };
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
   const ready = files.every((f) => f.id !== null);
   const something = !!draft.trim() || files.length > 0;
@@ -805,6 +805,8 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
           {files.map((f) => <OneFile key={f.key} file={f} tab={tab} />)}
         </ul>
       )}
+      <p role="alert" className="nt-note" data-novie-left-out={state.leftOut ? '' : undefined}>{state.leftOut && t('novie.file.leftOut')}</p>
+      <p role="status" className="nt-note" data-novie-holding={state.holding ? '' : undefined}>{state.holding && t('novie.think.going')}</p>
       {tooMany && <p role="alert" className="nt-note">{t('novie.file.tooMany', { count: MOST_FILES })}</p>}
       <form
         className="composer forced-outline"
@@ -845,7 +847,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
           <LevelButton level={tab.level} answering={answering} />
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
-          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready}>{t('novie.send.later')}</button>
+          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready || state.holding}>{t('novie.send.later')}</button>
             : speak
               ? (
                 <button type="button" className="send stop" data-novie-speak={at} aria-label={t(listening ? 'novie.hear.stop' : 'novie.hear.start')} title={t(listening ? 'novie.hear.stop' : 'novie.hear.start')}
@@ -853,7 +855,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
                   {listening ? <Square className="i s fill-current" strokeWidth={2} aria-hidden /> : <Mic className="i s" aria-hidden />}
                 </button>
               )
-              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready || state.moving}><ArrowUp className="i s" /></button>}
+              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready || state.moving || state.holding}><ArrowUp className="i s" /></button>}
           </div>
         </div>
       </form>

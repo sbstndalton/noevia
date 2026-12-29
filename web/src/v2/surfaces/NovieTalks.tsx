@@ -125,9 +125,9 @@ export function FreshTalk({ talks }: { talks: NovieTalks }) {
   return <p className="text-prose text-fg" data-novie-fresh={fresh ? '' : undefined}>{t(fresh ? 'novie.talks.fresh' : 'novie.hello.body')}</p>;
 }
 /** Another device of his opened this one while he was in another here. */
-export function TalkMoved({ talks, moved, moving }: { talks: NovieTalks; moved: { from: string; unsent: boolean } | null; moving: boolean }) {
+export function TalkMoved({ talks, moved, moving }: { talks: NovieTalks; moved: { from: string; unsent: boolean; went?: true } | null; moving: boolean }) {
   const t = useT(), { now } = useTalks(talks), name = moved && now ? talks.wordsOf(now) : null;
-  const says = moving ? t('novie.talks.going') : moved ? [name ? t('novie.talks.movedTo', { name }) : t('novie.talks.moved'), moved.unsent && t('novie.talks.unsent')].filter(Boolean).join(' ') : '';
+  const says = moving ? t('novie.talks.going') : moved ? [name ? t('novie.talks.movedTo', { name }) : t('novie.talks.moved'), moved.went && t('novie.talks.went'), moved.unsent && t('novie.talks.unsent')].filter(Boolean).join(' ') : '';
   return (
     <div className="nt-talks-moved" data-novie-talk-moved={moving ? 'going' : moved ? 'moved' : undefined}>
       <p role="status">{says}</p>

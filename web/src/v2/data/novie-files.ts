@@ -92,6 +92,8 @@ export const withHer = (f: { file: string; name: string; size: number }): Held =
 export class NovieFiles {
   /** Her door keeps files by their ids, gives them back, and can be told to drop them. */
   drops = false;
+  /** Another talk is on its way: nothing more goes into the box of the one he leaves. */
+  shut = false;
   private held: Held[] = [];
   private closed = false;
   private line: Promise<void> = Promise.resolve();
@@ -131,7 +133,7 @@ export class NovieFiles {
 
   /** Takes what fits; says whether all of it did. */
   add(files: File[]): boolean {
-    if (this.closed) return true;
+    if (this.closed || this.shut) return true;
     // Chosen again: it takes the place of the one she no longer has.
     const again = new Set(files.map((f) => f.name));
     this.held = this.held.filter((h) => h.why !== 'gone' || !again.has(h.name));

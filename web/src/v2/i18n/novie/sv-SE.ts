@@ -348,4 +348,6 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.short.over": "Novie är klar med att korta ner.",
   "novie.short.busy": "Novie håller fortfarande på med något i det här samtalet. Sedan kan du korta ner det.",
   "novie.short.failed": "Det gick inte. Samtalet är som det var.",
+  "novie.talks.went": "Ditt senaste meddelande gick in i det här samtalet.",
+  "novie.file.leftOut": "Filen lades inte till, eftersom ett annat samtal höll på att öppnas. Lägg till den igen.",
 };

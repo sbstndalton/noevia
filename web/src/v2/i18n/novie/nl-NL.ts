@@ -348,4 +348,6 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.short.over": "Novie is klaar met inkorten.",
   "novie.short.busy": "Novie is nog met iets bezig in dit gesprek. Daarna kun je het inkorten.",
   "novie.short.failed": "Dat is niet gelukt. Het gesprek is zoals het was.",
+  "novie.talks.went": "Je laatste bericht ging naar dit gesprek.",
+  "novie.file.leftOut": "Dat bestand is niet toegevoegd, omdat er net een ander gesprek openging. Voeg het opnieuw toe.",
 };

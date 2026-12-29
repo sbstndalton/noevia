@@ -301,6 +301,32 @@ test('a send that waits takes the words of the press, in the talk of the press, 
   assert.deepEqual([sent(door).length, tab.snapshot().draft, tab.snapshot().note.code], [1, 'Leave them', 'changed']);
 }));
 
+test('Send pressed twice while it waits is one message, and nothing untrue is said about it', () => inDom(async (NovieTab) => {
+  const door = herDoor(); door.levels = true;
+  const tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  const g = gate(); door.answer['/choose'] = async () => { await g.until; door.choice += 1; return new Response(JSON.stringify({ thinking: levelOf(door) })); };
+  const choosing = tab.level.choose('high'); tab.type('Water the ferns');
+  const one = tab.send(), two = tab.send(); await tick();
+  assert.equal(tab.snapshot().holding, true, 'the page says that his press is taken');
+  g.go(); await choosing; await two; await tick();
+  assert.deepEqual([sent(door).map((s) => s[0]), tab.snapshot().draft, tab.snapshot().note, tab.snapshot().holding], [['Water the ferns'], '', null, false]);
+  // Once it is out, the next press is another message, also while she answers.
+  door.lines[0].say({ event: 'accepted', run: 'r_1' }); await tick();
+  tab.type('And the lime'); const three = tab.send(); await tick();
+  assert.deepEqual(sent(door).map((s) => s[0]), ['Water the ferns', 'And the lime']);
+  // After a broken answer, too.
+  const other = herDoor(), it = page(other).make(NovieTab);
+  await it.open(); await tick();
+  it.type('one'); const s = it.send(); await tick();
+  other.lines[0].say({ event: 'accepted', run: 'r_1' }); other.runs = ['r_1']; await tick();
+  other.answer['/status'] = () => { throw new TypeError('Load failed'); }; other.lines[0].cut(); await s; await tick();
+  delete other.answer['/status']; other.runs = [];
+  it.type('two'); void it.send(); void it.send(); await tick();
+  assert.deepEqual([sent(other).map((x) => x[0]), it.snapshot().note], [['one', 'two'], null]);
+  void one; void three;
+}));
+
 test('a broken answer, and another device opens another talk while the page finds out: nothing of that one goes out', () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
@@ -330,6 +356,28 @@ test('two devices: what he sends goes into the talk he sees or nowhere, and he i
   assert.equal(new Set(door.asked.filter((a) => a.p === '/send').map((a) => a.body.message_id)).size, 1);
 }));
 
+test('an older door, and his message went into the talk another device had just opened: said only when that talk shows it', () => inDom(async (NovieTab) => {
+  const go = async (late) => {
+    const door = herDoor(); door.checks = false;
+    const tab = page(door).make(NovieTab);
+    await tab.open(); await tick();
+    if (!late) door.now = 't_old'; // in the very moment between the look and the message
+    tab.type('Water the ferns'); const s = tab.send(); await tick();
+    await answers(door, 'Done, both of them.'); await s; await tick();
+    if (late) { door.at += 60_000; door.now = 't_old'; await late(door); }
+    await tab.open(); await tick();
+    const { talk, moved } = tab.snapshot();
+    tab.close(); fresh();
+    return [talk, moved?.went === true];
+  };
+  assert.deepEqual(await go(), ['t_old', true]);
+  // It went into the talk he saw, and another device opened this one afterwards.
+  assert.deepEqual(await go(() => {}), ['t_old', false]);
+  // The same words were said there too, later, or with another answer: that is no proof.
+  assert.deepEqual(await go((door) => { door.talks.t_old.lines.push(line('m_x', 'him', 'Water the ferns', door.at), line('m_y', 'novie', 'Done, both of them.', door.at)); }), ['t_old', false]);
+  assert.deepEqual(await go((door) => { door.talks.t_old.lines.push(line('m_x', 'him', 'Water the ferns', door.at - 62_000), line('m_y', 'novie', 'Which ones?', door.at - 61_000)); }), ['t_old', false]);
+}));
+
 test('while a talk is on its way nothing is typed, sent or said into the one he leaves', () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
@@ -340,8 +388,15 @@ test('while a talk is on its way nothing is typed, sent or said into the one he 
   assert.equal(tab.snapshot().moving, true, 'the page says so');
   tab.type('first words of the new one'); await tab.send(); await tab.tellNow();
   assert.deepEqual([tab.snapshot().draft, door.lines.length], ['mine', 0]);
+  tab.addFiles([new File(['a'], 'dropped.txt')]); await tick();
+  assert.deepEqual([tab.snapshot().files, tab.snapshot().leftOut], [[], true], 'nor a file dropped there, and it is said');
   g.go(); await going; await tick();
   assert.deepEqual([tab.snapshot().moving, tab.snapshot().draft], [false, '']);
+  assert.equal(tab.snapshot().leftOut, true, 'he can still read it');
+  tab.addFiles([new File(['a'], 'later.txt')]); await tick();
+  assert.equal(tab.snapshot().leftOut, false);
+  assert.deepEqual(tab.snapshot().files.map((f) => f.name), ['later.txt'], 'afterwards it goes into the new one');
+  tab.files.remove(tab.snapshot().files[0].key);
   tab.type('first words of the new one');
   await tab.chats.go('t_now');
   assert.equal(tab.snapshot().draft, 'mine');

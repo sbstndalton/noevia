@@ -347,5 +347,7 @@ export const EN_GB_NOVIE = {
   "novie.short.over": "Novie is done with shortening.",
   "novie.short.busy": "Novie is still at something in this talk. After that you can shorten it.",
   "novie.short.failed": "That didn’t work. The talk is as it was.",
+  "novie.talks.went": "Your last message went into this talk.",
+  "novie.file.leftOut": "That file was not added, because another talk was just opening. Add it again.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;
