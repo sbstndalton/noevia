@@ -678,6 +678,8 @@ pub fn from_env_os_with_writer(
         };
         if reserve_user_slot {
             map.validate_no_reserved_collision()?;
+        } else {
+            map.validate_wire_isolation()?;
         }
         map
     } else {
