@@ -2,7 +2,7 @@
 'use strict';
 // Her live log, in a real browser and against the made-up door only: where it stands (beside the talk, or in its place from the bar to the message box), that her question comes first,
 // that what he reads stays while new lines come, that the talk is where he left it, and that nothing is cut or runs. 393 in the light, 320 in German, a phone on its side, a narrow
-// window of a computer (900) and 1280.
+// window of a computer (840) and 1280.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -21,7 +21,7 @@ async function waitUp(base) {
   throw new Error('stub server did not start');
 }
 const DE = { locale: 'de-DE', phone: true };
-const SIZES = { '320-de': { w: 320, h: 568, ...DE }, '393-light': { w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, 'sideways-de': { w: 568, h: 320, ...DE }, 900: { w: 900, h: 700, locale: 'en-GB' }, 1280: { w: 1280, h: 800, locale: 'en-GB' } };
+const SIZES = { '320-de': { w: 320, h: 568, ...DE }, '393-light': { w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, 'sideways-de': { w: 568, h: 320, ...DE }, 840: { w: 840, h: 700, locale: 'en-GB' }, 1280: { w: 1280, h: 800, locale: 'en-GB' } };
 
 /** Whether he sees this one whole and a press on it lands there. */
 const inReach = (page, what) => page.evaluate((sel) => {
@@ -108,6 +108,10 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   check(await page.locator('[data-novie-log-now] li').count() === 2 && /2/.test(await page.locator('[data-novie-log-line]').innerText()), `${name}: two run, and the line says so`);
   const cut = await page.evaluate(() => [...document.querySelectorAll('[data-novie-log] :is(li, li p, h2, h3, p:not(.sr-only), a)')].filter((x) => { const r = x.getBoundingClientRect(), p = document.querySelector('[data-novie-log]').getBoundingClientRect(); return x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline' || r.right > p.right + 1 || r.left < p.left - 1; }).map((x) => x.textContent.slice(0, 40)));
   check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
+  const broken = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row small')].filter((x) => x.getBoundingClientRect().height > 24).map((x) => x.textContent)); check(!broken.length, `${name}: a length stays in one piece`, broken.join(' | '));
+  const column = await page.evaluate(() => { const row = document.querySelector('.nt-log-row'), at = document.createRange(); at.selectNodeContents(row.querySelector('time')); return row.querySelector('p').getBoundingClientRect().left - at.getBoundingClientRect().right; }); check(column >= 4 && column <= 24, `${name}: the words stand close to the time`, String(column));
+  // How much of the log he sees at once: at least three rows, also on the smallest phone.
+  const rows = await page.evaluate(() => { const low = Math.min(document.querySelector('[data-novie-log]').getBoundingClientRect().bottom, document.querySelector('[data-novie-log-engine]').getBoundingClientRect().top); return [...document.querySelectorAll('.nt-log-row')].filter((x) => x.getBoundingClientRect().bottom <= low + 1).length; }); check(rows >= (how.h < 400 ? 2 : 3), `${name}: enough of the log is in view`, String(rows));
   check(await page.evaluate(() => window.__bad === undefined && !document.querySelector('[data-novie-log] :is(img, li a, li strong)')) && (await page.locator(PANE).textContent()).includes(EVIL), `${name}: her words are only text`);
   check(await page.evaluate(() => document.activeElement?.matches('[data-novie-log] h2')), `${name}: the focus is on the title`);
   check(await page.locator('[data-novie-log-memory="unknown"]').count() === 1 && await page.locator('.nt-log-bar').count() === 0, `${name}: unknown card memory has no bar`);

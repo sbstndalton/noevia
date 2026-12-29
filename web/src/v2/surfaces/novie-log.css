@@ -30,11 +30,12 @@ header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inl
 .nt-log ol { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none }
 .nt-log-now { padding-block: var(--sp-1); border-radius: var(--radius-lg); background: var(--surface) }
 .nt-log-day h3 { padding: var(--sp-2) var(--sp-2) var(--sp-1); color: var(--text-muted); font-size: 13px; font-weight: 500 }
-.nt-log-row { display: grid; grid-template-columns: 4.9em minmax(0, 1fr); gap: 0 var(--sp-2); align-items: baseline; padding: 5px var(--sp-2); font-size: 15px; line-height: 1.4 }
+.nt-log-row { display: grid; grid-template-columns: var(--nt-time, 8ch) minmax(0, 1fr); gap: 0 var(--sp-3); align-items: baseline; padding: 5px var(--sp-2); font-size: 15px; line-height: 1.4 }
 .nt-log-row time { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap }
-.nt-log-row p { overflow-wrap: anywhere }
+.nt-log-row p { min-width: 0; overflow-wrap: anywhere }
 .nt-log-row b { font-weight: 600 }
-.nt-log-row small { margin-inline-start: var(--sp-2); color: var(--text-muted); font-size: 13px }
+/* How long and how it ended stay together: they go to the next line as one. */
+.nt-log-row small { display: inline-block; max-width: 100%; margin-inline-start: var(--sp-2); color: var(--text-muted); font-size: 13px }
 .nt-log-row small:empty { display: none }
 .nt-log-row i { display: inline-block; width: 7px; height: 7px; margin-inline-end: var(--sp-2); border-radius: 50%; background: var(--accent); vertical-align: 2px }
 @media (forced-colors: active) { .nt-log-row i { background: Highlight; forced-color-adjust: none } }
@@ -55,8 +56,13 @@ header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inl
 .nt-log-engine > div > :nth-child(2) { margin-top: 4px }
 .nt-log-bar { display: block; height: 5px; overflow: hidden; border-radius: var(--radius-full); background: var(--surface) }
 .nt-log-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent) }
-/* A low view, also what the keyboard leaves: all of it scrolls, and the engine comes after the log. */
+/* A low view, also what the keyboard leaves, and a small phone: all of it scrolls, and the engine comes after the log. Standing there it would leave the log two lines. */
 :root[data-short-viewport] .nt-log { overflow-y: auto; overscroll-behavior: contain }
 :root[data-short-viewport] .nt-log > * { flex: none }
 :root[data-short-viewport] .nt-log > .nt-log-list { overflow: visible }
 :root[data-short-viewport] .nt-log > .nt-log-head { padding-top: var(--sp-2) }
+@media (max-height: 720px) {
+  .nt-log { overflow-y: auto; overscroll-behavior: contain }
+  .nt-log > * { flex: none }
+  .nt-log > .nt-log-list { overflow: visible }
+}

@@ -1,6 +1,6 @@
 // What she is doing (data/novie-log.ts, the server's novie_tab/log.rs): how many run, one line for each, and the log by day. On a computer beside the talk; on a phone in its place, from
 // the bar down to the message box, which stays free. Her question always comes first. Every word of hers is plain text; a line without words shows only its kind.
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ListTree, X } from 'lucide-react';
 import { countOf, LOG_KINDS, runsNow, useNovieLog, type LogEntry, type NovieLog as LogStore, type NovieLogState } from '../data/novie-log';
 import { useDevicesStream } from '../data/engine-devices-stream';
@@ -135,7 +135,15 @@ export function NovieLogPane({ log, state, side, asleep, clock }: { log: LogStor
     const first = rows.findIndex((r) => known.current!.has(r.entry));
     setFresh(first === -1 ? rows.length : first);
   }, [reads, rows]);
-  useLayoutEffect(() => { if (reads()) keep(); else remember(); });
+  // The head grows by "2 new", or by a longer line: what he reads doesn't go down with the list.
+  const edge = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = scroller.current, own = el === list.current, top = own && el ? el.getBoundingClientRect().top : null, was = edge.current;
+    edge.current = top;
+    if (!reads()) { remember(); return; }
+    keep();
+    if (el && top !== null && was !== null && top !== was) { el.scrollTop += top - was; remember(); }
+  });
   useLayoutEffect(look, [look]);
   useEffect(() => {
     const up = () => { if (finger.current) { finger.current = false; look(); } };
@@ -145,11 +153,13 @@ export function NovieLogPane({ log, state, side, asleep, clock }: { log: LogStor
   const scrolled = () => { remember(); look(); };
   const toNew = () => { if (scroller.current) scroller.current.scrollTop = 0; title.current?.focus({ preventScroll: true }); known.current = null; look(); remember(); };
 
+  /** As many signs as the longest time of day in his language: "22:58", "10:58 PM". */
+  const signs = formatTime(new Date(2026, 0, 1, 22, 58)).length;
   const line = lost ? '' : runningWords(state, t) || (state.seenAt === null ? '' : asleep ? t('novie.log.asleep') : t('novie.log.nothing')), said = useSaid(line);
   const out = lost ? [t('novie.log.lost'), state.seenAt !== null && t('novie.log.seen', { time: formatTime(new Date(state.seenAt)) })].filter(Boolean).join(' ') : '';
   const older = async () => { await log.loadOlder(); if (!document.activeElement || document.activeElement === document.body) list.current?.focus({ preventScroll: true }); };
   return (
-    <section ref={pane} className="nt-log" data-novie-log={side ? 'side' : 'over'} aria-labelledby={titleId} onScroll={(e) => { if (e.target === pane.current) scrolled(); }} onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); log.shut(); } }}>
+    <section ref={pane} className="nt-log" style={{ '--nt-time': `${signs}ch` } as CSSProperties} data-novie-log={side ? 'side' : 'over'} aria-labelledby={titleId} onScroll={(e) => { if (e.target === pane.current) scrolled(); }} onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); log.shut(); } }}>
       <header className="nt-log-head">
         <div>
           <h2 ref={title} id={titleId} tabIndex={-1}>{t('novie.log.title')}</h2>
