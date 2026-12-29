@@ -4,20 +4,25 @@ use crate::mail_connect::socket::{
     ConnectOutcome, MailboxId, ServiceError,
 };
 
+/// A test that can't go on says why and fails; nothing here unwraps.
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 #[test]
 fn settings_off_when_unset_or_empty() {
-    assert!(Settings::read(|_| None).unwrap().is_none());
-    assert!(Settings::read(|_| Some("".into())).unwrap().is_none());
-    assert!(Settings::read(|_| Some("   ".into())).unwrap().is_none());
+    assert!(matches!(Settings::read(|_| None), Ok(None)));
+    assert!(matches!(Settings::read(|_| Some("".into())), Ok(None)));
+    assert!(matches!(Settings::read(|_| Some("   ".into())), Ok(None)));
 }
 
 #[test]
-fn settings_require_account_and_safe_absolute_socket_path() {
-    let err = Settings::read(|k| match k {
+fn settings_require_account_and_safe_absolute_socket_path() -> TestResult {
+    let refused = Settings::read(|k| match k {
         SOCKET_ENV => Some("/run/mail-server/control.sock".into()),
         _ => None,
-    })
-    .unwrap_err();
+    });
+    let Err(err) = refused else {
+        return Err("a socket without an account was accepted".into());
+    };
     assert!(err.contains(novie_tab::ACCOUNT_ENV));
 
     for bad in [
@@ -45,17 +50,17 @@ fn settings_require_account_and_safe_absolute_socket_path() {
         SOCKET_ENV => Some("/run/mail-server/control.sock".into()),
         k if k == novie_tab::ACCOUNT_ENV => Some("acc-1".into()),
         _ => None,
-    })
-    .unwrap()
-    .unwrap();
+    })?
+    .ok_or("a good socket path and account gave no settings")?;
     assert!(ok.is_for("acc-1"));
     assert!(!ok.is_for("acc-2"));
     assert_eq!(ok.expected_peer_uid(), socket::MAIL_SERVICE_UID);
     assert_eq!(socket::MAIL_SERVICE_UID, 10101);
+    Ok(())
 }
 
 #[test]
-fn google_auth_url_uses_fixed_parts_and_scopes() {
+fn google_auth_url_uses_fixed_parts_and_scopes() -> TestResult {
     let challenge = pkce_challenge_s256("test-verifier-value");
     let his = build_google_auth_url(
         "cid-his.apps.googleusercontent.com",
@@ -64,8 +69,8 @@ fn google_auth_url_uses_fixed_parts_and_scopes() {
         "state-1",
         &challenge,
     )
-    .unwrap();
-    let parsed = url::Url::parse(&his).unwrap();
+    .ok_or("no address for his mailbox")?;
+    let parsed = url::Url::parse(&his)?;
     assert_eq!(parsed.scheme(), "https");
     assert_eq!(parsed.host_str(), Some("accounts.google.com"));
     assert_eq!(parsed.path(), "/o/oauth2/v2/auth");
@@ -88,76 +93,77 @@ fn google_auth_url_uses_fixed_parts_and_scopes() {
         "state-2",
         &challenge,
     )
-    .unwrap();
+    .ok_or("no address for her mailbox")?;
     let np: std::collections::HashMap<String, String> =
-        url::Url::parse(&novie).unwrap().query_pairs().into_owned().collect();
+        url::Url::parse(&novie)?.query_pairs().into_owned().collect();
     assert_eq!(
         np.get("scope").map(String::as_str),
         Some("https://www.googleapis.com/auth/gmail.modify")
     );
     assert!(!np.contains_key("include_granted_scopes"));
+    Ok(())
 }
 
 #[test]
 fn socket_parser_rejects_extra_fields_duplicate_keys_and_unknown_words() {
     // Valid accounts line.
     let ok = br#"{"accounts":[{"id":"his","state":"connected","address":"a@example.test","since":"2026-12-30T18:00:00Z","lastRead":null,"endedAt":null,"reason":null,"rights":["read"],"client":"cid-1"}]}"#;
-    assert_eq!(validate_accounts_json(ok).unwrap().len(), 1);
+    assert_eq!(validate_accounts_json(ok).map(|rows| rows.len()), Ok(1));
 
     // Extra field (e.g. refresh_token / client_secret) drops the whole answer.
     let extra = br#"{"accounts":[{"id":"his","state":"connected","address":"a@example.test","since":null,"lastRead":null,"endedAt":null,"reason":null,"rights":["read"],"client":"cid-1","refresh_token":"SECRET"}]}"#;
-    assert_eq!(validate_accounts_json(extra).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_accounts_json(extra).err(), Some(ServiceError::BadAnswer));
 
     let top_extra = br#"{"accounts":[],"extra":true}"#;
-    assert_eq!(validate_accounts_json(top_extra).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_accounts_json(top_extra).err(), Some(ServiceError::BadAnswer));
 
     // Unknown state / reason / right / id drops the whole answer.
     let bad_state = br#"{"accounts":[{"id":"his","state":"active","address":null,"since":null,"lastRead":null,"endedAt":null,"reason":null,"rights":[],"client":"cid"}]}"#;
-    assert_eq!(validate_accounts_json(bad_state).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_accounts_json(bad_state).err(), Some(ServiceError::BadAnswer));
     let bad_reason = br#"{"accounts":[{"id":"his","state":"ended","address":null,"since":null,"lastRead":null,"endedAt":null,"reason":"expired","rights":[],"client":"cid"}]}"#;
-    assert_eq!(validate_accounts_json(bad_reason).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_accounts_json(bad_reason).err(), Some(ServiceError::BadAnswer));
     let bad_id = br#"{"accounts":[{"id":"other","state":"none","address":null,"since":null,"lastRead":null,"endedAt":null,"reason":null,"rights":[],"client":"cid"}]}"#;
-    assert_eq!(validate_accounts_json(bad_id).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_accounts_json(bad_id).err(), Some(ServiceError::BadAnswer));
 
     // Duplicate key in connect answer drops the whole answer.
     let dup = br#"{"result":"rights","result":"connected"}"#;
-    assert_eq!(validate_connect_json(dup).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_connect_json(dup).err(), Some(ServiceError::BadAnswer));
 
     // Extra field in connect answer drops the whole answer.
     let extra_conn = br#"{"result":"connected","refresh_token":"SECRET"}"#;
-    assert_eq!(validate_connect_json(extra_conn).unwrap_err(), ServiceError::BadAnswer);
+    assert_eq!(validate_connect_json(extra_conn).err(), Some(ServiceError::BadAnswer));
 
     // Valid connect answers.
-    assert_eq!(validate_connect_json(br#"{"result":"connected"}"#).unwrap(), ConnectOutcome::Connected);
+    assert_eq!(validate_connect_json(br#"{"result":"connected"}"#), Ok(ConnectOutcome::Connected));
     assert_eq!(
-        validate_connect_json(br#"{"result":"other_account","address":"b@example.test"}"#).unwrap(),
-        ConnectOutcome::OtherAccount { address: "b@example.test".into() }
+        validate_connect_json(br#"{"result":"other_account","address":"b@example.test"}"#),
+        Ok(ConnectOutcome::OtherAccount { address: "b@example.test".into() })
     );
     assert_eq!(
-        validate_connect_json(br#"{"result":"failed","code":"switched_off"}"#).unwrap(),
-        ConnectOutcome::Failed { code: ConnectFailCode::SwitchedOff }
+        validate_connect_json(br#"{"result":"failed","code":"switched_off"}"#),
+        Ok(ConnectOutcome::Failed { code: ConnectFailCode::SwitchedOff })
     );
     assert_eq!(
-        validate_connect_json(br#"{"result":"failed","code":"brand_new_code"}"#).unwrap(),
-        ConnectOutcome::Failed { code: ConnectFailCode::Unknown }
+        validate_connect_json(br#"{"result":"failed","code":"brand_new_code"}"#),
+        Ok(ConnectOutcome::Failed { code: ConnectFailCode::Unknown })
     );
 
     // Extra field in disconnect answer drops the whole answer.
     assert_eq!(
-        validate_disconnect_json(br#"{"disconnected":true,"revokedAtGoogle":true,"extra":1}"#).unwrap_err(),
-        ServiceError::BadAnswer
+        validate_disconnect_json(br#"{"disconnected":true,"revokedAtGoogle":true,"extra":1}"#).err(),
+        Some(ServiceError::BadAnswer)
     );
     assert!(validate_disconnect_json(br#"{"disconnected":true,"revokedAtGoogle":false}"#).is_ok());
 }
 
 #[test]
 fn callback_navigation_gate_allows_only_document_navigation() {
-    let hdrs = |pairs: &[(&str, &str)]| {
+    let hdrs = |pairs: &[(&'static str, &'static str)]| {
         let mut h = HeaderMap::new();
         for (k, v) in pairs {
             h.insert(
-                axum::http::header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                HeaderValue::from_str(v).unwrap(),
+                axum::http::header::HeaderName::from_static(k),
+                HeaderValue::from_static(v),
             );
         }
         h
@@ -203,12 +209,11 @@ fn public_origin_validation() {
 }
 
 #[test]
-fn session_cookie_is_samesite_lax_for_oauth_return() {
+fn session_cookie_is_samesite_lax_for_oauth_return() -> TestResult {
     let cookies = server_account::util::session_cookies("tok", "csrf", true, true);
     for name in ["__Host-noevia_session=", "cowork_session="] {
         let Some(session) = cookies.iter().find(|c| c.starts_with(name)) else {
-            assert!(false, "missing {name} cookie");
-            return;
+            return Err(format!("missing {name} cookie").into());
         };
         assert!(
             session.contains("SameSite=Lax"),
@@ -216,19 +221,20 @@ fn session_cookie_is_samesite_lax_for_oauth_return() {
         );
         assert!(!session.contains("SameSite=Strict"));
     }
+    Ok(())
 }
 
 #[test]
 fn duplicate_keys_and_64kib_boundary_are_exact() {
     let dup_accts = br#"{"accounts":[],"accounts":[]}"#;
     assert_eq!(
-        validate_accounts_json(dup_accts).unwrap_err(),
-        ServiceError::BadAnswer
+        validate_accounts_json(dup_accts).err(),
+        Some(ServiceError::BadAnswer)
     );
     let dup_disc = br#"{"disconnected":false,"disconnected":true,"revokedAtGoogle":true}"#;
     assert_eq!(
-        validate_disconnect_json(dup_disc).unwrap_err(),
-        ServiceError::BadAnswer
+        validate_disconnect_json(dup_disc).err(),
+        Some(ServiceError::BadAnswer)
     );
 
     let base = br#"{"accounts":[]}"#;
@@ -244,7 +250,7 @@ fn duplicate_keys_and_64kib_boundary_are_exact() {
     over.push(b'\n');
     assert_eq!(over.len(), socket::MAX_RESPONSE_BYTES + 2);
     assert_eq!(
-        validate_accounts_json(&over).unwrap_err(),
-        ServiceError::BadAnswer
+        validate_accounts_json(&over).err(),
+        Some(ServiceError::BadAnswer)
     );
 }

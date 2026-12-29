@@ -225,10 +225,37 @@ struct LastTry {
     expires_at_ms: i64,
 }
 
+/// One value per mailbox, reached by its id, so there is no index that could be out of range.
+#[derive(Default)]
+struct PerMailbox<T> {
+    his: T,
+    novie: T,
+}
+
+impl<T> PerMailbox<T> {
+    fn get(&self, id: MailboxId) -> &T {
+        match id {
+            MailboxId::His => &self.his,
+            MailboxId::Novie => &self.novie,
+        }
+    }
+
+    fn get_mut(&mut self, id: MailboxId) -> &mut T {
+        match id {
+            MailboxId::His => &mut self.his,
+            MailboxId::Novie => &mut self.novie,
+        }
+    }
+
+    fn each_mut(&mut self) -> [&mut T; 2] {
+        [&mut self.his, &mut self.novie]
+    }
+}
+
 struct Inner {
-    pending: [Option<PendingFlow>; 2],
-    snapshots: [Option<Snapshot>; 2],
-    last_tries: [Option<LastTry>; 2],
+    pending: PerMailbox<Option<PendingFlow>>,
+    snapshots: PerMailbox<Option<Snapshot>>,
+    last_tries: PerMailbox<Option<LastTry>>,
 }
 
 type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
@@ -254,9 +281,9 @@ impl State {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
-                pending: [None, None],
-                snapshots: [None, None],
-                last_tries: [None, None],
+                pending: PerMailbox::default(),
+                snapshots: PerMailbox::default(),
+                last_tries: PerMailbox::default(),
             }),
             poll_slot: Arc::new(Semaphore::new(1)),
             action_slot: Arc::new(Semaphore::new(1)),
@@ -350,8 +377,8 @@ pub fn build_google_auth_url(
     mailbox: MailboxId,
     state: &str,
     code_challenge: &str,
-) -> Result<String, ()> {
-    let mut url = url::Url::parse(GOOGLE_AUTH_URL).map_err(|_| ())?;
+) -> Option<String> {
+    let mut url = url::Url::parse(GOOGLE_AUTH_URL).ok()?;
     url.query_pairs_mut()
         .append_pair("client_id", client_id)
         .append_pair("redirect_uri", redirect_uri)
@@ -362,8 +389,7 @@ pub fn build_google_auth_url(
         .append_pair("state", state)
         .append_pair("code_challenge", code_challenge)
         .append_pair("code_challenge_method", "S256");
-    let built = url.into();
-    Ok(built)
+    Some(url.into())
 }
 
 /// Validates and normalizes the server's configured public origin (never from request headers).
@@ -696,7 +722,7 @@ pub async fn before_sign_out(app: &Arc<App>, creds: &Creds) -> Option<String> {
 /// Clears any pending tries owned by the signed-out session.
 pub fn after_sign_out(app: &Arc<App>, session_hash: &str) {
     if let Ok(mut inner) = app.mail_connect.inner.lock() {
-        for slot in &mut inner.pending {
+        for slot in inner.pending.each_mut() {
             if slot
                 .as_ref()
                 .is_some_and(|p| ct_eq(p.session_hash.as_bytes(), session_hash.as_bytes()))
@@ -708,25 +734,26 @@ pub fn after_sign_out(app: &Arc<App>, session_hash: &str) {
 }
 
 async fn prune_stale_pending(app: &Arc<App>, owner_session_hash: &str, now: i64) {
-    let mut to_check: Vec<(usize, String)> = Vec::new();
+    let mut to_check: Vec<(MailboxId, String)> = Vec::new();
     if let Ok(mut inner) = app.mail_connect.inner.lock() {
-        for (idx, slot) in inner.pending.iter_mut().enumerate() {
+        for id in MailboxId::ALL {
+            let slot = inner.pending.get_mut(id);
             let expired = slot.as_ref().is_some_and(|p| now > p.expires_at_ms);
             if expired {
                 *slot = None;
             } else if let Some(p) = slot.as_ref() {
                 if !ct_eq(p.session_hash.as_bytes(), owner_session_hash.as_bytes()) {
-                    to_check.push((idx, p.session_hash.clone()));
+                    to_check.push((id, p.session_hash.clone()));
                 }
             }
         }
-        for slot in &mut inner.last_tries {
+        for slot in inner.last_tries.each_mut() {
             if slot.as_ref().is_some_and(|lt| now > lt.expires_at_ms) {
                 *slot = None;
             }
         }
     }
-    for (idx, sess_hash) in to_check {
+    for (id, sess_hash) in to_check {
         let app_c = Arc::clone(app);
         let hash_c = sess_hash.clone();
         let live = tokio::task::spawn_blocking(move || session_still_live(&app_c, &hash_c, now))
@@ -734,11 +761,12 @@ async fn prune_stale_pending(app: &Arc<App>, owner_session_hash: &str, now: i64)
             .unwrap_or(false);
         if !live {
             if let Ok(mut inner) = app.mail_connect.inner.lock() {
-                if inner.pending[idx]
+                let slot = inner.pending.get_mut(id);
+                if slot
                     .as_ref()
                     .is_some_and(|p| ct_eq(p.session_hash.as_bytes(), sess_hash.as_bytes()))
                 {
-                    inner.pending[idx] = None;
+                    *slot = None;
                 }
             }
         }
@@ -772,15 +800,12 @@ async fn handle_accounts(app: &Arc<App>, settings: &Settings, owner: &Owner) -> 
                 Ok(g) => g,
                 Err(_) => return no_store_json(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "Unavailable", "code": "service"})),
             };
-            let mut present = [false; 2];
             for row in &rows {
-                present[row.id.index()] = true;
-                let idx = row.id.index();
                 let has_client = row.client.as_deref().is_some_and(|c| !c.is_empty());
 
                 if row.state == MailState::Unknown {
                     // Mail service couldn't check Google: keep last known values and checkedAt.
-                    let prev = inner.snapshots[idx].clone();
+                    let prev = inner.snapshots.get(row.id).clone();
                     let (snap, last) = match prev {
                         Some(mut p) => {
                             let last_state = if p.state == MailState::Unknown {
@@ -793,45 +818,44 @@ async fn handle_accounts(app: &Arc<App>, settings: &Settings, owner: &Owner) -> 
                         }
                         None => (Snapshot::from_row(row, None), None),
                     };
-                    inner.snapshots[idx] = Some(snap.clone());
+                    *inner.snapshots.get_mut(row.id) = Some(snap.clone());
                     if row.id == MailboxId::Novie && !has_client {
                         continue;
                     }
-                    let lt = inner.last_tries[idx].as_ref();
+                    let lt = inner.last_tries.get(row.id).as_ref();
                     out.push(account_json(row.id, &snap, MailState::Unknown, last, lt));
                 } else {
                     let snap = Snapshot::from_row(row, Some(now_rfc.clone()));
-                    inner.snapshots[idx] = Some(snap.clone());
+                    *inner.snapshots.get_mut(row.id) = Some(snap.clone());
                     if row.id == MailboxId::Novie && !has_client {
                         continue;
                     }
-                    let effective = if inner.pending[idx].is_some()
+                    let effective = if inner.pending.get(row.id).is_some()
                         && matches!(row.state, MailState::None | MailState::Ended)
                     {
                         MailState::Waiting
                     } else {
                         row.state
                     };
-                    let lt = inner.last_tries[idx].as_ref();
+                    let lt = inner.last_tries.get(row.id).as_ref();
                     out.push(account_json(row.id, &snap, effective, None, lt));
                 }
             }
             // If `novie` disappeared from the service answer, clear its cached client flag.
-            if !present[MailboxId::Novie.index()] {
-                if let Some(s) = inner.snapshots[MailboxId::Novie.index()].as_mut() {
+            if !rows.iter().any(|row| row.id == MailboxId::Novie) {
+                if let Some(s) = inner.snapshots.get_mut(MailboxId::Novie).as_mut() {
                     s.has_client = false;
                 }
             }
             note_op(&app.mail_connect, "accounts", "ok", None, since);
         }
         Err(err) => {
-            let mut inner = match app.mail_connect.inner.lock() {
+            let inner = match app.mail_connect.inner.lock() {
                 Ok(g) => g,
                 Err(_) => return no_store_json(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "Unavailable", "code": "service"})),
             };
             for id in MailboxId::ALL {
-                let idx = id.index();
-                let snap = inner.snapshots[idx].as_ref();
+                let snap = inner.snapshots.get(id).as_ref();
                 if id == MailboxId::Novie && !snap.is_some_and(|s| s.has_client) {
                     continue;
                 }
@@ -846,7 +870,7 @@ async fn handle_accounts(app: &Arc<App>, settings: &Settings, owner: &Owner) -> 
                     }
                     None => (Snapshot::empty(), None),
                 };
-                let lt = inner.last_tries[idx].as_ref();
+                let lt = inner.last_tries.get(id).as_ref();
                 out.push(account_json(id, &view, MailState::Unknown, last, lt));
             }
             note_op(
@@ -955,7 +979,7 @@ async fn handle_connect(
     let state_token = random_b64url_32();
     let verifier = random_b64url_32();
     let challenge = pkce_challenge_s256(&verifier);
-    let Ok(url) = build_google_auth_url(client_id, &redirect, id, &state_token, &challenge) else {
+    let Some(url) = build_google_auth_url(client_id, &redirect, id, &state_token, &challenge) else {
         note_op(&app.mail_connect, "connect", "bad_url", Some(id), since);
         return no_store_json(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -984,10 +1008,10 @@ async fn handle_connect(
             );
         };
         if row.state != MailState::Unknown {
-            inner.snapshots[id.index()] =
+            *inner.snapshots.get_mut(id) =
                 Some(Snapshot::from_row(row, Some(format_rfc3339_secs(now))));
         }
-        inner.pending[id.index()] = Some(flow);
+        *inner.pending.get_mut(id) = Some(flow);
     }
     note_op(&app.mail_connect, "connect", "ok", Some(id), since);
     no_store_json(StatusCode::OK, &json!({ "url": url, "until": until }))
@@ -1013,15 +1037,12 @@ async fn handle_disconnect(app: &Arc<App>, settings: &Settings, id: MailboxId) -
         Ok(reply) if reply.disconnected => {
             let now = app.mail_connect.now_ms();
             if let Ok(mut inner) = app.mail_connect.inner.lock() {
-                inner.pending[id.index()] = None;
-                inner.last_tries[id.index()] = None;
-                let has_client = inner.snapshots[id.index()]
-                    .as_ref()
-                    .is_some_and(|s| s.has_client);
-                let address = inner.snapshots[id.index()]
-                    .as_ref()
-                    .and_then(|s| s.address.clone());
-                inner.snapshots[id.index()] = Some(Snapshot {
+                *inner.pending.get_mut(id) = None;
+                *inner.last_tries.get_mut(id) = None;
+                let snapshot = inner.snapshots.get_mut(id);
+                let has_client = snapshot.as_ref().is_some_and(|s| s.has_client);
+                let address = snapshot.as_ref().and_then(|s| s.address.clone());
+                *snapshot = Some(Snapshot {
                     state: MailState::Ended,
                     address,
                     since: None,
@@ -1137,15 +1158,15 @@ async fn handle_back(
                     },
                 );
             };
-            let mut matched_idx = None;
-            for (idx, slot) in inner.pending.iter().enumerate() {
-                if let Some(p) = slot.as_ref() {
+            let mut matched = None;
+            for id in MailboxId::ALL {
+                if let Some(p) = inner.pending.get(id).as_ref() {
                     if ct_eq(&p.state_hash, &hash) {
-                        matched_idx = Some(idx);
+                        matched = Some(id);
                     }
                 }
             }
-            matched_idx.and_then(|idx| inner.pending[idx].take())
+            matched.and_then(|id| inner.pending.get_mut(id).take())
         }
         None => None,
     };
@@ -1216,14 +1237,14 @@ async fn handle_back(
     let (result, outcome_word) = match outcome {
         Ok(ConnectOutcome::Connected) => {
             if let Ok(mut inner) = app.mail_connect.inner.lock() {
-                inner.last_tries[flow.mailbox.index()] = None;
+                *inner.last_tries.get_mut(flow.mailbox) = None;
             }
             (BackResult::Connected, "connected")
         }
         Ok(ConnectOutcome::OtherAccount { address }) => {
             let now = app.mail_connect.now_ms();
             if let Ok(mut inner) = app.mail_connect.inner.lock() {
-                inner.last_tries[flow.mailbox.index()] = Some(LastTry {
+                *inner.last_tries.get_mut(flow.mailbox) = Some(LastTry {
                     address,
                     at: format_rfc3339_secs(now),
                     expires_at_ms: now.saturating_add(LAST_TRY_TTL_MS),
@@ -1255,12 +1276,12 @@ async fn handle_back(
                         if let Ok(mut inner) = app.mail_connect.inner.lock() {
                             for row in &rows {
                                 if row.state != MailState::Unknown {
-                                    inner.snapshots[row.id.index()] =
+                                    *inner.snapshots.get_mut(row.id) =
                                         Some(Snapshot::from_row(row, Some(now_rfc.clone())));
                                 }
                             }
                             if is_connected {
-                                inner.last_tries[flow.mailbox.index()] = None;
+                                *inner.last_tries.get_mut(flow.mailbox) = None;
                             }
                         }
                         if is_connected {

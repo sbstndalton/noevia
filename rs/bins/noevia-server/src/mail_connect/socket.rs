@@ -60,13 +60,6 @@ impl MailboxId {
             Self::Novie => "https://www.googleapis.com/auth/gmail.modify",
         }
     }
-
-    pub fn index(self) -> usize {
-        match self {
-            Self::His => 0,
-            Self::Novie => 1,
-        }
-    }
 }
 
 /// Closed list of mailbox states.
@@ -353,12 +346,12 @@ pub fn validate_accounts_json(line: &[u8]) -> Result<Vec<AccountRow>, ServiceErr
     if parsed.accounts.len() > MailboxId::ALL.len() {
         return Err(ServiceError::BadAnswer);
     }
-    let mut seen_ids = [false; 2];
+    let mut seen_ids: Vec<MailboxId> = Vec::new();
     for row in &parsed.accounts {
-        if seen_ids[row.id.index()] {
+        if seen_ids.contains(&row.id) {
             return Err(ServiceError::BadAnswer);
         }
-        seen_ids[row.id.index()] = true;
+        seen_ids.push(row.id);
         if let Some(addr) = row.address.as_deref() {
             if !valid_address(addr) {
                 return Err(ServiceError::BadAnswer);
@@ -382,7 +375,7 @@ pub fn validate_accounts_json(line: &[u8]) -> Result<Vec<AccountRow>, ServiceErr
         if row.rights.len() > 2 {
             return Err(ServiceError::BadAnswer);
         }
-        if row.rights.len() == 2 && row.rights[0] == row.rights[1] {
+        if matches!(row.rights.as_slice(), [a, b] if a == b) {
             return Err(ServiceError::BadAnswer);
         }
         if let Some(client) = row.client.as_deref() {
@@ -504,12 +497,15 @@ async fn exchange(
             if available.is_empty() {
                 break;
             }
-            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-                if buf.len() + pos > MAX_RESPONSE_BYTES {
+            // Two parts only when there is a newline: the line before it, and the rest.
+            let mut parts = available.splitn(2, |&b| b == b'\n');
+            if let (Some(head), Some(_)) = (parts.next(), parts.next()) {
+                if buf.len() + head.len() > MAX_RESPONSE_BYTES {
                     return Err(ServiceError::Oversized);
                 }
-                buf.extend_from_slice(&available[..pos]);
-                reader.consume(pos + 1);
+                let used = head.len() + 1;
+                buf.extend_from_slice(head);
+                reader.consume(used);
                 saw_nl = true;
                 break;
             }
