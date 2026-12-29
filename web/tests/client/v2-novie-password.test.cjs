@@ -447,8 +447,13 @@ for (const b of BUTTONS) {
     await d.waitFor(() => d.q(b.there) && d.q(b.press), { what: 'the button' });
     return { m, tab };
   };
-  const looksDone = (d) => !d.q(b.there) || (b.done && !!d.q(b.done));
+  const looksDone = (d) => !d.q(b.there) || (!!b.done && !!d.q(b.done));
   const isDone = (d) => (b.done ? !!d.q(b.done) : !d.q(b.there));
+  /** What became of a press on the page can open the list, and a button behind a window can't be pressed: he closes it first. */
+  const pressAgain = async (d, tab) => {
+    if (!b.panel) { await d.act(async () => { tab.keys.show(false); }); await d.waitFor(() => !d.q('[data-novie-keys]') && !d.q(b.press).closest('[aria-hidden="true"]'), { what: 'the page without a window' }); }
+    await d.click(d.q(b.press));
+  };
 
   test(`${b.name}: a line that breaks`, () => withDom(server, {}, async (d) => {
     const { m, tab } = await start(d);
@@ -464,7 +469,7 @@ for (const b of BUTTONS) {
     await d.act(() => tab.open());
     await d.waitFor(() => d.q(b.there) && d.q(b.press) && !d.q(b.press).disabled, { what: 'the button again' });
     if (b.done !== '[data-novie-tab="locked"]') assert.equal(isDone(d), false);
-    await d.click(d.q(b.press));
+    await pressAgain(d, tab);
     await d.waitFor(() => isDone(d), { what: 'done' });
   }));
 
@@ -476,7 +481,7 @@ for (const b of BUTTONS) {
   }));
 
   test(`${b.name}: an answer that comes late, and a refusal`, () => withDom(server, {}, async (d) => {
-    const { m } = await start(d);
+    const { m, tab } = await start(d);
     m.says[b.step] = () => refuse('door_failed', {}, 503);
     await d.click(d.q(b.press));
     await d.settle(30);
@@ -484,7 +489,7 @@ for (const b of BUTTONS) {
     assert.match(d.q(b.says)?.textContent ?? '', /didn’t get through|went wrong/);
     let go;
     m.says[b.step] = (body) => new Promise((r) => { go = () => r(m.answers[b.step](body)); });
-    await d.click(d.q(b.press));
+    await pressAgain(d, tab);
     await d.waitFor(() => go, { what: 'the request' });
     await d.settle(30);
     assert.equal(looksDone(d), false, 'nobody has answered yet');
