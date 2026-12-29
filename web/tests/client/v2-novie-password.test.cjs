@@ -289,7 +289,7 @@ test('opened with the password he sets nothing, allows nothing, adds nothing, an
   await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
   const answers = () => [!!d.q('[data-novie-allow]'), !!d.q('[data-novie-deny]'), !!d.q('[data-novie-ask-less]')];
   assert.deepEqual(answers(), [false, true, true]);
-  assert.equal(d.q('[data-novie-ask] [data-can-allow]'), null, 'and nobody hears that he can allow');
+  assert.equal(!!d.q('[data-novie-ask] [data-can-allow]'), false, 'and nobody hears that he can allow');
   // Her door says that a tap is enough, and only `false` says so: then it is enough here as well. The Diary stays shut.
   for (const [said, want] of [[true, [false, true, true]], [null, [false, true, true]], [false, [true, true, false]]]) {
     m.she.tap = said;
