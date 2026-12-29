@@ -15,6 +15,8 @@ export interface Her {
   asleepOver: boolean;
   /** She has written to him first, and he hasn't seen it yet. */
   wrote: boolean;
+  /** She asks him something and waits for his answer. Never what: that stands only on its own card, on her page. False while she is locked or out of reach: then nobody knows. */
+  asks: boolean;
   /** How many passkeys open her, and whether he still has to read that one was added. Null: locked, or an older door that doesn't say. */
   keys?: { count: number; news: boolean } | null;
   /** What has opened her here. With `password` she can't be offered the Diary. Null: locked, or an older door that knows only passkeys. */
@@ -27,20 +29,39 @@ export interface Her {
 /** Older than this, nobody knows any more how she is: the page asks every minute or two. */
 const STALE_MS = 180_000;
 let stale: ReturnType<typeof setTimeout> | undefined;
-const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, stop: null };
+const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, asks: false, stop: null };
 let her = NOBODY;
+/** The object of her talk has her open here, and speaks for her. While it doesn't (her page was not opened yet, she is locked, her door gave no answer) data/novie-asks.ts asks. */
+let held = false;
+export const herIsHeld = (): boolean => held;
 const readers = new Set<() => void>();
 
-export function tellHer(next: Her | null): void {
+/** `asksUntil`: until when her question can be answered, by this device's clock; 0 or not there: she asks nothing. */
+export type HerTold = Omit<Her, 'asks'> & { asksUntil?: number };
+let ends: ReturnType<typeof setTimeout> | undefined;
+/** Her question is over when its time is, also if nobody comes to say so. */
+function endsAt(until: number): boolean {
+  clearTimeout(ends);
+  const left = until - Date.now();
+  if (!(left > 0)) return false;
+  ends = setTimeout(() => put({ ...her, asks: false }), left);
+  (ends as { unref?: () => void }).unref?.();
+  return true;
+}
+/** While nobody else speaks for her: only that she asks. */
+export function tellAsks(until: number): void { if (!held) put({ ...her, asks: endsAt(until) }); }
+export function tellHer(next: HerTold | null): void {
+  held = next?.at === 'open';
   clearTimeout(stale);
   if (next?.mood) {
     stale = setTimeout(() => { put({ ...her, mood: null, working: false, running: false, asleepOver: false, wrote: false }); }, STALE_MS);
     (stale as { unref?: () => void }).unref?.();
   }
-  put(next ?? NOBODY);
+  const { asksUntil = 0, ...rest } = next ?? NOBODY as HerTold;
+  put({ ...rest, asks: endsAt(asksUntil) });
 }
 function put(to: Her): void {
-  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && to.stop === her.stop) return;
+  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.asks === her.asks && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && to.stop === her.stop) return;
   her = to;
   for (const fn of [...readers]) fn();
 }

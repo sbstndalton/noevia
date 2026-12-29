@@ -2544,7 +2544,7 @@ test('how often she is asked: every few seconds while she does something elsewhe
     const tab = new NovieTab('u1', m.deps);
     const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
     await tab.open();
-    assert.equal(await asks(120), 2, 'he looks at another page');
+    assert.equal(await asks(120), 6, 'he looks at another page: a question of hers waits five minutes at most');
     const looks = () => m.asked.filter((a) => a.p === '/status').length;
     await asks(10); let was = looks(); await tab.back(); assert.equal(looks(), was + 1, 'he comes back to the app, on another page');
     now += 5000; const hers = tab.subscribe(() => {}); was = looks(); await tab.back(); assert.equal(looks(), was, 'her own page asks by itself'); hers();
