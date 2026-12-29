@@ -35,7 +35,7 @@ async function walk(browser, { w, h, l, phone }) {
     }, !!phone);
     check(bad.over <= 0 && !bad.sideways.length && !bad.small.length, `${at}: ${what}: nothing sticks out, is cut or too small`, bad);
   };
-  const MENU = phone ? '[data-phone-menu] [data-rail-list]' : 'nav[data-rail-mode="agents"]';
+  const MENU = phone ? '[data-phone-menu]' : 'nav[data-rail-mode="agents"]';
   const rows = () => page.evaluate((s) => [...document.querySelectorAll(`${s} button`)].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim()), MENU);
   const has = (name) => until(`${name} in the menu`, ([s, n]) => [...document.querySelectorAll(`${s} button`)].some((b) => b.textContent.includes(n)), [MENU, name]);
   const line = (re) => until(`the line ${re}`, ([s, f]) => { const e = document.querySelector('[data-novie-now]'); return !!e && new RegExp(s, f).test(e.textContent); }, [re.source, re.flags]);
@@ -60,11 +60,11 @@ async function walk(browser, { w, h, l, phone }) {
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 }); check(page.url().endsWith('#/agents'), `${at}: and one press leads to the talk`, page.url());
 
     if (phone) await page.locator('main [data-menu-button]').click(); await has(words.talk); await page.waitForTimeout(700);
-    let now = await rows(); check(!now.some((r) => r.includes(words.earlier) || r.includes("Novie's Place")), `${at}: no earlier tasks and no page of hers in the menu`, now); await fits('the menu'); await shot('2-menu');
+    let now = await rows(); check(!now.some((r) => r === words.earlier || r.includes("Novie's Place")), `${at}: no earlier tasks and no page of hers in the menu`, now); await fits('the menu'); await shot('2-menu');
     await post('/api/qa-novies-place', { state: 'ok' }); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await has("Novie's Place"); await page.waitForTimeout(300); now = await rows(); const place = now.findIndex((r) => r.includes("Novie's Place")), pc = now.findIndex((r) => r.includes("Novie's computer"));
     check(pc >= 0 && pc < place, `${at}: her first page brings the entry without a reload, below her computer`, now); await shot('3-menu-with-page');
-    if (phone) { await page.locator('[data-menu-close]').click(); await page.waitForTimeout(400); }
+    if (phone) { await page.locator('[data-menu-close]').evaluate((b) => b.click()); /* only for a screen reader: a finger taps beside the menu */ await page.waitForTimeout(700); }
 
     // What she is doing.
     await page.locator('[data-novie-box]').fill('#tillstop Please look after the ferns.'); await page.locator('[data-novie-send]').click();

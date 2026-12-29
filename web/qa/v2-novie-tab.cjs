@@ -196,7 +196,7 @@ async function walk(browser, size, scheme) {
     const words = await page.evaluate(() => [localStorage, sessionStorage].map((s) => JSON.stringify(s)).join('') + document.title + location.href + document.cookie);
     check(!words.includes(WORD) && !words.includes('lemon') && !words.includes('noevia_novie_pass'), `${at}: nothing of it in the browser's stores`);
     await page.reload();
-    await page.getByText('Still answering.').waitFor({ timeout: 15000 });
+    await page.locator('[data-novie-now]', { hasText: /^Answering · \d+:\d\d$/ }).waitFor({ timeout: 15000 });
     check(await page.locator('[data-novie-him]').count() === 6, `${at}: a reload finds the chat and the running answer again`, await page.locator('[data-novie-him]').count());
     await page.locator('[data-novie-stop]').click();
     await answered(6);
@@ -239,7 +239,7 @@ async function walk(browser, size, scheme) {
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 15000 });
-    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
+    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.locator('[data-novie-now]', { hasText: /nswering/ }).count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
     await door(base, { novie: 'awake' });
