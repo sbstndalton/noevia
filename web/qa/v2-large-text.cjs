@@ -36,7 +36,9 @@ const measure = (scale) => {
   }
   // Only what is on top counts: a page under an open window is not read.
   const top = texts.filter(({ b, e }) => { const x = (b.left + b.right) / 2, y = (b.top + b.bottom) / 2; if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return false; const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h) || h.contains(e)); });
-  const over = []; for (let i = 0; i < top.length; i += 1) for (let j = i + 1; j < top.length; j += 1) { const a = top[i], c = top[j]; if (a.e === c.e) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
+  // (So does the line that leads to what is new from her, or to her question; two of them may not lie on each other.)
+  const floats = (e) => !!e.closest('.nt-below');
+  const over = []; for (let i = 0; i < top.length; i += 1) for (let j = i + 1; j < top.length; j += 1) { const a = top[i], c = top[j]; if (a.e === c.e || floats(a.e) !== floats(c.e)) continue; const x = Math.min(a.b.right, c.b.right) - Math.max(a.b.left, c.b.left), y = Math.min(a.b.bottom, c.b.bottom) - Math.max(a.b.top, c.b.top); if (x > 3 && y > Math.min(a.line, c.line) * 0.35) over.push(`${a.words} × ${c.words}`); }
   // Cut off at the side: only a line that ends in "…" may be, or one that can be pushed along.
   const cut = texts.filter(({ r, b, e }) => { if (r.right <= Math.min(b.right, innerWidth) + 3 && r.left >= b.left - 3) return false; for (let p = e; p && p !== document.body; p = p.parentElement) { const s = getComputedStyle(p); if (s.textOverflow === 'ellipsis' || s.webkitLineClamp !== 'none' || (/auto|scroll/.test(s.overflowX) && p.scrollWidth > p.clientWidth + 1)) return false; } return true; }).map((t) => t.words);
   // Covered: two texts that move together (the same page, nothing that stays in place) and lie on each other, whichever is on top.
@@ -216,8 +218,9 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             await p.evaluate(() => { const begin = document.querySelector('[data-novie-ask] [data-request-start]'); let q = begin.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; q.scrollTop += begin.getBoundingClientRect().top - q.getBoundingClientRect().top - 12; }); await stands();
             await to(-now * 0.5); await stands(); const back = !await off(); check(back, `${at} ${name}: gone and come back, read from its beginning to its end: on${back ? '' : ` (${await after()})`}`);
             await grow(''); await stands();
-            if (SCALE !== 100) { // (At 100 % the page is compared as it stands here, so her question stays.)
-              await p.evaluate(() => { const begin = document.querySelector('[data-novie-ask] [data-request-start]'); let q = begin.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; q.scrollTop += begin.getBoundingClientRect().top - q.getBoundingClientRect().top - 12; }); await stands(); await to(-line * 0.5); await stands();
+            // Read once more, so that it stands the same way at the end wherever this runs. (At 100 % the page is compared as it stands here, so her question stays.)
+            await p.evaluate(() => { const begin = document.querySelector('[data-novie-ask] [data-request-start]'); let q = begin.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; q.scrollTop += begin.getBoundingClientRect().top - q.getBoundingClientRect().top - 12; }); await stands(); await to(-line * 0.5); await stands();
+            if (SCALE !== 100) {
               await allow.evaluate((b) => b.scrollIntoView({ block: 'center' })); await stands(); await allow.click({ timeout: 5000 }).catch(() => {}); for (let i = 0; i < 20 && await p.locator('[data-novie-ask]').count(); i += 1) { await p.clock.runFor(300); await wait(100); }
               check(await p.locator('[data-novie-ask]').count() === 0, `${at} ${name}, ${how}: read, in sight and standing still, a press on "Allow" counts`);
             }
