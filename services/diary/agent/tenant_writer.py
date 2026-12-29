@@ -587,14 +587,13 @@ def connect(database, **kwargs) -> sqlite3.Connection:
     if uid is not None:
         kwargs["cached_statements"] = 0
     conn = sqlite3.connect(database, **kwargs)
-    conn.execute("PRAGMA secure_delete = ON")  # what is deleted is overwritten, not only let go of
     conn.set_authorizer(_authorizer(uid))
     return conn
 
 
 def rewrite(path) -> None:
-    """The database file written anew, so that nothing of what was deleted before is left between its pages (also from
-    releases that did not overwrite it). The caller holds the tenant's writer lock. A connection of its own: SQLite
+    """The database file written anew, so that nothing of what was deleted before is left between its pages: SQLite
+    only lets go of them. Done for a deletion; overwriting at every write would slow each one down. The caller holds the tenant's writer lock. A connection of its own: SQLite
     attaches a scratch database for this, which `connect` refuses."""
     uid = tenant_of(path)
     if uid is not None and is_writer(uid) and not held(uid):
