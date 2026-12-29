@@ -102,7 +102,8 @@ Her door keeps it, counts the tries, sets the pauses and decides what a session 
 error, header, address or file; the body, the text and the line that held it are wiped after use. What the network library, `ssh` and the
 browser keep for a moment is out of the app's hands. On the page it is in the box and in one object, in no attribute, storage or address.
 It outlives the turning of a phone and goes when it was used, when he leaves the page, when she locks and at a sign-out. The browser's
-password manager gets a user name of its own, `Novie`, so that the entry for Noevia is neither offered nor replaced.
+password manager gets a user name of its own, `Novie`, and so is asked to keep an entry beside the one for Noevia. A phone may still offer the
+Noevia one, because the address is the same. Taken, it goes to her door as a wrong try and opens nothing.
 
 **Locked.** The passkey stands first and "Use a password" below it. In a browser that knows no passkeys the password stands first. The
 page can't know whether one is set, because her door tells nobody who isn't in: a wrong password and none at all are the same answer, and
@@ -121,8 +122,11 @@ step answers with her door's own list, and the page shows nothing else: a sessio
 with the password closes only what the password has opened.
 
 **A new device.** `signins` in `status` rises when a device her door doesn't know opens her with the password. Every other open page then
-says so, until he has said "That was me". "That wasn't me" ends that session, removes the password and leads to setting a new one. The
-browser's id for this is random, kept in `noevia.v2.novieTab.device`, and opens nothing.
+says so, until he has said "That was me". Her door takes that for every new device there is. So with several there is one answer for all, and the
+list is fetched once more right before it: when somebody stands in it who wasn't shown, the page shows them and says nothing for him. A door whose
+`password` in `status` has `"seen_names": true` is told which ones he means (`sessions`), and each has its own answer. "That wasn't me" ends that session, removes the password and leads to setting a new one. The
+browser's id for this is random, kept in `noevia.v2.novieTab.device`, and opens nothing. It stays there after a sign-out: the next one who opens her
+with the password in that browser is no new device.
 
 **What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
 doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says

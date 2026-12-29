@@ -71,6 +71,8 @@ export const NB_NO_PASSWORD: Record<PasswordKey, string> = {
   "password.open.still": "Det virket ikke. Den er fortsatt åpen.",
   "password.new.title": "En ny enhet åpnet Novie",
   "password.new.me": "Det var meg",
+  "password.new.allMe": "Alle var meg",
+  "password.new.more": "En enhet til har åpnet Novie i mellomtiden. Se på alle, og svar så.",
   "password.new.notMe": "Det var ikke meg",
   "password.new.about": "«Det var ikke meg» lukker den og fjerner passordet. Så lager du et nytt.",
   "password.new.less": "Her kan du lukke den. For å fjerne passordet også, åpne Novie med en tilgangsnøkkel.",

@@ -71,6 +71,8 @@ export const NL_NL_PASSWORD: Record<PasswordKey, string> = {
   "password.open.still": "Dat is niet gelukt. Het is nog open.",
   "password.new.title": "Een nieuw apparaat heeft Novie geopend",
   "password.new.me": "Dat was ik",
+  "password.new.allMe": "Dat was ik allemaal",
+  "password.new.more": "Intussen heeft nog een apparaat Novie geopend. Bekijk ze allemaal en antwoord dan.",
   "password.new.notMe": "Dat was ik niet",
   "password.new.about": "‘Dat was ik niet’ sluit het en verwijdert het wachtwoord. Daarna stel je een nieuw in.",
   "password.new.less": "Hier kun je het sluiten. Om ook het wachtwoord te verwijderen open je Novie met een toegangssleutel.",

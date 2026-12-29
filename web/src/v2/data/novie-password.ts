@@ -37,7 +37,9 @@ export interface PasswordState {
   said: 'set' | 'removed' | 'closed' | null;
   /** What is open, as her door said it last. Null: not known. */
   list: Session[] | null;
-  listWhy: Code | 'still' | null;
+  listWhy: Code | 'still' | 'more' | null;
+  /** Her door takes "That was me" for the sessions that are named. Without it the answer counts for every new device there is. */
+  names: boolean;
   /** What is being closed: a session, or `all`. */
   closing: string | null;
 }
@@ -60,7 +62,7 @@ export interface PasswordDeps {
 export const LEAST = 12, MOST_SIGNS = 200;
 const DEVICE = 'noevia.v2.novieTab.device', UNTIL = 'noevia.v2.novieTab.passwordUntil.';
 const A_DAY = 86_400_000;
-const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, closing: null };
+const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, closing: null };
 
 /** So that her door knows a new device from one it has seen. It opens nothing and says nothing about him. */
 export function deviceId(): string {
@@ -103,6 +105,7 @@ export class NoviePassword {
   /** The number of new devices her door had counted when the list was fetched last. */
   private signins = 0;
   private leaving = false;
+  private looking = false;
 
   constructor(private readonly userId: string, private readonly deps: PasswordDeps) {}
 
@@ -156,8 +159,10 @@ export class NoviePassword {
 
   /** Asks once whether her door knows passwords. An older one doesn't, and then there is no box. */
   async look(): Promise<void> {
-    if (this.state.can !== null || this.closed) return;
+    if (this.state.can !== null || this.looking || this.closed) return;
+    this.looking = true;
     try { const { can } = await this.deps.ask<{ can?: boolean }>('/password', { step: 'can' }); this.set({ can: can === true }); } catch { /* nobody knows: nothing is offered, and it is asked again */ }
+    this.looking = false;
   }
   show = (asked = true): void => { if (!asked) this.words.open = ''; this.set({ asked, why: null }); };
   /** Her door takes no try just now. */
@@ -192,6 +197,7 @@ export class NoviePassword {
   told(s: { password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown }): void {
     if (this.closed) return;
     const set = (s.password as { set?: unknown } | null | undefined)?.set, how = s.with === 'passkey' || s.with === 'password' ? s.with : null;
+    const names = (s.password as { seen_names?: unknown } | null | undefined)?.seen_names === true;
     const first = !this.open, was = { with: this.state.with, session: this.session };
     this.open = true;
     this.words.open = '';
@@ -201,7 +207,7 @@ export class NoviePassword {
     // Opened with something less by now, in another tab: what only a passkey may do goes.
     const less = this.state.form && how !== 'passkey';
     if (less) this.wipe();
-    if (first || less || set !== this.state.set || how !== this.state.with) this.set({ ...(first ? { asked: false, busy: false, why: null, ends: 0, ended: false } : {}), ...(less ? { form: false, signs: 0, easy: null } : {}), can: true, set, with: how });
+    if (first || less || set !== this.state.set || how !== this.state.with || names !== this.state.names) this.set({ ...(first ? { asked: false, busy: false, why: null, ends: 0, ended: false } : {}), ...(less ? { form: false, signs: 0, easy: null } : {}), can: true, set, with: how, names });
     // He has changed from the password to his passkey on this page: the session before that is nobody's any more.
     if (how === 'passkey' && was.with === 'password' && was.session && was.session !== this.session) { void this.step({ step: 'close', session: was.session }).catch(() => undefined); }
     const signins = typeof s.signins === 'number' ? s.signins : 0;
@@ -267,8 +273,18 @@ export class NoviePassword {
     // Only when her door says so itself.
     if (this.state.set === false && this.state.with === 'passkey') { this.set({ said: 'closed', form: true, why: null }); this.deps.show(); }
   }
-  /** "That was me", for all of them, on all his devices. */
-  async known(): Promise<void> { await this.end('known', [{ step: 'seen' }]); }
+  /** "That was me", on all his devices, for the ones he had before him. A door that takes no names clears the mark of every new device there is: so the list is fetched once more
+   *  right before, and when somebody stands in it who wasn't shown, he is shown and nothing is said for him. */
+  async known(shown: string[]): Promise<void> {
+    if (this.state.closing) return;
+    if (this.state.names) { await this.end('known', [{ step: 'seen', sessions: shown }]); return; }
+    this.set({ closing: 'known', listWhy: null, said: null });
+    await this.fetch();
+    this.set({ closing: null });
+    if (!this.state.list) return; // nobody can say who is there: nothing is said either
+    if (this.news().some((s) => !shown.includes(s.session))) { this.set({ listWhy: 'more' }); return; }
+    if (this.news().length) await this.end('known', [{ step: 'seen' }]);
+  }
 
   // ── Setting it ────────────────────────────────────────────────────────────────────────────
 

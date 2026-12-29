@@ -244,6 +244,10 @@ const CASES = [
     const known = await make(SMALL, 'hers'), others = [await make(SMALL, 'none'), await make(LARGE, 'none')];
     await open(known.page, base); await unlock(known.page);
     for (const [i, o] of others.entries()) { await door({ place: i ? 'internet DE' : 'home' }); await open(o.page, base); await word(o.page).waitFor({ timeout: 10000 }); await enter(o.page, WORD); await isOpen(o.page); }
+    // Two new ones: "That wasn't me" for each, one "That was me" for both.
+    await back(known.page); await known.page.locator('[data-novie-new-sign-in]').nth(1).waitFor({ timeout: 10000 }); await looks(known, 'several-new');
+    check(await known.page.locator('[data-novie-were-me]').count() === 1 && await known.page.locator('[data-novie-was-me]').count() === 0 && await known.page.locator('[data-novie-not-me]').count() === 2, 'several: one answer says that all of them were him');
+    await known.page.waitForTimeout(700); await known.page.locator('[data-novie-were-me]').click(); await known.page.locator('[data-novie-new-sign-in]').first().waitFor({ state: 'detached', timeout: 8000 });
     await panel(known); await known.page.locator('[data-novie-session]').nth(2).waitFor({ timeout: 8000 });
     const text = await known.page.locator('[data-novie-sessions]').innerText();
     check(/Heimnetz/.test(text) && /Deutschland/.test(text), 'several: from where, in his language'); await known.page.locator('[data-novie-sessions]').scrollIntoViewIfNeeded(); await looks(known, 'several-list', '[data-novie-sessions]');

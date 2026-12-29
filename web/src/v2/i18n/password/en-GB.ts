@@ -70,6 +70,8 @@ export const EN_GB_PASSWORD = {
   "password.open.still": "That didn’t work. It is still open.",
   "password.new.title": "A new device opened Novie",
   "password.new.me": "That was me",
+  "password.new.allMe": "These were all me",
+  "password.new.more": "Another device has opened Novie in the meantime. Look at all of them, then answer.",
   "password.new.notMe": "That wasn’t me",
   "password.new.about": "“That wasn’t me” closes it and removes the password. Then you set a new one.",
   "password.new.less": "Here you can close it. To remove the password too, open Novie with a passkey.",

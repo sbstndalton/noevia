@@ -26,6 +26,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// 200 letters of any kind, a device's id and its name.
 const BODY: usize = 4 * 1024;
+/// More new devices at once than anybody has.
+const NAMES: usize = 50;
 /// The door ends a session that the password has opened after four hours.
 const LONGEST_S: i64 = 4 * 3600;
 /// An unlock no door gives out. A door that knows sessions says that it isn't good; an older one doesn't know the
@@ -299,8 +301,17 @@ enum Which {
     List {},
     Close { session: Id },
     CloseAll {},
-    Seen {},
+    /// Without names: every new device there is.
+    Seen {
+        #[serde(default, deserialize_with = "named")]
+        sessions: Option<Vec<Id>>,
+    },
     NotMe { session: Id },
+}
+
+/// Names are there or not. A `null` is a mistake, not "all of them".
+fn named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Id>>, D::Error> {
+    Vec::deserialize(d).map(Some)
 }
 
 /// What is open. Every step answers with the door's own list as it is then, and nothing is made up here.
@@ -310,7 +321,14 @@ pub async fn sessions(settings: &Settings, pass: Option<Pass>, body: Body) -> Re
     // To close something has places of its own, like Deny.
     let (lane, mut fields) = match which {
         Which::List {} => (&settings.shorts, json!({})),
-        Which::Seen {} => (&settings.shorts, json!({"step": "seen"})),
+        Which::Seen { sessions: None } => (&settings.shorts, json!({"step": "seen"})),
+        Which::Seen {
+            sessions: Some(names),
+        } if (1..=NAMES).contains(&names.len()) => (
+            &settings.shorts,
+            json!({"step": "seen", "sessions": names}),
+        ),
+        Which::Seen { .. } => return Err(bad_request()),
         Which::CloseAll {} => (&settings.urgent, json!({"step": "close_all"})),
         Which::Close { session } => (
             &settings.urgent,

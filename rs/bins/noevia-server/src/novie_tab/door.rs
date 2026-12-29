@@ -362,6 +362,13 @@ pub enum With {
 #[derive(Serialize, Deserialize)]
 pub struct HasPassword {
     set: bool,
+    /// "That was me" can be said for named sessions. Without it, `seen` counts for every new device there is.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    seen_names: Option<bool>,
 }
 
 /// One open session of hers, as the door says it. `name` and `from` are foreign words.

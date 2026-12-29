@@ -334,6 +334,47 @@ async fn he_sees_what_is_open_and_closes_it_at_the_door() {
     assert_eq!(him.get("/status").await.json(), json!({"unlocked": false}));
 }
 
+/// "That was me" for one of two: by its name, where the door can take names. Today's can't, and then it counts for all.
+#[tokio::test]
+async fn known_is_said_for_the_ones_that_are_named() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"password": WORD}));
+    for device in ["d_madeUpDevice0000000001", "d_madeUpDevice0000000002"] {
+        let mut body = open(WORD);
+        body["device"] = json!(device);
+        assert_eq!(
+            stranger(him.at).post("/password", body).await.status,
+            200
+        );
+    }
+    let news = |list: &Value| -> Vec<Value> {
+        let all = list["list"].as_array().unwrap().iter();
+        all.filter(|s| s["new"] == true)
+            .map(|s| s["session"].clone())
+            .collect()
+    };
+    let both = news(&him.post("/sessions", json!({"step": "list"})).await.json());
+    assert_eq!(both.len(), 2);
+    let one = json!({"step": "seen", "sessions": [both[0]]});
+    let state = him.get("/status").await.json();
+    assert_eq!(state["password"], json!({"set": true}), "no word of names");
+    let said = him.post("/sessions", one.clone()).await;
+    assert_eq!(code(&said), (400, "bad_request".into()), "said for nobody");
+    door.set(json!({"seenNames": true}));
+    let state = him.get("/status").await.json();
+    assert_eq!(state["password"], json!({"set": true, "seen_names": true}));
+    let left = him.post("/sessions", one).await.json();
+    assert_eq!(news(&left), [both[1].clone()]);
+    for names in [json!([]), json!(["no id!"]), json!("s_1"), Value::Null] {
+        let said = him
+            .post("/sessions", json!({"step": "seen", "sessions": names}))
+            .await;
+        assert_eq!(code(&said), (400, "bad_request".into()));
+    }
+    let left = him.post("/sessions", json!({"step": "seen"})).await.json();
+    assert!(news(&left).is_empty());
+}
+
 /// What is not in the format doesn't reach the door, and nobody from elsewhere gets here.
 #[tokio::test]
 async fn nothing_else_gets_through() {

@@ -71,6 +71,8 @@ export const SV_SE_PASSWORD: Record<PasswordKey, string> = {
   "password.open.still": "Det gick inte. Den är fortfarande öppen.",
   "password.new.title": "En ny enhet öppnade Novie",
   "password.new.me": "Det var jag",
+  "password.new.allMe": "Alla var jag",
+  "password.new.more": "Ännu en enhet har öppnat Novie under tiden. Titta på alla och svara sedan.",
   "password.new.notMe": "Det var inte jag",
   "password.new.about": "”Det var inte jag” stänger den och tar bort lösenordet. Sedan skapar du ett nytt.",
   "password.new.less": "Här kan du stänga den. För att också ta bort lösenordet öppnar du Novie med en passnyckel.",

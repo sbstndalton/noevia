@@ -71,6 +71,8 @@ export const IT_IT_PASSWORD: Record<PasswordKey, string> = {
   "password.open.still": "Non ha funzionato. È ancora aperto.",
   "password.new.title": "Un nuovo dispositivo ha aperto Novie",
   "password.new.me": "Ero io",
+  "password.new.allMe": "Ero sempre io",
+  "password.new.more": "Nel frattempo un altro dispositivo ha aperto Novie. Guardali tutti, poi rispondi.",
   "password.new.notMe": "Non ero io",
   "password.new.about": "“Non ero io” lo chiude e toglie la password. Poi ne imposti una nuova.",
   "password.new.less": "Qui puoi chiuderlo. Per togliere anche la password, apri Novie con una passkey.",

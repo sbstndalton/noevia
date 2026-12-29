@@ -27,7 +27,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
     '/password open': () => { she.unlocked = true; she.how = 'password'; return { until: soon(), with: 'password' }; },
     '/password set': () => { she.set = true; she.list = she.list.filter((s) => s.with === 'passkey'); return { set: true }; },
     '/password remove': () => { she.set = false; return { set: false }; },
-    '/sessions list': () => ({ list: she.list }), '/sessions seen': () => { she.list = she.list.map((s) => ({ ...s, new: false })); return { list: she.list }; },
+    '/sessions list': () => ({ list: she.list }), '/sessions seen': (b) => { she.list = she.list.map((s) => (b.sessions && !b.sessions.includes(s.session) ? s : { ...s, new: false })); return { list: she.list }; },
     '/sessions close': (b) => { drop(b.session); return { list: she.list }; }, '/sessions not_me': (b) => { drop(b.session); she.set = false; return { list: she.list }; },
     '/sessions close_all': () => { she.list = []; she.unlocked = false; return { list: [] }; },
   };
@@ -38,7 +38,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
       if (she.down) throw new TypeError('Failed to fetch');
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (says[step]) return ok(await says[step](body));
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set, ...(she.names ? { seen_names: true } : {}) }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_0', options: {} }); she.unlocked = true; she.how = 'passkey'; return ok({ until: soon() }); }
       if (step === '/key can') return ok({ can: true });
@@ -384,6 +384,45 @@ test('a new device is told on the others; “That wasn’t me” closes it and l
   await d.click(d.q('[data-novie-was-me]'));
   await d.waitFor(() => !notice(), { what: 'read' });
   assert.equal(m.steps('/sessions seen').length, 1);
+}));
+
+test('“That was me” is said for nobody he hasn’t had before him', () => withDom(server, {}, async (d) => {
+  const X = session('s_x', { new: true }), Y = session('s_y', { new: true, name: 'Edge, Windows' }), Z = session('s_z', { new: true, name: 'Stranger, Linux' });
+  const m = madeUp({ set: true, signins: 1, list: [X, MINE] }), tab = await page(d, m), names = () => d.qa('[data-novie-new-sign-in] bdi').map((n) => n.textContent);
+  await d.waitFor(() => names().length === 1, { what: 'the first notice' });
+  // One more came in since the page looked last: it is shown, and nothing is said.
+  m.she.list = [Z, X, MINE];
+  await d.click(d.q('[data-novie-was-me]'));
+  await d.waitFor(() => names().length === 2, { what: 'both of them' });
+  assert.deepEqual([m.steps('/sessions seen').length, names()], [0, ['Stranger, Linux', 'Firefox, Windows']]);
+  assert.match(d.q('[data-novie-new-why="more"]').textContent, /Another device has opened Novie in the meantime/);
+  // Several: one answer for all of them, below the last, because her door knows no other. "That wasn't me" stays with each.
+  assert.deepEqual([d.qa('[data-novie-was-me]').length, d.qa('[data-novie-were-me]').length, d.qa('[data-novie-not-me]').length], [0, 1, 2]);
+  assert.equal(d.q('[data-novie-were-me]').textContent, 'These were all me');
+  assert.ok(d.qa('[data-novie-new-sign-in]').at(-1).compareDocumentPosition(d.q('[data-novie-were-me]')) & 4);
+  m.she.list = [Y, Z, X, MINE];
+  await d.click(d.q('[data-novie-were-me]'));
+  await d.waitFor(() => names().length === 3, { what: 'the third' });
+  assert.equal(m.steps('/sessions seen').length, 0, 'nor for all');
+  // Nobody can say who is there: then nothing is said for him.
+  m.says['/sessions list'] = () => refuse('away', {}, 503);
+  await d.click(d.q('[data-novie-were-me]'));
+  await d.settle(20);
+  assert.equal(m.steps('/sessions seen').length, 0);
+  delete m.says['/sessions list'];
+  await d.act(() => tab.password.list());
+  await d.click(d.q('[data-novie-were-me]'));
+  await d.waitFor(() => !names().length, { what: 'all of them known' });
+  assert.deepEqual(m.steps('/sessions seen'), [{ step: 'seen' }]);
+  // A door that takes names: an answer for each, and only for that one.
+  m.she.names = true; m.she.signins = 2; m.she.list = [Y, X, MINE];
+  await d.act(() => tab.open());
+  await d.waitFor(() => names().length === 2, { what: 'two again' });
+  assert.deepEqual([d.qa('[data-novie-was-me]').length, d.qa('[data-novie-were-me]').length], [2, 0]);
+  m.she.list = [Z, Y, X, MINE];
+  await d.click(d.qa('[data-novie-was-me]')[1]);
+  await d.waitFor(() => m.steps('/sessions seen').length === 2 && names().length === 2, { what: 'the other two' });
+  assert.deepEqual([m.steps('/sessions seen').at(-1), names()], [{ step: 'seen', sessions: ['s_x'] }, ['Stranger, Linux', 'Edge, Windows']]);
 }));
 
 test('the new device doesn’t warn of itself, and one with the password can only close', () => withDom(server, {}, async (d) => {
