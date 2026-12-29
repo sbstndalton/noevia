@@ -404,11 +404,20 @@ function Talk({ state, tab, name, awayAt, side, covered, beneath }: { state: Nov
     lookBelow();
     return true;
   };
-  // His message before may not be loaded yet: he gets there as soon as the earlier ones are drawn.
-  const goesBack = useRef(false);
-  useLayoutEffect(() => { if (goesBack.current && toHis()) goesBack.current = false; });
-  const back = () => { if (toHis() || !state.older) return; goesBack.current = true; void older().finally(() => window.setTimeout(() => { goesBack.current = false; }, 300)); };
-  const backToEnd = () => { const el = scroll.current; if (!el) return; toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
+  // His message before may not be loaded yet: he gets there once, when the earlier ones are drawn, unless he has done something else meanwhile (gone to the end, moved the talk, sent).
+  const goesBack = useRef<{ since: number; first: string | undefined; sent: typeof sent } | null>(null);
+  useLayoutEffect(() => {
+    const goes = goesBack.current;
+    if (!goes || lines[0]?.id === goes.first) return;
+    goesBack.current = null;
+    if (hand.current <= goes.since && sent === goes.sent) toHis();
+  });
+  const back = () => {
+    if (toHis() || !state.older || state.loadingOlder) return;
+    const goes = goesBack.current = { since: performance.now(), first: lines[0]?.id, sent };
+    void older().finally(() => window.setTimeout(() => { if (goesBack.current === goes) goesBack.current = null; }, 300));
+  };
+  const backToEnd = () => { const el = scroll.current; if (!el) return; goesBack.current = null; toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
   /** He has tapped a message for its time and "Copy": that moves nothing, and what he asked for is in view. */
   const tapped = useCallback((row: HTMLElement | null) => {
     touched.current = performance.now();

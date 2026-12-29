@@ -514,7 +514,8 @@ test('a double tap on the line allows nothing: behind a window "Allow once" is o
     const wait = (ms) => d.act(() => new Promise((r) => { setTimeout(r, ms); })), press = (k) => d.click(d.q(`[data-kind=${k}]`)), behind = d.q('#page');
     await wait(400); await press('once'); assert.deepEqual(got, ['once'], 'it has stood there for long');
     behind.setAttribute('aria-hidden', 'true'); await wait(400); await press('once'); assert.deepEqual(got, ['once'], 'behind the window');
-    behind.removeAttribute('aria-hidden'); await press('once'); assert.deepEqual(got, ['once'], 'the second tap');
+    behind.removeAttribute('aria-hidden'); behind.setAttribute('inert', ''); await wait(400); await press('once'); assert.deepEqual(got, ['once'], 'nor where the page can’t be reached'); behind.removeAttribute('inert');
+    await press('once'); assert.deepEqual(got, ['once'], 'the second tap');
     await press('decline'); assert.deepEqual(got, ['once', 'decline'], '"Deny" works at once');
     await wait(400); await press('once'); assert.deepEqual(got, ['once', 'decline', 'once']);
   } finally { ARM.ms = 0; }

@@ -22,7 +22,7 @@ async function talk(d, { messages = TALK, older = null, earlier = [], approval =
     fetch: async (url) => {
       const p = url.replace('/api/novie-tab', ''); asked.push(p);
       if (p === '/status') return ok({ unlocked: true, until, novie: 'awake', wakes: null, runs, waiting: [], approval });
-      if (/^\/history.*before=/.test(p)) return ok({ messages: earlier, older: null });
+      if (/^\/history.*before=/.test(p)) { if (d.gate) await d.gate; return ok({ messages: d.earlier ?? earlier, older: d.stillOlder ?? null }); }
       if (p.startsWith('/history')) return ok({ messages, older });
       return new Response('{}', { status: 404 });
     },
@@ -39,7 +39,7 @@ async function talk(d, { messages = TALK, older = null, earlier = [], approval =
   const event = (el, name, more = {}) => d.act(async () => { const e = new d.w.Event(name, { bubbles: true, cancelable: true }); Object.assign(e, more); el.dispatchEvent(e); await tick(2); });
   /** A press with a finger, as a browser tells it. */
   const tap = async (el, pointerType = 'touch') => { await event(el, 'pointerdown', { pointerType, button: 0 }); await event(el, 'pointerup', { pointerType, button: 0 }); await event(el, 'click'); };
-  const select = async (from, a, to, b, ms = 90) => {
+  const select = async (from, a, to, b, ms = 250) => {
     const r = d.w.document.createRange(); r.setStart(from, a); r.setEnd(to, b);
     await d.act(async () => { const s = d.w.getSelection(); s.removeAllRanges(); s.addRange(r); await new Promise((f) => { setTimeout(f, ms); }); });
   };
@@ -160,6 +160,67 @@ test('the way to his message before, one at a time, further back than what is lo
     await d.click(his()); await d.act(() => tick(20)); assert.deepEqual([met(), p.asked.filter((a) => /before=/.test(a)).length, d.qa('[data-novie-message]').length], ['Long ago', 1, 6]);
     assert.equal(his().getAttribute('aria-disabled'), 'true', 'there is nothing before it');
     await d.click(end()); assert.deepEqual([page.at(), shown()], [1800, false]);
+  });
+});
+
+test('a jump that waits for earlier messages is taken back by what he does meanwhile: "Back to the end", his own hand, a message he sends', async () => {
+  const EARLIER = [line('m_01', 'him', 'Long ago'), line('m_02', 'novie', 'Yes.')];
+  const slow = (f) => withDom(server, {}, async (d) => {
+    let open; d.gate = new Promise((go) => { open = go; });
+    const p = await talk(d, { older: 'm_1', earlier: EARLIER }), page = heights(d), his = () => d.click(d.q('[data-novie-jump=his]')), draws = (x) => d.act(async () => { p.tab.type(x); await tick(); });
+    await page.to(1000); await his(); await his(); await his(); assert.equal(page.at(), 0, 'at the first one, and it loads');
+    await f({ d, p, page, his, draws, comes: () => d.act(async () => { open(); await tick(20); }) });
+  });
+  await slow(async ({ d, page, draws, comes }) => {
+    await d.click(d.q('[data-novie-jump=end]')); await draws('a'); assert.equal(page.at(), 1000, 'he is at the end');
+    await comes(); assert.equal(page.at(), 1800);
+  });
+  await slow(async ({ d, page, draws, comes }) => {
+    await d.act(async () => { page.el.dispatchEvent(new d.w.Event('wheel', { bubbles: true })); }); await page.to(300); await draws('a'); assert.equal(page.at(), 300, 'where he went himself');
+    await comes(); assert.equal(page.at(), 1100, 'and what he reads stays');
+  });
+  // Only drawn again: it still goes there, and a second press doesn't end it.
+  await slow(async ({ d, page, his, draws, comes }) => { await draws('a'); await his(); await d.act(() => new Promise((f) => { setTimeout(f, 400); })); await comes(); assert.deepEqual([page.at(), d.q('[data-novie-met]').textContent], [0, 'Long ago']); });
+  // Nothing came: what he loads himself later is no answer to that press.
+  await withDom(server, {}, async (d) => {
+    const p = await talk(d, { older: 'm_1' }), page = heights(d); d.stillOlder = 'm_1'; void p; await page.to(1000);
+    for (let i = 0; i < 3; i += 1) await d.click(d.q('[data-novie-jump=his]'));
+    await d.act(() => new Promise((f) => { setTimeout(f, 350); })); await page.to(500); d.earlier = EARLIER; await d.click(d.q('.nt-older')); await d.act(() => tick(20));
+    assert.deepEqual([d.qa('[data-novie-message]').length, page.at()], [6, 1300]);
+  });
+});
+
+test('a jump is a way up: her next word doesn’t take him down again; a tap on a message moves nothing that is in view already', async () => {
+  await withDom(server, {}, async (d) => {
+    const p = await talk(d), page = heights(d); await page.to(1000); await d.click(d.q('[data-novie-jump=his]')); assert.equal(page.at(), 776);
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(20); }); assert.equal(page.at(), 776);
+    const rect = d.w.HTMLElement.prototype.getBoundingClientRect, at = (top, bottom) => ({ top, bottom, left: 0, right: 40, width: 40, height: bottom - top });
+    let low = 500; d.w.HTMLElement.prototype.getBoundingClientRect = function box() { return this.matches('.nt-below') ? at(600, 600) : this.matches('[data-novie-row], [data-novie-row] *') ? at(low - 44, low) : rect.call(this); };
+    const words = p.of('m_4').querySelector('[data-novie-words]');
+    await p.tap(words); assert.equal(page.at(), 776, 'it is in view'); await p.tap(words);
+    low = 630; await p.tap(words); assert.equal(page.at(), 806, 'just as far as it needs');
+  });
+});
+
+test('a quotation keeps the numbers of a list, and holds nothing that can’t be seen; neither does a copy', async () => {
+  const text = 'A \u202Eevil\u202C z\u200Bw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot';
+  await withDom(server, {}, async (d) => {
+    const p = await talk(d, { messages: [line('m_1', 'novie', text)] }), el = p.of('m_1').querySelector('[data-novie-words]');
+    await p.select(textIn(d, el, 'A '), 0, textIn(d, el, 'dot'), 3); await d.click(p.quote());
+    assert.equal(p.tab.snapshot().draft, '> A evil zw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n> 3. three\n> 4. four more\n> dot\n\n');
+    await d.act(async () => { p.tab.type(''); await tick(); });
+    await p.select(textIn(d, el, 'three'), 2, textIn(d, el, 'more'), 4); await d.click(p.quote());
+    assert.equal(p.tab.snapshot().draft, '> ree\n> 4. four more\n\n', 'a piece of a line has no number');
+    await d.click(p.of('m_1').querySelector('[data-novie-copy]')); assert.equal(p.copies.at(-1), 'A evil zw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot');
+  });
+});
+
+test('behind a window the keys belong to the window, not to "Quote"', async () => {
+  await withDom(server, {}, async (d) => {
+    const p = await talk(d), hers = textIn(d, p.of('m_4'), 'Me too'); p.box.blur(); await p.select(hers, 0, hers, 2);
+    const key = (k) => { const e = new d.w.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); d.w.document.dispatchEvent(e); return e.defaultPrevented; };
+    p.quote().setAttribute('aria-hidden', 'true'); assert.deepEqual([key('Escape'), key('Tab'), !!p.quote()], [false, false, true]);
+    p.quote().removeAttribute('aria-hidden'); let took; await d.act(async () => { took = key('Escape'); await tick(); }); assert.deepEqual([took, !!p.quote()], [true, false]);
   });
 });
 
