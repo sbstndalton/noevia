@@ -460,7 +460,7 @@ export class NovieThingsStore {
   private disposed = false;
 
   private readonly deps: ThingsDeps;
-  constructor(deps: ThingsDeps = realDeps) { this.deps = { ...deps, fetch: limited(deps.fetch, deps.limit) }; }
+  constructor(deps: ThingsDeps = realDeps) { this.deps = { ...deps, fetch: limited((path, init) => deps.fetch(path, init), deps.limit) }; }
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
