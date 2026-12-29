@@ -1947,16 +1947,24 @@ def api_entries_words_known(request: Request) -> JSONResponse:
 
 
 def _older_copy(request: Request) -> Optional[str]:
-    """The day until which an older copy of this account's Diary was written, if there is one with text in it; a deletion
-    does not reach it, and the question says so. It is the account's own index from before the Diary was moved into the
-    app's storage (docs/spec-managed-diary.md, "Safe import"), or the one index from before there were accounts, which
-    belongs to the account that was copied from it (_build_tenant_state_locked). Nothing of it is read but whether it is empty."""
+    """The day until which an older copy of this account's Diary was written, if there is one; "unknown" when that cannot be
+    told. A deletion does not reach it, and the question says so. It is the account's own index from before the Diary was
+    moved into the app's storage (docs/spec-managed-diary.md, "Safe import"), or the one index from before there were
+    accounts, which belongs to the account that was copied from it (_build_tenant_state_locked). Nothing is read of it but
+    whether it is empty."""
     uid = (request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower()
     if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", uid):
         return None
     shared = Path(_base_cfg.get("retrieval.db_path"))
     root = shared.parent / "users" / uid
-    older = [root / "index.db"] if (root / "managed-index.db").is_file() else []
+    older = []
+    try:
+        (root / "managed-index.db").stat()  # not is_file(): that says no as well when it may not look
+        older.append(root / "index.db")
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return deletion.UNKNOWN
     if request.headers.get("X-Cowork-Legacy-Owner") == "1" or uid == os.environ.get("DIARY_LEGACY_USER_ID", "").lower():
         older.append(shared)
     return deletion.written_until(older)

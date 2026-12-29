@@ -123,21 +123,27 @@ def without_note(text: str, xid: str, note: str) -> str:
 # ---------------- what it does not reach ----------------
 
 
+UNKNOWN = "unknown"
+
+
 def written_until(databases: Iterable[Path]) -> Optional[str]:
-    """The last day on which one of these index databases was written, of those with any text in them; None: there is none.
-    One that cannot be looked into counts: too much said is better than too little."""
+    """The last day on which one of these index databases was written, of those that are not certainly empty. None: there
+    is none. UNKNOWN: it cannot be told whether there is one, or of when. Nothing is written to them."""
     days = []
     for path in databases:
         try:
             day = date.fromtimestamp(path.stat().st_mtime)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
+        except (OSError, OverflowError, ValueError):
+            return UNKNOWN
         try:
             with closing(tenant_writer.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-                if not db.execute("SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM journal)").fetchone()[0]:
+                rows = db.execute("SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM journal)").fetchone()[0]
+                if not rows and not db.execute("PRAGMA freelist_count").fetchone()[0]:  # nor a page that was let go of
                     continue
         except sqlite3.Error:
-            pass
+            pass  # there, and of that day
         days.append(day)
     return max(days).isoformat() if days else None
 

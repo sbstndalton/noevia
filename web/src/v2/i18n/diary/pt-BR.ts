@@ -536,6 +536,7 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.del.remembers": "O que a Novie ou o modelo ainda lembra disso não é removido com isto.",
   "diary.del.copies": "As cópias noturnas em casa normalmente esquecem isso em até 7 dias. Cópias de segurança mais antigas podem guardá-lo lá por mais tempo.",
   "diary.del.older": "Uma cópia mais antiga do seu diário ainda tem o que foi escrito até {until}.",
+  "diary.del.olderUnknown": "Uma cópia mais antiga do seu diário ainda pode ter isso.",
   "diary.del.versions": "Se o seu armazenamento guarda versões anteriores dos arquivos, elas ficam lá.",
   "diary.del.backup": "O backup no seu armazenamento conectado mantém o que já tem.",
   "diary.del.running": "Excluindo…",

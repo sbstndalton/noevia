@@ -37,7 +37,7 @@ function said(turn: Turn | null, state: TalkState, storage: StorageHealth, older
   }
   const h = storage.health, status = h.state === 'ok' || h.state === 'slow' ? h.status : null;
   stays.push('diary.del.mention', 'diary.del.remembers', 'diary.del.copies');
-  if (older) stays.push('diary.del.older');
+  if (older) stays.push(older === 'unknown' ? 'diary.del.olderUnknown' : 'diary.del.older');
   if (status?.mode === 'managed' ? status.backup !== 'not_configured' : storage.kind !== 'local') stays.push(status?.mode === 'managed' ? 'diary.del.backup' : 'diary.del.versions');
   return { goes, stays };
 }

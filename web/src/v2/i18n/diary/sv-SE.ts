@@ -536,6 +536,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.del.remembers": "Det som Novie eller modellen fortfarande minns av det tas inte bort genom detta.",
   "diary.del.copies": "De nattliga kopiorna hemma glömmer det normalt inom 7 dagar. Äldre säkerhetskopior där kan behålla det längre.",
   "diary.del.older": "En äldre kopia av din dagbok har kvar det som skrevs till och med {until}.",
+  "diary.del.olderUnknown": "En äldre kopia av din dagbok kan fortfarande ha det.",
   "diary.del.versions": "Om din lagring sparar tidigare versioner av sina filer blir de kvar där.",
   "diary.del.backup": "Säkerhetskopian i din anslutna lagring behåller det den har.",
   "diary.del.running": "Raderar…",

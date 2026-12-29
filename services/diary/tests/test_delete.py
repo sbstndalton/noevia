@@ -789,3 +789,29 @@ def test_of_several_older_ones_the_last_day_counts_and_one_that_cannot_be_read_c
         return date.fromtimestamp(n * day).isoformat()
     assert deletion.written_until([]) is None and deletion.written_until([empty, tmp_path / "none.db"]) is None
     assert deletion.written_until([newer, old, empty]) == on(2000) and deletion.written_until([old, broken]) == on(4000)
+    emptied = made("e.db", 1, "x" * 20_000)
+    with sqlite3.connect(str(emptied)) as db:
+        db.execute("DELETE FROM journal")
+    db.close()
+    os.utime(emptied, (5000 * day, 5000 * day))
+    assert deletion.written_until([emptied]) == on(5000), "no row any more, and pages that were let go of"
+
+
+@pytest.mark.parametrize("error", [PermissionError, OSError])
+def test_an_older_copy_that_cannot_be_looked_for_is_not_called_none(diary, monkeypatch, error):  # noqa: F811
+    shared, real = Path(appmod._base_cfg.get("retrieval.db_path")), Path.stat
+
+    def refuses(only):
+        def stat(self, **kw):
+            if only(self):
+                raise error(13, "made up")
+            return real(self, **kw)
+        return stat
+    owner, other = {"X-Cowork-User-ID": os.environ["DIARY_LEGACY_USER_ID"]}, {"X-Cowork-User-ID": BEN}
+    with monkeypatch.context() as m:
+        m.setattr(Path, "stat", refuses(lambda p: p == shared))
+        assert older(diary, **owner) == "unknown" and older(diary, **other) is None
+    with monkeypatch.context() as m:
+        m.setattr(Path, "stat", refuses(lambda p: p.name == "managed-index.db"))
+        assert older(diary, **other) == "unknown"
+    assert older(diary, **other) is None

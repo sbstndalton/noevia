@@ -469,7 +469,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       if (body.probe === true) {
         const can = on ? await probe() : null;
         const why = !on ? 'off' : can ? null : 'serviceTooOld';
-        return json(res, 200, { wordsFirst: !why, wordsRoute: false, ...(can?.delete === true ? { canDelete: true, ...(validDay(can.older) ? { olderUntil: can.older } : {}) } : {}), ...(why ? { why } : {}) });
+        return json(res, 200, { wordsFirst: !why, wordsRoute: false, ...(can?.delete === true ? { canDelete: true, ...(can.older === undefined ? {} : { olderUntil: validDay(can.older) ? can.older : 'unknown' }) } : {}), ...(why ? { why } : {}) });
       }
       if (!on) throw refusal(409, 'off', 'The Diary talk is switched off; nothing was saved.');
       if (body.read === true) {

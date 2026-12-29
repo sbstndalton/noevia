@@ -238,7 +238,9 @@ test('where the Diary lies in a storage of his own, its earlier versions are nam
 test('an older copy that a deletion does not reach is named with its last day, and only when there is one', async () => {
   for (const ask of [(t) => askMessage(t, 1), askDay]) {
     await diary(two({ olderUntil: '2020-10-15' }), async (t) => { await opened(t, 2); await ask(t); assert.match(words(t), /An older copy of your Diary still has what was written up to Thursday,? 15 October 2020\./); });
-    for (const olderUntil of [undefined, 'yesterday']) await diary(two({ olderUntil }), async (t) => { await opened(t, 2); await ask(t); assert.doesNotMatch(words(t), /older copy/); });
+    // Nobody can tell, or it is told in a way this page doesn't understand: said without a day. Only a server that names none is silent.
+    for (const olderUntil of ['unknown', 'yesterday']) await diary(two({ olderUntil }), async (t) => { await opened(t, 2); await ask(t); assert.match(words(t), /An older copy of your Diary may still have it\./); assert.doesNotMatch(words(t), /written up to|yesterday|Invalid/); });
+    await diary(two(), async (t) => { await opened(t, 2); await ask(t); assert.doesNotMatch(words(t), /older copy/); });
   }
 });
 

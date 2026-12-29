@@ -417,7 +417,8 @@ test('an older copy the service knows of is told on as a day and nothing else', 
   const a = app(t); const probe = async (said) => { a.svc.known = () => json({ words_first: 1, delete: 1, ...said }); return (await a.ask({ probe: true })).refused.body; };
   const can = { wordsFirst: true, wordsRoute: false, canDelete: true };
   assert.deepEqual(await probe({ older_until: '2030-10-15' }), { ...can, olderUntil: '2030-10-15' });
-  for (const older_until of [undefined, null, 1, true, '', '/a/path', 'words of his', '2030-10-15 and more']) assert.deepEqual(await probe({ older_until }), can);
+  assert.deepEqual(await probe({}), can);
+  for (const older_until of ['unknown', null, 1, true, '', '/a/path', 'words of his', '2030-10-15 and more']) assert.deepEqual(await probe({ older_until }), { ...can, olderUntil: 'unknown' });
 });
 
 test('whether the service can do it: yes, too old, or not known, and never the one for the other', async (t) => {
