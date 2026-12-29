@@ -392,7 +392,10 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
         (Value::Null, Value::Null, json!(false)),
         "open, and the device is known by now"
     );
-    assert_eq!(of(&openings[1]), (json!("locked"), Value::Null, json!(true)));
+    assert_eq!(
+        of(&openings[1]),
+        (json!("locked"), Value::Null, json!(true))
+    );
     assert_eq!(openings[1]["name"], "Firefox, Windows");
     assert!(openings[1]["ended"].is_string() && openings[1].get("until").is_none());
 
@@ -401,7 +404,10 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
     assert!(state["password"].get("opened").is_none(), "{state}");
     door.set(json!({"countsOpened": true}));
     let state = him.get("/status").await.json();
-    assert_eq!(state["password"]["opened"], 2, "also the one from a device it knew");
+    assert_eq!(
+        state["password"]["opened"], 2,
+        "also the one from a device it knew"
+    );
 
     // A bare `seen` answers for none of them, a name for one.
     let bare = him.post("/sessions", json!({"step": "seen"})).await.json();
@@ -416,16 +422,26 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
     let seen = second.post("/sessions", list.clone()).await.json();
     assert_eq!(seen["openings"].as_array().unwrap().len(), 2);
     let said = second
-        .post("/sessions", json!({"step": "seen", "sessions": [openings[0]["session"]]}))
+        .post(
+            "/sessions",
+            json!({"step": "seen", "sessions": [openings[0]["session"]]}),
+        )
         .await;
     assert_eq!(code(&said), (403, "need_passkey".into()));
     assert_eq!(
-        code(&second.post("/password", set("another one, long enough")).await),
+        code(
+            &second
+                .post("/password", set("another one, long enough"))
+                .await
+        ),
         (403, "need_passkey".into())
     );
     let removed = second.post("/password", json!({"step": "remove"})).await;
     assert_eq!(removed.json(), json!({"set": false}));
-    assert_eq!(second.get("/status").await.json(), json!({"unlocked": false}));
+    assert_eq!(
+        second.get("/status").await.json(),
+        json!({"unlocked": false})
+    );
     // "That wasn't me" for one that is over already.
     let not = json!({"step": "not_me", "session": openings[0]["session"]});
     let said = him.post("/sessions", not).await.json();
@@ -445,7 +461,11 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
     let said = him.post("/sessions", list.clone()).await;
     assert_eq!(code(&said), (503, "door_failed".into()));
     // What had no room is a number of its own, also when no opening is left to show; and one that is no number hides nothing.
-    for (dropped, want) in [(json!(12), Some(12)), (json!("12"), None), (json!(-1), None)] {
+    for (dropped, want) in [
+        (json!(12), Some(12)),
+        (json!("12"), None),
+        (json!(-1), None),
+    ] {
         door.set(json!({"falsely": {"sessions": {"openings": [], "openings_dropped": dropped}}}));
         let said = him.post("/sessions", list.clone()).await;
         match want {
