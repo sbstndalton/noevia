@@ -16,7 +16,7 @@ async function page({ set = thinking('low'), choice = 0, runs = [], user } = {},
   const w = { set, choice, runs, asked: 0, chosen: [], sent: [], answer: null, look: null };
   const handler = (p, method, body) => {
     const said = typeof body === 'string' ? JSON.parse(body) : body;
-    if (p === '/api/novie-tab/status') return { unlocked: true, until: new Date(Date.now() + 3e6).toISOString(), novie: w.runs.length ? 'answering' : 'awake', wakes: null, runs: w.runs, approval: null, waiting: [], doing: null, chat: 't_1', ...(w.choice === null ? {} : { choice: w.choice }) };
+    if (p === '/api/novie-tab/status') return { unlocked: true, until: new Date(Date.now() + 3e6).toISOString(), novie: w.runs.length ? 'answering' : 'awake', wakes: null, runs: w.runs, approval: w.card ?? null, waiting: [], doing: null, chat: 't_1', ...(w.choice === null ? {} : { choice: w.choice }) };
     if (p.startsWith('/api/novie-tab/history')) return { messages: [], older: null };
     if (p === '/api/novie-tab/choices') { w.asked += 1; return w.look ? w.look() : { thinking: w.set }; }
     if (p === '/api/novie-tab/choose') {
@@ -122,6 +122,18 @@ test('while she answers it says which answer keeps its level', async () => {
   await page({ set: thinking('low', { holds: 'everywhere', rereads: false }) }, async (d) => {
     await openIt(d);
     assert.equal(d.q('.nt-levels-note').textContent, 'From your next message, for Novie everywhere.');
+  });
+});
+
+test('she asks something while the slider lies over the page: it says so, and one press leads there', async () => {
+  await page({}, async (d, w, tab) => {
+    await openIt(d);
+    assert.ok(!d.q('[data-novie-behind]'));
+    w.card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'to look', choices: ['once', 'deny'], expires: new Date(Date.now() + 2e5).toISOString() }; w.runs = ['r_1'];
+    await d.act(async () => { await tab.look(); });
+    await d.waitFor(() => d.q('[data-novie-levels] [data-novie-behind="question"]'), { what: 'the line' });
+    await d.click(d.q('[data-novie-behind]'));
+    await d.waitFor(() => !slider(d) && d.w.document.activeElement?.matches('[data-novie-ask]'), { what: 'her question' });
   });
 });
 

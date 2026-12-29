@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import { ModelMenu } from '../components/ModelMenu';
 import { StepSlider } from '../components/StepSlider';
 import type { NovieLevel, LevelState } from '../data/novie-level';
+import { BehindLine } from './NovieView';
 import { useT } from '../i18n';
 import '../i18n/common';
 import '../i18n/novie';
@@ -49,6 +50,7 @@ function Levels({ level, state, answering, isMobile, done }: { level: NovieLevel
         <span data-novie-levels-now="" className="nt-levels-now">{busy ? t('novie.think.going') : nameOf(over ?? set.now, t)}</span>
         {isMobile && <button type="button" aria-label={t('common.close')} onClick={done} className="model-picker-close"><X aria-hidden className="size-4" /></button>}
       </div>
+      <BehindLine close={done} />
       <StepSlider title={t('novie.think.title')} steps={set.list.map((id) => ({ id, name: nameOf(id, t) }))} now={set.now} busy={busy} onStep={(id) => level.choose(id)} onOver={setOver} />
       <p className="nt-levels-note">{holdsOf(state, answering, t)}</p>
       <p role="status" className="nt-levels-note" data-novie-level-why={why ?? undefined}>{why ? t(why === 'refused' ? 'novie.think.refused' : 'novie.think.unknown') : ''}</p>
