@@ -534,6 +534,7 @@ export class NovieTab {
       this.wroteFirst(status);
       this.things.syncStatus(thingRevsOf(status.things));
       this.log.told(status.log);
+      this.things.syncMarks(status.whose === true);
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
@@ -1420,7 +1421,7 @@ export class NovieTab {
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; things?: unknown; log?: unknown;
+interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown; log?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }

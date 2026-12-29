@@ -864,6 +864,9 @@ pub enum Event {
         /// Rises when her live log changes. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         log: Option<Change>,
+        /// Whether a line of a list can be marked as his or hers. Without it the page offers no such choice.
+        #[serde(default, deserialize_with = "if_good")]
+        whose: Option<bool>,
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
