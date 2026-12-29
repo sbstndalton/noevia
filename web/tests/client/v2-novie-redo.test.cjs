@@ -9,7 +9,8 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const T0 = Date.parse('2026-12-29T08:00:00Z');
+// Noon of today: the browser's own notes (shared/novie-hints.ts) go by the real clock and drop what is a day old.
+const T0 = Date.parse(`${new Date().toISOString().slice(0, 10)}T12:00:00Z`);
 const iso = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 const refuse = (code, status = 409) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
 const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
