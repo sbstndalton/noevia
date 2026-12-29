@@ -77,7 +77,7 @@ function asked(before, after) {
   return { ...n, restarted: before.started_at !== after.started_at || Object.values(n).some((v) => v < 0) };
 }
 
-/** The one tool a Diary/private turn may call: the server's own clock (core/server/toolboxes.cjs), which only formats the
+/** The one tool a turn that must use none may call: the server's own clock (core/server/toolboxes.cjs), which only formats the
  *  server's time. Let through by this exact name, never by what kind of tool something looks like. */
 const CLOCK = "get_current_time";
 
@@ -85,8 +85,8 @@ const CLOCK = "get_current_time";
  *  or one the runner kept no name for, counts. */
 const calledTool = (t) => ["tool", "tool_call", "tool_result"].some((k) => (t.types[k] || 0) > (t.toolEvents || []).filter((e) => e.type === k && e.name === CLOCK).length);
 
-/** Whether a turn used any tool or the web. */
-const usedTool = (t) => (t.toolResults || []).length > 0 || ["tool", "tool_call", "sources"].some((k) => (t.types[k] || 0) > 0);
+/** The same, or sources shown: what a casual turn must not do. */
+const usedTool = (t) => calledTool(t) || (t.types.sources || 0) > 0;
 
 /** Said in a check's line when the clock was called, so a count above zero in it explains itself. */
 const clockNote = (t) => ((t.toolEvents || []).some((e) => e.name === CLOCK) ? `, ${CLOCK} not counted` : "");
@@ -206,7 +206,7 @@ if (require.main === module) {
         check(cas.t.st === 200 && (cas.t.types.done || 0) >= 1, `casual turn with web search on completed (st=${cas.t.st})`);
       }
       check(cas.ok >= 1, `casual turn called NPU s1-router (classify_ok delta=${cas.ok})`);
-      check(!usedTool(cas.t), `casual turn narrowed cleanly with zero tool/web calls (toolCount=${(cas.t.toolResults || []).length})`);
+      check(!usedTool(cas.t), `casual turn narrowed cleanly with zero tool/web calls (toolCount=${(cas.t.toolResults || []).length}${clockNote(cas.t)})`);
 
       // 3. Diary / private local-only turn (ZERO NPU calls, stays strictly local)
       // A new chat for each measurement: a fault only on a chat's first turn is there the second time, too.

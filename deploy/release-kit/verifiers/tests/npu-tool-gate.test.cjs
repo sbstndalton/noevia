@@ -254,3 +254,23 @@ test("any other tool on a private turn is red, and so is an event whose tool can
     assert.ok(log.includes(`FAIL: ${PRIVATE_LINE}`) && !functional(log), `${JSON.stringify(events)}\n${log}`);
   }
 });
+
+test("the server's clock on a casual turn is no failure of narrowing, with tools on offer or not", async () => {
+  for (const app of [{ builtin: true }, { card: true }, {}]) {
+    const { code, log } = await verify({ ...app, calls: (kind) => (kind === "casual" ? call("get_current_time") : []) });
+    assert.equal(code, 0, log);
+    assert.ok(functional(log) && log.includes(`PASS: ${CASUAL_LINE}`), log);
+  }
+});
+
+test("any other tool on a casual turn is red, sources too", async () => {
+  for (const events of [...NOT_THE_CLOCK, [{ type: "sources", sources: [] }], [...call("get_current_time"), { type: "sources", sources: [] }]]) {
+    const { code, log } = await verify({ builtin: true, calls: (kind) => (kind === "casual" ? events : []) });
+    assert.equal(code, 1, `${JSON.stringify(events)}\n${log}`);
+    assert.ok(log.includes(`FAIL: ${CASUAL_LINE}`) && !functional(log), `${JSON.stringify(events)}\n${log}`);
+  }
+  // The casual turn that asked the filter nothing is held to the same rule.
+  const { code, log } = await verify({ calls: (kind) => (kind === "casual" ? call("read_project_file") : []) });
+  assert.equal(code, 1, log);
+  assert.ok(log.includes("FAIL: casual turn that asked nothing used no tool"), log);
+});
