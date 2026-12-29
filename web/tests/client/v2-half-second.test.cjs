@@ -126,8 +126,13 @@ for (const [name, [element, once, no, more]] of Object.entries(PLACES)) {
       await w.tap(once, 600);
       assert.deepEqual(w.got, [], 'made a tenth of a second after the button came');
       assert.match(w.says(), NOT_COUNTED);
-      await w.tap(once, 20);
+      // A clock that is wrong for good: what allows stays off, "no" works.
+      await w.tap(no, 600);
       assert.equal(w.got.length, 1);
+      await w.tap(more, 600); await w.tap(once, 600);
+      assert.equal(w.got.length, 1);
+      await w.tap(once, 20);
+      assert.equal(w.got.length, 2);
     });
   });
 }

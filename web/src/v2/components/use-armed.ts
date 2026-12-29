@@ -22,7 +22,8 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
     // Behind a window he can't press it: its time begins when that is gone, or the second tap of the one that closed it would count.
     guard.current!.see(r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null, !!b && !b.disabled && !b.closest('[aria-hidden="true"], [inert]'));
   };
-  const ago = (e: { timeStamp: number }) => pressedAgo(e.timeStamp, window.performance.now(), Date.now());
+  // "No" doesn't ask how old the press is: whatever a browser's clock says, one of the two answers always works.
+  const ago = (e: { timeStamp: number }) => (kind === 'decline' ? 0 : pressedAgo(e.timeStamp, window.performance.now(), Date.now()));
   useLayoutEffect(() => { guard.current!.reset(); began.current = null; }, [question]);
   useLayoutEffect(look);
   useEffect(() => {
