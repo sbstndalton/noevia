@@ -229,8 +229,7 @@ pub async fn get(
         .await
         .unwrap_or(Err(Refusal::Lost))?;
     let kind = served_as(&bytes);
-    let to_save =
-        HeaderValue::from_str(&named(headers).to_save()).map_err(|_| Refusal::Odd)?;
+    let to_save = HeaderValue::from_str(&named(headers).to_save()).map_err(|_| Refusal::Odd)?;
     let mut res = Response::new(Body::from(bytes));
     let h = res.headers_mut();
     reply::security_headers(h, true);

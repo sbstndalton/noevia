@@ -59,7 +59,7 @@ test('a card for each file: name, what it is and how large; nothing is fetched b
     const m = madeUp(all); await page(d, m); await d.settle(40);
     assert.equal(d.qa('[data-novie-made]').length, 1); assert.equal(d.q('[data-line="m_1"]').parentElement.textContent.includes('his.md'), false);
     assert.deepEqual(d.qa('.nt-made-what small').map((x) => x.textContent.replace(/ · .*/, '')), ['Markdown', 'Web page', 'Drawing', 'Picture', 'PDF', 'File', 'Text']);
-    assert.match(d.qa('.nt-made-what small')[0].textContent, /· 6 B|· 6 bytes/i);
+    assert.match(d.qa('.nt-made-what small')[0].textContent, /·\s6\s(B|bytes)/i);
     assert.deepEqual(d.qa('button.nt-made-look').map((b) => b.getAttribute('aria-label').replace(/, .*/, '')), ['Open plan.md', 'Open counter.html', 'Open lemon.svg', 'Open lemon.png', 'Open run.py'], 'a PDF and an unknown file have only Save');
     assert.deepEqual(d.qa('[data-novie-made-save]').map((b) => b.getAttribute('aria-label')), all.map((f) => `Save ${f.name}`));
     assert.match(card(d, 4).textContent, /Can’t be shown here yet, only saved\./);
@@ -153,6 +153,8 @@ test('only what can be used is taken from the list, and a name hides nothing', a
     for (const none of [undefined, null, [], 'x', {}, [null, 'x', { made: '../x', name: 'a', type: 'text/plain', size: 1 }, { made: 'a_1', name: 7, type: 'text/plain', size: 1 }, { made: 'a_1', name: 'a', type: 'text/plain', size: -1 }]]) assert.deepEqual(madeOf(none), {});
     const e = (made, name, type = 'text/plain') => ({ made, name, type, size: 1 });
     assert.deepEqual(madeOf([e('a_1', '../../etc/lemon\u202egnp.exe'), e('a_1', 'twice'), e('a_2', 'x', 'toString'), e('a_3', '..')]).made.map((m) => [m.made, m.name, m.type]), [['a_1', 'lemongnp.exe', 'text/plain'], ['a_2', 'x', 'application/octet-stream'], ['a_3', 'file', 'text/plain']]);
+    const long = `${'lemon-'.repeat(20)}holiday.jpg.exe`, m = madeUp([file(1, long, 'application/octet-stream', 'x')]); await page(d, m);
+    assert.match(d.q('.nt-made-what bdi').textContent, /^lemon-.*….*holiday\.jpg\.exe$/, 'how it ends is always there'); assert.equal(d.q('[data-novie-made-save]').getAttribute('aria-label'), `Save ${long}`);
     assert.equal(madeOf(Array.from({ length: 12 }, (_, i) => e(`a_${i}`, 'x'))).made.length, 10);
   });
 });

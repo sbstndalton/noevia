@@ -903,7 +903,10 @@ fn a_file_of_hers_leaves_with_one_of_our_own_types() {
         (b"GIF89a", "image/gif"),
         (b"RIFF\x01\x02\x03\x04WEBPVP8 ", "image/webp"),
         (b"%PDF-1.7", "application/pdf"),
-        (b"<!doctype html><script>1</script>", "text/plain; charset=utf-8"),
+        (
+            b"<!doctype html><script>1</script>",
+            "text/plain; charset=utf-8",
+        ),
         (b"<svg onload=x>", "text/plain; charset=utf-8"),
         (b"<html>GIF89a", "text/plain; charset=utf-8"),
         (b"", "text/plain; charset=utf-8"),
@@ -961,7 +964,10 @@ async fn the_files_under_a_message_are_read_one_by_one() {
     let many: Vec<Value> = (0..12)
         .map(|n| json!({"made": format!("a_{n}"), "name": "x", "type": "text/plain", "size": 1}))
         .collect();
-    assert_eq!(made(json!(many)).await.unwrap().as_array().unwrap().len(), 10);
+    assert_eq!(
+        made(json!(many)).await.unwrap().as_array().unwrap().len(),
+        10
+    );
     for none in [json!([]), json!(null), json!("x"), json!([1])] {
         assert_eq!(made(none).await, None);
     }

@@ -2043,7 +2043,11 @@ async fn what_she_made_comes_as_something_to_save_and_never_as_a_page() {
         ])
     );
     let history = him.get("/history").await.json();
-    assert_eq!(history["messages"][0].get("made"), None, "not under his own");
+    assert_eq!(
+        history["messages"][0].get("made"),
+        None,
+        "not under his own"
+    );
     assert_eq!(history["messages"][1]["made"], reply["made"]);
     for (file, kind) in made.iter().zip([
         "text/plain; charset=utf-8",
@@ -2074,7 +2078,10 @@ async fn what_she_made_comes_as_something_to_save_and_never_as_a_page() {
     // The name in the header is his page's word: nothing in it can add a header, turn letters or lead anywhere.
     let id = made[1]["made"].as_str().unwrap();
     for (name, whole) in [
-        ("name=..%2F..%2Fx%22%3B%0D%0AX-Bad%3A%201.html", "x%22%3BX-Bad%3A%201.html"),
+        (
+            "name=..%2F..%2Fx%22%3B%0D%0AX-Bad%3A%201.html",
+            "x%22%3BX-Bad%3A%201.html",
+        ),
         ("name=photo%E2%80%AEgpj.exe", "photogpj.exe"),
         ("name=%2F", "file"),
         ("nothing", "file"),
@@ -2083,7 +2090,10 @@ async fn what_she_made_comes_as_something_to_save_and_never_as_a_page() {
         let got = him.made(id, name).await;
         let said = header(&got, "content-disposition");
         assert!(said.starts_with("attachment; filename=\""), "{said}");
-        assert!(said.ends_with(&format!("\"; filename*=UTF-8''{whole}")), "{said}");
+        assert!(
+            said.ends_with(&format!("\"; filename*=UTF-8''{whole}")),
+            "{said}"
+        );
         assert_eq!(said.matches('"').count(), 2, "{said}");
         assert_eq!(header(&got, "x-bad"), "");
         assert_eq!(header(&got, "content-type"), "text/plain; charset=utf-8");
@@ -2144,7 +2154,10 @@ async fn a_file_of_hers_is_whole_and_no_larger_than_five_megabytes_or_none() {
 
     // A door from before this: no field, and the talk goes on.
     door.set(json!({"older": "made"}));
-    assert_eq!(code(&him.made(id(0), "").await), (400, "bad_request".into()));
+    assert_eq!(
+        code(&him.made(id(0), "").await),
+        (400, "bad_request".into())
+    );
     let old = him.get("/history").await.json();
     assert_eq!(old["messages"][1].get("made"), None);
     let said = him.say("#files").await;
@@ -2315,10 +2328,12 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
             .await;
         told.push(("send", said));
     }
-    let (card, _rest) = him
+    let (card, rest) = him
         .say_until(&format!("{MARKER} #command"), "approval")
         .await;
     told.push(("deny", him.post("/approval", question(&card, "deny")).await));
+    // To its end: what she attaches below belongs to the answer after this one.
+    rest.collect().await.unwrap();
     // Refused, with the word in it: the answer must not quote it.
     for (route, body) in [
         (
@@ -2836,11 +2851,17 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         .clone();
     assert!(cache.starts_with("no-store"), "{cache}");
     let snap = fetched.json();
-    assert_eq!((&snap["rev"], &snap["by"], &snap["back"]), (&json!(1), &json!("her"), &json!(false)));
+    assert_eq!(
+        (&snap["rev"], &snap["by"], &snap["back"]),
+        (&json!(1), &json!("her"), &json!(false))
+    );
 
     // Step back at rev 1 has nothing before it -> bad_thing (422).
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 1, "back": true})).await),
+        code(
+            &him.post("/thing", json!({"thing": tid, "base": 1, "back": true}))
+                .await
+        ),
         (422, "bad_thing".into())
     );
 
@@ -2927,7 +2948,10 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         .await;
     assert_eq!(conflict.status, 409, "{}", conflict.text);
     let cj = conflict.json();
-    assert_eq!((&cj["changed"], &cj["rev"], &cj["by"]), (&json!(true), &json!(5), &json!("her")));
+    assert_eq!(
+        (&cj["changed"], &cj["rev"], &cj["by"]),
+        (&json!(true), &json!(5), &json!("her"))
+    );
     assert_eq!(cj["look"]["title"], "Garden shed");
     assert_eq!(cj["last"]["added"], json!(["Roof felt, 5 m"]));
 
@@ -2987,8 +3011,17 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         (413, "too_large".into())
     );
     let heard = door.heard().len();
-    for bad_q in ["/thing", "/thing?thing=../x", "/thing?thing=h_1&x=1", "/things?x=1"] {
-        assert_eq!(code(&him.get(bad_q).await), (400, "bad_request".into()), "{bad_q}");
+    for bad_q in [
+        "/thing",
+        "/thing?thing=../x",
+        "/thing?thing=h_1&x=1",
+        "/things?x=1",
+    ] {
+        assert_eq!(
+            code(&him.get(bad_q).await),
+            (400, "bad_request".into()),
+            "{bad_q}"
+        );
     }
     let locked = Him::new(him.at);
     assert_eq!(code(&locked.get("/things").await), (423, "locked".into()));
@@ -2997,10 +3030,18 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         (423, "locked".into())
     );
     assert_eq!(
-        code(&locked.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        code(
+            &locked
+                .post("/thing", json!({"thing": tid, "base": 5, "back": true}))
+                .await
+        ),
         (423, "locked".into())
     );
-    assert_eq!(door.heard().len(), heard, "bad/locked requests must not reach door");
+    assert_eq!(
+        door.heard().len(),
+        heard,
+        "bad/locked requests must not reach door"
+    );
 
     // HTML/URL/script strings in title/label/item stay plain text and nothing of them is stored on disk.
     let hostile_said = him.say("#list-hostile").await;
@@ -3008,26 +3049,47 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
     let h_id = h_reply["things"][0]["thing"].as_str().unwrap().to_owned();
     let h_got = him.get(&format!("/thing?thing={h_id}")).await;
     assert_eq!(h_got.status, 200);
-    assert!(h_got.json()["look"]["title"].as_str().unwrap().contains("<script>"));
+    assert!(h_got.json()["look"]["title"]
+        .as_str()
+        .unwrap()
+        .contains("<script>"));
     assert!(files_with(data.path().to_owned(), "Garden shed").is_empty());
     assert!(files_with(data.path().to_owned(), "Roof felt").is_empty());
 
     // Mismatched answers from the door (wrong thing id, rev < base on set, rev == base on back or changed) are rejected.
     door.set(json!({"falsely": "thing-id"}));
-    assert_eq!(code(&him.get(&format!("/thing?thing={tid}")).await), (503, "door_failed".into()));
+    assert_eq!(
+        code(&him.get(&format!("/thing?thing={tid}")).await),
+        (503, "door_failed".into())
+    );
     door.set(json!({"falsely": "thing-old-rev"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})
+            )
+            .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": "thing-same-changed"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})
+            )
+            .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": "thing-back-same"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        code(
+            &him.post("/thing", json!({"thing": tid, "base": 5, "back": true}))
+                .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": null}));
@@ -3041,7 +3103,13 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
 
     // Older door (no things): status omits `things`, routes return 400 bad_request, normal chat works.
     door.set(json!({"older": true}));
-    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
+    assert!(!him
+        .get("/status")
+        .await
+        .json()
+        .as_object()
+        .unwrap()
+        .contains_key("things"));
     assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }

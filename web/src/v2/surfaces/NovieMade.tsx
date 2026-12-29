@@ -1,7 +1,7 @@
 // Files Novie made and gave him, under her message: one small card each, with its name, what it is and how large. A press fetches it, never before. Words are shown as
 // words, a picture large, a web page or a drawing only behind the wall (lib/wall.ts), without scripts; everything can be saved.
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { Code2, Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
+import { Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { drawnFrom, LOOKS, type Made, type MadeState, type MadeType, type NovieMadeStore } from '../data/novie-made';
@@ -16,10 +16,12 @@ import { formatSize } from '../i18n/format';
 const PICTURE = { icon: Image, word: 'novie.made.picture' } as const;
 const KIND = {
   'image/png': PICTURE, 'image/jpeg': PICTURE, 'image/gif': PICTURE, 'image/webp': PICTURE, 'application/pdf': { icon: FileText, word: 'novie.made.pdf' }, 'image/svg+xml': { icon: Shapes, word: 'novie.made.drawing' },
-  'text/html': { icon: Globe, word: 'novie.made.page' }, 'text/markdown': { icon: FileText, word: 'novie.made.markdown' }, 'text/plain': { icon: Code2, word: 'novie.made.text' }, 'application/octet-stream': { icon: File, word: 'novie.made.file' },
+  'text/html': { icon: Globe, word: 'novie.made.page' }, 'text/markdown': { icon: FileText, word: 'novie.made.markdown' }, 'text/plain': { icon: FileText, word: 'novie.made.text' }, 'application/octet-stream': { icon: File, word: 'novie.made.file' },
 } as const satisfies Record<MadeType, unknown>;
 const useMade = (store: NovieMadeStore): MadeState => useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-const useAbout = () => { const t = useT(); return (it: Made) => `${t(KIND[it.type].word)} · ${formatSize(it.size)}`; };
+const useAbout = () => { const t = useT(); return (it: Made) => `${t(KIND[it.type].word)} · ${formatSize(it.size).replace(/\s/g, '\u00a0')}`; };
+/** A long name is cut in the middle: how it ends says what opens it. The whole of it is in its label and in its window. */
+const short = (name: string) => { const all = [...name]; return all.length > 64 ? `${all.slice(0, 44).join('')}…${all.slice(-16).join('')}` : name; };
 
 export function NovieMadeCards({ made, store }: { made: Made[]; store: NovieMadeStore }) {
   const t = useT(), { cards } = useMade(store);
@@ -31,7 +33,7 @@ function Card({ it, how, store }: { it: Made; how: MadeState['cards'][string] | 
   const what = (
     <>
       <Icon aria-hidden className="size-5 shrink-0" />
-      <span className="nt-made-what"><bdi>{name}</bdi><small>{about}</small></span>
+      <span className="nt-made-what"><bdi>{short(name)}</bdi><small>{about}</small></span>
     </>
   );
   // Gone, the buttons stay where they are and do nothing: the focus is on one of them.

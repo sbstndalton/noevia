@@ -56,7 +56,7 @@ async function setLanguage(ctx, base, locale) {
 }
 
 const http = require('node:http'), dgram = require('node:dgram'), net = require('node:net');
-const CASES = [{ name: '320-de-black', w: 320, h: 640, locale: 'de-DE', phone: true }, { name: '390-de-black', w: 390, h: 844, locale: 'de-DE', phone: true }, { name: '393-light', w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, { name: '1280-black', w: 1280, h: 800, locale: 'en-GB' }];
+const CASES = [{ name: '320-de-black', w: 320, h: 640, locale: 'de-DE', phone: true }, { name: '390-de-black', w: 390, h: 844, locale: 'de-DE', phone: true }, { name: '393-light', w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, { name: '1280-black', w: 1280, h: 800, locale: 'en-GB' }, { name: '568-side-black', w: 568, h: 320, locale: 'de-DE', phone: true }, { name: '820-light', w: 820, h: 1180, locale: 'en-GB', phone: true, light: true }];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const MOST = 5 * 1024 * 1024;
 /** Tries what a page could try. What its scripts find out they write into the list, where only the test reads it. */
@@ -95,6 +95,8 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 }); if (await page.locator('[data-novie-tab="open"]').count() === 0) await page.locator('[data-novie-unlock]').click().catch(() => {});
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 });
     const shot = async (n) => { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `${name}-${n}.png`) }); };
+    // Asked from here again and again: the app's own policy lets no test repeat itself inside the page.
+    const until = async (fn, arg, ms) => { for (const end = Date.now() + ms; Date.now() < end; await wait(60)) if (await page.evaluate(fn, arg).catch(() => false)) return true; return false; };
     const cards = page.locator('[data-novie-made-file]'), box = page.locator('[data-novie-made-open]'), here = page.locator('[data-novie-made-open]:not([data-novie-made-open=fetching])');
     await cards.first().waitFor({ timeout: 10000 }); check(await cards.count() === 12, `${name}: a card for each file`, String(await cards.count())); await wait(500); check(fetched.length === 0, `${name}: nothing is fetched before a press`, fetched.join(' '));
     await page.locator('[data-line="m_2"]').scrollIntoViewIfNeeded(); await page.evaluate(() => document.querySelector('[data-line="m_2"]').scrollIntoView({ block: 'start' })); await wait(150); await shot('1-cards');
@@ -103,15 +105,15 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     if (!light) check(await page.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(0, 0, 0)', `${name}: black stays black`);
     const open = async (n) => { await cards.nth(n).locator('.nt-made-look').click(); await here.waitFor({ timeout: 10000 }); await wait(150); };
     const shut = async () => { await page.keyboard.press('Escape'); if (await box.count()) { await page.locator('[data-slot=dialog-close]').click().catch(() => {}); } await box.waitFor({ state: 'detached', timeout: 5000 }); };
-    const fits = async (what) => { const b = await box.boundingBox(); check(b.x >= 0 && b.x + b.width <= w + 1 && b.y >= 0 && b.y + b.height <= h + 1 && await box.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${name}: ${what}: all of the window is in view`, JSON.stringify(b)); const s = await box.locator('[data-novie-made-save]').boundingBox(); check(s.height >= (phone ? 44 : 28) && s.y + s.height <= b.y + b.height + 1, `${name}: ${what}: Save is in reach`, JSON.stringify(s)); };
+    const fits = async (what) => { const b = await box.boundingBox(); check(b.x >= 0 && b.x + b.width <= w + 1 && b.y >= 0 && b.y + b.height <= h + 1 && await box.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${name}: ${what}: all of the window is in view`, JSON.stringify(b)); if (h < 480) await box.locator('[data-novie-made-save]').scrollIntoViewIfNeeded(); /* on its side the window scrolls */ const s = await box.locator('[data-novie-made-save]').boundingBox(); check(s.height >= (phone ? 44 : 28) && s.y + s.height <= b.y + b.height + 1, `${name}: ${what}: Save is in reach`, JSON.stringify(s)); };
     const saved = async (press) => { const [f] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), press()]); return [f.suggestedFilename(), fs.readFileSync(await f.path())]; };
 
     // Words, by the keyboard: open, read, copy, save, close, and the focus is back on the card.
     await cards.nth(0).locator('.nt-made-look').focus(); await page.keyboard.press('Enter'); await here.waitFor({ timeout: 10000 }); await wait(150);
     check(await box.locator('pre').textContent() === PLAN && await page.evaluate(() => window.__bad) === undefined, `${name}: words are shown as words, and nothing in them runs`); await fits('words'); await shot('2-words');
-    await box.locator('[data-novie-made-copy]').click(); check(await page.waitForFunction((want) => navigator.clipboard.readText().then((t) => t === want), PLAN, { timeout: 4000 }).then(() => true, () => false), `${name}: all of it is copied`);
+    await box.locator('[data-novie-made-copy]').click(); check(await until((want) => navigator.clipboard.readText().then((t) => t === want), PLAN, 4000), `${name}: all of it is copied`);
     let [called, bytes] = await saved(() => box.locator('[data-novie-made-save]').click()); check(/\.md$/.test(called) && bytes.toString() === PLAN && fetched.length === 1, `${name}: saved as it is, and fetched once`, `${called} ${fetched.length}`);
-    await shut(); check(await page.waitForFunction(() => document.activeElement?.classList.contains('nt-made-look'), null, { timeout: 3000 }).then(() => true, () => false), `${name}: closed, and the focus is back on its card`);
+    await shut(); check(await until(() => document.activeElement?.classList.contains('nt-made-look'), null, 3000), `${name}: closed, and the focus is back on its card`);
 
     // A page that tries to get out.
     await open(1); const frame = () => page.frames().find((x) => x !== page.mainFrame() && x.parentFrame() === page.mainFrame()); for (let i = 0; i < 60 && !await frame()?.locator('h1').count().catch(() => 0); i += 1) await wait(100);
@@ -120,9 +122,9 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await f.locator('#go').click({ timeout: 5000 }); if (await f.locator('#send').count()) await f.locator('#send').click({ timeout: 5000 }); await wait(700); check(arrived.length === 0 && await f.locator('h1').count() === 1, `${name}: nothing went outside, its link leads nowhere`, arrived.join(' '));
     [called, bytes] = await saved(() => box.locator('[data-novie-made-save]').click()); check(called === 'lemon-counter.html' && bytes.toString() === page5, `${name}: it is saved as she made it`, called); await shut();
 
-    await open(2); check(await page.waitForFunction(() => document.querySelector('[data-novie-made-open] img')?.naturalWidth > 0, null, { timeout: 5000 }).then(() => true, () => false), `${name}: a drawing is drawn, as a picture only`); check(await box.locator('svg a, svg script').count() === 0, `${name}: nothing of it stands in our page`); await fits('a drawing'); await shot('4-drawing');
+    await open(2); check(await until(() => document.querySelector('[data-novie-made-open] img')?.naturalWidth > 0, null, 5000), `${name}: a drawing is drawn, as a picture only`); check(await box.locator('svg a, svg script').count() === 0, `${name}: nothing of it stands in our page`); await fits('a drawing'); await shot('4-drawing');
     await box.locator('img').click(); await wait(400); check(arrived.length === 0 && page.url().startsWith(base), `${name}: its link leads nowhere`, arrived.join(' ')); await shut();
-    await open(3); check(await page.waitForFunction(() => document.querySelector('[data-novie-made-open] img.nt-large')?.naturalWidth === 48, null, { timeout: 5000 }).then(() => true, () => false), `${name}: a picture is large`); await fits('a picture'); await shut();
+    await open(3); check(await until(() => document.querySelector('[data-novie-made-open] img.nt-large')?.naturalWidth === 48, null, 5000), `${name}: a picture is large`); await fits('a picture'); await shut();
     [called, bytes] = await saved(() => cards.nth(4).locator('[data-novie-made-save]').click()); check(called === 'plan.pdf' && bytes.toString() === pdf && await cards.nth(4).locator('button').count() === 1 && /noch nicht|yet/.test(await cards.nth(4).innerText()), `${name}: a PDF can only be saved, and that is said`, called);
 
     // What a name, a type and a size can lie about.
@@ -131,17 +133,18 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     for (const [n, what] of [[6, 'a page that says it is a picture'], [7, 'a picture that says it is a page']]) { await open(n); check(await box.locator('img, iframe, pre').count() === 0 && /nicht zeigen|can.t be shown/.test(await box.innerText()), `${name}: ${what} is only for saving`); await shut(); }
     await open(8); const long = await box.locator('pre').evaluate((e) => [e.textContent.length, e.scrollHeight > e.clientHeight]); check(long[0] === 512 * 1024 && long[1] && /Anfang|beginning/.test(await box.innerText()), `${name}: of 5 MB of words the beginning is shown, and that is said`, String(long)); await fits('5 MB'); [, bytes] = await saved(() => box.locator('[data-novie-made-save]').click()); check(bytes.length === MOST, `${name}: all 5 MB are saved`, String(bytes.length)); await shut();
     await open(9); check(/nicht holen|couldn.t be fetched/.test(await box.innerText()) && await box.locator('pre').count() === 0, `${name}: more than 5 MB is not taken`); await shut();
+    check(/\.txt/.test(await cards.nth(10).innerText()), `${name}: a long name still shows how it ends`);
     await open(11); check(await box.locator('iframe').count() === 0 && await box.locator('pre').textContent() === page5, `${name}: words called a web page are words`); await shut();
 
     // The line breaks in the middle; then it is there again; then the file is gone.
     await doorApi(base, { falsely: 'breaks' }); await open(0); check(/nicht holen|couldn.t be fetched/.test(await box.locator('[role=alert]').innerText()), `${name}: a line that breaks is said`); await shot('6-broken');
     await doorApi(base, { falsely: null }); await box.locator('[data-novie-made-again]').click(); check(await box.locator('pre').waitFor({ timeout: 5000 }).then(() => true, () => false), `${name}: once more, and it is there`); await shut();
-    await doorApi(base, { forgetMade: true }); await cards.nth(0).locator('[data-novie-made-save]').click(); check(await page.waitForFunction(() => document.querySelector('[data-novie-made-file]')?.dataset.how === 'gone', null, { timeout: 5000 }).then(() => true, () => false) && /nicht mehr da|is gone/.test(await cards.nth(0).innerText()), `${name}: one that is gone says so`);
+    await doorApi(base, { forgetMade: true }); await cards.nth(0).locator('[data-novie-made-save]').click(); check(await until(() => document.querySelector('[data-novie-made-file]')?.dataset.how === 'gone', null, 5000) && /nicht mehr da|is gone/.test(await cards.nth(0).innerText()), `${name}: one that is gone says so`);
     await open(1); check(/nicht mehr da|is gone/.test(await box.innerText()), `${name}: and in its window`); await shut(); await page.evaluate(() => document.querySelector('[data-line="m_2"]').scrollIntoView({ block: 'start' })); await wait(150); await shot('7-gone'); check(await side() <= 0, `${name}: still nothing sideways`);
 
     // They come with her answer; an older door names none.
     const say = async (words) => { await page.locator('[data-novie-tab] textarea').fill(words); await page.locator('[data-novie-tab] [data-novie-send]').click(); };
-    await say('#files please'); check(await page.waitForFunction(() => document.querySelectorAll('[data-novie-made-file]').length === 17, null, { timeout: 15000 }).then(() => true, () => false), `${name}: five more come with her answer`); await cards.nth(12).locator('.nt-made-look').click(); check(await box.locator('pre').waitFor({ timeout: 8000 }).then(() => true, () => false), `${name}: and open at once`); await shut();
+    await say('#files please'); check(await until(() => document.querySelectorAll('[data-novie-made-file]').length === 17, null, 15000), `${name}: five more come with her answer`); await cards.nth(12).locator('.nt-made-look').click(); check(await box.locator('pre').waitFor({ timeout: 8000 }).then(() => true, () => false), `${name}: and open at once`); await shut();
     await doorApi(base, { older: 'made' }); await page.reload(); await page.locator('[data-novie-tab="open"] [data-line="m_2"]').waitFor({ timeout: 20000 }); check(await cards.count() === 0, `${name}: an older door names none, and the talk is there`);
     check(arrived.length === 0 && pages.length === 0 && page.url().startsWith(base), `${name}: to the end nothing arrived outside, no window, no dialog`, [...arrived, ...pages].join(' ')); check(errors.length === 0, `${name}: no page error of ours`, errors.join(' | ')); await ctx.close();
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); } finally { child.kill(); outside.close(); calls.close(); }
