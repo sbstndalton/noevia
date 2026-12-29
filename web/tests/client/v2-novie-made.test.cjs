@@ -200,6 +200,18 @@ test('leaving her page closes the open file, and a sign-out leaves nothing of an
   });
 });
 
+test('a lock drops what is on its way to be saved, and what a card said', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp([file(1, 'plan.md', 'text/markdown', '# Plan'), file(2, 'b.bin', 'application/octet-stream', 'abc')]), tab = await page(d, m);
+    m.she.answer = () => refuse('not_found'); await press(d, card(d, 0).querySelector('.nt-made-save')); assert.equal(tab.made.snapshot().cards.a_0000000001, 'gone');
+    let go; m.she.answer = () => new Promise((r) => { go = () => r(new Response('abc', { headers: { 'content-type': 'application/octet-stream' } })); });
+    await press(d, card(d, 1).querySelector('.nt-made-save')); assert.equal(tab.made.snapshot().cards.a_0000000002, 'fetching');
+    m.she.unlocked = false; await d.act(async () => { await tab.refresh(true); await tick(20); }); await d.waitFor(() => d.q('[data-novie-tab="locked"]'));
+    assert.equal(m.fetched().at(-1).signal.aborted, true); await d.act(async () => { go(); await tick(20); });
+    assert.deepEqual([tab.made.snapshot(), m.saved], [{ open: null, cards: {} }, []], 'nothing is saved behind the lock');
+  });
+});
+
 test('stopped before a word, her file stays where he saw it until the history names it, and then stands there once', async () => {
   await withDom(server, {}, async (d) => {
     const plan = file(1, 'plan.md', 'text/markdown', '# Plan'), { data, ...entry } = plan, m = madeUp([plan]);
