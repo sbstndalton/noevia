@@ -65,7 +65,7 @@ function pageHeaders(open) {
 // no (any of its codes, `lost`, or `ok` again), {"set":{"closed":true}} serves the next page without leave for the microphone.
 module.exports = (on, port, hears = false) => {
   if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}) };
-  const { makeDoor, signed, cbor, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const { makeDoor, signed, cbor, kindOf, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
   let gone = false, ear = 'ok', closed = false;
@@ -122,6 +122,19 @@ module.exports = (on, port, hears = false) => {
       if (lines[0].event === 'error') { refuse(lines[0]); return; }
       const bytes = Buffer.concat(lines.filter((l) => l.event === 'piece').map((l) => Buffer.from(l.data, 'base64')));
       res.writeHead(200, { 'content-type': bytes[0] === 0x47 ? 'image/gif' : bytes[0] === 0x89 ? 'image/png' : 'image/jpeg', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" });
+      res.end(bytes);
+      return;
+    }
+    if (route === 'GET /made') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'made', pass, made: query.get('made') });
+      if (lines.at(-1).event === 'error') { refuse(lines.at(-1)); return; }
+      const bytes = Buffer.concat(lines.filter((l) => l.event === 'piece').map((l) => Buffer.from(l.data, 'base64')));
+      if (bytes.length > 5 * 1024 * 1024) { refuse({ event: 'error', code: 'too_large', retry_after: null }); return; }
+      // As the front (made.rs, `served_as`): by the bytes alone, and never as a page or a drawing.
+      const words = () => { try { return !new TextDecoder('utf-8', { fatal: true }).decode(bytes).includes('\0'); } catch { return false; } };
+      const type = kindOf(bytes) ?? (bytes.subarray(0, 5).toString('latin1') === '%PDF-' ? 'application/pdf' : words() ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+      res.writeHead(200, { 'content-type': type, 'content-length': bytes.length, 'content-disposition': 'attachment; filename="file"', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" });
       res.end(bytes);
       return;
     }
