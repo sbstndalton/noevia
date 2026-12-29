@@ -397,6 +397,35 @@ def everywhere(talk, words):
     return found
 
 
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+@pytest.mark.parametrize("what", ["its file", "the folder of its month"])
+def test_one_file_or_folder_that_cannot_be_read_is_enough_not_to_say_gone(talk, monkeypatch, what, whole):
+    """Everything else of the storage answers: what stands there is simply not among what was read. Just written, so the
+    search, which would know better, has nothing of it yet."""
+    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+    xid = say(talk, SECRET)
+    say(talk, "last month", DAY.replace(day=1) - timedelta(days=3))
+    backend, path = talk.st.store.backend, talk.path()
+    folder, name = path.rsplit("/", 1)[0], "get_text" if what == "its file" else "list_dir"
+    # In the second case the file has a name that only the listing tells.
+    if name == "list_dir":
+        put(talk, f"{folder}/{DAY.strftime('%B')} {DAY.day:02d}, {DAY.year}.md" if DAY.day < 10 else own_page(DAY), talk.file())
+        put(talk, path, "")
+        monkeypatch.setattr(talk.st.store, "editor_path", lambda day: f"Entries/none-{day}.md")
+    real, bad = getattr(backend, name), {path} if name == "get_text" else {folder, "Entries"}
+
+    def one_is_away(p, *a, **k):
+        if p.strip("/") in bad:
+            raise httpx.ReadTimeout("away", request=httpx.Request("GET", "https://qa-cloud.invalid/"))
+        return real(p, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(backend, name, one_is_away)
+        r = gone(talk, xid, wholeDay=whole)
+    assert (r.status_code, r.json()["code"], r.json()["changed"]) == (503, "storageAway", False), r.text
+    assert everywhere(talk, SECRET) and talk.st.journal.exchange_state(xid) == "written"
+    assert gone(talk, xid, wholeDay=whole).status_code == 200 and everywhere(talk, SECRET) == []
+
+
 NEIGHBOUR = DAY.replace(day=DAY.day - 1 if DAY.day > 2 else DAY.day + 1)
 
 
