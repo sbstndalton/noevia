@@ -268,6 +268,9 @@ pub struct Config {
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
+    /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
+    /// (mail_connect.rs). Default off.
+    pub mail_connect: Option<crate::mail_connect::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
@@ -858,7 +861,10 @@ impl Config {
         if get("UI_DATA_DIR").is_none_or(|v| v.is_empty()) {
             return Err("UI_DATA_DIR is required: the front owns sign-in, the account and the front read routes (#1071)".into());
         }
-        let auth = server_auth::AuthConfig::from_lookup(&get);
+        let mut auth = server_auth::AuthConfig::from_lookup(&get);
+        if let (Ok(auth), Some(dir)) = (&mut auth, get("UI_DATA_DIR")) {
+            auth.settle_old_cookie_names(&get, std::path::Path::new(&dir));
+        }
         if let Err(e) = &auth {
             return Err(format!(
                 "invalid native auth environment (the front owns sign-in, #1071): {e}"
@@ -1413,6 +1419,7 @@ impl Config {
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
+        let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
@@ -1476,6 +1483,7 @@ impl Config {
             novie_screen,
             novie_tab,
             novie_door,
+            mail_connect,
             live_status,
             provider_status_interval_secs,
             chat_executor,

@@ -499,7 +499,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 if !allow_old && value.to_ascii_lowercase().starts_with("http://") {
                     return reply::error(
                         StatusCode::BAD_REQUEST,
-                        "NOEVIA_OLD_COOKIE_NAMES=0 requires https:// addresses only",
+                        "use https://; plain http needs NOEVIA_OLD_COOKIE_NAMES=1 and a restart",
                         true,
                     );
                 }

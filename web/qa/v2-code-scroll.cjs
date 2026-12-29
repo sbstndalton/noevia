@@ -114,7 +114,7 @@ async function byItself(o, v, name, before, shrink, after, stays = true) {
         const covers = () => p.evaluate(() => {
           const foot = document.querySelector('.run-foot').getBoundingClientRect(), more = document.querySelector('[data-question-more]')?.getBoundingClientRect() ?? null, box = document.querySelector('.code-scroll').getBoundingClientRect();
           const last = [...document.querySelectorAll('.code-column *')].filter((e) => !e.children.length && e.textContent.trim() && (!e.closest('details:not([open])') || e.closest('summary')) && e.getBoundingClientRect().height > 0).at(-1).getBoundingClientRect();
-          const words = [...document.querySelectorAll('[data-question] :is(p, .question-answers button)')].map((e) => e.getBoundingClientRect());
+          const words = [...document.querySelectorAll('[data-question] :is(p:not(:empty), .question-answers button)')].map((e) => e.getBoundingClientRect());
           const over = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
           const mark = document.querySelector('[data-action-end]')?.getBoundingClientRect();
           return { last: Math.round(foot.top - last.bottom), end: mark ? Math.round((document.querySelector('.code-paper')?.getBoundingClientRect().bottom ?? foot.top) - mark.top) : null, more: !!more, onWords: more ? words.filter((r) => over(r, more)).length : 0, inFoot: !more || (more.top >= foot.top - 0.5 && more.bottom <= foot.bottom + 0.5), whole: !more || (more.right <= box.right + 0.5 && more.left >= box.left - 0.5) };

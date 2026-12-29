@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
 // 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
-// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
+// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, files she made as cards and one of them open, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size; ONLY=chat,ask: only these)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -12,7 +12,7 @@ let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
 const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
 /** What asks him something on top of an open list: each with a Novie of its own, or it would stand on the other pages too. */
-const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view'];
+const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file'];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -136,6 +136,15 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             const seen = await p.evaluate(() => { const b = document.querySelector('[data-novie-behind]'), r = b.getBoundingClientRect(), w = document.querySelector('[data-novie-large]').getBoundingClientRect(), h = b.closest('[data-slot=dialog-header]').getBoundingClientRect(), x = document.querySelector('[data-novie-large] [data-slot=dialog-close], [data-novie-large] button:not([data-novie-behind])')?.getBoundingClientRect(); return { whole: r.left >= w.left && r.right <= w.right + 0.5 && r.top >= 0 && r.bottom <= innerHeight && b.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)), head: Math.round(h.height / innerHeight * 100), clear: !x || x.bottom <= r.top || x.top >= r.bottom || x.left >= r.right || x.right <= r.left }; });
             check(seen.whole && seen.clear && seen.head <= 60, `${at} view: the line is whole, clear of the cross, and the head leaves the picture room (${JSON.stringify(seen)})`);
           }
+          if (name === 'made' || name === 'file') {
+            await say('#files please'); check(await until('[data-novie-made-file]') > 1, `${at} ${name}: the files she made have cards`); await p.clock.runFor(1500); await wait(300);
+            if (name === 'file') {
+              await p.locator('[data-novie-made-file] .nt-made-look').first().click(); await p.locator('[data-novie-made-open]:not([data-novie-made-open=fetching])').waitFor({ timeout: 10000 }); await p.clock.runFor(600); await wait(200);
+              // The window is whole on the screen, and what is in it has room; Save may take a move, as in any window that scrolls.
+              const [inside, room, save] = await p.locator('[data-novie-made-open]').evaluate((w) => { const o = w.getBoundingClientRect(), what = w.querySelector('.nt-made-words, .nt-large, .nt-drawing, iframe'), b = w.querySelector('[data-novie-made-save]'); const tall = what ? Math.round(what.getBoundingClientRect().height) : 0; b.scrollIntoView({ block: 'nearest' }); const q = b.getBoundingClientRect(); const ok = q.top >= o.top - 1 && q.bottom <= Math.min(o.bottom, innerHeight) + 1; w.scrollTop = 0; return [o.top >= -1 && o.bottom <= innerHeight + 1 && o.left >= -1 && o.right <= innerWidth + 1, tall, ok]; });
+              check(inside && room >= 100 && save, `${at} file: the window is whole (${inside}), the file has room (${room} px), Save is in reach (${save})`);
+            }
+          }
           if (name === 'ask' || name === 'key') {
             // She is at some steps, he opens her list, and then she asks. Or: another device of his asks to be added.
             await p.locator('.nt textarea').fill(name === 'ask' ? '#list Made up: Wochenendeinkauf' : '#list Garden shed'); await p.locator('[data-novie-send]').click(); await until('[data-novie-thing-card]'); await p.clock.runFor(1500); await wait(300);
@@ -163,7 +172,7 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             // When it was, and "Copy": by a tap on his message, or by pointing at hers.
             const mine = p.locator('[data-novie-message][data-who="him"]').last(), hers = p.locator('[data-novie-message][data-who="novie"]').first(); await hers.waitFor({ timeout: 10000 });
             if (phone) await mine.locator('.msg-u').tap(); else await hers.hover(); await p.clock.runFor(600); await wait(200);
-            const row = await (phone ? mine : hers).locator('[data-novie-row]').evaluate((e) => { const o = getComputedStyle(e), time = e.querySelector('time').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-col .msg-u, .nt-col [data-novie-words], .nt-col .nt-day')].map((x) => x.getBoundingClientRect()); return [o.opacity === '1' && time.width > 10, all.filter((x) => Math.min(x.right, time.right) - Math.max(x.left, time.left) > 2 && Math.min(x.bottom, time.bottom - time.height / 5) - Math.max(x.top, time.top + time.height / 5) > 2).length]; });
+            const row = await (phone ? mine : hers).locator('[data-novie-row]').evaluate((e) => { const o = getComputedStyle(e), time = e.querySelector('time').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-col .msg-u, .nt-col [data-novie-words], .nt-col .nt-day')].map((x) => x.getBoundingClientRect()); return [o.opacity === '1' && time.width > 10, all.filter((x) => Math.min(x.right, time.right) - Math.max(x.left, time.left) > 2 && Math.min(x.bottom, time.bottom - time.height / 5) - Math.max(x.top, time.top + time.height / 5) > 2).length, `the time at ${Math.round(time.top)} to ${Math.round(time.bottom)}, the words at ${all.map((x) => `${Math.round(x.top)} to ${Math.round(x.bottom)}`).join(', ')}`]; });
             check(row[0] && row[1] === 0, `${at} novie: the time and "Copy" of a message are to be seen and lie on nobody's words (${row})`);
           }
         }

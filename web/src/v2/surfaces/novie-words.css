@@ -17,7 +17,7 @@
   :is(.nt-msg:hover, .nt-msg[data-open]) > .nt-row, .nt-row:has(:focus-visible), .nt-row[data-told] { opacity: 1 }
 }
 /* The gap below her words holds the row at every size of letters. */
-@media (hover: hover) and (pointer: fine) and (min-width: 768px) { .nt-col { gap: max(var(--sp-6), 1.5rem) } }
+@media (hover: hover) and (pointer: fine) and (min-width: 768px) { .nt .nt-col { gap: max(var(--sp-6), 1.5rem) } }
 /* With a finger: a row of its own under the message, for one tap. */
 @media not all and (hover: hover) and (pointer: fine) {
   .nt-msg[data-who="him"] { flex-direction: column }
