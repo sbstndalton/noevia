@@ -50,8 +50,10 @@ async function one(browser, { name, w, h, locale, phone = false, light = false, 
       navigator.credentials.get = async (o) => { window.__asked.push({ hints: o.publicKey.hints ?? null, keys: o.publicKey.allowCredentials.length, verify: o.publicKey.userVerification }); throw new DOMException('no', 'NotAllowedError'); };
     }, [light, none]);
     const page = await ctx.newPage(), errors = []; page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`${base}/#/agents`); const button = page.locator('[data-novie-unlock]'); await button.waitFor({ timeout: 15000 }); await page.waitForTimeout(300);
-    await button.click(); const why = page.locator('[data-novie-key]'); await why.waitFor({ timeout: 8000 });
+    await page.goto(`${base}/#/agents`); const button = page.locator('[data-novie-unlock]'); await (none ? page.locator('[data-novie-password-form]') : button).waitFor({ timeout: 15000 }); await page.waitForTimeout(300);
+    // Without passkeys the password comes first, and there is no button that could come to nothing.
+    if (none) check(await button.count() === 0, `${name}: nothing asks for a passkey here`); else await button.click();
+    const why = page.locator('[data-novie-key]'); await why.waitFor({ timeout: 8000 });
     const words = await why.innerText(), wanted = none ? /don.t work in this browser or app/ : locale === 'de-DE' ? /nur mit dem Passkey, der für sie eingerichtet wurde/ : /only with the passkey that was set up for her/;
     check(wanted.test(words), `${name}: it says why`, words.slice(0, 60)); const over = page.locator('[data-novie-phone]');
     check(await over.count() === (none ? 0 : 1), `${name}: the phone is offered only where it can work`);

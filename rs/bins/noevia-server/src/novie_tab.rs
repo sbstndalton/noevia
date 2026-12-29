@@ -18,6 +18,8 @@
 pub mod door;
 pub mod hear;
 mod key;
+pub mod made;
+mod password;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -69,6 +71,8 @@ const PICTURES: usize = 4;
 const PICTURE_PLACE: Duration = Duration::from_secs(30);
 /// The largest picture she shows is 5 MB; this is that with some room.
 const PICTURE: usize = 6 * 1024 * 1024;
+/// Files she made, one for each press of his.
+const MADE: usize = 3;
 /// The door ends every answer after three hours.
 const LONGEST_TALK: Duration = Duration::from_secs(3 * 3600 + 600);
 const LONGEST_PASS_S: i64 = 12 * 3600;
@@ -103,6 +107,7 @@ pub struct Settings {
     carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
+    made: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -151,6 +156,7 @@ impl Settings {
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
+            made: Arc::new(Semaphore::new(MADE)),
         }))
     }
 
@@ -286,6 +292,10 @@ pub struct Him {
 pub async fn who(app: &Arc<App>, creds: &Creds, path: &str) -> Option<Him> {
     // A write needs the CSRF token and the origin (the gate below); a read must not come from another site either.
     if !matches!(creds.sec_fetch_site.as_deref(), None | Some("same-origin")) {
+        return None;
+    }
+    // The page asks with fetch. A form that is sent, or an address that is opened, never says or allows anything here.
+    if creds.method == "POST" && creds.sec_fetch_mode.as_deref() == Some("navigate") {
         return None;
     }
     him(app, creds, path).await
@@ -514,6 +524,16 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/made") => (
+            "made",
+            made::get(
+                &settings,
+                pass,
+                parts.uri.query().unwrap_or_default(),
+                &parts.headers,
+            )
+            .await,
+        ),
         ("GET", "/things") => (
             "things",
             things::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -538,7 +558,15 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             key::Told::Quiet(res) => return res,
             key::Told::Said(answer) => ("key", answer),
         },
-        ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
+        ("POST", "/password") => (
+            "password",
+            password::serve(app, &settings, &him, pass, &parts, body).await,
+        ),
+        ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
+        ("POST", "/approval") => (
+            "approval",
+            approval(app, &settings, &creds, pass, body).await,
+        ),
         ("POST", "/hear") if settings.hears() => {
             let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
             match answer {
@@ -581,11 +609,13 @@ fn refuse(why: &Refusal) -> Response<Body> {
     let status = match why {
         Refusal::Door { code, .. } => match code {
             Code::BadRequest => StatusCode::BAD_REQUEST,
-            Code::BadThing => StatusCode::UNPROCESSABLE_ENTITY,
+            Code::BadThing | Code::Weak | Code::WeakBy(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
-            Code::TouchRefused => StatusCode::FORBIDDEN,
+            Code::TouchRefused | Code::Wrong | Code::NeedPasskey | Code::CodeNeeded => {
+                StatusCode::FORBIDDEN
+            }
             Code::ChallengeOver
             | Code::NotFound
             | Code::ApprovalOver
@@ -700,8 +730,13 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         things,
         whose,
         files,
+        once_touch,
         approval,
         keys,
+        password,
+        with,
+        session,
+        signins,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -722,8 +757,18 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
     }
+    // An older door says none of these; then nothing about a password is offered.
+    if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
+        state.insert("password".into(), json!(password));
+        state.insert("with".into(), json!(with));
+        state.insert("session".into(), json!(session));
+        state.insert("signins".into(), json!(signins));
+    }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
+    }
+    if let (Some(false), Some(state)) = (once_touch, state.as_object_mut()) {
+        state.insert("once_touch".into(), json!(false));
     }
     ok(state)
 }
@@ -774,17 +819,18 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 files,
                 shown,
                 things,
+                made,
                 began,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {
-                    if let (Some(things), Some(m)) = (
-                        things.as_ref().filter(|t| !t.is_empty()),
-                        m.as_object_mut(),
-                    ) {
+                    if let (Some(things), Some(m)) =
+                        (things.as_ref().filter(|t| !t.is_empty()), m.as_object_mut())
+                    {
                         m.insert("things".into(), json!(things));
                     }
+                    made::tell(made.as_ref(), &mut m);
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
@@ -927,6 +973,7 @@ async fn carry(
             retry_after,
             run,
             left,
+            ..
         } => {
             return Err(Refusal::Door {
                 code,
@@ -967,6 +1014,7 @@ async fn carry(
                     retry_after,
                     run,
                     left,
+                    ..
                 } => {
                     return Err(Refusal::Door {
                         code,
@@ -986,6 +1034,7 @@ async fn carry(
             retry_after,
             run,
             left,
+            ..
         } => Err(Refusal::Door {
             code,
             retry_after,
@@ -1076,7 +1125,8 @@ async fn unlock(
                 "unlock",
                 json!({"step": "answer", "challenge_id": challenge_id, "credential": credential.0}),
             );
-            let Event::Unlocked { pass, until } = only(door::once(settings, ask).await?)? else {
+            let Event::Unlocked { pass, until, .. } = only(door::once(settings, ask).await?)?
+            else {
                 return Err(Refusal::Odd);
             };
             let age = until
@@ -1116,8 +1166,38 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
     }
 }
 
-/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own.
-async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+/// Whether the browser names the app's own address as where this comes from. Anything unclear is a no.
+async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
+    let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
+    let asked = tokio::task::spawn_blocking(move || layer.says_own_origin_blocking(&creds)).await;
+    matches!(asked, Ok(Ok(true)))
+}
+
+/// Whether her door says now that "once" needs no touch of its own. Asked anew for each such answer: what the page
+/// says about it counts for nothing. The door decides once more when the answer comes.
+async fn once_by_a_tap(settings: &Settings, pass: &Pass) -> Result<bool, Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("status", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::State {
+            unlocked: true,
+            once_touch,
+            ..
+        } => Ok(once_touch == Some(false)),
+        Event::State { .. } => Err(Refusal::code(Code::Locked)),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own, or in one when her door says that
+/// it needs none.
+async fn approval(
+    app: &Arc<App>,
+    settings: &Settings,
+    creds: &Creds,
+    pass: Option<Pass>,
+    body: Body,
+) -> Reply {
     let Approval {
         step,
         run,
@@ -1144,7 +1224,19 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
             o.insert("credential".into(), credential.0);
             &settings.shorts
         }
-        // A "deny" with a touch, a "once" without one, a "begin" for "deny".
+        (Step::Answer, Choice::Once, None, None) => {
+            // No touch vouches for this one, so the browser must say that it comes from the app's own page.
+            if !says_own_origin(app, creds).await {
+                return Err(bad_request());
+            }
+            let pass = need(pass)?;
+            if !once_by_a_tap(settings, &pass).await? {
+                return Err(Refusal::code(Code::NeedPasskey));
+            }
+            o.insert("pass".into(), json!(pass.secret()));
+            &settings.shorts
+        }
+        // A "deny" with a touch, a "once" with half of one, a "begin" for "deny".
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;

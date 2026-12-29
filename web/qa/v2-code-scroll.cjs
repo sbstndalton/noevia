@@ -29,7 +29,8 @@ async function open(browser, { w, h, phone = false }) {
   await p.route(/\/api\/projects\/recipes\/code$/, (route) => { if (s.grows) s.lines += 1; return route.fulfill({ json: { repositories: [{ id: 'recipes-app' }], capabilities: ['read_repository'], defaultCapabilities: ['read_repository'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }], promptPreparation: [], sandboxed: true, network: false, networkState: 'off', tasks: [task()] } }); });
   await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => route.fulfill({ json: { available: false, code: 'no_change' } }));
   await p.goto(`${BASE}/ui-v2.html#/code/recipes/r1`); await p.locator('.code-answer').waitFor({ timeout: 15000 });
-  const at = () => p.evaluate(() => { const e = document.querySelector('.code-scroll'); return { top: e.scrollTop, high: e.scrollHeight, gap: e.scrollHeight - e.clientHeight - e.scrollTop }; });
+  // `drawn`: the lines that stand on the page in this very moment. What the server has sent is no such number: a line can be on its way.
+  const at = () => p.evaluate(() => { const e = document.querySelector('.code-scroll'); return { top: e.scrollTop, high: e.scrollHeight, gap: e.scrollHeight - e.clientHeight - e.scrollTop, drawn: (document.querySelector('.code-answer').textContent.match(/of a made-up answer/g) ?? []).length }; });
   // Following: a new line is there one moment, and the page behind it the next. A page that doesn't follow is left further behind with every line.
   const follows = async () => { let a = await at(); for (let i = 0; i < 12 && a.gap >= 1.5; i += 1) { await p.waitForTimeout(40); a = await at(); } return a; };
   const comes = async (n) => { const from = s.lines; for (let i = 0; i < 100 && s.lines < from + n; i += 1) await p.waitForTimeout(50); await p.waitForTimeout(80); return s.lines - from; };
@@ -40,10 +41,10 @@ async function open(browser, { w, h, phone = false }) {
 
 /** He goes up, and lines keep coming. */
 async function leaves(o, name, move, [least, most]) {
-  await o.end(); const before = await o.follows(), then = o.s.lines;
+  await o.end(); const before = await o.follows();
   if (!check(before.gap < 1.5, `${name}: it follows before (${before.gap.toFixed(1)} px from the end)`)) return;
   // From here on every new line stands below him: where he is, is what counts.
-  await move(); await o.p.waitForTimeout(60); const a = await o.at(), came = o.s.lines - then; await o.comes(6); const b = await o.at();
+  await move(); await o.p.waitForTimeout(60); const a = await o.at(), came = a.drawn - before.drawn; await o.comes(6); const b = await o.at();
   const went = before.top + (a.high - before.high) - a.top; // how far he is above the place the page would have put him
   check(b.high - a.high >= 40, `${name}: lines came in meanwhile (${Math.round(b.high - a.high)} px)`);
   check(b.top <= a.top + 1 && b.gap >= b.high - a.high, `${name}: he stays where he went (moved ${(b.top - a.top).toFixed(1)} px, now ${Math.round(b.gap)} px from the end; went up ${went.toFixed(1)})`);
@@ -114,7 +115,7 @@ async function byItself(o, v, name, before, shrink, after, stays = true) {
         const covers = () => p.evaluate(() => {
           const foot = document.querySelector('.run-foot').getBoundingClientRect(), more = document.querySelector('[data-question-more]')?.getBoundingClientRect() ?? null, box = document.querySelector('.code-scroll').getBoundingClientRect();
           const last = [...document.querySelectorAll('.code-column *')].filter((e) => !e.children.length && e.textContent.trim() && (!e.closest('details:not([open])') || e.closest('summary')) && e.getBoundingClientRect().height > 0).at(-1).getBoundingClientRect();
-          const words = [...document.querySelectorAll('[data-question] :is(p, .question-answers button)')].map((e) => e.getBoundingClientRect());
+          const words = [...document.querySelectorAll('[data-question] :is(p:not(:empty), .question-answers button)')].map((e) => e.getBoundingClientRect());
           const over = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
           const mark = document.querySelector('[data-action-end]')?.getBoundingClientRect();
           return { last: Math.round(foot.top - last.bottom), end: mark ? Math.round((document.querySelector('.code-paper')?.getBoundingClientRect().bottom ?? foot.top) - mark.top) : null, more: !!more, onWords: more ? words.filter((r) => over(r, more)).length : 0, inFoot: !more || (more.top >= foot.top - 0.5 && more.bottom <= foot.bottom + 0.5), whole: !more || (more.right <= box.right + 0.5 && more.left >= box.left - 0.5) };

@@ -25,6 +25,9 @@ import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type H
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { NovieKeys, thisDevice } from './novie-keys';
+import { madeOf, NovieMadeStore, type Made } from './novie-made';
+import { saveBlob } from '../lib/download';
+import { NoviePassword } from './novie-password';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -76,9 +79,9 @@ const BETWEEN = 4;
 /** How far back the way to earlier messages is looked for after a restart of her door, in pages of 100. */
 const AGAIN = 20;
 
-/** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
-export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read' | 'unfinished' | 'no_older' | 'busy' | 'wrong_number' | 'key_known' | 'keys_full';
+/** Why something did not work: `changed` when she asked something else meanwhile; the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
+export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'need_passkey' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read' | 'unfinished' | 'no_older' | 'busy' | 'wrong_number' | 'key_known' | 'keys_full' | 'changed' | 'wrong' | 'weak' | 'code_needed';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 /** Why an answer of hers failed. `kept`: she has the message and answers later, so it is never to be sent again; the page makes `back` of it once she is there
  *  again, and `silent` when nothing has come for an hour. `away`: she may have it and still answer; `gone` is what becomes of that when nothing has come. */
@@ -91,7 +94,7 @@ export const questionOf = (c: Card): string => JSON.stringify([c.run, c.request,
 /** A picture in this talk (server: novie_tab.rs, `picture`). What it is, its first bytes have said. */
 export interface Shown { picture: string; type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; size: number }
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** Those of them that can be fetched, by the ids her door gave them. */ shown?: Shown[]; /** Live things attached to her message (at most 4). */ things?: ThingRef[]; /** The names of what went with it, pictures left out. */ files?: string[]; /** His own pictures, small, until the history has them. */ previews?: string[]; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** Those of them that can be fetched, by the ids her door gave them. */ shown?: Shown[]; /** Live things attached to her message (at most 4). */ things?: ThingRef[]; /** Files she made and gave him. */ made?: Made[]; /** The names of what went with it, pictures left out. */ files?: string[]; /** His own pictures, small, until the history has them. */ previews?: string[]; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
@@ -144,6 +147,10 @@ export interface NovieState {
   /** When the card ends, on this device's clock. */
   cardEnds: number;
   cardBusy: boolean;
+  /** His passkey is being asked for, for the card. */
+  cardTouch: boolean;
+  /** Her door says that "Allow once" needs no passkey of its own. What isn't said is a no. */
+  byTap: boolean;
   cardWhy: Code | null;
   unlocking: boolean;
   unlockWhy: Code | null;
@@ -185,13 +192,15 @@ const realDeps: Deps = {
 };
 
 class Refused extends Error {
-  constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null, readonly left: number | null = null) { super(code); }
+  constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null, readonly left: number | null = null, readonly weak: string | null = null) { super(code); }
 }
 
-const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'not_read', 'unfinished', 'busy', 'wrong_number', 'key_known', 'keys_full']);
+const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'need_passkey', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'not_read', 'unfinished', 'busy', 'wrong_number', 'key_known', 'keys_full', 'wrong', 'weak', 'code_needed']);
+/** After these nobody knows whether what was sent arrived. */
+const UNKNOWN = new Set<Code>(['lost', 'away', 'door_failed', 'update']);
 const refusedBy = (body: unknown): Refused => {
-  const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown; left?: unknown };
-  return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null, typeof b.left === 'number' ? b.left : null);
+  const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown; left?: unknown; why?: unknown };
+  return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null, typeof b.left === 'number' ? b.left : null, typeof b.why === 'string' ? b.why : null);
 };
 const codeOf = (e: unknown): Refused => (e instanceof Refused ? e : new Refused('lost'));
 
@@ -223,7 +232,7 @@ interface Mine { id: string; text: string; since?: number; files?: string }
 interface Unsent { userId: string; draft: string; kept: Mine | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -253,6 +262,8 @@ export class NovieTab {
   private told: Hint[] = [];
   /** The hints she has read since his last message: in the talk they are lines like any other. */
   private had: Hint[] = [];
+  /** Files of an answer that he stopped before a word of it. The history has no message for that one: it names them under her next. */
+  private unnamed: { mine: Said; line: Said }[] = [];
   /** The answer he stopped last. */
   private stopped: string | null = null;
   private hintWait: (() => void) | null = null;
@@ -290,16 +301,22 @@ export class NovieTab {
   private onlyLocked = false;
   /** What opens her, and adding a device to that. */
   readonly keys: NovieKeys;
+  /** Her password, and what is open. */
+  readonly password: NoviePassword;
   readonly things: NovieThingsStore;
+  readonly made: NovieMadeStore;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     this.keys = new NovieKeys({
-      ask: (body, keepalive) => this.ask('POST', '/key', body, keepalive), status: () => this.ask('GET', '/status'), touch: (begin) => this.touch(begin), make: (options) => deps.make(options), name: thisDevice,
+      ask: (body, keepalive) => this.ask('POST', '/key', body, keepalive), status: () => this.status(), touch: (begin) => this.touch(begin), make: (options) => deps.make(options), name: thisDevice,
       now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(), changed: () => this.tell(), begins: () => this.set({ unlockWhy: null }),
     });
+    this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { await this.status(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
+    // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.
+    this.made = new NovieMadeStore({ fetch: deps.fetch, locked: () => this.lock(), save: (bytes, name) => { saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name); } });
     this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now() })), gone));
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now(), tab = deps.tab();
@@ -369,7 +386,7 @@ export class NovieTab {
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
     const { keys } = this.keys.snapshot();
-    tellHer({ keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -379,7 +396,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.password.close(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -489,6 +506,7 @@ export class NovieTab {
       if (late()) return;
       if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       this.keys.told(status.keys);
+      this.password.told(status);
       const runs = status.runs ?? [], [run] = runs;
       this.adopt(status.waiting ?? []);
       this.files.drops = status.files === true;
@@ -514,7 +532,7 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, byTap: status.once_touch === false, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withUnnamed(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn)))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
@@ -669,6 +687,16 @@ export class NovieTab {
     });
     return lines;
   }
+  /** Such files stay where he saw them until the history names them. */
+  private withUnnamed(all: Line[]): Line[] {
+    const named = new Set(this.known.flatMap((l) => l.made ?? []).map((m) => m.made)), lines = [...all];
+    this.unnamed = this.unnamed.filter(({ mine, line }) => {
+      const made = line.made!.filter((m) => !named.has(m.made)), at = lines.findIndex((l) => isIt(l, { id: mine.id, text: mine.text, since: Date.parse(mine.at) + this.skew }));
+      if (made.length && at >= 0) lines.splice(at + 1, 0, { ...line, made });
+      return made.length > 0;
+    });
+    return lines;
+  }
   /** When to look for an answer that is still to come: at once, in a while, or never. */
   private owedMs(): number {
     const plannedWait = !!this.awayUntil() || (this.state.mood === 'asleep' && !!futureIso(this.state.wakes, this.clock()));
@@ -701,9 +729,11 @@ export class NovieTab {
   private lock(): void {
     this.hush();
     this.keys.locked();
+    this.password.locked();
     this.things.clear();
+    this.made.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
-    if (!this.state.live?.attached) { this.known = []; this.deep = false; }
+    if (!this.state.live?.attached) { this.known = []; this.deep = false; this.unnamed = []; }
     this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
@@ -861,13 +891,25 @@ export class NovieTab {
       }, phone);
       await this.ask('POST', '/unlock', { step: 'answer', ...answer });
       safeLocal.set(HEARD + this.userId, '1');
-      if (this.now?.stream) this.set({ at: 'open' }); else await this.refresh(true);
+      await this.nowOpen();
     } catch (e) {
       const { code } = codeOf(e);
       const browsers = byItself && code === 'cancelled' && this.deps.now() - shown < AT_ONCE;
       if (!browsers && ['cancelled', 'no_passkey', 'touch_refused', 'challenge_over'].includes(code)) safeLocal.set(NO + this.userId, String(this.deps.now()));
       this.set({ unlockWhy: browsers || code === 'not_now' ? null : code });
     } finally { this.set({ unlocking: false }); }
+  }
+  /** An unlock was taken: by his passkey, or by her password. */
+  private async nowOpen(): Promise<boolean> {
+    this.set({ unlockWhy: null });
+    if (this.now?.stream) { this.set({ at: 'open' }); await this.status().catch(() => undefined); } else await this.refresh(true);
+    return this.state.at !== 'locked';
+  }
+  /** One look beside the ordinary ones, also while she answers: who may do what, and whether somebody new has opened her. */
+  private async status(): Promise<Status> {
+    const s = await this.ask<Status>('GET', '/status');
+    if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); }
+    return s;
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */
   heard(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
@@ -1296,6 +1338,7 @@ export class NovieTab {
         const line = replyOf(e, this.deps.now());
         const mine = [...this.state.lines].reverse().find((l): l is Said => l.kind === 'said' && l.who === 'him');
         if (mine) this.owe(mine, line);
+        if (mine && line.made && line.result === 'stopped' && !line.text.trim()) this.unnamed.push({ mine, line });
         const read = this.told.filter((h) => h.how === 'read' && h.run === String(e.run));
         for (const h of read) h.next = line.result === 'stopped' && !h.used;
         this.had.push(...read);
@@ -1363,7 +1406,7 @@ export class NovieTab {
     // New words under the same number are shown, and count as unread: never the old ones with a button that allows something else.
     if (this.shows(card)) return;
     const left = Date.parse(card.expires) - (this.deps.now() + this.skew);
-    this.set({ card, cardEnds: this.deps.now() + Math.min(Math.max(Number.isNaN(left) ? 0 : left, 0), FIVE_MINUTES), cardBusy: false, cardWhy: null });
+    this.set({ card, cardEnds: this.deps.now() + Math.min(Math.max(Number.isNaN(left) ? 0 : left, 0), FIVE_MINUTES), cardBusy: false, cardTouch: false, cardWhy: null });
   }
 
   private over(card: Card): boolean { return this.answered.get(card.request) === questionOf(card); }
@@ -1374,37 +1417,44 @@ export class NovieTab {
     const { request } = card, before = this.answered.has(request);
     if (this.over(card)) return;
     this.answered.set(request, questionOf(card));
-    this.set({ lines: [...this.state.lines, { kind: 'answered', id: `answered-${request}${before ? `-${card.generation}` : ''}`, outcome }], ...(this.state.card?.request === request ? { card: null, cardBusy: false, cardWhy: null } : {}) });
+    this.set({ lines: [...this.state.lines, { kind: 'answered', id: `answered-${request}${before ? `-${card.generation}` : ''}`, outcome }], ...(this.state.card?.request === request ? { card: null, cardBusy: false, cardTouch: false, cardWhy: null } : {}) });
   }
 
-  /** "Allow once": its own touch, for this question alone. */
-  allow = (): Promise<void> => this.answer('once');
+  /** "Allow once", for this question alone: with its own touch, or by the tap when her door says so (the server asks it again). `phone`: with a passkey on another device, as at the unlock. */
+  allow = (phone = false): Promise<void> => this.answer('once', phone);
   /** "Deny": one press, no touch. */
   deny = (): Promise<void> => this.answer('deny');
 
-  private async answer(choice: 'once' | 'deny'): Promise<void> {
+  private async answer(choice: 'once' | 'deny', phone = false): Promise<void> {
     const card = this.state.card;
     if (!card || this.state.cardBusy || !card.choices.includes(choice)) return;
     const which = { run: card.run, request: card.request, generation: card.generation, choice };
-    this.set({ cardBusy: true, cardWhy: null });
+    const byTap = choice === 'once' && this.state.byTap;
+    this.set({ cardBusy: true, cardTouch: choice === 'once' && !byTap, cardWhy: null });
+    /** His answer is on its way: from here on no word from her doesn't mean that she didn't get it. */
+    let sent = false;
     try {
-      const touch = choice === 'once' ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which })) : {};
+      const touch = choice === 'once' && !byTap ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which }), phone) : {};
       // She asks something else by now: his yes was for the words he had read.
-      if (this.state.card && !this.shows(card)) return;
+      if (this.state.card && !this.shows(card)) { this.set({ cardWhy: 'changed' }); return; }
+      if (this.shows(card)) this.set({ cardTouch: false });
+      sent = true;
       const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', ...which, ...touch });
       if (done.choice !== choice) throw new Refused('door_failed');
       if (!this.state.card || this.shows(card)) this.decided(card, choice);
     } catch (e) {
       const { code } = codeOf(e);
-      if (!this.shows(card)) return;
+      if (!this.shows(card)) { if (this.state.card) this.set({ cardWhy: sent && UNKNOWN.has(code) ? 'lost' : 'changed' }); return; }
       if (code === 'approval_over' || code === 'not_found') { this.answered.set(card.request, questionOf(card)); this.set({ card: null, note: { code: 'approval_over', cameBack: false, retryAfter: null } }); return; }
+      // Not by a tap after all (switched off, or a talk of his Diary): the same press goes on to his passkey.
+      if (byTap && code === 'need_passkey') { this.set({ byTap: false, cardBusy: false }); await this.answer('once', phone); return; }
       this.set({ cardWhy: code });
       if (code === 'locked') this.lock();
-    } finally { if (this.shows(card)) this.set({ cardBusy: false }); }
+    } finally { if (this.shows(card)) this.set({ cardBusy: false, cardTouch: false }); }
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
+interface Status { /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; /** Nor these. */ password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }
@@ -1414,7 +1464,7 @@ const shownOf = (raw: unknown): { shown?: Shown[] } => {
   const shown = Array.isArray(raw) ? raw.filter((x): x is Shown => typeof x?.picture === 'string' && KINDS.has(x.type)) : [];
   return shown.length ? { shown } : {};
 };
-interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; files?: string[]; shown?: unknown; things?: unknown; began?: boolean }[]; older: string | null }
+interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; files?: string[]; shown?: unknown; things?: unknown; made?: unknown; began?: boolean }[]; older: string | null }
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */
 function allAnswered(all: Said[], mine: Said): boolean {
   const history = all.filter((l) => !l.began), at = history.indexOf(mine);
@@ -1437,7 +1487,7 @@ const aTalk = (id: string, text: string, at: number, since: number): Talk => ({
 function replyOf(e: Record<string, unknown>, now: number): Said {
   const limit = e.result === 'failed' && e.code === 'limit';
   const result = !limit ? e.result as 'completed' | 'stopped' | 'failed' : String(e.text).trim() ? 'completed' : 'stopped';
-  return { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(now).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, ...shownOf(e.shown), ...thingsOf(e.things), result, why: result === 'failed' ? failedBy(e.code) : undefined };
+  return { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(now).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, ...shownOf(e.shown), ...thingsOf(e.things), ...madeOf(e.made), result, why: result === 'failed' ? failedBy(e.code) : undefined };
 }
 /** Whether a line is this message of his. The history has its own id for it, and its clock is another one, so a minute is allowed for. */
 const isIt = (l: Line, mine: { id: string; text: string; since: number }): boolean =>
@@ -1445,7 +1495,7 @@ const isIt = (l: Line, mine: { id: string; text: string; since: number }): boole
 /** Where this message stands in the history. After a restart of her door it can have another id. */
 const indexOf = (history: Said[], one: Said): number => history.findIndex((l) => l.id === one.id || (l.at === one.at && l.who === one.who && l.text === one.text));
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
-const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, ...(Array.isArray(m.files) && m.files.length ? { files: m.files.filter((f): f is string => typeof f === 'string') } : {}), ...shownOf(m.shown), ...(m.who === 'novie' ? thingsOf(m.things) : {}), ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}) });
+const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, ...(Array.isArray(m.files) && m.files.length ? { files: m.files.filter((f): f is string => typeof f === 'string') } : {}), ...shownOf(m.shown), ...(m.who === 'novie' ? { ...thingsOf(m.things), ...madeOf(m.made) } : {}), ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}) });
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;

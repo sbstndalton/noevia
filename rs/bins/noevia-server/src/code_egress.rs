@@ -726,7 +726,7 @@ mod tests {
                 if let Some((sess, csrf)) = cookie {
                     b = b.header(
                         "cookie",
-                        format!("cowork_session={sess}; cowork_csrf={csrf}"),
+                        format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
                     );
                     b = b.header("x-csrf-token", csrf);
                 }

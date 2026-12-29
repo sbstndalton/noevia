@@ -29,9 +29,17 @@ export const EN_GB_COMMON = {
   "common.approvalNeeded": "Approval needed",
   "common.restNotShown": "The rest is not shown.",
   "common.foldedFirst": "Part of the text is not shown yet. Show all of it first.",
+  "common.pressMoved": "That press didn’t count: the button had only just appeared or moved. Nothing was allowed. Press it once more.",
+  "common.readFirst": "Read it to the end first.",
+  "common.canAllow": "You can allow it now.",
   "common.goesOnBelow": "It goes on below",
   "common.beginsAbove": "It begins further up",
   "common.showAll": "Show all",
   "common.details": "Details",
+  "common.file.fetching": "Fetching the file…",
+  "common.file.lost": "The file didn’t arrive, so nothing was saved.",
+  "common.file.large": "This file is too large to save from here ({size}). Get it where it is stored.",
+  "common.file.ready": "The file is here. If it wasn’t saved, press Save.",
+  "common.file.another": "Another file is still being fetched. Press again when it’s done.",
 };
 export type CommonKey = keyof typeof EN_GB_COMMON;

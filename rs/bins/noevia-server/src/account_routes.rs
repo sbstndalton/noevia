@@ -163,6 +163,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_may_watch_novie = false;
     // Whose Agents tab is Novie: the same.
     let mut viewer_talks_to_novie = false;
+    // Who may connect Gmail: the same account when NOEVIA_MAIL_SOCKET is set.
+    let mut viewer_may_connect_mail = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -180,6 +182,10 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 viewer_talks_to_novie = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.novie_tab.as_ref()).is_some_and(|s| s.is_for(&identity.user.id));
+                viewer_may_connect_mail = viewer_may_open_workspaces
+                    && identity.account_role == server_auth::Role::Admin
+                    && (app.config.mail_connect.as_ref())
+                        .is_some_and(|s| s.is_for(&identity.user.id));
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
@@ -243,9 +249,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         }
     };
     request.body = body;
-    // Signing out also ends the unlock of the Agents tab in this browser (novie_tab.rs).
+    // Signing out also ends the unlock of the Agents tab in this browser (novie_tab.rs)
+    // and any pending Connect Gmail try owned by this session (mail_connect.rs).
     let novie_pass = if path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
         crate::novie_tab::before_sign_out(app, &request.creds).await
+    } else {
+        None
+    };
+    let mail_session = if path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
+        crate::mail_connect::before_sign_out(app, &request.creds).await
     } else {
         None
     };
@@ -351,6 +363,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
+                viewer_may_connect_mail,
+                &request.method,
+                &request.path,
+                crate::mail_connect::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
                 viewer_talks_to_novie
                     && (app.config.novie_tab.as_ref())
                         .is_some_and(crate::novie_tab::Settings::hears),
@@ -418,6 +437,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
+            }
+            if let Some(session_hash) = mail_session.filter(|_| signed_out) {
+                crate::mail_connect::after_sign_out(app, &session_hash);
             }
             res
         }
@@ -530,7 +552,7 @@ mod tests {
                 request = request
                     .header(
                         "cookie",
-                        "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                        "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
                     )
                     .header("x-csrf-token", "synthetic-csrf");
             }
@@ -689,7 +711,7 @@ mod tests {
                 request = request
                     .header(
                         "cookie",
-                        "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                        "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
                     )
                     .header("x-csrf-token", "synthetic-csrf");
             }
@@ -890,7 +912,7 @@ mod tests {
                 .header("origin", "https://noevia.example.test")
                 .header(
                     "cookie",
-                    "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                    "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
                 )
                 .body(Body::empty())?;
             let res = serve(app, connection()?, req, "/api/features".into()).await;
@@ -1037,7 +1059,7 @@ mod tests {
             .header("origin", "https://noevia.example.test")
             .header(
                 "cookie",
-                "cowork_session=admin-cookie-session; cowork_csrf=admin-cookie-csrf",
+                "__Host-noevia_session=admin-cookie-session; __Host-noevia_csrf=admin-cookie-csrf",
             )
             .body(Body::empty())?;
         let cookie_res = serve(&app, connection()?, cookie_req, "/api/features".into()).await;

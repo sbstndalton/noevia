@@ -2,8 +2,10 @@
 // she asks to run is shown as plain text, by this app, from the real command.
 import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
-import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
+import { ApprovalCard, ApproveButton, DenyButton, type Missed } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
+import { CanAllow } from '../components/CanAllow';
+import { mayTakeFocus } from '../components/use-armed';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
@@ -21,9 +23,12 @@ import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Message, QuoteButton, quoteIntoBox } from './NovieWords';
 import { NoviePictures } from './NoviePictures';
-import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
+import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
+import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
+import { HerPassword, Notices, UsePassword, canPasskey, usePassword } from './NoviePassword';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
+import type { NovieMadeStore } from '../data/novie-made';
 import { previewTool } from './NoviePreview';
 import { BehindContext } from './NovieView';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
@@ -32,13 +37,15 @@ import { activeLocale, useT } from '../i18n';
 import { formatDay, formatList, formatLongDay, formatMonthDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
+import '../i18n/password';
 import './novie-chat.css';
 
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
-  touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
+  touch_refused: 'novie.why.refused', need_passkey: 'password.need.this', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
-  busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong',
+  busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', changed: 'novie.ask.changed',
+  wrong: 'password.wrong', weak: 'password.weak.any', code_needed: 'password.code',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
@@ -107,14 +114,14 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
           <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
           <p role="status" className="sr-only">{line}</p>
-          {at === 'open' && !state.card && !covered && <NewDevice keys={tab.keys} />}
-          {at === 'open' && <HerKeys keys={tab.keys} />}
+          {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
+          {at === 'open' && <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>}
           {at === 'checking' ? null
             : at === 'locked' ? <Locked state={state} tab={tab} />
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
             : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
-        {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
+        {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <Notices tab={tab} />}</div>} />}
       </div>
       </BehindContext.Provider>
     </SurfaceLayout>
@@ -157,24 +164,27 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
   const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  // A browser without passkeys: her password is the first way then, where her door has that.
+  const only = usePassword(tab.password).can === true && !canPasskey();
   return (
     <div className="nt-scroll">
       <Middle>
         {/* While this device shows its number there is nothing to unlock with yet. */}
-        {!asks && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : 'novie.lock.body')}</p>}
-        {first && !told && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
-        {!asks && (
+        {!asks && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : only ? 'password.lock.body' : 'novie.lock.body')}</p>}
+        {first && !told && !only && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
+        {!asks && !only && (
           <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nt-why">{why ? t(WHY[why]) : ''}</p>
+        <p role="alert" className="nt-why">{why && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
+        {!asks && <UsePassword password={tab.password} first={only} />}
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
-        {stuck && !adding && (
+        {(stuck || only) && !adding && (
           <div className="nt-key" data-novie-key="">
-            <p>{t(why === 'no_passkey' ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
-            {phone && why !== 'no_passkey' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
+            <p>{t(why === 'no_passkey' || only ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
+            {phone && !only && why !== 'no_passkey' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
           </div>
         )}
         {!told && <AddThisDevice keys={tab.keys} offered={stuck} />}
@@ -441,12 +451,13 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   return (
     <>
       <JustBefore look={stands} what={[lines, live, card, waiting]} />
+      <NovieMadeOpen store={tab.made} />
       <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={byHim} onTouchMove={byHim} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} tapped={tapped} />)}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} made={tab.made} things={tab.things} side={side} tapped={tapped} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -632,13 +643,13 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw, gone, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
+const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
-  const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />;
+  const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
@@ -650,7 +661,7 @@ const Said = memo(function Said({ line, when, next, saw, gone, things: thingsSto
         : (
           <Message line={line} tapped={tapped} after={!line.began && over}>
             <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
-              {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{cards}{over}</Began> : <>{words}{pictures}{cards}</>}
+              {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{made}{cards}{over}</Began> : <>{words}{pictures}{made}{cards}</>}
               {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
               {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
             </article>
@@ -672,35 +683,56 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   // One rule for every question (use-seen.ts): its beginning and its end were before him, as they stand there now. That a press does nothing for the first half second
   // is the buttons' own (use-armed.ts).
-  const says = useSeen(questionOf(card), end, false, start), more = may(card) && (says === 'below' || says === 'above');
+  const says = useSeen(questionOf(card), end, false, start), byPassword = usePassword(tab.password).with === 'password' && !state.byTap, more = may(card) && (says === 'below' || says === 'above');
   const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
   useEffect(() => {
     const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
     return () => window.clearInterval(timer);
   }, [state.cardEnds]);
   const over = left === 0;
+  // A press on "Allow once" always says something, also when it allowed nothing.
+  const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = !state.byTap && typeof window.PublicKeyCredential !== 'function';
+  useEffect(() => setMissed(null), [questionOf(card)]); // other words under the same number: nobody has pressed on these yet
+  const lead = () => (says === 'above' ? showStart(start.current, end.current) : showEnd(end.current, start.current));
+  const miss = (what: Missed) => { setMissed((was) => (what === 'counted' ? null : what === 'read' ? (was === 'unread' ? null : was) : what)); /* Only a press is news. That it was read is none: the same words would be said once more. */ if (what === 'moved' || what === 'unread') setTimes((n) => n + 1); if (what === 'unread') setLeads((n) => n + 1); };
+  // Only once the line that says so is drawn: it makes the row with the answers higher, and that row would lie over the end he was just led to.
+  const [leads, setLeads] = useState(0), [times, setTimes] = useState(0);
+  useLayoutEffect(() => { if (leads) lead(); }, [leads]);
+  /** His passkey didn't come: maybe this device has none for her. */
+  const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
   return (
-    <ApprovalCard as="section" which={`${card.request} ${card.generation}`} start={start} tabIndex={-1} data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} className="nt-ask">
+    <ApprovalCard as="section" which={`${card.request} ${card.generation}`} start={start} tabIndex={-1} data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} onMissed={miss} className="nt-ask">
       {card.reason && <p className="nt-reason">{t('novie.ask.why')} <bdi>{showDirectionControls(card.reason)}</bdi></p>}
       {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
       {!may(card) && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
+      {may(card) && !locked && byPassword && <p className="nt-reason" data-novie-ask-less="">{t('password.need.allow')}</p>}
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
+      {/* Before he presses, and not in the row that stays in sight: on a small phone that would lie over the command. That there is no passkey for her here is something no browser tells. */}
+      {may(card) && (locked || (noKey && !byPassword)) && <p className="nt-reason" data-novie-ask-key={noKey ? 'cannot' : 'locked'}>{t(noKey ? 'novie.key.cannot' : 'novie.ask.unlock')}</p>}
       <div className="nt-foot">
         {/* The line goes away once he has been there: the focus stays with the question, not nowhere. */}
         {more && (
-          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); if (says === 'above') showStart(start.current, end.current); else showEnd(end.current, start.current); }}>
+          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { if (mayTakeFocus(e)) e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); lead(); }}>
             {says === 'above' ? <><ArrowUp aria-hidden className="size-4" /> {t('common.beginsAbove')}</> : <><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</>}
           </button>
         )}
         <div className="nt-acts">
-          {may(card) && !locked && <ApproveButton data-novie-allow="" disabled={says !== 'seen' || over || state.cardBusy} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          {may(card) && !locked && !byPassword && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
-        <p role="alert" className="nt-why">{state.cardWhy ? t(state.cardWhy === 'cancelled' ? 'novie.ask.cancelled' : WHY[state.cardWhy]) : ''}</p>
+        <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
+        <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
+        {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over} />}
+        {stuck && !noKey && !locked && !byPassword && may(card) && (
+          <div className="nt-key" data-novie-key="">
+            <p>{t('novie.ask.elsewhere')}</p>
+            {phone && <ApproveButton quiet data-novie-phone="" unread={says !== 'seen'} onClick={() => void tab.allow(true)}><Smartphone aria-hidden /> {t('novie.key.button')}</ApproveButton>}
+          </div>
+        )}
       </div>
     </ApprovalCard>
   );

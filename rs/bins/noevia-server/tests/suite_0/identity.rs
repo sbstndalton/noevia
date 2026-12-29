@@ -135,7 +135,7 @@ async fn the_gate_answers_like_node() {
     assert_eq!(h["content-type"], "application/json");
     assert_eq!(h["x-content-type-options"], "nosniff");
 
-    let cookie = format!("theme=dark; cowork_session={SESSION}; cowork_csrf={CSRF}");
+    let cookie = format!("theme=dark; __Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}");
     let (s, _, body) = call(&app, "GET", "/api/test/who", &[("cookie", &cookie)]).await;
     assert_eq!((s, body.as_str()), (StatusCode::OK, "u-1 admin"));
 
@@ -209,7 +209,10 @@ async fn device_tokens_act_as_members_and_never_on_browser_only_paths() {
         &app,
         "GET",
         "/api/test/who",
-        &[("authorization", &bearer), ("cookie", "cowork_csrf=x")],
+        &[
+            ("authorization", &bearer),
+            ("cookie", "__Host-noevia_csrf=x"),
+        ],
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -221,7 +224,7 @@ async fn fails_closed_until_the_store_is_usable() {
         assert_eq!(s.0, StatusCode::SERVICE_UNAVAILABLE);
         assert!(s.2.contains("unavailable"), "{}", s.2);
     };
-    let cookie = format!("cowork_session={SESSION}");
+    let cookie = format!("__Host-noevia_session={SESSION}");
     // No UI_DATA_DIR: the front owns sign-in (#1071), so it refuses to start at all.
     let refused = |pairs: &[(&str, &str)]| {
         let m: HashMap<String, String> = [("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9")]

@@ -45,7 +45,7 @@ run (or use any HTTP client that sends your session cookie and the `X-CSRF-Token
 ```js
 await (await fetch('/api/admin/service-tokens', {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.cookie.match(/cowork_csrf=([^;]+)/)[1] },
+  headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.cookie.match(/(?:__Host-noevia_csrf|cowork_csrf)=([^;]+)/)[1] },
   body: JSON.stringify({ label: 'n8n', scopes: ['chat', 'agent', 'brain_read'], days: 90 }),
 })).json()
 ```

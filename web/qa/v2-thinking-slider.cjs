@@ -74,21 +74,23 @@ async function openChat(browser, base, size, scheme, motion = 'reduce') {
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, reducedMotion: motion, locale: size.locale || 'en-US' });
   await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
   if (size.locale) await ctx.route('**/api/auth/session', async (r) => { const res = await r.fetch(); const b = await res.json(); if (b.user) b.user.locale = size.locale; await r.fulfill({ response: res, json: b }); });
-  const p = await ctx.newPage(), puts = [];
+  const p = await ctx.newPage(), puts = [], server = { refuses: false };
   p.on('pageerror', (e) => check(false, `${size.name}/${scheme}: page error ${String(e).slice(0, 160)}`));
   p.on('request', (r) => { if (r.method() === 'PUT' && r.url().includes('/api/reasoning-settings')) puts.push(JSON.parse(r.postData()).default); });
+  // In place before the page asks for anything: put there only for the one press, it came too late on a busy computer. The request got past it, was saved, and no refusal was ever to be seen.
+  await p.route('**/api/reasoning-settings', (route) => (server.refuses && route.request().method() === 'PUT' ? route.fulfill({ status: 503, body: '{}' }) : route.continue()));
   await fetch(`${base}/api/auth/login/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) }).catch(() => {});
   await p.goto(`${base}/ui-v2.html#/chat`);
   await signIn(p, 'qa-v2');
   await p.goto(`${base}/ui-v2.html#/chat`);
   await p.locator(chip).waitFor({ timeout: 15000 });
-  return { ctx, p, puts };
+  return { ctx, p, puts, server };
 }
 
 async function walk(browser, size, scheme) {
   const at = `${size.name}/${scheme}`, de = !!size.locale, [low, auto, high] = de ? [/Niedrig/, /Auto/, /Hoch/] : [/Low/, /Auto/, /High/];
   const { child, base } = await startStub();
-  const { ctx, p, puts } = await openChat(browser, base, size, scheme);
+  const { ctx, p, puts, server } = await openChat(browser, base, size, scheme);
   try {
     await p.locator(chip).click(); await p.locator(slider).waitFor({ timeout: 8000 }); await p.waitForTimeout(700);
     const words = p.locator(size.phone ? '[data-mobile-effort-trigger]' : '[data-effort-level]');
@@ -117,7 +119,7 @@ async function walk(browser, size, scheme) {
     await p.locator(slider).focus(); await p.keyboard.press('Home'); await p.keyboard.press('End'); await p.waitForTimeout(800);
     check(puts.length === 3 && puts.at(-1) === 'high' && high.test(await p.locator(slider).getAttribute('aria-valuetext')), `${at}: keys: two presses are one choice, and a screen reader hears its name (${JSON.stringify(puts)})`);
     await shot(p, `slider-${size.name}-${scheme}-5-focus`);
-    await p.route('**/api/reasoning-settings', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 503, body: '{}' }) : route.continue()));
+    server.refuses = true;
     await p.mouse.click(own, y); await p.locator('[data-model-picker] [role="alert"]').waitFor({ timeout: 5000 }); await p.waitForTimeout(300);
     check(Math.abs(await knob() - x(1)) <= 1.5 && high.test(await words.innerText()), `${at}: refused: it says so, and the knob is back at what is set`);
     await p.keyboard.press('Escape'); await p.waitForTimeout(700);

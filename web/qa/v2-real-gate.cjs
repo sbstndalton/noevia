@@ -8,6 +8,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
+const { pressed } = require('./steady.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const ONLY = process.env.QA_ONLY || '';
@@ -48,8 +49,11 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         top: async () => { await g.start.evaluate((e) => { let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; box.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true })); box.scrollTop += e.getBoundingClientRect().top - box.getBoundingClientRect().top - 24; }); await p.waitForTimeout(600); },
         /** Where the beginning stands under the upper edge of the talk, and how far the talk is scrolled. */
         where: () => g.start.evaluate((e) => { let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; return { start: Math.round(e.getBoundingClientRect().top - box.getBoundingClientRect().top), high: box.clientHeight, top: Math.round(box.scrollTop) }; }),
-        /** Whatever he has had before him: away from the end, and the page a little shorter, asks for both anew. */
-        unsee: async () => { await g.put(-300); await p.setViewportSize({ width: size.width, height: size.height - 80 }); check(!(await g.on(400)), `${size.name}: away from the end and the page made shorter: off`); },
+        /** Whatever he has had before him: away from the end, a page that is only shorter takes nothing back; one that is a little narrower asks for both anew. */
+        unsee: async () => {
+          await g.put(-300); const on = await g.on(0); await p.setViewportSize({ width: size.width, height: size.height - 80 }); check(await g.on(400) === on, `${size.name}: away from the end and the page made shorter: as it was`, { on });
+          await p.setViewportSize({ width: size.width - 24, height: size.height - 80 }); check(!(await g.on(400)), `${size.name}: and made narrower: off`);
+        },
         /** What really lies on the last line, and whether the line is on the screen. */
         live: () => g.end.evaluate((e) => { const r = e.getBoundingClientRect(); let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const b = box.getBoundingClientRect(); const over = [0.05, 0.5, 0.95].map((x) => document.elementFromPoint(r.left + r.width * x, r.top - 4)).filter((h) => h && !h.contains(e) && e.compareDocumentPosition(h) & 4).map((h) => h.textContent.trim() || h.tagName); return { inside: r.bottom <= Math.min(b.bottom, innerHeight) + 1 && r.top >= b.top, over }; }),
         on: async (ms = 700) => { await p.waitForTimeout(ms); return g.allow.isEnabled(); },
@@ -62,7 +66,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         const g = await open(size, 2, true);
         check(await g.on(1000), `${at} a request that fits can be allowed without any scrolling`);
         check(await g.p.evaluate(() => window.early) >= 1 && g.answers.length === 0, `${at} pressed in the moment it came on: no answer`, g.answers);
-        await (size.touch ? g.allow.tap() : g.allow.click()); await g.p.waitForTimeout(300);
+        await pressed(g.allow, { touch: size.touch }); await g.p.waitForTimeout(300);
         check(g.answers.join() === 'approve', `${at} the same button half a second later: one answer`, g.answers);
         return g;
       },
@@ -179,9 +183,13 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         const met = await g.where();
         check(met.start >= 0 && met.start < 80 && !(await g.live()).inside && !(await g.on(0)), `${at} longer than the view: met at its beginning, and off`, met);
         await g.shot('begin');
-        // Its end alone: a page made shorter asks for both anew while he stands there.
+        // Its end alone: a narrower page asks for both anew while he stands there, and a lower one doesn't make up for the beginning.
         await g.put(120); check(await g.on(), `${at} then its end: on`);
-        await g.p.setViewportSize({ width: size.width, height: size.height - 80 }); await g.put(120); const now = await g.live();
+        await g.p.setViewportSize({ width: size.width - 24, height: size.height }); await g.put(120); await g.p.waitForTimeout(300);
+        // The page takes its new height a frame later, and a busy computer draws that frame late: the end is put in its place only then, or it slides under "Jump to latest".
+        const { high } = await g.where(); await g.p.setViewportSize({ width: size.width - 24, height: size.height - 80 });
+        for (let i = 0; i < 100 && (await g.where()).high > high - 60; i += 1) await g.p.waitForTimeout(50);
+        await g.put(120); const now = await g.live();
         check(now.inside && now.over.length === 0 && (await g.where()).start < 0 && !(await g.on(1200)), `${at} at its end, free and at rest, the beginning not seen: off`, now);
         const way = g.card.locator('[data-question-more]');
         check(await way.textContent() === 'It begins further up' && await g.allow.getAttribute('aria-describedby') === await way.getAttribute('id'), `${at} and it says so, with the button`);
