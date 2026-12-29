@@ -110,11 +110,11 @@ async function walk(browser, size, scheme) {
     await page.keyboard.press('Escape'); await page.locator(slider).waitFor({ state: 'detached' });
     await page.locator('[data-novie-stop]').click(); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 10000 });
     if (size.width < 500) {
-      // Her question needs that row.
-      await box.fill('#command'); await page.keyboard.press('Enter');
-      await page.locator('[data-novie-ask]').waitFor({ timeout: 8000 });
-      check(!(await page.locator(word).isVisible()), `${at}: while she asks something, the level leaves its row to that`);
-      await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 8000 });
+      // With a phone's keyboard open the talk needs that row.
+      await page.setViewportSize({ width: size.width, height: 340 }); await box.focus(); await page.waitForTimeout(200);
+      check(!(await page.locator(word).isVisible()), `${at}: with the keyboard open the level leaves its row to the talk`);
+      await fits('with the keyboard open', 150);
+      await page.setViewportSize({ width: size.width, height: size.height }); await page.locator(word).waitFor({ timeout: 4000 });
       check(await page.locator(word).isVisible(), `${at}: and is back afterwards`);
     }
     for (const older of ['choices', 'days', true]) {
