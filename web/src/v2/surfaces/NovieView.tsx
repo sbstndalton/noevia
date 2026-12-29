@@ -10,11 +10,12 @@ import { useT } from '../i18n';
 export type Behind = 'question' | 'device' | null;
 export const BehindContext = createContext<Behind>(null);
 
-/** Where the question or the card stands: in view, and with the focus, for a keyboard and a screen reader. */
-function lead(): void {
+/** Where the question or the card stands: in view, and with the focus, for a keyboard and a screen reader. false: it is gone meanwhile. */
+function lead(): boolean {
   const el = document.querySelector<HTMLElement>('[data-novie-ask]') ?? document.querySelector<HTMLElement>('[data-novie-new-device]'), talk = el?.closest<HTMLElement>('.nt-scroll');
   if (el && talk) talk.scrollTop = el.offsetTop - 24;
   el?.focus({ preventScroll: true });
+  return !!el;
 }
 
 /** The same line for a small sheet that lies over the page (how much she thinks). It gives the focus back to its own button when it has gone; the way to the question comes after that. */
@@ -32,7 +33,7 @@ export function NovieView({ title, about, close, children, ...rest }: { title: R
   const t = useT();
   const behind = useContext(BehindContext), goes = useRef(false);
   return (
-    <DialogContent {...(about ? {} : { 'aria-describedby': undefined })} {...rest} onCloseAutoFocus={(e) => { if (goes.current) { goes.current = false; e.preventDefault(); lead(); } }}>
+    <DialogContent {...(about ? {} : { 'aria-describedby': undefined })} {...rest} onCloseAutoFocus={(e) => { if (goes.current) { goes.current = false; if (lead()) e.preventDefault(); } }}>
       {/* In the head, which stays while the rest scrolls. */}
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>

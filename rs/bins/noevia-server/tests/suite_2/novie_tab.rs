@@ -1984,7 +1984,12 @@ async fn he_sets_how_much_she_thinks() {
     assert_eq!(other["thinking"]["now"], "off");
     door.set(json!({"falsely": null}));
     // Doors from before this have none of it, and the talk goes on.
-    for older in [json!("choices"), json!("waiting"), json!("days"), json!(true)] {
+    for older in [
+        json!("choices"),
+        json!("waiting"),
+        json!("days"),
+        json!(true),
+    ] {
         door.set(json!({"older": older}));
         assert_eq!(
             code(&him.get("/choices").await),
