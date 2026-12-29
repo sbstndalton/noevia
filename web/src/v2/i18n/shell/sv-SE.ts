@@ -301,6 +301,8 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endLost": "Anslutningen bröts, så Novie har den igen.",
   "shell.novieComputer.endDiary": "Din dagbok lästes i Noevia, så du kan bara titta på tills vidare.",
   "shell.novieComputer.endPasskey": "Hennes dator godtog inte den passnyckeln.",
+  "shell.novieComputer.endHere": "Den här enheten kunde inte använda din passnyckel.",
+  "shell.novieComputer.noPasskeys": "Passnycklar fungerar inte i den här webbläsaren eller appen, så här kan du bara titta på. Öppna Noevia i enhetens egen webbläsare eller på en annan enhet för att ta över.",
   "shell.novieComputer.endUnable": "Det går inte att ta över just nu. Du kan fortfarande titta på.",
   "shell.novieComputer.pasteLong": "Det är för långt att klistra in. Högst 4 000 tecken.",
   "shell.novieComputer.pasteNo": "Din webbläsare tillåter inte att klistra in här. Använd tangentbordet.",

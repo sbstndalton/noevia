@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import { safeLocal } from '../../shared/safe-storage';
 import { StatusDot } from '../components/StatusDot';
 import { useFeature } from '../data/features';
-import { PASTE_MAX, takeOver, type Hand, type HandEnd, type HandState, type HandTools } from '../data/novie-hand';
+import { PASTE_MAX, takeOver, TOOLS, type Hand, type HandEnd, type HandState, type HandTools } from '../data/novie-hand';
 import { watchScreen, type NoPicture, type ScreenState, type ScreenTools, type Watching } from '../data/novie-screen';
 import { useT } from '../i18n';
 import { formatTime } from '../i18n/format';
@@ -20,7 +20,7 @@ import './novie-computer.css';
 const OFF_TITLE = { silent: 'shell.novieComputer.silent', refused: 'shell.novieComputer.refused', busy: 'shell.novieComputer.busy', lost: 'shell.novieComputer.lost' } as const satisfies Record<NoPicture, string>;
 const END_NOTE = {
   idle: 'shell.novieComputer.endIdle', longest: 'shell.novieComputer.endLongest', elsewhere: 'shell.novieComputer.endElsewhere', lost: 'shell.novieComputer.endLost',
-  diary: 'shell.novieComputer.endDiary', passkey: 'shell.novieComputer.endPasskey', unable: 'shell.novieComputer.endUnable',
+  diary: 'shell.novieComputer.endDiary', passkey: 'shell.novieComputer.endPasskey', here: 'shell.novieComputer.endHere', unable: 'shell.novieComputer.endUnable',
 } as const satisfies Record<NonNullable<HandEnd>, string>;
 type Note = (typeof END_NOTE)[keyof typeof END_NOTE] | 'shell.novieComputer.fingers' | 'shell.novieComputer.pasteLong' | 'shell.novieComputer.pasteNo';
 const TIP_MS = 1800;
@@ -34,6 +34,7 @@ const firstTime = () => { if (safeLocal.get(HINT_KEY)) return false; safeLocal.s
 export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handTools?: HandTools }) {
   const t = useT();
   const canTakeOver = useFeature('workspaceNovieHand').on;
+  const [able] = useState(() => (handTools ?? TOOLS).able());
   const picture = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<ScreenState>({ at: 'connecting' });
   const [size, setSize] = useState({ width: 16, height: 10 });
@@ -131,7 +132,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
   const short = touch && live && who.at === 'mine' && (full || typing || (hint && who.backIn === null)) ? (who.backIn === null ? t('shell.novieComputer.mineShort') : t('shell.novieComputer.soonShort', { seconds: who.backIn })) : null;
   const shape = { '--screen-w': size.width, '--screen-h': size.height } as CSSProperties;
   const soon = who.at === 'mine' && who.backIn !== null;
-  const buttons = canTakeOver && (live || who.at !== 'hers');
+  const offered = canTakeOver && (live || who.at !== 'hers'), buttons = offered && able;
 
   return (
     <section className="her-screen" data-novie-computer={state.at} data-has-it={who.at === 'hers' ? 'novie' : who.at} data-soon={soon ? '' : undefined} data-typing={typing ? '' : undefined}
@@ -187,7 +188,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           </>}
         </div>
       )}
-      {buttons && <p className="her-screen-before">{t('shell.novieComputer.before')}</p>}
+      {offered && <p className="her-screen-before" data-cannot={able ? undefined : ''}>{t(able ? 'shell.novieComputer.before' : 'shell.novieComputer.noPasskeys')}</p>}
       <p aria-live="polite" className="her-screen-note">{note && !(typing && hint) && t(note)}</p>
     </section>
   );

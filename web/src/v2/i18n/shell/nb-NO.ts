@@ -301,6 +301,8 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endLost": "Forbindelsen ble brutt, så Novie har den igjen.",
   "shell.novieComputer.endDiary": "Dagboken din ble lest i Noevia, så du kan bare se på inntil videre.",
   "shell.novieComputer.endPasskey": "Maskinen hennes godtok ikke den tilgangsnøkkelen.",
+  "shell.novieComputer.endHere": "Denne enheten kunne ikke bruke tilgangsnøkkelen din.",
+  "shell.novieComputer.noPasskeys": "Tilgangsnøkler virker ikke i denne nettleseren eller appen, så her kan du bare se på. For å ta over åpner du Noevia i enhetens egen nettleser eller på en annen enhet.",
   "shell.novieComputer.endUnable": "Det går ikke å ta over akkurat nå. Du kan fortsatt se på.",
   "shell.novieComputer.pasteLong": "Det er for langt til å lime inn. Høyst 4000 tegn.",
   "shell.novieComputer.pasteNo": "Nettleseren din tillater ikke å lime inn her. Bruk tastaturet.",
