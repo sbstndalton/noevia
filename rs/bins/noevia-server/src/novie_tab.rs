@@ -32,6 +32,7 @@ use server_auth::{Credential, Creds, Role};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
@@ -99,6 +100,8 @@ pub struct Settings {
     silence: Duration,
     talks: Arc<Semaphore>,
     pub(super) shorts: Arc<Semaphore>,
+    /// Whether her door looks itself which talk is open; learned from its last `status`.
+    checks: Arc<AtomicBool>,
     urgent: Arc<Semaphore>,
     carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
@@ -147,6 +150,7 @@ impl Settings {
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
+            checks: Arc::new(AtomicBool::new(false)),
             urgent: Arc::new(Semaphore::new(URGENT)),
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
@@ -404,6 +408,8 @@ struct Send {
     #[serde(rename = "while")]
     meanwhile: Option<Meanwhile>,
     run: Option<Id>,
+    /// The talk his page showed when he pressed: his words go into that one or nowhere.
+    chat: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -429,6 +435,8 @@ struct Stop {
 #[serde(deny_unknown_fields)]
 struct Choose {
     thinking: door::Level,
+    /// The talk his page showed when he pressed.
+    chat: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -618,6 +626,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::AlreadySent
             | Code::NotRead
             | Code::NotOffered
+            | Code::OtherChat
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
@@ -724,6 +733,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         added,
         began,
         chat,
+        chat_check,
         things,
         whose,
         files,
@@ -737,6 +747,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if !unlocked {
         return ok(json!({"unlocked": false}));
     }
+    settings
+        .checks
+        .store(chat_check == Some(true), Ordering::Relaxed);
     let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
         "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval});
     // Null says that there is none. Without the field nobody knows.
@@ -775,10 +788,14 @@ async fn choices(settings: &Settings, pass: Option<Pass>) -> Reply {
 /// Another level, from his next message on. The answer is what the door says is set now, also when that is not the one
 /// he chose.
 async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
-    let Choose { thinking } = body_of(body).await?;
+    let Choose { thinking, chat } = body_of(body).await?;
     let pass = need(pass)?;
+    let chat = his_talk(settings, &pass, chat).await?;
     let _place = place(&settings.shorts).await?;
-    let fields = json!({"pass": pass.secret(), "thinking": thinking});
+    let mut fields = json!({"pass": pass.secret(), "thinking": thinking});
+    if let (Some(chat), Some(o)) = (chat, fields.as_object_mut()) {
+        o.insert("chat".into(), json!(chat));
+    }
     match only(door::once(settings, Ask::new("choose", fields)).await?)? {
         Event::Chosen {
             thinking: Some(thinking),
@@ -865,6 +882,42 @@ async fn opening(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         }
     }
     ok(json!({"words": null}))
+}
+
+/// His words and his choices belong to the talk he saw when he pressed. Her door looks which one is open in the same
+/// moment as it takes them, and then gets `chat`. An older one can't: it is asked here right before, which leaves a small
+/// gap. `None`: nothing to hand on.
+async fn his_talk(
+    settings: &Settings,
+    pass: &Pass,
+    chat: Option<Id>,
+) -> Result<Option<Id>, Refusal> {
+    let Some(chat) = chat else {
+        return Ok(None);
+    };
+    if settings.checks.load(Ordering::Relaxed) {
+        return Ok(Some(chat));
+    }
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("status", json!({"pass": pass.secret()}));
+    let Event::State {
+        unlocked,
+        chat: open,
+        chat_check,
+        ..
+    } = only(door::once(settings, ask).await?)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    if !unlocked {
+        return Err(Refusal::code(Code::Locked));
+    }
+    let checks = chat_check == Some(true);
+    settings.checks.store(checks, Ordering::Relaxed);
+    match open {
+        Some(open) if open != chat => Err(Refusal::code(Code::OtherChat)),
+        _ => Ok(checks.then_some(chat)),
+    }
 }
 
 /// He has seen what she began, up to `mark`. Kept by the door, for all his devices.
@@ -1312,6 +1365,7 @@ async fn send(
         files,
         meanwhile,
         run,
+        chat,
     } = body_of(body).await?;
     let twice = (1..files.len()).any(|i| {
         files
@@ -1345,6 +1399,10 @@ async fn send(
     let place = Arc::clone(lane)
         .try_acquire_owned()
         .map_err(|_| too_many())?;
+    let chat = his_talk(settings, &pass, chat).await?;
+    if let (Some(chat), Some(o)) = (chat, fields.as_object_mut()) {
+        o.insert("chat".into(), json!(chat));
+    }
     let ask = Ask::new("send", fields);
     let (page, events) = mpsc::channel::<Bytes>(PAGE_BEHIND);
     let settings = settings.clone();

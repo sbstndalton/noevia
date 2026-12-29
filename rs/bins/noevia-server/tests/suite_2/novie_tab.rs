@@ -2109,6 +2109,49 @@ async fn he_begins_a_new_talk_and_goes_back_to_an_older_one() {
     }
 }
 
+/// His words and his level go into the talk he saw when he pressed, or nowhere: her door looks, and for an older one the
+/// app does.
+#[tokio::test]
+async fn his_words_go_into_the_talk_he_saw_or_nowhere() {
+    for checks in [true, false] {
+        let (_data, door, him) = tab().await;
+        door.set(json!({"checks": checks}));
+        him.say("What's my lemon tree called?").await;
+        let saw = him.get("/status").await.json()["chat"].clone();
+        let send = |id: String, chat: &Value| json!({"message_id": id, "text": format!("{MARKER} for the balcony"), "chat": chat});
+        let good = events(&him.post("/send", send(uuid(), &saw)).await.text);
+        assert_eq!(names(&good).last(), Some(&"end"), "{checks}");
+
+        // Another device opens another talk.
+        door.set(json!({"goTo": "new"}));
+        let id = uuid();
+        let refused = him.post("/send", send(id.clone(), &saw)).await;
+        assert!(refused.text.contains("other_chat"), "{}", refused.text);
+        let level = him
+            .post("/choose", json!({"thinking": "high", "chat": saw}))
+            .await;
+        assert_eq!(code(&level), (409, "other_chat".into()), "{checks}");
+        let now = him.get("/history").await.json();
+        assert_eq!(now["messages"], json!([]), "nothing went into it");
+        assert_eq!(him.get("/choices").await.json()["thinking"]["now"], "low");
+        let run = json!({"message_id": uuid(), "text": "x", "while": "steer", "run": "r_1", "chat": saw});
+        assert!(him.post("/send", run).await.text.contains("other_chat"));
+
+        // The same words, once more, in the talk they were meant for.
+        door.set(json!({"goTo": saw}));
+        let again = events(&him.post("/send", send(id, &saw)).await.text);
+        assert_eq!(names(&again).last(), Some(&"end"), "{checks}");
+
+        // Only a door that can do it hears of `chat`, and without it all is as before.
+        let heard = door.heard();
+        let sends = heard.iter().filter(|h| h["do"] == "send");
+        assert_eq!(sends.filter(|h| h.get("chat").is_some()).count() > 0, checks);
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+        let bad = him.post("/send", send(uuid(), &json!("no id!"))).await;
+        assert_eq!(code(&bad), (400, "bad_request".into()));
+    }
+}
+
 /// The name of a long talk: its beginning is looked for a few pages back, and beyond that it has none.
 #[tokio::test]
 async fn the_beginning_of_a_talk_is_looked_for_a_few_pages_back() {

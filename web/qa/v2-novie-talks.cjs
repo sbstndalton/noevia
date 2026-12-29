@@ -153,10 +153,19 @@ async function walk(browser, size, scheme) {
     // Another device.
     await box.fill('not sent yet');
     await door(base, { goTo: 't_trip' });
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.locator('[data-novie-talk-moved]').waitFor({ timeout: 8000 });
+    // He sends before the page has noticed: nothing goes into the talk he doesn't see.
+    await box.press('Enter');
+    await page.locator('[data-novie-talk-moved="moved"]').waitFor({ timeout: 8000 });
+    const other = (await door(base)).history.map((m) => m.text);
+    check(!other.includes('not sent yet'), `${at}: what he sends goes into the talk he saw, or nowhere`, other.slice(-2));
+    check(new RegExp(de ? 'steht in dem davor' : 'stands in the one before').test(await page.locator('[data-novie-talk-moved]').innerText()), `${at}: and it says where his words are`, await page.locator('[data-novie-talk-moved]').innerText());
+    check(await page.locator('[data-novie-talk-moved]').evaluate((e) => { const r = [...e.querySelectorAll('p, button')].map((x) => x.getBoundingClientRect()); return r.every((b) => b.left >= 0 && b.right <= innerWidth) && document.documentElement.scrollWidth <= innerWidth; }), `${at}: that line fits`);
     check(await box.inputValue() === '' && (await page.locator('.nt-col').innerText()).includes('One bag, two pairs'), `${at}: another device opened a talk: this page goes along and says so`);
     await shot('8-moved');
+
+    await page.locator('[data-novie-talk-back]').click(); await opened('The bud opened after all.');
+    check(await box.inputValue() === 'not sent yet', `${at}: one press leads back to them`);
+    await door(base, { goTo: 't_trip' }); await box.press('Enter'); await page.locator('[data-novie-talk-moved="moved"]').waitFor({ timeout: 8000 });
 
     // The keyboard alone.
     if (!size.phone) {

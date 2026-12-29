@@ -122,9 +122,15 @@ export function FreshTalk({ talks }: { talks: NovieTalks }) {
   return <p className="text-prose text-fg" data-novie-fresh={fresh ? '' : undefined}>{t(fresh ? 'novie.talks.fresh' : 'novie.hello.body')}</p>;
 }
 /** Another device of his opened this one while he was in another here. */
-export function TalkMoved({ moved }: { moved: boolean }) {
-  const t = useT();
-  return <p role="status" className="nt-talks-moved" data-novie-talk-moved={moved ? '' : undefined}>{moved ? t('novie.talks.moved') : ''}</p>;
+export function TalkMoved({ talks, moved, moving }: { talks: NovieTalks; moved: { from: string; unsent: boolean } | null; moving: boolean }) {
+  const t = useT(), { now } = useTalks(talks), name = moved && now ? talks.wordsOf(now) : null;
+  const says = moving ? t('novie.talks.going') : moved ? [name ? t('novie.talks.movedTo', { name }) : t('novie.talks.moved'), moved.unsent && t('novie.talks.unsent')].filter(Boolean).join(' ') : '';
+  return (
+    <div className="nt-talks-moved" data-novie-talk-moved={moving ? 'going' : moved ? 'moved' : undefined}>
+      <p role="status">{says}</p>
+      {!moving && moved && <button type="button" data-novie-talk-back="" onClick={() => void talks.go(moved.from)}>{t('novie.talks.back')}</button>}
+    </div>
+  );
 }
 
 /** Back in a talk, he stands where he was: on the same line, as far from the top. At its end he is at its end. */

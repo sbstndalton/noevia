@@ -200,6 +200,10 @@ export async function leftDraft(user: string, tab: string, now: number, free: ()
 /** null: there is nothing any more. */
 export function keepDraft(user: string, tab: string, draft: KeptDraft | null): void {
   if (blocked()) return;
-  const room = (d: KeptDraft) => d.text.length + (d.others ?? []).reduce((sum, o) => sum + o.text.length, 0) <= MOST_DRAFT;
-  if (draft && room(draft)) store(DRAFT + tab, JSON.stringify({ user, ...draft })); else if (readDraft(DRAFT + tab)?.user === user) safeLocal.remove(DRAFT + tab);
+  // Together no longer than one may be: this talk's first, then the others, the newest first. One that has no room is left out, not all of them.
+  let left = MOST_DRAFT;
+  const fits = (w: KeptWords) => { if (w.text.length > left) return false; left -= w.text.length; return true; };
+  if (draft && !fits(draft)) { const { sent: _, ...empty } = draft; draft = { ...empty, text: '' }; }
+  if (draft?.others) { const others = [...draft.others].sort((a, b) => b.at - a.at).filter(fits); draft = { ...draft, others }; if (!others.length) delete draft.others; }
+  if (draft && (draft.text || draft.others)) store(DRAFT + tab, JSON.stringify({ user, ...draft })); else if (readDraft(DRAFT + tab)?.user === user) safeLocal.remove(DRAFT + tab);
 }
