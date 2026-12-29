@@ -550,6 +550,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Non supprimé : le stockage de votre journal est inaccessible.",
   "diary.del.why.storageLogin": "Non supprimé : le stockage de votre journal a refusé la connexion. Reconnectez-le dans les réglages.",
   "diary.del.why.byHand": "Non supprimé : cette entrée a été modifiée à la main dans son fichier, et on ne sait pas où elle se termine. Vous pouvez supprimer toute la journée.",
+  "diary.del.why.unclear": "Non supprimé : le fichier de cette journée contient un titre avec une date, et on ne sait pas si une autre journée commence là. Vous le trouvez dans Fichiers.",
   "diary.del.why.moment": "Pas encore supprimé. Réessayez dans un instant.",
   "diary.del.why.noTalk": "Il ne reste rien de la conversation à supprimer ici.",
   "diary.del.why.signedOut": "Non supprimé : vous êtes déconnecté. Reconnectez-vous d’abord.",
@@ -558,6 +559,6 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "Le résumé que vous avez modifié vous-même reste.",
   "diary.del.finished": "C’est supprimé maintenant.",
   "diary.del.restStays": "Ce qui reste dans cette journée y reste jusqu’à ce que vous le supprimiez.",
-  "diary.del.leftOver": "Quelques lignes du fichier de cette journée restent, car elles pourraient appartenir ailleurs. Vous les trouvez dans Fichiers.",
+  "diary.del.leftOver": "Quelques lignes restent, car elles pourraient appartenir ailleurs. Vous les trouvez dans Fichiers.",
   "diary.del.why.newer": "Rien n’a été supprimé : quelque chose de nouveau a été écrit ce jour-là entre-temps. Regardez la journée et supprimez-la à nouveau.",
 };

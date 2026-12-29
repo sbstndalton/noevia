@@ -600,7 +600,7 @@ def rewrite(path) -> None:
         raise LockOrderError("the database of a writer tenant is written anew without its writer lock")
     if uid is not None and effect_blocked(uid):
         raise WriterBusy(uid, "backup settlement uncertain")
-    conn = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)
+    conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)
     try:
         conn.execute("VACUUM")
     finally:

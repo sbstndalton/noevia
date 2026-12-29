@@ -19,7 +19,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from . import corpus as fmt
 from . import tenant_writer
 from .corpus_store import CorpusDocument, CorpusError, StorageUnread, StoreClosed
-from .days import day_of_heading, owners
+from .days import another_day, day_of_heading, owners, says_a_day, unclear
 from .retrieval import ReindexPlan
 from .streaming import describe_failure
 
@@ -35,12 +35,22 @@ class NotDeleted(CorpusError):
         self.code, self.changed = code, changed
 
 
+class Unclear(Exception):
+    """Another day may begin in the middle of what would be cut, or what stays would be shown on another day than before."""
+
+
 # ---------------- the text of a file ----------------
 
 
 def marks(text: Optional[str]) -> Set[str]:
     """The ids of all entries in it, however their hidden mark is spelled."""
     return {m["xid"].lower() for m in fmt.MARKER_RE.finditer(text or "")}
+
+
+def marks_of_day(text: Optional[str], day: date, fallback: Optional[date] = None) -> Set[str]:
+    """The ids of the entries in it that the Diary shows on this day."""
+    text = text or ""
+    return {m["xid"].lower() for line, whose in zip(text.split("\n"), owners(text, fallback)) if whose == day for m in fmt.MARKER_RE.finditer(line)}
 
 
 def _joined(before: List[str], after: List[str]) -> str:
@@ -79,10 +89,15 @@ def without_entry(text: str, xid: str) -> Optional[str]:
 
 def without_day(text: str, day: date, fallback: Optional[date]) -> str:
     """`text` without every line that the Diary shows on this day. `fallback`: the day of the file itself, None for a
-    month's file. What stands under another day, or under none, stays."""
+    month's file. What stands under another day, or under none, stays. Unclear: under this day there is a heading with
+    which he may have begun another one, or what stays would get another day."""
     parts: List[List[str]] = [[]]
-    cut = False
+    cut, title = False, fallback == day
     for line, whose in zip(text.split("\n"), owners(text, fallback)):
+        # In the day's own file the first line may be its title, in whatever way he writes a date; not when it says another day.
+        if whose == day and unclear(line) and another_day(line, day) and not (title and not says_a_day(line)):
+            raise Unclear
+        title = title and not line.strip()
         if whose != day:
             parts[-1].append(line)
         elif line.strip() or cut:
@@ -102,7 +117,14 @@ def without_day(text: str, day: date, fallback: Optional[date]) -> str:
         # the day's heading above them they are what they were.
         head = next((line for line in text.split("\n") if line.startswith("## ") and day_of_heading(line) == day), None)
         out = _joined([head], out.split("\n")) if head else out
+    if _others(out, day, fallback) != _others(text, day, fallback) or _shows(out, day, fallback):
+        raise Unclear  # without this day in between, other lines of his would stand on another day than before
     return out
+
+
+def _others(text: str, day: date, fallback: Optional[date]) -> List[Tuple[Optional[date], str]]:
+    """Every line that is not of this day, and whose it is."""
+    return [(whose, line) for line, whose in zip(text.split("\n"), owners(text, fallback)) if whose != day and line.strip()]
 
 
 def _shows(text: str, day: date, fallback: Optional[date] = None) -> bool:
@@ -156,7 +178,7 @@ def written_until(databases: Iterable[Path]) -> Optional[str]:
                 times.append(there.st_mtime)
                 beside = beside or there.st_size > 0
             moments = [datetime.fromtimestamp(t, timezone.utc) for t in times]
-            with closing(tenant_writer.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1)) as db:
+            with closing(tenant_writer.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1)) as db:
                 chunk, entry = db.execute("SELECT (SELECT max(updated_at) FROM chunks), "
                                           "(SELECT max(max(created_at, coalesce(applied_at, ''))) FROM journal)").fetchone()
                 let_go = db.execute("PRAGMA freelist_count").fetchone()[0]
@@ -176,24 +198,26 @@ def written_until(databases: Iterable[Path]) -> Optional[str]:
 
 
 def delete(store, retrieval, ids: Iterable[str], day: date, whole_day: bool = False,
-           notes: Iterable[Tuple[str, str]] = ()) -> bool:
+           notes: Iterable[Tuple[str, str]] = (), begun: Optional[datetime] = None) -> bool:
     """The entries `ids` of `day`, or with `whole_day` everything the Diary shows on it. `notes`: [(id, text)] of entries
-    that stay, whose note was made of an answer that goes. Returns when all of it is gone; raises NotDeleted otherwise,
-    also in every case of doubt. True: something is left in a file of that day which the Diary shows on no day, or on
-    another; it is not touched, and that has to be said."""
+    that stay, whose note was made of an answer that goes. `begun`: the whole day was asked for at that time and not
+    finished; `ids` are the messages of then, and what else the journal had of the day then goes with them unless it stands
+    in a file. Returns when all of it is gone; raises NotDeleted otherwise, also in every case of doubt. True: something is
+    left which the Diary shows on no day, or on another; it is not touched, and that has to be said."""
     ids = {x.lower() for x in ids}
     guard = getattr(store.backend, "write_transaction", nullcontext)
     with store._write_lock:
         if getattr(store, "closed", False):
             raise StoreClosed("store is closed")
         with guard():
-            return _Deletion(store, retrieval, ids, day, whole_day, [(x, note) for x, note in notes if x not in ids]).run()
+            return _Deletion(store, retrieval, ids, day, whole_day, [(x, note) for x, note in notes if x not in ids], begun).run()
 
 
 class _Deletion:
-    def __init__(self, store, retrieval, ids, day, whole_day, notes):
+    def __init__(self, store, retrieval, ids, day, whole_day, notes, begun):
         self.store, self.retrieval, self.journal = store, retrieval, store.journal
-        self.ids, self.day, self.whole_day, self.notes = set(ids), day, whole_day, notes
+        self.ids, self.day, self.whole_day, self.notes, self.begun = set(ids), day, whole_day, notes, begun
+        self.asked = frozenset(self.ids)
         self.changed = False
 
     def fail(self, code: str, cause: Optional[BaseException] = None):
@@ -232,10 +256,13 @@ class _Deletion:
         if not text:
             return text
         if self.whole_day:
-            left = without_day(text, self.day, doc.day and date(doc.year, doc.month, doc.day))
+            try:
+                left = without_day(text, self.day, doc.day and date(doc.year, doc.month, doc.day))
+            except Unclear:
+                self.fail("unclear")
             self.ids.update(marks(text) - marks(left))
             return left
-        for xid in self.ids:
+        for xid in self.meant(doc, text):
             text = without_entry(text, xid)
             if text is None:
                 self.fail("byHand")
@@ -243,14 +270,22 @@ class _Deletion:
             text = without_note(text, xid, note)
         return text
 
-    def still_shown(self, month, texts) -> bool:
+    def meant(self, doc, text: Optional[str]) -> Set[str]:
+        """Which of the messages are to go from this file. One he deletes by itself goes wherever it stands. Of a day that
+        is finished now only what stands on that day: he was not asked about one that he has moved to another."""
+        if self.begun:
+            return self.ids & marks_of_day(text, self.day, doc.day and date(doc.year, doc.month, doc.day))
+        return self.ids & marks(text)
+
+    def still_shown(self, month, docs, texts) -> bool:
         """The month as the page gets it (corpus_store.month_text_of) and splits it (days.owners): is any of it there?"""
         order = {"editor": 0, "daily": 1, "monthly": 2}
-        docs = sorted(month, key=lambda doc: (doc.day or 0, order[doc.kind], doc.path))
-        shown = self.store.month_text_of(self.day.year, self.day.month, docs, [texts[doc.path] for doc in docs], include_xids=True)
+        month = sorted(month, key=lambda doc: (doc.day or 0, order[doc.kind], doc.path))
+        shown = self.store.month_text_of(self.day.year, self.day.month, month, [texts[doc.path] for doc in month], include_xids=True)
         if self.whole_day:
             return _shows(shown, self.day)
-        return bool(self.ids & marks(shown)) or any(self.ids & marks(text) for text in texts.values())
+        there = marks_of_day(shown, self.day) if self.begun else marks(shown)
+        return bool(self.ids & there) or any(self.meant(doc, texts[doc.path]) for doc in docs)
 
     # ---------------- in this order ----------------
 
@@ -280,12 +315,14 @@ class _Deletion:
             errors: list = []
             if not self.store.discover_documents(errors=errors) or errors:
                 self.fail("storageAway", errors[0] if errors else StorageUnread())
+        if self.begun:  # by now nobody names those that the app has no record of: the file is rid of them, the journal is not
+            standing = set().union(*map(marks, seen.values()))
+            self.ids.update(x for x in journal.written_until(self.day.isoformat(), self.begun) if x not in standing)
         dirty = set(journal.dirty_documents())
         if all(self.cut(doc, seen[doc.path]) == seen[doc.path] for doc in docs):  # nothing of it is there
             for doc in month:  # but the search has text of a file that is read as empty, and nobody here emptied it
                 if not (seen[doc.path] or "").strip() and doc.path not in dirty and self.retrieval.holds(doc.path):
                     self.fail("storageAway", StorageUnread())
-        written = set()
         for _ in range(TRIES):
             want = {doc.path: self.cut(doc, seen[doc.path]) for doc in docs}  # all of them, before the first is written
             for doc in docs:
@@ -293,7 +330,6 @@ class _Deletion:
                     continue
                 journal.mark_dirty(doc.path)  # out of the search from here on
                 self.changed = True
-                written.add(doc.path)
                 self.store._guarded_write(doc.path, lambda text, doc=doc: (self.cut(doc, text), self.cut(doc, text) != text))
             again = self.read(docs)
             if all((again[path] or "") == (want[path] or "") for path in want):
@@ -304,18 +340,33 @@ class _Deletion:
             seen = again
         else:
             self.fail("storageAway", StorageUnread())
-        if self.still_shown(month, again):
+        if self.still_shown(month, docs, again):
             self.fail("stillThere")
         # The words are in no file any more. Now what else kept them: whatever fails here, it is not deleted yet.
         self.changed = True
-        for path in dict.fromkeys([*written, *(doc.path for doc in month if doc.day in (self.day.day, None)), *dirty]):
-            if path in again:
-                _out_of_the_search(self.retrieval, path, again[path])
+        everything = self.search(again)
         journal.forget(self.ids, self.day.isoformat(), self.whole_day, [x for x, _ in self.notes])
         for path in (journal.db_path, getattr(self.store.backend, "db_path", None)):
             if path is not None:
                 tenant_writer.rewrite(path)
+        if any(self.asked & marks(text) for text in everything.values()):
+            return True  # one of the messages stands under another day
         return self.whole_day and any((again[doc.path] or "").strip() for doc in month if doc.day == self.day.day)
+
+    def search(self, again: Dict[str, Optional[str]]) -> Dict[str, Optional[str]]:
+        """Every file the search has is held to its text of now, not only those that were cut: a row there does not say of
+        which entry it is, and he may have moved the entry by hand, there and back. Returns all that was read."""
+        indexed = [path for path in self.retrieval.files() if path not in again]
+        root = (self.store.remote_root or "").strip("/")
+        here = [path for path in indexed if not root or path.startswith(root + "/")]  # another is no file of his Diary any more
+        texts = self.store._read_many(here)
+        bad = next((text for text in texts if isinstance(text, Exception)), None)
+        if bad is not None or len(texts) != len(here):
+            self.fail("storageAway", bad or StorageUnread())
+        everything = {**dict.fromkeys(indexed), **dict(zip(here, texts)), **again}
+        for path, text in everything.items():
+            _out_of_the_search(self.retrieval, path, text)
+        return everything
 
 
 def _out_of_the_search(retrieval, path: str, text: Optional[str]) -> None:
@@ -324,7 +375,8 @@ def _out_of_the_search(retrieval, path: str, text: Optional[str]) -> None:
         return
     try:
         plan = retrieval.prepare_reindex(path, text, embed="later")
-        retrieval.apply_reindex(plan)
+        if not retrieval.hashes(path) <= {row[3] for row in plan.rows}:
+            retrieval.apply_reindex(plan)
         if retrieval.hashes(path) <= {row[3] for row in plan.rows}:
             return
     except Exception as exc:  # noqa: BLE001

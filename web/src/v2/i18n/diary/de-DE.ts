@@ -550,6 +550,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Nicht gelöscht: Der Speicher deines Tagebuchs ist nicht erreichbar.",
   "diary.del.why.storageLogin": "Nicht gelöscht: Der Speicher deines Tagebuchs hat die Anmeldung abgelehnt. Verbinde ihn in den Einstellungen neu.",
   "diary.del.why.byHand": "Nicht gelöscht: Dieser Eintrag wurde in seiner Datei von Hand geändert, und es ist nicht klar, wo er endet. Du kannst stattdessen den ganzen Tag löschen.",
+  "diary.del.why.unclear": "Nicht gelöscht: In der Datei dieses Tages steht eine Überschrift mit einem Datum, und es ist nicht klar, ob dort ein anderer Tag beginnt. Du findest sie unter Dateien.",
   "diary.del.why.moment": "Noch nicht gelöscht. Versuch es gleich noch einmal.",
   "diary.del.why.noTalk": "Hier ist nichts vom Gespräch mehr da, was sich löschen lässt.",
   "diary.del.why.signedOut": "Nicht gelöscht: Du bist abgemeldet. Melde dich zuerst wieder an.",
@@ -558,6 +559,6 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "Die Zusammenfassung, die du selbst geändert hast, bleibt.",
   "diary.del.finished": "Das ist jetzt gelöscht.",
   "diary.del.restStays": "Was an diesem Tag noch steht, bleibt, bis du es löschst.",
-  "diary.del.leftOver": "Ein paar Zeilen in der Datei dieses Tages bleiben, weil sie woanders hingehören könnten. Du findest sie unter Dateien.",
+  "diary.del.leftOver": "Ein paar Zeilen bleiben, weil sie woanders hingehören könnten. Du findest sie unter Dateien.",
   "diary.del.why.newer": "Nichts wurde gelöscht: An diesem Tag wurde inzwischen etwas Neues geschrieben. Sieh dir den Tag an und lösche ihn noch einmal.",
 };

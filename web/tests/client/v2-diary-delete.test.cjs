@@ -62,6 +62,7 @@ test('Keep it: nothing is asked of the server', async () => {
 
 for (const [name, step, text, left] of [
   ['the storage is away', { code: 'storageAway', changed: false }, /Not deleted: your Diary’s storage can’t be reached\./, false],
+  ['another day may begin in it', { code: 'unclear', status: 409, changed: false }, /there is a heading with a date, and it isn’t clear whether another day begins there\. You find it in Files\./, false],
   ['changed by hand', { code: 'byHand', status: 409, changed: false }, /changed by hand in its file/, false],
   ['a page of somebody else answers instead of the server', { code: 'x', status: 200, changed: true }, /It isn’t known yet whether all of it is gone\./, true],
   ['begun, and then nobody knows', { code: 'companionAway', changed: true }, /It isn’t known yet whether all of it is gone\./, true],
@@ -160,6 +161,25 @@ test('"Finish deleting" takes only what he was asked about: what he has written 
   });
 });
 
+test('a message whose entry he took out of the file himself is named with its day, though it is not shown; nobody speaks of something new', async () => {
+  const p = play({ days: { [TODAY]: [ent(2, 'second words')] } }); for (const r of [rec(1, 'first words'), rec(2, 'second words')]) p.st.records.set(r.id, r);
+  // One this page can't read is named too.
+  p.st.records.set('of-another-kind', { id: 'of-another-kind', day: TODAY, save: 'words-first', answer: { state: 'none' }, words: { state: 'saved' } });
+  await diary(p, async (t) => {
+    await opened(t, 1); assert.deepEqual(t.bubbles(), ['second words']); await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]'));
+    assert.deepEqual([asked(t)[0].asked.toSorted(), t.bubbles(), p.st.records.size], [[id(1), id(2), 'of-another-kind'].toSorted(), [], 0]);
+  });
+});
+
+test('finished later, and something stays under another day: said there as well', async () => {
+  const p = two(); p.st.deletes.push({ code: 'companionAway', changed: true }, { left: true });
+  await diary(p, async (t) => {
+    await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t));
+    await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=finished]'));
+    assert.match(t.q('[data-deleted]').textContent, /^That is deleted now\. Some lines stay, because they may belong somewhere else\./);
+  });
+});
+
 test('something new came while the question stood there: nothing is deleted, and he is told why', async () => {
   const p = two();
   await diary(p, async (t) => {
@@ -183,7 +203,7 @@ test('half deleted, and the storage still away at the second press: it stays on 
 
 test('lines that stay in the day\'s file, and a summary of his own that stays, are said', async () => {
   const p = two(); p.st.deletes.push({ left: true });
-  await diary(p, async (t) => { await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]')); assert.match(t.q('[data-deleted]').textContent, /This day is deleted\. Some lines in this day’s file stay/); });
+  await diary(p, async (t) => { await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]')); assert.match(t.q('[data-deleted]').textContent, /This day is deleted\. Some lines stay, because they may belong somewhere else\./); });
   const q = shared(); q.entry(id(3)).assistant = 'My own summary.';
   await diary(q, async (t) => { await opened(t, 3); await askMessage(t, 1); assert.match(words(t), /The summary you changed yourself stays\./); });
   // There was nothing worth a note, and he wrote one himself.
@@ -224,7 +244,7 @@ test('a second device learns of it at its next reading, also when it held the wo
 test('where the Diary lies in a storage of his own, its earlier versions are named', async () => {
   await diary(two(), async (t) => {
     const { DeleteQuestion } = await t.ssr('/src/v2/surfaces/DiaryDelete.tsx'); const h = (health, kind) => ({ health, kind, checkNow() {} });
-    const state = { turns: [], readFailed: false }; const talk = { remove: async () => ({ gone: true, left: false }) };
+    const state = { turns: [], recorded: [], readFailed: false }; const talk = { remove: async () => ({ gone: true, left: false }) };
     let key = 0;
     for (const [storage, has, not] of [[h({ state: 'ok', status: { mode: 'legacy', backup: 'not_configured' } }, 'webdav'), /earlier versions/, /backup in/], [h({ state: 'ok', status: { mode: 'managed', backup: 'complete' } }, 'webdav'), /The backup in your connected storage keeps what it has/, /earlier versions/], [h({ state: 'ok', status: { mode: 'managed', backup: 'not_configured' } }, 'local'), /within 7 days/, /earlier versions|backup in/], [h({ state: 'down' }, null), /earlier versions/, /backup in/]]) {
       await t.mount(t.React.createElement(DeleteQuestion, { key: ++key, turn: null, day: TODAY, talk, state, storage, onClose() {}, onGone() {} })); await t.waitFor(() => win(t));

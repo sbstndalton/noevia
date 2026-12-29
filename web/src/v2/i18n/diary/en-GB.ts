@@ -550,6 +550,7 @@ export const EN_GB_DIARY = {
   "diary.del.why.storageAway": "Not deleted: your Diary’s storage can’t be reached.",
   "diary.del.why.storageLogin": "Not deleted: your Diary’s storage refused the sign-in. Connect it again in Settings.",
   "diary.del.why.byHand": "Not deleted: this entry was changed by hand in its file, and it isn’t clear where it ends. You can delete the whole day instead.",
+  "diary.del.why.unclear": "Not deleted: in this day’s file there is a heading with a date, and it isn’t clear whether another day begins there. You find it in Files.",
   "diary.del.why.moment": "Not deleted yet. Try again in a moment.",
   "diary.del.why.noTalk": "There is nothing of the conversation left to delete here.",
   "diary.del.why.signedOut": "Not deleted: you’re signed out. Sign in again first.",
@@ -558,7 +559,7 @@ export const EN_GB_DIARY = {
   "diary.del.ownSummary": "The summary you changed yourself stays.",
   "diary.del.finished": "That is deleted now.",
   "diary.del.restStays": "What still stands on this day stays until you delete it.",
-  "diary.del.leftOver": "Some lines in this day’s file stay, because they may belong somewhere else. You find them in Files.",
+  "diary.del.leftOver": "Some lines stay, because they may belong somewhere else. You find them in Files.",
   "diary.del.why.newer": "Nothing was deleted: something new was written on this day meanwhile. Look at the day and delete it again.",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

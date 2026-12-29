@@ -210,6 +210,13 @@ class Journal:
         return [p["new_claude"] for p in map(json.loads, (r["payload"] for r in rows)) if p.get("xid") == xid]
 
     @synchronized
+    def written_until(self, day: str, moment: datetime) -> List[str]:
+        """The entries of a day that this journal had at that time (an aware datetime), waiting or written."""
+        rows = self._conn.execute("SELECT payload, created_at FROM journal WHERE kind='exchange' ORDER BY rowid").fetchall()
+        found = [(json.loads(r["payload"]), datetime.fromisoformat(r["created_at"]).astimezone()) for r in rows]
+        return [str(p.get("xid") or "").lower() for p, at in found if p.get("day") == day and at <= moment and p.get("xid")]
+
+    @synchronized
     def forget(self, xids, day: str, whole_day: bool = False, noted=()) -> None:
         """He deleted these entries: not a word of them stays here, waiting or written. What stays is that each id was
         written once, so that nothing writes it again (`exchange_state`, `exchange_day`). `whole_day`: also entries of the

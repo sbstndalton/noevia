@@ -550,6 +550,7 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Não excluído: não foi possível acessar o armazenamento do seu diário.",
   "diary.del.why.storageLogin": "Não excluído: o armazenamento do seu diário recusou o login. Conecte-o de novo em Configurações.",
   "diary.del.why.byHand": "Não excluído: esta entrada foi alterada à mão no arquivo, e não está claro onde ela termina. Você pode excluir o dia inteiro.",
+  "diary.del.why.unclear": "Não excluído: no arquivo deste dia há um título com uma data, e não está claro se outro dia começa ali. Você o encontra em Arquivos.",
   "diary.del.why.moment": "Ainda não excluído. Tente de novo em instantes.",
   "diary.del.why.noTalk": "Não resta nada da conversa para excluir aqui.",
   "diary.del.why.signedOut": "Não excluído: sua sessão foi encerrada. Entre de novo primeiro.",
@@ -558,6 +559,6 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "O resumo que você mesmo alterou fica.",
   "diary.del.finished": "Isso foi excluído agora.",
   "diary.del.restStays": "O que ainda está neste dia fica até você excluir.",
-  "diary.del.leftOver": "Algumas linhas do arquivo deste dia ficam, porque talvez pertençam a outro lugar. Você as encontra em Arquivos.",
+  "diary.del.leftOver": "Algumas linhas ficam, porque talvez pertençam a outro lugar. Você as encontra em Arquivos.",
   "diary.del.why.newer": "Nada foi excluído: algo novo foi escrito neste dia nesse meio-tempo. Veja o dia e exclua de novo.",
 };

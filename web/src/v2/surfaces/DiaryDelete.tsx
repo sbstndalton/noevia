@@ -11,7 +11,7 @@ import '../i18n/common';
 import '../i18n/diary';
 
 /** Why it isn't deleted, where the server knows. Everything else: not finished, and the same again may help. */
-const WHY: Record<string, V2Key> = { storageAway: 'diary.del.why.storageAway', storageLogin: 'diary.del.why.storageLogin', byHand: 'diary.del.why.byHand', busy: 'diary.del.why.moment', noTalk: 'diary.del.why.noTalk', newer: 'diary.del.why.newer', signedOut: 'diary.del.why.signedOut', serviceTooOld: 'diary.del.why.old', off: 'diary.del.why.old' };
+const WHY: Record<string, V2Key> = { storageAway: 'diary.del.why.storageAway', storageLogin: 'diary.del.why.storageLogin', byHand: 'diary.del.why.byHand', unclear: 'diary.del.why.unclear', busy: 'diary.del.why.moment', noTalk: 'diary.del.why.noTalk', newer: 'diary.del.why.newer', signedOut: 'diary.del.why.signedOut', serviceTooOld: 'diary.del.why.old', off: 'diary.del.why.old' };
 const failure = (r: { code: string; changed: boolean }): V2Key => (r.changed ? 'diary.del.why.half' : WHY[r.code] ?? 'diary.del.why.moment');
 
 /** Only what the talk made itself has a record that goes with it; an entry from elsewhere is not offered. */
@@ -48,7 +48,7 @@ export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGon
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<{ code: string; changed: boolean } | null>(null);
   // What he was asked doesn't change under his eyes while it is being deleted.
-  const [{ goes, stays, asked, older }] = useState(() => { const until = talkSwitch().older; return { ...said(turn, state, storage, until), older: until, asked: state.turns.map((x) => x.id) }; });
+  const [{ goes, stays, asked, older }] = useState(() => { const until = talkSwitch().older; return { ...said(turn, state, storage, until), older: until, asked: [...new Set([...state.turns.map((x) => x.id), ...state.recorded])] }; });
   const run = async () => {
     if (busy) return;
     setBusy(true); setWhy(null);

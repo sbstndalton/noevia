@@ -31,6 +31,8 @@ export interface TalkState {
   /** The file was read, the whole answers were not: what stands under his words is the summary. */
   answersMissing: boolean;
   turns: Turn[];
+  /** Every message of the day the server has a record of, also one that isn't shown because its entry was taken out of the file: a deletion of the day names them all. */
+  recorded: readonly string[];
   /** The message an answer is being written for in this tab. */
   live: string | null;
   /** His words are on their way or an answer is being written: the box offers Stop. A summary in the making doesn't keep him from writing on. */
@@ -85,6 +87,8 @@ export class DiaryTalk {
   private readonly listeners = new Set<() => void>();
   private entries: DayEntry[] = [];
   private records: Exchange[] = [];
+  /** The ids of all records as the server sent them, readable for this page or not. */
+  private ids = new Set<string>();
   /** What the open line of an answer has said, and what it had said when it ended, until the record was read after that. */
   private readonly lines = new Map<string, { x: Exchange; open: boolean; since: number }>();
   private kept: Kept[];
@@ -115,7 +119,7 @@ export class DiaryTalk {
     this.kept = readKept(store, user, day);
     this.stored = this.kept.length > 0;
     askBeforeLeaving(this, this.kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
-    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false, keeps: true, token: null };
+    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], recorded: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false, keeps: true, token: null };
     this.draw();
   }
 
@@ -154,7 +158,10 @@ export class DiaryTalk {
       if (text !== null) this.entries = readDay(text);
       if (records && !got!.all) { const now = new Set(records.map((x) => x.id)); records = [...this.records.filter((x) => !now.has(x.id)), ...records]; }
       // Records are only taken together with the file: against an older one, a new entry would look like one he deleted. If nothing was read yet, they are better than nothing.
-      if (records && (text !== null || !this.state.ready)) this.records = records;
+      if (records && (text !== null || !this.state.ready)) {
+        this.records = records;
+        this.ids = new Set([...(got!.all ? [] : this.ids), ...got!.rows.map((x) => (x as { id?: unknown } | null)?.id).filter((x): x is string => typeof x === 'string')]);
+      }
       if (records && text !== null) this.whole = true;
       const inFile = new Set(this.entries.map((e) => e.xid)), known = new Map(this.records.map((x) => [x.id, x]));
       // Let go of what the file has, and of what was confirmed before this read began: then the file is right about it.
@@ -284,7 +291,7 @@ export class DiaryTalk {
       for (const [x, a] of [...this.again]) if (its(x)) { this.clock.cancel(a.timer); this.again.delete(x); }
       for (const x of [...this.lines.keys()]) if (its(x)) this.lines.delete(x);
       for (const x of [...this.pressed]) if (its(x)) this.pressed.delete(x);
-      this.records = this.records.filter((x) => !its(x.id));
+      this.records = this.records.filter((x) => !its(x.id)); this.ids = new Set([...this.ids].filter((x) => !its(x)));
       this.entries = goes ? this.entries.filter((x) => !x.xid || !goes.has(x.xid)) : [];
       if (!this.gone()) {
         if (goes) for (const x of goes) forgetDeletedDiaryWords(this.user, this.day, x); else forgetDeletedDiaryWords(this.user, this.day);
@@ -524,7 +531,7 @@ export class DiaryTalk {
     for (const [id, line] of this.lines) exchanges.set(id, { ...line.x, words: line.x.words ?? exchanges.get(id)?.words ?? null });
     const turns = conversation(this.entries, [...exchanges.values()], this.kept, this.whole, this.day);
     const live = this.state.live, now = live ? turns.find((t) => t.id === live) : undefined;
-    this.state = { ...this.state, turns, fresh: this.fresh, answering: !!now && !['complete', 'waiting', 'with'].includes(now.answerState) };
+    this.state = { ...this.state, turns, recorded: [...this.ids], fresh: this.fresh, answering: !!now && !['complete', 'waiting', 'with'].includes(now.answerState) };
     for (const run of [...this.listeners]) run();
   }
 }

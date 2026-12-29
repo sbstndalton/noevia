@@ -550,6 +550,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Inte raderat: det går inte att nå dagbokens lagring.",
   "diary.del.why.storageLogin": "Inte raderat: dagbokens lagring nekade inloggningen. Anslut den igen i Inställningar.",
   "diary.del.why.byHand": "Inte raderat: den här posten har ändrats för hand i sin fil, och det är inte klart var den slutar. Du kan radera hela dagen i stället.",
+  "diary.del.why.unclear": "Inte raderat: i dagens fil finns en rubrik med ett datum, och det är inte klart om en annan dag börjar där. Du hittar den under Filer.",
   "diary.del.why.moment": "Inte raderat än. Försök igen om en stund.",
   "diary.del.why.noTalk": "Det finns inget kvar av samtalet att radera här.",
   "diary.del.why.signedOut": "Inte raderat: du är utloggad. Logga in igen först.",
@@ -558,6 +559,6 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "Sammanfattningen som du själv har ändrat blir kvar.",
   "diary.del.finished": "Det är raderat nu.",
   "diary.del.restStays": "Det som fortfarande står på den här dagen blir kvar tills du raderar det.",
-  "diary.del.leftOver": "Några rader i dagens fil blir kvar, eftersom de kanske hör hemma någon annanstans. Du hittar dem under Filer.",
+  "diary.del.leftOver": "Några rader blir kvar, eftersom de kanske hör hemma någon annanstans. Du hittar dem under Filer.",
   "diary.del.why.newer": "Inget raderades: något nytt har skrivits på den här dagen under tiden. Titta på dagen och radera den igen.",
 };

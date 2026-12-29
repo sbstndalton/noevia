@@ -550,6 +550,7 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "No eliminado: no se puede acceder al almacenamiento de tu diario.",
   "diary.del.why.storageLogin": "No eliminado: el almacenamiento de tu diario rechazó el inicio de sesión. Vuelve a conectarlo en Ajustes.",
   "diary.del.why.byHand": "No eliminado: esta entrada se cambió a mano en su archivo y no está claro dónde termina. Puedes eliminar el día entero.",
+  "diary.del.why.unclear": "No eliminado: en el archivo de este día hay un título con una fecha y no está claro si ahí empieza otro día. Lo encuentras en Archivos.",
   "diary.del.why.moment": "Aún no eliminado. Inténtalo de nuevo en un momento.",
   "diary.del.why.noTalk": "Aquí ya no queda nada de la conversación que eliminar.",
   "diary.del.why.signedOut": "No eliminado: has cerrado la sesión. Primero vuelve a iniciarla.",
@@ -558,6 +559,6 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "El resumen que cambiaste tú se queda.",
   "diary.del.finished": "Eso ya está eliminado.",
   "diary.del.restStays": "Lo que aún queda en este día se queda hasta que lo elimines.",
-  "diary.del.leftOver": "Algunas líneas del archivo de este día se quedan, porque quizá pertenezcan a otro sitio. Las encuentras en Archivos.",
+  "diary.del.leftOver": "Algunas líneas se quedan, porque quizá pertenezcan a otro sitio. Las encuentras en Archivos.",
   "diary.del.why.newer": "No se eliminó nada: entretanto se escribió algo nuevo en este día. Mira el día y elimínalo de nuevo.",
 };

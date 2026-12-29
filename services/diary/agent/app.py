@@ -2189,34 +2189,42 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
 @app.post("/api/entries/delete")
 def api_entries_delete(body: dict, request: Request) -> JSONResponse:
     """He deletes a message, or with `wholeDay` everything of `entryDay` (deletion.py): out of the day's files, read again
-    to be sure, out of the search and out of the journal. `ids`: the entries. `notes`: [{"id", "text"}] of messages of the
+    to be sure, out of the search and out of the journal. `ids`: the entries. `begun` instead of `wholeDay`: such a day was
+    asked for at that time and is finished now, with nothing written since. `notes`: [{"id", "text"}] of messages of the
     same day that stay, but whose note goes, because its answer was also for a deleted one. 200 only when all of it is gone
-    (`left`: a file of that day still has lines that the Diary shows on no day, or on another); otherwise the code says why, and `changed` whether it was begun and has to be finished by the same request again."""
+    (`left`: something stays that the Diary shows on no day, or on another); otherwise the code says why, and `changed`
+    whether it was begun and has to be finished by the same request again."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     ids, notes = body.get("ids"), body.get("notes", [])
-    whole = body.get("wholeDay") is True
+    whole, begun = body.get("wholeDay") is True, body.get("begun")
     known = lambda x: isinstance(x, str) and _TALK_ID_RE.fullmatch(x)  # noqa: E731
-    if not isinstance(ids, list) or not all(map(known, ids)) or not (ids or whole) or len(ids) > 5000 \
+    if not isinstance(ids, list) or not all(map(known, ids)) or not (ids or whole or begun) or (whole and begun) or len(ids) > 5000 \
             or not isinstance(notes, list) or not all(isinstance(n, dict) and known(n.get("id")) and isinstance(n.get("text"), str) for n in notes):
         return _talk_refusal(400, "invalid", "ids must be lowercase UUIDs v4")
     try:
         day = date.fromisoformat(body.get("entryDay"))
     except (TypeError, ValueError):
         return _talk_refusal(400, "invalid", "entryDay must be a day")
+    try:
+        begun = begun and datetime.fromisoformat(begun)
+        if begun and begun.tzinfo is None:
+            raise ValueError
+    except (TypeError, ValueError):
+        return _talk_refusal(400, "invalid", "begun must be a time with its zone")
     st = None
     try:
         st = _talk_state(request)
         ended = st.__dict__.setdefault("answers_deleted", {})
         with st.store._write_lock:
             ended.update({n["id"]: time.monotonic() for n in notes})  # a note of it that is being made right now comes too late
-            left = deletion.delete(st.store, st.retrieval, ids, day, whole, [(n["id"], n["text"]) for n in notes])
+            left = deletion.delete(st.store, st.retrieval, ids, day, whole, [(n["id"], n["text"]) for n in notes], begun or None)
     except tenant_writer.WriterBusy:
         return _talk_refusal(503, "busy", "The Diary is busy with this account; nothing was deleted yet.", changed=False)
     except deletion.NotDeleted as exc:
         if isinstance(as_response_error(exc.__cause__, StorageLoginRejected), StorageLoginRejected):
             return _talk_refusal(424, "storageLogin", "The Diary's storage refused the saved login.", changed=exc.changed)
-        return _talk_refusal(409 if exc.code == "byHand" else 503, exc.code, "It is not deleted yet.", changed=exc.changed)
+        return _talk_refusal(409 if exc.code in ("byHand", "unclear") else 503, exc.code, "It is not deleted yet.", changed=exc.changed)
     except (CorpusError, NativeWriteUnavailable, OSError) as exc:
         log.error("nothing was deleted: %s", describe_failure(exc))
         return _talk_refusal(503, "storageAway", "The Diary's storage is not there.", changed=st is not None)

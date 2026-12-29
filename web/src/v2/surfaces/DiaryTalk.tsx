@@ -223,9 +223,9 @@ function Evening({ day, next, userId, onPage, toBox, onGrow, onDelete, onGone }:
 interface Gone { what: 'message' | 'day' | 'finished'; left: boolean }
 
 /** A whole day whose deletion was begun: said once, under what is still there of it. */
-function DayLeft({ talk, state, onGone }: { talk: Talk; state: TalkState; onGone: (what: 'finished') => void }) {
+function DayLeft({ talk, state, onGone }: { talk: Talk; state: TalkState; onGone: (what: 'finished', left: boolean) => void }) {
   const left = state.turns.filter((x) => x.deleting?.day);
-  return left.length ? <Unfinished talk={talk} now={left.some((x) => x.deleting!.how === 'now')} onGone={() => onGone('finished')} /> : null;
+  return left.length ? <Unfinished talk={talk} now={left.some((x) => x.deleting!.how === 'now')} onGone={(left) => onGone('finished', left)} /> : null;
 }
 
 /** What a half-made change began from. */

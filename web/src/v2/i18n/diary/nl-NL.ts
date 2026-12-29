@@ -550,6 +550,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Niet verwijderd: de opslag van je dagboek is niet bereikbaar.",
   "diary.del.why.storageLogin": "Niet verwijderd: de opslag van je dagboek weigerde de aanmelding. Koppel hem opnieuw in Instellingen.",
   "diary.del.why.byHand": "Niet verwijderd: deze notitie is met de hand in het bestand gewijzigd en het is niet duidelijk waar ze eindigt. Je kunt in plaats daarvan de hele dag verwijderen.",
+  "diary.del.why.unclear": "Niet verwijderd: in het bestand van deze dag staat een kop met een datum en het is niet duidelijk of daar een andere dag begint. Je vindt hem bij Bestanden.",
   "diary.del.why.moment": "Nog niet verwijderd. Probeer het zo opnieuw.",
   "diary.del.why.noTalk": "Er is hier niets meer van het gesprek om te verwijderen.",
   "diary.del.why.signedOut": "Niet verwijderd: je bent afgemeld. Meld je eerst weer aan.",
@@ -558,6 +559,6 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "De samenvatting die je zelf hebt gewijzigd, blijft.",
   "diary.del.finished": "Dat is nu verwijderd.",
   "diary.del.restStays": "Wat nog op deze dag staat, blijft tot je het verwijdert.",
-  "diary.del.leftOver": "Enkele regels in het bestand van deze dag blijven, omdat ze misschien ergens anders horen. Je vindt ze bij Bestanden.",
+  "diary.del.leftOver": "Enkele regels blijven, omdat ze misschien ergens anders horen. Je vindt ze bij Bestanden.",
   "diary.del.why.newer": "Er is niets verwijderd: er is intussen iets nieuws op deze dag geschreven. Bekijk de dag en verwijder hem opnieuw.",
 };

@@ -550,6 +550,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Ikke slettet: lagringen til dagboken din kan ikke nås.",
   "diary.del.why.storageLogin": "Ikke slettet: lagringen til dagboken din avviste påloggingen. Koble den til på nytt i Innstillinger.",
   "diary.del.why.byHand": "Ikke slettet: denne oppføringen er endret for hånd i filen, og det er ikke klart hvor den slutter. Du kan slette hele dagen i stedet.",
+  "diary.del.why.unclear": "Ikke slettet: i filen for denne dagen står det en overskrift med en dato, og det er ikke klart om en annen dag begynner der. Du finner den under Filer.",
   "diary.del.why.moment": "Ikke slettet ennå. Prøv igjen om et øyeblikk.",
   "diary.del.why.noTalk": "Her er det ikke noe igjen av samtalen å slette.",
   "diary.del.why.signedOut": "Ikke slettet: du er logget av. Logg på igjen først.",
@@ -558,6 +559,6 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "Sammendraget du selv har endret, blir.",
   "diary.del.finished": "Det er slettet nå.",
   "diary.del.restStays": "Det som fortsatt står på denne dagen, blir til du sletter det.",
-  "diary.del.leftOver": "Noen linjer i filen for denne dagen blir, fordi de kan høre til et annet sted. Du finner dem under Filer.",
+  "diary.del.leftOver": "Noen linjer blir, fordi de kan høre til et annet sted. Du finner dem under Filer.",
   "diary.del.why.newer": "Ingenting ble slettet: Noe nytt er skrevet på denne dagen i mellomtiden. Se på dagen og slett den på nytt.",
 };

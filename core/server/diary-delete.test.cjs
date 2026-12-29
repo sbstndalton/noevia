@@ -96,6 +96,7 @@ for (const [name, refuse, status, code, changed] of [
   ['the service answers nonsense', { status: 200 }, 503, 'companionAway', true],
   ['an older service', { status: 404 }, 409, 'serviceTooOld', false],
   ['changed by hand', { status: 409, code: 'byHand', changed: false }, 409, 'byHand', false],
+  ['a heading where another day may begin', { status: 409, code: 'unclear', changed: false }, 409, 'unclear', false],
 ]) test(`not deleted, and nothing says so: ${name}; the record stays, and the same again finishes it`, async (t) => {
   const d = diary(t); await d.send(1); d.svc.refuse = refuse;
   const said = await d.delete(1);
@@ -341,11 +342,11 @@ test('another half deleted one is not said to be going on now', async (t) => {
 });
 
 test('a day that was begun: "finish" takes what he was asked about then, and nothing written since', async (t) => {
-  const d = diary(t); await d.send(1); await d.send(2); d.svc.refuse = 'lost'; await d.deleteDay();
+  const d = diary(t); await d.send(1); await d.send(2); d.svc.refuse = 'lost'; await d.deleteDay(); const marked = d.row(1).deleting.at; await d.later(60_000);
   await d.send(3); assert.equal(d.row(3).answer.state, 'complete');
   assert.deepEqual([(await d.deleteDay()).code, (await d.deleteDay(DAY, [1, 2])).code, d.svc.file.has(ID(3))], ['newer', 'newer', true], 'the whole day would need the question again');
   assert.deepEqual(await d.finish(), { status: 200, deleted: true });
-  assert.deepEqual(d.svc.calls.at(-1), ['delete', { entryDay: DAY, ids: [ID(1), ID(2)], notes: [] }]);
+  assert.deepEqual(d.svc.calls.at(-1), ['delete', { entryDay: DAY, ids: [ID(1), ID(2)], begun: new Date(marked).toISOString(), notes: [] }], 'the service is told that it finishes a day, and since when');
   assert.deepEqual([d.row(1), d.row(2), d.row(3).content, d.svc.file.has(ID(3)), (await d.finish()).code], [null, null, 'Answer to words 3', true, 'noTalk']);
   assert.equal((await d.deleteDay(DAY, [3])).deleted, true);
   assert.equal(fs.existsSync(path.dirname(d.path(1))), false);
@@ -355,6 +356,26 @@ test('messages that came after the question are not taken with the day', async (
   const d = diary(t); await d.send(1); await d.send(2);
   assert.deepEqual([(await d.deleteDay(DAY, [1])).code, d.svc.calls.some(([r]) => r === 'delete'), d.row(1).deleting], ['newer', false, undefined]);
   assert.equal((await d.deleteDay(DAY, [1, 2])).deleted, true);
+});
+
+test('a message whose entry he took out by hand goes with its day, when the page names it', async (t) => {
+  const d = diary(t); await d.send(1); await d.send(2); d.svc.file.delete(ID(1));
+  assert.deepEqual([await d.deleteDay(DAY, [1, 2]), d.row(1), d.row(2)], [{ status: 200, deleted: true }, null, null]);
+});
+
+test('one that came while an answer was still ending is not taken with the day either', async (t) => {
+  const d = diary(t); d.svc.hold = true; d.svc.noAbort = true; await d.send(1);
+  const going = d.deleteDay(DAY, [1]); await settle();
+  // Written by another process of the app, past everything this one holds back.
+  atomicJson(d.path(2), { ...d.row(1), id: ID(2), message: 'words 2', answer: { state: 'none' }, state: 'complete' });
+  d.svc.hold = false; for (const go of d.svc.open) go(); const said = await going;
+  assert.deepEqual([said.code, said.changed, d.row(1).deleting, d.row(2).deleting, d.svc.calls.some(([r]) => r === 'delete')], ['newer', false, undefined, undefined, false]);
+});
+
+test('finished while he writes: the new one stays and is answered', async (t) => {
+  const d = diary(t); await d.send(1); d.svc.refuse = 'lost'; await d.deleteDay(DAY, [1]); let go; d.svc.onDelete = () => new Promise((r) => { go = r; });
+  const finished = d.finish(); await settle(); await d.send(2); go(); await finished; await settle(); await d.later(60_000);
+  assert.deepEqual([d.row(1), d.row(2).answer.state, d.svc.file.has(ID(2))], [null, 'complete', true]);
 });
 
 test('half deleted: no later answer is given its words, nor those of one it was answered with', async (t) => {

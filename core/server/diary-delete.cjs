@@ -1,7 +1,8 @@
 'use strict';
 // He deletes a message of the Diary talk, or a whole day: POST /api/chat { save: 'words-first', delete: true, entryDay, exchangeId | wholeDay }.
 // With wholeDay `asked` names the messages he was asked about: if there are others by now, nothing is deleted and he is asked anew.
-// `finish` instead of wholeDay goes on with a day that was begun: exactly the messages he was asked about then, nothing written since.
+// `finish` instead of wholeDay goes on with a day that was begun: exactly the messages he was asked about then, nothing written since. The service gets the time of
+// the mark (`begun`): what it had of the day then and the app has no record of goes too, once it stands in no file.
 // Only on his own request; nothing here or elsewhere deletes a record by itself. In this order:
 //   1. what is being made of it ends (an answer that has read it, its note), and nothing new begins for the account meanwhile
 //   2. its record is marked: from here on nobody answers it, and after a crash the page can say that it isn't finished
@@ -24,11 +25,12 @@ const WORDS = {
   companionAway: 'The Diary service did not answer. It is not known whether it is deleted.',
   serviceTooOld: 'The Diary service is too old to delete; nothing was deleted.',
   byHand: 'The entry was changed by hand and cannot be cut out safely; nothing was deleted.',
+  unclear: 'Another day may begin at a heading in the file of this day; nothing was deleted.',
   recordLeft: 'The stored answer could not be deleted yet.',
   newer: 'There are newer messages on this day than he was asked about; nothing was deleted.',
   noTalk: 'There is no message of the talk to delete here.',
 };
-const RESULT = { storageAway: 503, storageLogin: 424, busy: 503, companionAway: 503, serviceTooOld: 409, byHand: 409, recordLeft: 500, newer: 409, noTalk: 409 };
+const RESULT = { storageAway: 503, storageLogin: 424, busy: 503, companionAway: 503, serviceTooOld: 409, byHand: 409, unclear: 409, recordLeft: 500, newer: 409, noTalk: 409 };
 
 /** `jobs(dir)`: the exchanges that run for an account. `post(call, route, payload)` as { status, body }. The rest is diary-talk.cjs's own. */
 function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf, isTalk, runs, endsMs = ENDS_MS }) {
@@ -82,10 +84,10 @@ function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf,
       try { unmark(); } catch { /* one that keeps its mark can be finished */ }
       throw failed('busy', begun.size > 0);
     }
-    const { status, body } = await post(call, '/api/entries/delete', { entryDay: day, ids: [...new Set(rows.map((row) => (isTalk(row) ? row.id : row.xid)).filter((x) => UUID.test(x || '')))], ...(wholeDay ? { wholeDay: true } : {}),
+    const { status, body } = await post(call, '/api/entries/delete', { entryDay: day, ids: [...new Set(rows.map((row) => (isTalk(row) ? row.id : row.xid)).filter((x) => UUID.test(x || '')))], ...(wholeDay ? { wholeDay: true } : finish ? { begun: new Date(Math.max(...rows.map((row) => row.deleting.at))).toISOString() } : {}),
       notes: answers.map((row) => ({ id: row.id, text: String(row.summary?.text || '') })) }, 64 * 1024, TRIES);
     if (!(status === 200 && body?.ok === true && body.gone === true)) {
-      const code = [404, 405].includes(status) ? 'serviceTooOld' : status === 424 ? 'storageLogin' : status === 409 && body?.code === 'byHand' ? 'byHand' : status === 503 && ['busy', 'storageAway'].includes(body?.code) ? body.code : 'companionAway';
+      const code = [404, 405].includes(status) ? 'serviceTooOld' : status === 424 ? 'storageLogin' : status === 409 && ['byHand', 'unclear'].includes(body?.code) ? body.code : status === 503 && ['busy', 'storageAway'].includes(body?.code) ? body.code : 'companionAway';
       const changed = !(code === 'serviceTooOld' || body?.changed === false);
       if (!changed) unmark();
       throw failed(code, changed || begun.size > 0);

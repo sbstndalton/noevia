@@ -550,6 +550,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.storageAway": "Non eliminato: l’archivio del tuo diario non è raggiungibile.",
   "diary.del.why.storageLogin": "Non eliminato: l’archivio del tuo diario ha rifiutato l’accesso. Collegalo di nuovo nelle impostazioni.",
   "diary.del.why.byHand": "Non eliminato: questa voce è stata modificata a mano nel suo file e non è chiaro dove finisca. Puoi eliminare l’intero giorno.",
+  "diary.del.why.unclear": "Non eliminato: nel file di questo giorno c’è un titolo con una data e non è chiaro se lì inizi un altro giorno. Lo trovi in File.",
   "diary.del.why.moment": "Non ancora eliminato. Riprova tra un momento.",
   "diary.del.why.noTalk": "Qui non resta nulla della conversazione da eliminare.",
   "diary.del.why.signedOut": "Non eliminato: la sessione è chiusa. Prima accedi di nuovo.",
@@ -558,6 +559,6 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.del.ownSummary": "Il riassunto che hai modificato tu resta.",
   "diary.del.finished": "Ora è eliminato.",
   "diary.del.restStays": "Ciò che c’è ancora in questo giorno resta finché non lo elimini.",
-  "diary.del.leftOver": "Alcune righe nel file di questo giorno restano, perché potrebbero appartenere altrove. Le trovi in File.",
+  "diary.del.leftOver": "Alcune righe restano, perché potrebbero appartenere altrove. Le trovi in File.",
   "diary.del.why.newer": "Non è stato eliminato nulla: nel frattempo è stato scritto qualcosa di nuovo in questo giorno. Guarda il giorno ed eliminalo di nuovo.",
 };

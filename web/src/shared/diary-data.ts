@@ -14,11 +14,11 @@ export function dateInText(text: string): string | null {
   const d = new Date(`${result}T12:00:00`);
   return !Number.isNaN(d.valueOf()) && localDay(d) === result ? result : null;
 }
-// A date, a weekday before it if there is one, and a title after a dash, a colon, a comma or in brackets. The same rule as services/diary/agent/days.py, by which the
-// service reads and deletes: both are held to web/tests/fixtures/day-headings.json.
-const DAY_HEADING = new RegExp(`^#{1,2} +(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,? +)?((?:[0-9]{4}-[0-9]{2}-[0-9]{2})|(?:${monthNames.join('|')}) [0-9]{1,2}, [0-9]{4})(?=[ \\t\\r]*$|[ \\t]*[\u2014\u2013:,(]|[ \\t]+-[ \\t])`);
+// A date, before it a weekday (whole or short) or any one word with a comma, if there is one, and a title after a dash, a colon, a comma or in brackets. The same rule as
+// services/diary/agent/days.py, by which the service reads and deletes: both are held to web/tests/fixtures/day-headings.json.
+const DAY_HEADING = new RegExp(`^#{1,2} +(?:(?:Mon|Tue|Tues|Wed|Weds|Wednes|Thu|Thur|Thurs|Fri|Sat|Satur|Sun)(?:day)?\\.?,? +|\\p{L}+\\.?, +)?((?:[0-9]{4}-[0-9]{2}-[0-9]{2})|(?:${monthNames.join('|')}) [0-9]{1,2}, [0-9]{4})(?=[ \\t\\r]*$|[ \\t]*[\u2014\u2013:,(]|[ \\t]+-[ \\t])`, 'iu');
 /** The day this line begins, or null. A heading that only mentions a date begins none. */
-export function dayOfHeading(line: string): string | null { const m = DAY_HEADING.exec(line); return m ? dateInText(m[1]) : null; }
+export function dayOfHeading(line: string): string | null { const m = DAY_HEADING.exec(line); return m ? dateInText(m[1].replace(/^[a-z]+/i, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase())) : null; }
 
 /** A month log or day file split by day. A `# `/`## ` line that is a date opens that day. An undated `## ` line closes the
  *  day only when a `## ` date line opened it (a month file's `## Open questions` after `## July 9`); under a `# ` date

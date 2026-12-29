@@ -2,10 +2,12 @@
 from between the pages of the databases, and nothing brings it back. Each test twice: the Diary in the app's own storage,
 and on a WebDAV server. Made-up words, accounts and days only."""
 import os
+import random
 import re
 import sqlite3
 import threading
 import uuid
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -14,7 +16,7 @@ import pytest
 
 import agent.app as appmod
 from agent import corpus as fmt
-from agent import deletion, tenant_writer, vector_slots
+from agent import days, deletion, tenant_writer, vector_slots
 from tests.test_webdav_dialects import SPACE_HOME
 from tests.test_words_first import ANSWER, NOTE, diary, indexed, model, until  # noqa: F401
 from tests.test_words_first_own_storage import own_page, put, server  # noqa: F401
@@ -724,6 +726,226 @@ def test_lines_of_another_day_that_mention_the_deleted_one_stay_there():
 def test_open_questions_at_the_end_of_a_month_belong_to_no_day():
     whole = month((D1, [entry("one", A)])) + "\n## Open questions\n\nwhat about the garden?\n"
     assert deletion.without_day(whole, D1, None) == "## Open questions\n\nwhat about the garden?\n"
+
+
+# ---------------- never more than he asked for (the second review) ----------------
+
+@pytest.mark.parametrize("head", ["## Sat, May 4, 2030", "## Sat May 4, 2030", "## Samstag, May 4, 2030", "## Sat. May 4, 2030", "## sat, may 4, 2030"])
+def test_the_next_day_stays_however_its_heading_is_written(head):
+    text = f"## Friday, May 3, 2030\n\nof the third\n\n{head}\n\nhis words of the fourth\n"
+    assert deletion.without_day(text, date(2030, 5, 3), None) == f"{head}\n\nhis words of the fourth\n"
+    assert deletion.without_day(text, D1, None) == "## Friday, May 3, 2030\n\nof the third\n"
+
+
+@pytest.mark.parametrize("head", ["# Diary 2030-05-04", "## **May 4, 2030**", "## Sat, May 4 2030 and more, 5/4/2030", "# 4. Mai 2030"])
+def test_where_another_day_may_begin_nothing_is_cut(head):
+    level = head.split(" ")[0]
+    text = f"{level} 2030-05-03\n\nof the third\n\n{head}\n\nhis words of the fourth\n"
+    try:
+        left = deletion.without_day(text, date(2030, 5, 3), None)
+    except deletion.Unclear:
+        return
+    assert "his words of the fourth" in left
+
+
+def test_the_title_of_the_days_own_file_is_no_doubt_and_another_days_date_in_it_is():
+    own = date(2030, 5, 4)
+    for title in ("# Diary 2030-05-04", "# 4. Mai 2030", "# Samstag, 4. Mai", "## **May 4, 2030**", "\n# 4 de mayo de 2030"):
+        assert deletion.without_day(f"{title}\n\nhis words\n", own, own) == "", title
+    for title in ("# Diary 2030-05-03", "## **May 5, 2030**"):
+        with pytest.raises(deletion.Unclear):
+            deletion.without_day(f"{title}\n\nhis words\n", own, own)
+    with pytest.raises(deletion.Unclear):
+        deletion.without_day("# 4. Mai 2030\n\nhis words\n\n# 5. Mai 2030\n\nof the fifth\n", own, own)
+
+
+def test_lines_of_no_day_do_not_move_to_another_day_when_the_one_between_goes():
+    text = "# 2030-05-06\n\nof the sixth\n\n## May 4, 2030\n\nof the fourth\n\n## Garden\n\nof no day\n"
+    with pytest.raises(deletion.Unclear):
+        deletion.without_day(text, D1, None)
+    assert deletion.without_day(text.replace("## Garden", "## May 7, 2030"), D1, None) == "# 2030-05-06\n\nof the sixth\n\n## May 7, 2030\n\nof no day\n"
+
+
+def test_a_day_with_such_a_heading_is_refused_and_nothing_is_touched_and_a_message_of_it_still_goes(talk):
+    xid, other = say(talk, SECRET), say(talk, OTHER)
+    settled(talk)
+    put(talk, talk.path(), talk.file() + f"\n## **{NEIGHBOUR.strftime('%B')} {NEIGHBOUR.day}, {NEIGHBOUR.year}**\n\nperhaps of another day\n")
+    before = talk.file()
+    r = gone(talk, xid, other, wholeDay=True)
+    assert (r.status_code, r.json()["code"], r.json()["changed"]) == (409, "unclear", False), r.text
+    assert talk.file() == before and talk.st.journal.exchange_state(xid) == "written" and SECRET.encode() in on_disk(talk)
+    assert gone(talk, xid).status_code == 200
+    nowhere(talk, SECRET)
+    assert OTHER in talk.file() and "perhaps of another day" in talk.file()
+
+
+LINES = ["## Friday, May 3, 2030", "## Saturday, May 4, 2030", "## Sat, May 4, 2030", "## Samstag, May 4, 2030", "## sun, may 5, 2030", "## May 5, 2030 (rain)", "# 2030-05-06", "## **May 5, 2030**",
+         "# Diary 2030-05-05", "## Looking back at May 4, 2030", "## Garden", "### 09:00", "", "his line", "**Me:** x", "    code", "his line\r", "# Notes"]
+
+
+@pytest.mark.parametrize("fallback", [None, D1])
+def test_in_any_file_the_day_goes_and_every_other_line_stays_where_it_was_or_nothing_is_cut(fallback):
+    rnd, cut, refused = random.Random(4980), 0, 0
+
+    def shown(text):
+        return Counter((whose, line) for line, whose in zip(text.split("\n"), days.owners(text, fallback)) if line.strip() and days.day_of_heading(line) is None)
+    for _ in range(6000):
+        text = "\n".join(line.replace("his line", f"his line {n}") for n, line in enumerate(rnd.choices(LINES, k=rnd.randint(1, 14))))
+        was = shown(text)
+        try:
+            now = shown(deletion.without_day(text, D1, fallback))
+        except deletion.Unclear:
+            refused += 1
+            assert any(whose == D1 and days.unclear(line) for line, whose in zip(text.split("\n"), days.owners(text, fallback))) or "# 2030-05-06" in text, text
+            continue
+        cut += 1
+        assert now == Counter({k: v for k, v in was.items() if k[0] != D1}), text
+        assert not any(whose == D1 and days.unclear(line) and days.another_day(line, D1) for line, whose in zip(text.split("\n"), days.owners(text, fallback))), text
+    assert cut > 1000 and refused > 200
+
+
+def away(*a, **k):
+    raise httpx.ConnectError("away", request=httpx.Request("GET", "https://qa-cloud.invalid/"))
+
+
+def begun_and_cut_off(talk, monkeypatch, *ids):
+    """The whole day is asked for; its file is written, and then the storage is away."""
+    b, wrote = talk.st.store.backend, []
+    get, put_ = b.get_text, b.put
+    with monkeypatch.context() as m:
+        m.setattr(b, "put", lambda *a, **k: (wrote.append(1), put_(*a, **k))[1])
+        m.setattr(b, "get_text", lambda p: away() if wrote else get(p))
+        r = gone(talk, *ids, wholeDay=True)
+    assert r.status_code == 503 and r.json()["changed"] is True
+    return datetime.now(timezone.utc).isoformat()
+
+
+def test_a_day_that_is_finished_takes_what_only_its_file_and_the_journal_knew(talk, monkeypatch):
+    """An entry the app has no record of: nobody names it any more once the file is written."""
+    xid, bare = say(talk, OTHER), say(talk, SECRET)
+    settled(talk)
+    begun = begun_and_cut_off(talk, monkeypatch, xid)
+    assert everywhere(talk, SECRET) == [] and SECRET.encode() in on_disk(talk)
+    later = say(talk, "written since")
+    r = gone(talk, xid, begun=begun)
+    assert r.status_code == 200, r.text
+    settled(talk)
+    nowhere(talk, SECRET)
+    assert talk.words(SECRET, bare)[1].status_code == 410, "and it is not written again"
+    assert later in talk.file() and "written since" in talk.file() and "written since" in str(indexed(talk))
+    assert talk.st.journal.exchange_state(later) == "written" and b"written since" in on_disk(talk)
+
+
+def test_a_day_that_is_finished_leaves_what_came_later_and_what_he_moved_to_another_day(talk, monkeypatch):
+    xid, moved = say(talk, SECRET), say(talk, OTHER)
+    say(talk, "the neighbour", NEIGHBOUR)
+    settled(talk)
+    block = f"\n### 09:00\n\n{fmt.exchange_text(talk.file(), moved)}\n\n<!-- xid:{moved} -->\n"
+    put(talk, talk.path(), deletion.without_entry(talk.file(), moved))
+    put(talk, talk.path(NEIGHBOUR), talk.file(NEIGHBOUR) + block)
+    there = talk.file(NEIGHBOUR)
+    begun = begun_and_cut_off(talk, monkeypatch, xid, moved)
+    waits = str(uuid.uuid4())  # later than the mark, and in no file yet
+    jid = talk.st.journal.enqueue("exchange", {"xid": waits, "day": DAY.isoformat(), "sub_header": "23:00", "body": fmt.render_words("words that wait", waits)})
+    with talk.st.journal._lock, talk.st.journal._conn as db:
+        db.execute("UPDATE journal SET created_at = ? WHERE id = ?", ((datetime.now() + timedelta(minutes=5)).isoformat(timespec="seconds"), jid))
+    r = gone(talk, xid, moved, begun=begun)
+    assert (r.status_code, r.json().get("left")) == (200, True), r.text
+    assert talk.file(NEIGHBOUR) == there and OTHER in there, "it stands on another day now, and he was asked about this one"
+    assert everywhere(talk, SECRET) == [] and talk.st.journal.exchange_state(waits) in ("waiting", "written")
+    assert b"words that wait" in on_disk(talk), "neither forgotten nor marked as deleted"
+
+
+def test_the_whole_day_leaves_a_message_that_he_moved_and_says_that_something_stays(talk):
+    xid, moved = say(talk, SECRET), say(talk, OTHER)
+    say(talk, "the neighbour", NEIGHBOUR)
+    settled(talk)
+    block = f"\n### 09:00\n\n{fmt.exchange_text(talk.file(), moved)}\n\n<!-- xid:{moved} -->\n"
+    put(talk, talk.path(), deletion.without_entry(talk.file(), moved))
+    put(talk, talk.path(NEIGHBOUR), talk.file(NEIGHBOUR) + block)
+    r = gone(talk, xid, moved, wholeDay=True)
+    assert (r.status_code, r.json().get("left")) == (200, True), r.text
+    assert talk.file() == "" and OTHER in talk.file(NEIGHBOUR)
+    nowhere(talk, SECRET)
+
+
+@pytest.mark.parametrize("begun", ["", "yesterday", "2030-05-04T10:00:00", 5, True])
+def test_a_beginning_that_is_no_time_is_refused(talk, begun):
+    xid = say(talk, SECRET)
+    assert gone(talk, xid, begun=begun).status_code == (200 if begun == "" else 400)
+    assert gone(talk, xid, begun=datetime.now(timezone.utc).isoformat(), wholeDay=True).status_code == 400
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+@pytest.mark.parametrize("known", ["marked", "not marked"])
+@pytest.mark.parametrize("where", ["a day beside it", "another month"])
+def test_the_search_forgets_it_in_every_file_where_it_stood_for_a_while(talk, monkeypatch, whole, known, where):
+    """He moved it to another day by hand, where it was indexed, and back again."""
+    there = NEIGHBOUR if where == "a day beside it" else DAY.replace(day=1) - timedelta(days=3)
+    xid = say(talk, SECRET)
+    say(talk, "neighbour", there)
+    settled(talk)
+    here = talk.file(there)
+    put(talk, talk.path(there), here + f"\n### 09:00\n\n{fmt.exchange_text(talk.file(), xid)}\n\n<!-- xid:{xid} -->\n")
+    talk.st.journal.mark_dirty(talk.path(there))
+    appmod._index_later(talk.st)
+    settled(talk)
+    put(talk, talk.path(there), here)
+    with talk.st.retrieval._lock:
+        rows = talk.st.retrieval._conn.execute("SELECT body FROM chunks WHERE file = ?", (talk.path(there),)).fetchall()
+    assert any(SECRET in r[0] for r in rows)
+    monkeypatch.setattr(appmod, "_index_later", lambda st: None)  # what the deletion itself does, not a run after it
+    if known == "marked":
+        talk.st.journal.mark_dirty(talk.path(there))
+    assert gone(talk, xid, wholeDay=whole).status_code == 200
+    nowhere(talk, SECRET)
+    assert "neighbour" in str(indexed(talk))
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+def test_the_search_is_rid_of_it_before_it_is_called_deleted_also_in_a_file_of_another_day(talk, monkeypatch, whole):
+    xid = say(talk, OTHER)
+    text = f"# {NEIGHBOUR}\n\nhis own\n\n## {DAY.isoformat()}\n\n{SECRET}\n" if whole else f"# {NEIGHBOUR}\n\nhis own\n\n### 09:00\n\n{fmt.exchange_text(talk.file(), xid)}\n\n<!-- xid:{xid} -->\n"
+    put(talk, own_page(NEIGHBOUR), text)
+    talk.st.journal.mark_dirty(own_page(NEIGHBOUR))
+    appmod._index_later(talk.st)
+    settled(talk)
+    words = SECRET if whole else OTHER
+    assert words in str(indexed(talk))
+    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+    assert gone(talk, xid, wholeDay=whole).status_code == 200
+    assert words not in str(indexed(talk)) and words.encode() not in on_disk(talk) and "his own" in str(indexed(talk))
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+def test_what_the_diary_still_shows_at_the_end_is_not_deleted(talk, monkeypatch, whole):
+    """The last look is the page's own reading of the month, not the files that were written."""
+    xid = say(talk, SECRET)
+    settled(talk)
+    shown = f"{fmt.canonical_day_header(DAY)}\n\n{entry(SECRET, xid)}"
+    with monkeypatch.context() as m:
+        m.setattr(talk.st.store, "month_text_of", lambda *a, **k: shown)
+        r = gone(talk, xid, wholeDay=whole)
+    assert (r.status_code, r.json()["code"], r.json()["changed"]) == (503, "stillThere", True)
+    assert SECRET.encode() in on_disk(talk), "nothing else was thrown away before that look"
+    assert gone(talk, xid, wholeDay=whole).status_code == 200
+    nowhere(talk, SECRET)
+
+
+def test_a_database_path_that_is_not_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("data").mkdir()
+    path = Path("data/index.db")
+    with sqlite3.connect(str(path)) as db:
+        db.executescript("CREATE TABLE chunks(body, updated_at); CREATE TABLE journal(payload, created_at, applied_at);")
+    db.close()
+    tenant_writer.rewrite(path)
+    assert deletion.written_until([path]) is None, "there and empty, not unknown"
+    with sqlite3.connect(str(path)) as db:
+        db.execute("INSERT INTO chunks VALUES ('made up', '1970-01-01 00:00:00')")
+    db.close()
+    os.utime(path, (LATE, LATE))
+    assert deletion.written_until([path]) == furthest(LATE)
 
 
 # ---------------- what a deletion does not reach ----------------
