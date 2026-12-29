@@ -345,11 +345,14 @@ pub async fn sessions(settings: &Settings, pass: Option<Pass>, body: Body) -> Re
         Event::Sessions {
             list,
             openings: Some(openings),
-            openings_dropped,
-        } => ok(
-            json!({"list": list, "openings": openings, "openings_dropped": openings_dropped.unwrap_or(0)}),
-        ),
-        Event::Sessions { list, .. } => ok(json!({"list": list})),
+            openings_dropped: Some(dropped),
+        } => ok(json!({"list": list, "openings": openings, "openings_dropped": dropped})),
+        Event::Sessions {
+            list,
+            openings: None,
+            openings_dropped: None,
+        } => ok(json!({"list": list})),
+        // One without the other: nobody knows then whether something is missing, and that isn't "nothing".
         _ => Err(Refusal::Odd),
     }
 }

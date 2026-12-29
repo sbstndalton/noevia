@@ -473,7 +473,16 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
             None => assert_eq!(code(&said), (503, "door_failed".into())),
         }
     }
-    // Today's door has none of it.
+    // Without that number nobody knows whether some are missing, and without the openings it says that some are.
+    for half in [
+        json!({"openings_dropped": null}),
+        json!({"openings": null, "openings_dropped": 3}),
+    ] {
+        door.set(json!({"falsely": {"sessions": half}}));
+        let said = him.post("/sessions", list.clone()).await;
+        assert_eq!(code(&said), (503, "door_failed".into()), "{half}");
+    }
+    // An older door has none of it.
     door.set(json!({"falsely": null, "seenNames": false}));
     let all = him.post("/sessions", list).await.json();
     assert_eq!(all.as_object().unwrap().len(), 1, "{all}");
