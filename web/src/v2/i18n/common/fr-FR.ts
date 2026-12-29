@@ -36,4 +36,9 @@ export const FR_FR_COMMON: Record<CommonKey, string> = {
   "common.beginsAbove": "Le début est plus haut",
   "common.showAll": "Tout afficher",
   "common.details": "Détails",
+  "common.file.fetching": "Récupération du fichier…",
+  "common.file.lost": "Le fichier n’est pas arrivé, rien n’a été enregistré.",
+  "common.file.large": "Ce fichier est trop volumineux pour être enregistré d’ici ({size}). Récupérez-le là où il est stocké.",
+  "common.file.ready": "Le fichier est arrivé. S’il n’a pas été enregistré, appuyez sur Enregistrer.",
+  "common.file.another": "Un autre fichier est encore en cours de récupération. Appuyez à nouveau ensuite.",
 };

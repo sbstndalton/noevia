@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { Shown } from '../data/novie-tab';
-import { buttonVariants } from '../components/ui/button';
+import { Button } from '../components/ui/button';
 import { Dialog } from '../components/ui/dialog';
+import { SaveSays, useSaveFile } from '../components/SaveFile';
 import '../i18n/novie';
 import { useT } from '../i18n';
 import { NovieView } from './NovieView';
@@ -15,6 +16,8 @@ const ENDING: Record<Shown['type'], string> = { 'image/png': 'png', 'image/jpeg'
 export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; his: boolean; /** His whole message, when there is no word with it: the talk keeps its place by it. */ line?: string; /** When it was said: the name of a saved picture. */ at: string; gone: (picture: string) => Promise<void> }) {
   const t = useT();
   const [large, setLarge] = useState<number | null>(null);
+  // It ends with the talk: a lock takes the talk away, and then no picture is saved any more.
+  const saving = useSaveFile({ ends: true });
   const open = large === null ? null : shown[large] ?? null, name = t(his ? 'novie.picture.his' : 'novie.picture.hers');
   const saveAs = (p: Shown, i: number) => `novie-${at.slice(0, 10)}${shown.length > 1 ? `-${i + 1}` : ''}.${ENDING[p.type]}`;
   return (
@@ -24,7 +27,8 @@ export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; 
         {open && (
           <NovieView data-novie-large="" className="sm:max-w-4xl" title={name} close={() => setLarge(null)}>
             <Large src={from(open.picture)} name={name} />
-            <a href={from(open.picture)} download={saveAs(open, large!)} className={buttonVariants({ variant: 'secondary' })}><Download aria-hidden className="size-4" /> {t('novie.picture.save')}</a>
+            <Button variant="secondary" data-novie-picture-save="" aria-disabled={(saving.how.at === 'fetching' && saving.how.url === from(open.picture)) || undefined} onClick={() => { const { picture } = open; void saving.save(from(picture), saveAs(open, large!)).then((how) => { if (how === 'lost') void gone(picture); }); }}><Download aria-hidden className="size-4" /> {t('novie.picture.save')}</Button>
+            <SaveSays saving={saving} url={from(open.picture)} />
           </NovieView>
         )}
       </Dialog>

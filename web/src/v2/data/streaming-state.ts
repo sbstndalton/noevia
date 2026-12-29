@@ -9,6 +9,7 @@ let clearQueuesHook: (() => void) | null = null;
 type Leaving = 'left' | 'ran-out' | 'unmounted';
 type NovieHook = (how: Leaving | 'signed-in', userId?: string) => void;
 let clearNovieHook: NovieHook | null = null;
+let clearSavesHook: (() => void) | null = null;
 /** web#369: this tab's sessionStorage copy of each chat's queued messages (use-steer-queue.ts). */
 export const QUEUE_STORE_PREFIX = 'noevia:steer-queue:';
 
@@ -38,11 +39,16 @@ export function registerQueueClearer(fn: () => void): void {
 export function registerNovieClearer(fn: NovieHook): void {
   clearNovieHook = fn;
 }
+/** Files that are being fetched to be saved (lib/save-file.ts). */
+export function registerSaveClearer(fn: () => void): void {
+  clearSavesHook = fn;
+}
 /** Clears all active background streams on sign-out, 401 or account switch without pulling chat i18n into the sign-in chunk. */
 export function clearChatStreams(how: Leaving = 'left'): void {
   clearStreamsHook?.();
   clearQueuesHook?.();
   clearNovieHook?.(how);
+  clearSavesHook?.();
   // Queued messages are this account's typed text. Removed here too, for a page that never loaded the chat screen.
   for (const key of safeSession.keys()) if (key.startsWith(QUEUE_STORE_PREFIX)) safeSession.remove(key);
 }
