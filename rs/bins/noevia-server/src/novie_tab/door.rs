@@ -18,6 +18,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
+use zeroize::Zeroizing;
 
 /// The door says something at least every 15 s; after this long without a word the line counts as broken.
 pub const SILENCE: Duration = Duration::from_secs(45);
@@ -355,6 +356,53 @@ pub struct Keys {
     list: Vec<Held>,
 }
 
+/// What opened a session.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum With {
+    Passkey,
+    Password,
+}
+
+/// Whether a password is set. Said only to a page that is open.
+#[derive(Serialize, Deserialize)]
+pub struct HasPassword {
+    set: bool,
+    /// "That was me" can be said for named sessions. Without it, `seen` counts for every new device there is.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    seen_names: Option<bool>,
+}
+
+/// One open session of hers, as the door says it. `name` and `from` are foreign words.
+#[derive(Serialize, Deserialize)]
+pub struct Session {
+    session: Id,
+    with: With,
+    here: bool,
+    opened: Time,
+    last: Time,
+    until: Time,
+    name: Option<Words<60>>,
+    from: Option<Words<60>>,
+    /// A device that has never opened her before, and he hasn't said that he knows it.
+    new: bool,
+}
+
+/// Why a password is too weak. `Noevia` is this server's own word: the door can't know that one.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Weakness {
+    Short,
+    Long,
+    Common,
+    #[serde(skip_deserializing)]
+    Noevia,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
@@ -683,7 +731,7 @@ pub enum Code {
     TooLarge,
     Locked,
     TouchRefused,
-    /// "Once" without a touch, and here it takes one.
+    /// "Once" without a touch, and here it takes one; or something that a session opened with the password can't do.
     NeedPasskey,
     ChallengeOver,
     NotFound,
@@ -713,6 +761,14 @@ pub enum Code {
     KeysFull,
     /// A thing description or value failed format checks.
     BadThing,
+    /// That isn't the password, or none is set: the door doesn't say which.
+    Wrong,
+    /// The door doesn't take this password.
+    Weak,
+    #[serde(skip_deserializing)]
+    WeakBy(Weakness),
+    /// A second step, which this version doesn't have.
+    CodeNeeded,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -744,7 +800,17 @@ impl Code {
             Code::KeyKnown => "key_known",
             Code::KeysFull => "keys_full",
             Code::BadThing => "bad_thing",
+            Code::Wrong => "wrong",
+            Code::Weak | Code::WeakBy(_) => "weak",
+            Code::CodeNeeded => "code_needed",
             Code::DoorFailed => "door_failed",
+        }
+    }
+
+    fn because(self, why: Option<Weakness>) -> Self {
+        match (self, why) {
+            (Code::Weak, Some(why)) => Code::WeakBy(why),
+            (code, _) => code,
         }
     }
 }
@@ -762,6 +828,17 @@ pub enum Event {
     Unlocked {
         pass: Pass,
         until: Time,
+        /// Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        with: Option<With>,
+    },
+    /// Whether there is a password now.
+    Password {
+        set: bool,
+    },
+    /// Everything that is open, the newest first.
+    Sessions {
+        list: Vec<Session>,
     },
     Locked,
     Accepted {
@@ -961,6 +1038,17 @@ pub enum Event {
         /// Goes up with every choice of his, on whichever page. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         choice: Option<u64>,
+        /// Not there with an older door, nor are the next three.
+        #[serde(default, deserialize_with = "if_good")]
+        password: Option<HasPassword>,
+        #[serde(default, deserialize_with = "if_good")]
+        with: Option<With>,
+        /// The name of this very session in the list of what is open.
+        #[serde(default, deserialize_with = "if_good")]
+        session: Option<Id>,
+        /// Rises with each device that opens her with the password for the first time.
+        #[serde(default, deserialize_with = "if_good")]
+        signins: Option<u32>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -997,6 +1085,9 @@ pub enum Event {
         /// How often the number may still be tried.
         #[serde(default, deserialize_with = "if_good")]
         left: Option<u8>,
+        /// Why a password is too weak.
+        #[serde(default, deserialize_with = "if_good")]
+        why: Option<Weakness>,
     },
     End,
     /// Something newer than this app: skipped.
@@ -1066,8 +1157,9 @@ impl Event {
                 retry_after,
                 run,
                 left,
+                why,
             } => Refusal::Door {
-                code: *code,
+                code: code.because(*why),
                 retry_after: *retry_after,
                 run: run.clone(),
                 left: *left,
@@ -1075,6 +1167,8 @@ impl Event {
             .for_page(),
             Event::Challenge { .. }
             | Event::Unlocked { .. }
+            | Event::Password { .. }
+            | Event::Sessions { .. }
             | Event::Locked
             | Event::Stopping { .. }
             | Event::Dropped
@@ -1158,14 +1252,25 @@ impl Refusal {
         if let (Some(left), Some(o)) = (left, v.as_object_mut()) {
             o.insert("left".into(), json!(left));
         }
+        if let (
+            Refusal::Door {
+                code: Code::WeakBy(why),
+                ..
+            },
+            Some(o),
+        ) = (self, v.as_object_mut())
+        {
+            o.insert("why".into(), json!(why));
+        }
         v
     }
 }
 
-/// One request. `fields` is put together by this app, never taken over from a page.
+/// One request. `fields` is put together by this app, never taken over from a page. Its line can hold his unlock or
+/// his password, so it is wiped after use.
 pub struct Ask {
     pub id: String,
-    line: Vec<u8>,
+    line: Zeroizing<Vec<u8>>,
 }
 
 impl Ask {
@@ -1181,9 +1286,22 @@ impl Ask {
         if let Value::Object(more) = fields {
             body.extend(more);
         }
-        let mut line = Value::Object(body).to_string().into_bytes();
+        let mut line = Zeroizing::new(Value::Object(body).to_string().into_bytes());
         line.push(b'\n');
         Ask { id, line }
+    }
+
+    /// The same with his password in it. It is written into the line here and stands in no [`Value`] on the way; the
+    /// line has its room from the start, so it never moves and leaves nothing behind.
+    pub fn with_password(what: &'static str, fields: Value, password: &str) -> Option<Self> {
+        let Ask { id, line } = Ask::new(what, fields);
+        let start = line.strip_suffix(b"}\n")?;
+        let mut whole = Zeroizing::new(Vec::with_capacity(line.len() + 32 + password.len() * 6));
+        whole.extend_from_slice(start);
+        whole.extend_from_slice(b",\"password\":");
+        serde_json::to_writer(&mut *whole, password).ok()?;
+        whole.extend_from_slice(b"}\n");
+        Some(Ask { id, line: whole })
     }
 
     #[cfg(test)]
@@ -1349,9 +1467,10 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
                     retry_after,
                     run,
                     left,
+                    why,
                 } => {
                     return Err(Refusal::Door {
-                        code,
+                        code: code.because(why),
                         retry_after,
                         run,
                         left,

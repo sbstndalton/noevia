@@ -29,6 +29,7 @@ import { NovieLevel } from './novie-level';
 import { NovieTalks, setActiveTalks, type StayWhy } from './novie-talks';
 import { madeOf, NovieMadeStore, type Made } from './novie-made';
 import { saveBlob } from '../lib/download';
+import { NoviePassword } from './novie-password';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -90,7 +91,7 @@ const AGAIN = 20;
 
 /** Why something did not work: `changed` when she asked something else meanwhile; the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'need_passkey' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read' | 'unfinished' | 'no_older' | 'busy' | 'wrong_number' | 'key_known' | 'keys_full' | 'changed'
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read' | 'unfinished' | 'no_older' | 'busy' | 'wrong_number' | 'key_known' | 'keys_full' | 'changed' | 'wrong' | 'weak' | 'code_needed'
   /** Another talk is open than the one he saw. By the page itself: he went on changing the words while they waited to go out. */
   | 'other_chat' | 'typed_on';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
@@ -215,15 +216,15 @@ const realDeps: Deps = {
 };
 
 class Refused extends Error {
-  constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null, readonly left: number | null = null) { super(code); }
+  constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null, readonly left: number | null = null, readonly weak: string | null = null) { super(code); }
 }
 
-const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'need_passkey', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'not_read', 'unfinished', 'busy', 'wrong_number', 'key_known', 'keys_full', 'other_chat']);
+const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'need_passkey', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'not_read', 'unfinished', 'busy', 'wrong_number', 'key_known', 'keys_full', 'other_chat', 'wrong', 'weak', 'code_needed']);
 /** After these nobody knows whether what was sent arrived. */
 const UNKNOWN = new Set<Code>(['lost', 'away', 'door_failed', 'update']);
 const refusedBy = (body: unknown): Refused => {
-  const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown; left?: unknown };
-  return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null, typeof b.left === 'number' ? b.left : null);
+  const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown; left?: unknown; why?: unknown };
+  return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null, typeof b.left === 'number' ? b.left : null, typeof b.why === 'string' ? b.why : null);
 };
 const codeOf = (e: unknown): Refused => (e instanceof Refused ? e : new Refused('lost'));
 
@@ -330,6 +331,8 @@ export class NovieTab {
   private onlyLocked = false;
   /** What opens her, and adding a device to that. */
   readonly keys: NovieKeys;
+  /** Her password, and what is open. */
+  readonly password: NoviePassword;
   readonly things: NovieThingsStore;
   /** How much she thinks. */
   readonly level: NovieLevel;
@@ -346,7 +349,7 @@ export class NovieTab {
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     this.keys = new NovieKeys({
-      ask: (body, keepalive) => this.ask('POST', '/key', body, keepalive), status: () => this.ask('GET', '/status'), touch: (begin) => this.touch(begin), make: (options) => deps.make(options), name: thisDevice,
+      ask: (body, keepalive) => this.ask('POST', '/key', body, keepalive), status: () => this.status(), touch: (begin) => this.touch(begin), make: (options) => deps.make(options), name: thisDevice,
       now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(), changed: () => this.tell(), begins: () => this.set({ unlockWhy: null }),
     });
     this.level = new NovieLevel({ ask: (method, path, body) => this.ask(method, path, body), locked: () => this.lock(), talk: () => this.talk, moved: () => { void this.refresh(true); } });
@@ -354,11 +357,12 @@ export class NovieTab {
       ask: (method, path, body) => this.ask(method, path, body), locked: () => this.lock(), now: deps.now, visible: deps.visible, move: (chat) => this.move(chat),
       drafts: () => new Set([...this.parked].filter(([, p]) => p.draft.trim() || p.files.length).map(([chat]) => chat)), seen: () => keptSeen(userId),
     });
+    this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { await this.status(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
     // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.
-    this.made = new NovieMadeStore({ fetch: deps.fetch, locked: () => this.lock(), save: (bytes, name) => saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name) });
+    this.made = new NovieMadeStore({ fetch: deps.fetch, locked: () => this.lock(), save: (bytes, name) => { saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name); } });
     this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now(), ...(this.talk ? { talk: this.talk } : {}) })), gone));
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now(), tab = deps.tab();
@@ -449,7 +453,7 @@ export class NovieTab {
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
     const { keys } = this.keys.snapshot();
-    tellHer({ keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -459,7 +463,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.level.close(); this.chats.close(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.password.close(); this.level.close(); this.chats.close(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -584,6 +588,7 @@ export class NovieTab {
       if (chat && this.enter(chat)) whole = true;
       this.keys.told(status.keys);
       this.level.told(status.choice, status.chat ?? null);
+      this.password.told(status);
       const runs = status.runs ?? [], [run] = runs;
       this.adopt(status.waiting ?? []);
       this.files.drops = status.files === true;
@@ -813,6 +818,7 @@ export class NovieTab {
     this.chats.forget();
     this.lastOut = null;
     for (const [chat, p] of this.parked) this.parked.set(chat, { ...p, unnamed: [], known: [], lines: [], deep: false, older: null, begins: false });
+    this.password.locked();
     this.things.clear();
     this.made.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
@@ -1110,13 +1116,25 @@ export class NovieTab {
       }, phone);
       await this.ask('POST', '/unlock', { step: 'answer', ...answer });
       safeLocal.set(HEARD + this.userId, '1');
-      if (this.now?.stream) this.set({ at: 'open' }); else await this.refresh(true);
+      await this.nowOpen();
     } catch (e) {
       const { code } = codeOf(e);
       const browsers = byItself && code === 'cancelled' && this.deps.now() - shown < AT_ONCE;
       if (!browsers && ['cancelled', 'no_passkey', 'touch_refused', 'challenge_over'].includes(code)) safeLocal.set(NO + this.userId, String(this.deps.now()));
       this.set({ unlockWhy: browsers || code === 'not_now' ? null : code });
     } finally { this.set({ unlocking: false }); }
+  }
+  /** An unlock was taken: by his passkey, or by her password. */
+  private async nowOpen(): Promise<boolean> {
+    this.set({ unlockWhy: null });
+    if (this.now?.stream) { this.set({ at: 'open' }); await this.status().catch(() => undefined); } else await this.refresh(true);
+    return this.state.at !== 'locked';
+  }
+  /** One look beside the ordinary ones, also while she answers: who may do what, and whether somebody new has opened her. */
+  private async status(): Promise<Status> {
+    const s = await this.ask<Status>('GET', '/status');
+    if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); }
+    return s;
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */
   heard(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
@@ -1689,7 +1707,7 @@ export class NovieTab {
   }
 }
 
-interface Status { /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; choice?: unknown; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
+interface Status { /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; choice?: unknown; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; /** Nor these. */ password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }
