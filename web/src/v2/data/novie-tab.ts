@@ -545,9 +545,9 @@ export class NovieTab {
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
       const same = live?.run === run ? live : null;
       const began = status.waiting ? !status.waiting.some((w) => w.run === run) : same?.began || same?.asleepUntil ? same.began : null;
-      // Not begun: since when she has it. Begun: what her door says, but never from before she slept; a time from before is none.
-      const waits = status.waiting?.find((w) => w.run === run), woke = same?.asleepUntil && mood !== 'asleep' ? this.clock() : same?.woke ?? null, here = status.doing?.kind === 'here' ? status.doing.since : null;
-      const since = waits ? waits.since : here !== null ? Math.max(here, woke ?? 0) : same?.since != null && same.since >= (woke ?? 0) ? same.since : null;
+      // Not begun: since when she has it. Begun: what her door says (FORMAT, 7: her first sign, anew after a sleep), or what this page has counted itself, unless she slept since.
+      const waits = status.waiting?.find((w) => w.run === run), woke = same?.asleepUntil && mood !== 'asleep' ? this.clock() : same?.woke ?? null;
+      const since = waits ? waits.since : status.doing?.kind === 'here' ? status.doing.since : same?.since != null && same.since >= (woke ?? 0) ? same.since : null;
       this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, steps: [], since, woke, asleepUntil: mood === 'asleep' ? wakes : null } : null });
       // Her last words can take a moment to reach the history.
       const end = this.state.lines.filter((l) => l.kind !== 'said' || !l.began).at(-1), missing = followed && end?.kind === 'said' && end.who === 'him' && !end.next;

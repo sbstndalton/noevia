@@ -42,10 +42,10 @@ function validThingSnapshot(t) {
 }
 
 /** What the front tells a page of whose line it is: his, hers, nothing for both, and `unknown` for any other word. */
-/** What our server lets through of what she is doing (rs/bins/noevia-server/src/novie_tab/door.rs, `Doing::told`): while she answers him nothing but that, no time and no step. */
+/** What our server lets through of what she is doing (rs/bins/noevia-server/src/novie_tab/door.rs, `Doing::told`): while she answers him the time and the step, at night nothing. */
 const doingTold = (d) => {
-  const hers = d.kind === 'own' || d.kind === 'elsewhere', elsewhere = d.kind === 'elsewhere', words = hers && String(d.words ?? '').trim() ? d.words : null;
-  return { kind: d.kind, done: words ? d.done ?? null : null, of: words ? d.of ?? null : null, words, since: hers ? d.since ?? null : null, step: hers && d.step !== 'diary' ? d.step ?? null : null, where: elsewhere ? d.where ?? null : null, thread: elsewhere && String(d.thread ?? '').trim() ? d.thread : null };
+  const hers = d.kind === 'own' || d.kind === 'elsewhere', at = hers || d.kind === 'here', elsewhere = d.kind === 'elsewhere', words = hers && String(d.words ?? '').trim() ? d.words : null;
+  return { kind: d.kind, done: words ? d.done ?? null : null, of: words ? d.of ?? null : null, words, since: at ? d.since ?? null : null, step: at && d.step !== 'diary' ? d.step ?? null : null, where: elsewhere ? d.where ?? null : null, thread: elsewhere && String(d.thread ?? '').trim() ? d.thread : null };
 };
 const told = (t) => ({ ...t, values: Object.fromEntries(Object.entries(t.values).map(([name, items]) => [name, items.map(({ whose, ...item }) => ({ ...item, ...(whose === undefined || whose === 'both' ? {} : { whose: ['him', 'her'].includes(whose) ? whose : 'unknown' }) }))])) });
 /** As the front does (`his_change` in things.rs): what he sends is held against the door's own version, and his marks are never believed. Null: not his to make. */

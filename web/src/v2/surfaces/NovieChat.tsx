@@ -537,10 +537,11 @@ function doingNow(state: NovieState, now: number, t: ReturnType<typeof useT>): {
   if (live.began === false) return { words: t('novie.thinking'), since: live.since };
   const step = live.steps.at(-1);
   if (step && STEPS.has(step.kind)) return { words: upper(t(`novie.doing.${step.kind as NonNullable<Doing['step']>}`)), since: step.since };
-  if (!live.attached && live.since === null) return { words: t('novie.stillAnswering') };
   if (live.attached && !step && live.text && now - live.quiet < STILL_MS) return null;
   const told = !live.attached && state.doing?.kind === 'here' && state.doing.step;
-  return { words: t('novie.doing.answering'), since: live.since, at: told && STEPS.has(told) ? t(`novie.doing.${told}`) : undefined };
+  const doing = told && STEPS.has(told) ? t(`novie.doing.${told}`) : undefined;
+  if (!live.attached && live.since === null) return { words: doing ? upper(doing) : t('novie.stillAnswering') };
+  return { words: t('novie.doing.answering'), since: live.since, at: doing };
 }
 const upper = (words: string): string => words.charAt(0).toLocaleUpperCase() + words.slice(1);
 /** The same by the clock, every second as long as there is something to count. */

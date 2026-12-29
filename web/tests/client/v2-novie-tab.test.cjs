@@ -144,9 +144,10 @@ test('the hour she sleeps is no time she answers; away wins; and a message that 
     await d.act(async () => { tab.set({ mood: 'away' }); }); assert.equal(at(), 'Not answering right now', 'away wins, without a clock');
   });
   await withDom(server, {}, async (d) => { // found again: asleep, and then awake
-    const m = madeUp(), here = { kind: 'here', since: Date.now() - 3180000, words: null, done: null, of: null, step: null, where: null, thread: null };
-    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 60000).toISOString(), runs: ['r_1'], messages: [line('m_1', 'him', 'Good night')] }); const { tab } = await page(d, m);
-    Object.assign(m.she, { novie: 'answering', wakes: null, doing: here }); for (let i = 0; i < 2; i += 1) { await d.act(async () => { await tab.refresh(false); }); assert.match(d.q('[data-novie-now]').textContent, /^Answering · 0:0\d$/, 'her sleep is not in it'); }
+    const m = madeUp(), here = { kind: 'here', since: null, words: null, done: null, of: null, step: null, where: null, thread: null }, now = () => d.q('[data-novie-now]').textContent;
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 60000).toISOString(), runs: ['r_1'], messages: [line('m_1', 'him', 'Good night')] }); const { tab } = await page(d, m), again = () => d.act(async () => { await tab.refresh(false); });
+    Object.assign(m.she, { novie: 'answering', wakes: null, doing: here }); await again(); assert.match(now(), /^Still answering\./, 'awake, and no sign of her yet: no time');
+    m.she.doing = { ...here, since: Date.now() - 4000 }; await again(); assert.match(now(), /^Answering · 0:0[4-6]$/, 'since her first sign after it, never 53:10');
   });
   await withDom(server, {}, async (d) => { // the same page, whose line is gone, and a server that says no time
     const m = madeUp(), { tab } = await page(d, m); await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Let me see.' }); await tick(); });
@@ -155,7 +156,16 @@ test('the hour she sleeps is no time she answers; away wins; and a message that 
   });
   await withDom(server, {}, async (d) => { // found again, and another one is before it
     const m = madeUp(); Object.assign(m.she, { novie: 'answering', runs: ['r_1'], waiting: [{ run: 'r_1', message_id: 'x1', since: Date.now() - 65000, why: 'behind', text: 'Hello', cut: false }], doing: { kind: 'here', since: Date.now() - 600000, words: null, done: null, of: null, step: 'browsing', where: null, thread: null }, messages: [] });
-    await page(d, m); const e = d.q('[data-novie-now]'); if (e) assert.match(e.textContent, /^She has your message · 1:0\d$/); assert.doesNotMatch(d.text(), /reading a web page|Answering ·/);
+    await page(d, m); const e = d.q('[data-novie-now]'); assert.match(e.textContent, /^She has your message · 1:0\d$/); assert.doesNotMatch(d.text(), /eading a web page|Answering ·/);
+  });
+});
+
+test('after a reload and on a second device: since when she answers and the step, as her door says it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), here = { kind: 'here', since: Date.now() - 72000, words: null, done: null, of: null, step: 'browsing', where: null, thread: null };
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1'], doing: here, messages: [line('m_1', 'him', 'Hello')] }); const { tab } = await page(d, m), now = () => d.q('[data-novie-now]').textContent;
+    assert.match(now(), /^Answering · 1:1[2-4] · reading a web page$/); assert.equal(d.q('[data-novie-now-said]').textContent, 'Answering, reading a web page');
+    for (const [more, says] of [[{ step: 'thinking' }, /^Answering · 1:1\d · thinking$/], [{ step: 'noSign' }, /^Answering · 1:1\d$/], [{ since: null }, /^Reading a web page$/], [{ since: null, step: null }, /^Still answering\./]]) { m.she.doing = { ...here, ...more }; await d.act(async () => { await tab.refresh(false); }); assert.match(now(), says, JSON.stringify(more)); }
   });
 });
 
