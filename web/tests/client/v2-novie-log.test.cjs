@@ -116,6 +116,18 @@ test('older lines that were on their way while something turned private are aske
   assert.equal(log.snapshot().rows.at(-1).kind, 'private');
 });
 
+test('a log that never stops changing: older lines wait for the next press rather than come with words from before', async () => {
+  const { NovieLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts');
+  const rows = Array.from({ length: 100 }, (_, i) => e(i, 'job', i, over())); let n = 1, asked = 0;
+  const log = new NovieLog({
+    page: async (before) => { if (!before) return { running: NONE, entries: rows, older: id(99) }; asked += 1; if (asked < 9) log.told(n += 1); return { running: NONE, entries: [e(200, 'chat', 300, { line: asked < 9 ? 'SECRETword' : 'fine' })], older: null }; },
+    status: async () => ({ unlocked: true, log: n }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false,
+  });
+  log.told(1); await tick(); await log.loadOlder(); await tick(30);
+  assert.deepEqual([asked, log.snapshot().rows.length, log.snapshot().loadingOlder, log.snapshot().older], [3, 100, false, id(99)]);
+  asked = 9; await log.loadOlder(); assert.equal(log.snapshot().rows.at(-1).line, 'fine');
+});
+
 test('joined by id: what ended ends, older lines stay, a gap leaves only the new ones, and at most 500 are held', async () => {
   const { NovieLog, readLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts');
   let all = Array.from({ length: 700 }, (_, i) => e(1000 - i, 'job', i, over()));
@@ -144,6 +156,7 @@ test('no answer: the lines stay, nothing says that it runs any more, and when sh
   m.she.special = async (x) => (x === '/status' ? refuse('away', 503) : null); await p.five();
   assert.match(d.q('[data-novie-log-lost]').textContent, /^Can’t reach her log right now\. Last seen .+\.$/);
   assert.deepEqual([!!d.q('[data-novie-log-line]'), p.rows()[0], d.qa('[data-runs]').length, p.pane().querySelectorAll('li i').length], [false, 'Chat: beds', 0, 0]);
+  await d.click(d.q('[data-novie-log-close]')); assert.deepEqual([!!d.q('[data-novie-log-count]'), p.button().getAttribute('aria-label')], [false, 'What she’s doing'], 'no number that nobody knows'); await p.open();
   m.she.special = null; await p.five(); assert.deepEqual([!!d.q('[data-novie-log-lost]'), d.qa('[data-runs]').length], [false, 1]);
   m.she.unlocked = false; await p.look();
   assert.deepEqual([!!p.pane(), !!p.button(), JSON.stringify(p.tab.log.snapshot()).includes('beds'), d.text().includes('beds')], [false, false, false, false]);
