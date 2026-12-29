@@ -32,6 +32,7 @@ export const NB_NO_COMMON: Record<CommonKey, string> = {
   "common.foldedFirst": "En del av teksten vises ikke ennå. Vis alt først.",
   "common.pressMoved": "Det trykket telte ikke: Knappen hadde nettopp dukket opp eller flyttet seg. Ingenting ble tillatt. Trykk én gang til.",
   "common.readFirst": "Les til slutten først.",
+  "common.canAllow": "Nå kan du tillate det.",
   "common.goesOnBelow": "Det fortsetter under",
   "common.beginsAbove": "Det begynner lenger oppe",
   "common.showAll": "Vis alt",

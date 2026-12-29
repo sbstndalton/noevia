@@ -146,7 +146,7 @@ for (const [name, [element, ...buttons]] of Object.entries(PLACES)) {
         const b = d.qa('button').find((x) => re.test(x.textContent));
         for (const [html, keeps] of [['<textarea></textarea>', true], ['<input inputmode="numeric">', true], ['<input type="checkbox">', false], ['<button>x</button>', false]]) {
           const h = field(html);
-          assert.equal(doc.activeElement, h.firstChild, html);
+          assert.ok(doc.activeElement === h.firstChild, html);
           assert.equal(held(b, 'mousedown'), keeps, `${re} ${html}`);
           for (const type of ['pointerdown', 'touchstart', 'touchmove', 'touchend', 'mouseup']) assert.equal(held(b, type), false, `${re} ${type}`);
           h.remove();
@@ -171,11 +171,57 @@ test('every button of a card leaves the focus where he is writing, also one that
     assert.ok(all && [...card.querySelectorAll('button')].some((b) => b.disabled), 'folded: what allows is off');
     each(false, 'he is not writing');
     box.focus(); each(true, 'he is writing');
-    await d.click(all); assert.equal(doc.activeElement, box, 'after "Show all"');
+    await d.click(all); assert.ok(doc.activeElement === box, 'after "Show all"');
     each(true, 'opened');
-    const on = d.q('[data-question-more]');
-    if (on) { await d.click(on); assert.equal(doc.activeElement, box, 'after the line that leads on'); }
   });
+});
+test('what leads on, or reads once more: a finger leaves him writing; a press without a pointer puts the focus on the card, so that a screen reader says where he is', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { ToolCalls } = await d.ssr('/src/v2/surfaces/Chat.tsx'), { TaskApproval } = await d.ssr('/src/v2/components/TaskApproval.tsx'), { Question } = await d.ssr('/src/v2/components/Question.tsx'), none = () => undefined, a = (label) => ({ label, onAnswer: none });
+    const task = { id: 'ap', kind: 'execute', action: 'execute_command', title: 'Tidy up', command: 'rm -rf /tmp/x', paths: [], reason: '', arguments: null, diff: null };
+    const cards = {
+      'a card in Chat': [E(d, ToolCalls, { calls: [{ name: 'write_file', args: '{"path":"a.md"}', target: 'a.md', status: 'pending', approvalId: 'x' }], onDecide: none }), '[data-question-more]', '[data-approval="open"]'],
+      'the card of a task': [E(d, TaskApproval, { approval: task, busy: false, onDecide: none }), '[data-question-more]', '[data-approval="open"]'],
+      'the question in Code': [E(d, Question, { id: 'q', title: 'Run?', busy: false, unread: { label: 'It goes on below', onRead: none }, approve: a('Allow once'), decline: a('Decline') }), '[data-question-more]', '[data-question]'],
+      'the question in Code, read once more': [E(d, Question, { id: 'q', title: 'Run?', busy: false, again: a('Try again'), decline: a('Decline') }), '[data-question-again]', '[data-question]'],
+    };
+    const doc = d.w.document, box = doc.createElement('textarea'); doc.body.append(box);
+    // Nothing tells what is in view: then every request goes on. The harness puts its own back.
+    global.IntersectionObserver = undefined;
+    for (const [name, [element, line, holds]] of Object.entries(cards)) {
+      await d.mount(element); await d.settle(20);
+      for (const [detail, at] of [[1, () => box], [0, () => d.q(holds)]]) {
+        box.focus();
+        assert.ok(d.q(line), `${name}: ${line}`);
+        await d.act(async () => { d.q(line).dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, cancelable: true, detail })); });
+        assert.ok(doc.activeElement === at(), `${name}, detail ${detail}`);
+      }
+    }
+    // A part that folds out keeps the keyboard, too.
+    await d.mount(cards['the card of a task'][0]); box.focus();
+    const fold = d.q('[data-approval="open"] summary'), e = new d.w.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    fold.dispatchEvent(e); assert.equal(e.defaultPrevented, true, 'a summary');
+  });
+});
+for (const [name, [element, once]] of Object.entries(PLACES)) {
+  test(`${name}: a second press that doesn’t count is said again, in the same words; the empty line is out of sight and not gone`, async () => {
+    await withDom(server, { role: 'admin' }, async (d) => {
+      const w = await stage(d, element), line = d.q('[data-approval="open"] [role="alert"], [data-question] [role="alert"]');
+      assert.doesNotMatch(line.className, /hidden/);
+      await w.tap(once); const first = line.firstElementChild, words = w.says();
+      assert.match(words, NOT_COUNTED);
+      await w.tap(once);
+      assert.equal(w.says(), words);
+      assert.ok(line.firstElementChild !== first, 'a new element: or a screen reader says nothing');
+      assert.equal(line.isConnected, true, 'in the same line');
+    });
+  });
+}
+test('no style takes the empty line of a card away: a screen reader has to know it', () => {
+  const read = (f) => require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2', f), 'utf8');
+  assert.match(read('components/ApprovalCard.tsx'), /role="alert" data-approval-said=[^\n]*empty:sr-only/);
+  assert.match(read('components/question.css'), /\.question-said:empty \{ position: absolute;/);
+  assert.match(read('surfaces/novie-chat.css'), /\.nt-foot > \.nt-why:empty \{ display: block; position: absolute;/);
 });
 test('the time of a press: counted from the opening of the page, or from 1970; what makes no sense is taken as just now', async () => {
   const { pressedAgo } = await server.ssrLoadModule('/src/v2/lib/answer-guard.ts');

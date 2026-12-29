@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ShieldAlert } from 'lucide-react';
 import type { AnswerKind } from '../lib/answer-guard';
-import { isWriting, keepWriting, keepWritingOnButtons, useArmed } from './use-armed';
+import { CanAllow } from './CanAllow';
+import { keepWriting, keepWritingOnButtons, mayTakeFocus, useArmed } from './use-armed';
 import '../i18n/common';
 import { useT } from '../i18n';
 import './question.css';
@@ -37,8 +38,8 @@ export function Question({ id, title, detail, approve, decline, more, again, bus
   const t = useT();
   /** What the last press said that allowed nothing. */
   const [said, setSaid] = useState<Said>(null);
-  const [leads, setLeads] = useState(0);
-  const tell = (what: Said) => { setSaid(what); if (what === 'unread') setLeads((n) => n + 1); };
+  const [leads, setLeads] = useState(0), [times, setTimes] = useState(0);
+  const tell = (what: Said) => { setSaid(what); setTimes((n) => n + 1); if (what === 'unread') setLeads((n) => n + 1); };
   useLayoutEffect(() => { if (leads) unread?.onRead(); }, [leads]); // once the line that says so is drawn: it takes room
   const isRead = !unread;
   useEffect(() => { if (isRead) setSaid((was) => (was === 'unread' ? null : was)); }, [isRead]);
@@ -52,12 +53,13 @@ export function Question({ id, title, detail, approve, decline, more, again, bus
       </div>
       {approve && unread?.label && (
         // It goes away once the end was in view: the focus stays with the question, and not on an answer.
-        <button type="button" id={goesOn} data-question-more="" className="question-more" onClick={() => { unread.onRead(); if (!isWriting()) box.current?.focus({ preventScroll: true }); }}><ArrowDown aria-hidden strokeWidth={1.75} />{unread.label}</button>
+        <button type="button" id={goesOn} data-question-more="" className="question-more" onClick={(e) => { unread.onRead(); if (mayTakeFocus(e)) box.current?.focus({ preventScroll: true }); }}><ArrowDown aria-hidden strokeWidth={1.75} />{unread.label}</button>
       )}
-      <p role="alert" data-question-said={said ?? undefined} className="question-said">{said === 'moved' ? t('common.pressMoved') : said === 'unread' ? t('common.readFirst') : ''}</p>
+      <p role="alert" data-question-said={said ?? undefined} className="question-said">{said ? <span key={times}>{t(said === 'moved' ? 'common.pressMoved' : 'common.readFirst')}</span> : ''}</p>
+      {approve && <CanAllow question={id} waits={!!unread?.label} on={!unread} />}
       <div className="question-answers">
         <AnswerButton kind="decline" name="deny" question={id} answer={decline} off={busy} tell={tell} />
-        {again && <button type="button" data-question-again="" disabled={busy} onClick={() => { again.onAnswer(); if (!isWriting()) box.current?.focus({ preventScroll: true }); }}>{again.label}</button>}
+        {again && <button type="button" data-question-again="" disabled={busy} onClick={(e) => { again.onAnswer(); if (mayTakeFocus(e)) box.current?.focus({ preventScroll: true }); }}>{again.label}</button>}
         {more && <AnswerButton kind="always" name="more" question={id} answer={more} off={busy || !!unread} why={unread ? goesOn : undefined} unread={!!unread} tell={tell} />}
         {approve && <AnswerButton kind="once" name="approve" question={id} answer={approve} off={busy || !!unread} why={unread ? goesOn : undefined} unread={!!unread} tell={tell} />}
       </div>
