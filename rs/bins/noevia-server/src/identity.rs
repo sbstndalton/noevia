@@ -391,13 +391,9 @@ pub fn api_origin_allowed(
         }
         Some(_) => false,
         None => {
-            if has_origin && origin_known && origin_valid {
-                true
-            } else if old_cookie_names {
-                true
-            } else {
-                !server_auth::request::has_session_cookie_with(creds, false)
-            }
+            (has_origin && origin_known && origin_valid)
+                || old_cookie_names
+                || !server_auth::request::has_session_cookie_with(creds, false)
         }
     }
 }
@@ -563,7 +559,7 @@ fn is_agent_run(method: &str, path: &str) -> bool {
 pub enum Pre {
     Pass,
     Deny,
-    Check(Creds, String, String),
+    Check(Box<Creds>, String, String),
 }
 
 pub fn service_scope_pre(req: &axum::http::Request<Body>) -> Pre {
@@ -584,7 +580,7 @@ pub fn service_scope_pre(req: &axum::http::Request<Body>) -> Pre {
     if !(same && server_auth::service::route_scope(req.method().as_str(), raw).is_some()) {
         return Pre::Deny;
     }
-    Pre::Check(creds, raw.to_string(), req.method().to_string())
+    Pre::Check(Box::new(creds), raw.to_string(), req.method().to_string())
 }
 
 /// A request Node's gate lets through, with who it is.

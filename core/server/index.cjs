@@ -1233,7 +1233,7 @@ const autoRolesWriteBridge = require('./rust-auto-roles-write.cjs').createBridge
 });
 const modelStateBridge = require('./rust-model-state-bridge.cjs').createBridge({ secret: FRONT_SECRET, json, readJson, service: modelService });
 function clearLegacyCookiesIfDisabled(req, res) {
-  if (process.env.NOEVIA_OLD_COOKIE_NAMES !== '0') return;
+  if (authService.oldCookieNames) return;
   const raw = String(req.headers?.cookie || '');
   const hasLegacy = raw.split(';').some((part) => {
     const name = part.split('=')[0].trim();
