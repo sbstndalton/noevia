@@ -173,12 +173,16 @@ test('a drawing keeps its proportions, is sharp, and never has more points than 
 test('an empty sheet is no photograph; a picture inside that is covered or can not be loaded spoils nothing', async () => {
   await withDom(server, {}, async (d) => {
     globalThis.DOMParser = d.w.DOMParser; globalThis.XMLSerializer = d.w.XMLSerializer;
-    const { asPicture, easel } = await d.ssr('/src/v2/lib/wall.ts'), PNG = 'data:image/png;base64,AAAA';
-    let looks; easel.load = async (from) => from;
-    const of = async (inner, seen) => { looks = 0; easel.paint = async (_from, _w, _h, good) => { looks += 1; return good({ clear: false, one: false, ...seen }) ? PNG : null; }; return asPicture(`<svg viewBox="0 0 9 9">${inner}</svg>`, 1); };
+    const { asPicture, easel } = await d.ssr('/src/v2/lib/wall.ts'), PNG = 'data:image/png;base64,AAAA', rests = [];
+    let looks; easel.load = async (from) => from; easel.rest = async (ms) => { rests.push(ms); };
+    const of = async (inner, ...seen) => { looks = 0; rests.length = 0; easel.paint = async (_from, _w, _h, good) => (good({ clear: false, one: false, ...seen[Math.min(looks++, seen.length - 1)] }) ? PNG : null); return asPicture(`<svg viewBox="0 0 9 9">${inner}</svg>`, 1); };
     const two = '<rect width="9" height="9"/><text>Hi</text>';
     assert.equal(await of(two, {}), PNG); assert.equal(await of(two, { clear: true, one: true }), null, 'nothing at all'); assert.equal(await of(two, { one: true }), null, 'one colour, though it has parts');
     assert.equal(await of('<rect width="9" height="9"/>', { one: true }), PNG, 'a sheet of one colour that she drew'); assert.equal(await of('<defs><path id="a"/><path id="b"/></defs><rect width="9" height="9"/>', { one: true }), PNG, 'what is only kept for use is no part'); assert.equal(looks, 1);
+    // An engine that says too early that it is ready: once more, and once more, and then it is said.
+    const empty = { clear: true, one: true };
+    assert.equal(await of(two, empty, {}), PNG); assert.equal(looks, 2); assert.equal(await of(two, { one: true }, {}), PNG); assert.equal(await of(two, empty, empty, {}), PNG); assert.equal(looks, 3);
+    assert.equal(await of(two, empty), null); assert.equal(looks, 3); assert.ok(rests.length === 2 && rests.reduce((a, b) => a + b) < 500, String(rests));
     for (const pic of ['<image href="https://x.y/a.png"/>', '<image href="data:image/png;base64,AA=="/><rect width="9" height="9"/>', '<image/>']) { assert.equal(await of(`${pic}${two}`, {}), PNG, pic); assert.equal(looks, 1); }
   });
 });

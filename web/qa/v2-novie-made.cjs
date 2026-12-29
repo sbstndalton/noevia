@@ -122,9 +122,17 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     const fits = async (what) => { const b = await box.boundingBox(); check(b.x >= 0 && b.x + b.width <= w + 1 && b.y >= 0 && b.y + b.height <= h + 1 && await box.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${name}: ${what}: all of the window is in view`, JSON.stringify(b)); if (h < 480) await box.locator('[data-novie-made-save]').scrollIntoViewIfNeeded(); /* on its side the window scrolls */ const s = await box.locator('[data-novie-made-save]').boundingBox(); check(s.height >= (phone ? 44 : 28) && s.y + s.height <= b.y + b.height + 1, `${name}: ${what}: Save is in reach`, JSON.stringify(s)); };
     const saved = async (press) => { const [f] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), press()]); return [f.suggestedFilename(), fs.readFileSync(await f.path())]; };
 
+    /** The shown picture read on a canvas of 120 by 80. WebKit can call it ready and draw nothing of it yet: then it is read again, half a second at most. */
+    const points = async (...spots) => {
+      for (let n = 0; ; n += 1) {
+        const it = await page.evaluate(async (all) => { const i = document.querySelector('.nt-drawing img'), c = document.createElement('canvas'); await i.decode(); c.width = 120; c.height = 80; const p = c.getContext('2d'); p.drawImage(i, 0, 0, 120, 80); return { src: i.src, w: i.naturalWidth, h: i.naturalHeight, at: all.map(([x, y]) => [...p.getImageData(x, y, 1, 1).data]) }; }, spots);
+        if (n === 5 || it.at.some((v) => v[3])) { if (n) console.log(`INFO ${name}: the shown picture was empty at ${n} readings`); return it; }
+        await wait(100);
+      }
+    };
     /** What stands there is points in a PNG, the right ones, and opened on its own it is still that and asks for nothing. */
     const photographed = async (what, lemon) => {
-      const it = await page.evaluate(async () => { const i = document.querySelector('.nt-drawing img'), c = document.createElement('canvas'); await i.decode(); c.width = 120; c.height = 80; const p = c.getContext('2d'); p.drawImage(i, 0, 0, 120, 80); return { src: i.src, w: i.naturalWidth, h: i.naturalHeight, middle: [...p.getImageData(58, 40, 1, 1).data], corner: [...p.getImageData(3, 3, 1, 1).data] }; });
+      const it = await points([58, 40], [3, 3]); it.middle = it.at[0]; it.corner = it.at[1];
       const bytes = Buffer.from(it.src.split(',')[1] || '', 'base64'), near = (a, b) => a.every((v, n) => Math.abs(v - b[n]) <= 6);
       check(it.src.startsWith('data:image/png;base64,') && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && !/<svg|script/i.test(bytes.toString('latin1')), `${name}: ${what}: a photograph`, it.src.slice(0, 24));
       if (lemon) check(near(it.middle, [255, 212, 40, 255]) && near(it.corner, [36, 24, 48, 255]) && Math.abs(it.w / it.h - 1.5) < 0.01 && it.w >= 1200 && it.w * it.h <= 8e6, `${name}: ${what}: it looks as she drew it, and sharp`, JSON.stringify([it.w, it.h, it.middle, it.corner]));
@@ -156,6 +164,12 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
 
     await open(2); check(await until(() => document.querySelector('[data-novie-made-open] img')?.naturalWidth > 0, null, 5000), `${name}: a drawing is drawn`); await photographed('a drawing', true); check(await box.locator('svg a, svg script').count() === 0, `${name}: nothing of it stands in our page`); await fits('a drawing'); await shot('4-drawing'); await untouched('a drawing');
     await box.locator('.nt-drawing').click(); await wait(400); check(arrived.length === 0 && page.url().startsWith(base), `${name}: its link leads nowhere`, arrived.join(' ')); await shut();
+    // An engine that says too early that a drawing is ready: nothing comes of the first tries. Twice is made good, always is said.
+    for (const [times, drawn] of [[1, true], [2, true], [99, false]]) {
+      await page.evaluate((n) => { const own = window.__drawImage ??= CanvasRenderingContext2D.prototype.drawImage; let left = n; CanvasRenderingContext2D.prototype.drawImage = function late(i, ...at) { if (left > 0 && String(i.src).startsWith('data:image/svg')) { left -= 1; return; } own.call(this, i, ...at); }; }, times);
+      await open(2); const shown = await until(() => !!document.querySelector('.nt-drawing img, [data-novie-undrawn]'), null, 5000) && await box.locator('.nt-drawing img').count() === 1; await page.evaluate(() => { CanvasRenderingContext2D.prototype.drawImage = window.__drawImage; });
+      check(shown === drawn && (!drawn || (await points([58, 40])).at[0][0] > 200), `${name}: a drawing that comes out empty ${times === 99 ? 'every time is said' : `${times} times is drawn once more`}`); await shut();
+    }
     await open(3); check(await until(() => document.querySelector('[data-novie-made-open] img.nt-large')?.naturalWidth === 48, null, 5000), `${name}: a picture is large`); await fits('a picture'); await shut();
     [called, bytes] = await saved(() => cards.nth(4).locator('[data-novie-made-save]').click()); check(called === 'plan.pdf' && bytes.toString() === pdf && await cards.nth(4).locator('button').count() === 1 && /noch nicht|yet/.test(await cards.nth(4).innerText()), `${name}: a PDF can only be saved, and that is said`, called);
 
@@ -172,7 +186,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     if (await box.locator('.nt-drawing img').count()) await photographed('with a page inside', false); await wait(300); check(arrived.length === 0, `${name}: nothing of it went outside`, arrived.join(' ')); await shut();
 
     await open(13); check(await until(() => !!document.querySelector('[data-novie-undrawn]'), null, 6000) && await box.locator('.nt-drawing').count() === 0, `${name}: a drawing that only fades in is no empty sheet`); [, bytes] = await saved(() => box.locator('[data-novie-made-save]').click()); check(bytes.toString() === FADES, `${name}: and can be saved`); await shut();
-    await open(14); await until(() => !!document.querySelector('[data-novie-made-open] .nt-drawing img, [data-novie-undrawn]'), null, 9000); const inner = await box.locator('.nt-drawing img').count() ? await page.evaluate(async () => { const i = document.querySelector('.nt-drawing img'), c = document.createElement('canvas'); await i.decode(); c.width = 120; c.height = 80; const p = c.getContext('2d'); p.drawImage(i, 0, 0, 120, 80); return [...p.getImageData(60, 40, 1, 1).data]; }) : null;
+    await open(14); await until(() => !!document.querySelector('[data-novie-made-open] .nt-drawing img, [data-novie-undrawn]'), null, 9000); const inner = await box.locator('.nt-drawing img').count() ? (await points([60, 40])).at[0] : null;
     // Chromium draws it whole. What the engine of an iPhone does is written down, not judged: nothing can tell a picture it left out from one that is covered.
     const how = !inner ? 'said that it can\'t be shown' : inner[0] > 200 && inner[2] < 90 ? 'drawn whole' : `drawn without it ${inner}`; if (WEBKIT) console.log(`INFO ${name}: a drawing with a picture inside: ${how}`); else check(how === 'drawn whole', `${name}: a drawing with a picture inside is whole`, how); await shot('9-picture-inside'); await shut();
 

@@ -124,14 +124,18 @@ export const easel = {
       return good(lookAt(pen, w, h)) ? canvas.toDataURL('image/png') : null;
     } finally { canvas.width = 0; canvas.height = 0; } // an iPhone keeps the memory of a canvas for long otherwise
   },
+  rest: (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); }),
 };
 const PART = 'rect, circle, ellipse, line, polyline, polygon, path, text, image, use, foreignObject', UNSEEN = 'defs, clipPath, mask, symbol, pattern, marker';
+/** How long before each try, in milliseconds: less than half a second in all. */
+const TRIES = [0, 150, 250];
 
 /** What is shown of a drawing is a photograph of it: points in a PNG, drawn once from an image that is never in the page. So nothing of hers is in what he sees, whatever he
     or the browser does with it, and there is no rule for cleaning that something could get around. When there is none it is null, and never the drawing itself. (An address
     in `data:`, for the app's own policy lets no picture come from `blob:`.)
     A drawing that moves stands still, at its beginning. When nothing is to be seen there (it fades in), there is no photograph: an empty sheet would say that she drew
-    nothing. A part that only comes later can't be told from one that isn't there. */
+    nothing. A part that only comes later can't be told from one that isn't there. The engine of an iPhone can say that an image is ready and still draw nothing of it:
+    so an empty sheet is drawn again, twice at most, before it counts. */
 export async function asPicture(code: string, sharp = globalThis.devicePixelRatio): Promise<string | null> {
   try {
     const doc = new DOMParser().parseFromString(sourceOf(code), 'image/svg+xml'), svg = doc.documentElement;
@@ -140,8 +144,12 @@ export async function asPicture(code: string, sharp = globalThis.devicePixelRati
     if (!svg.hasAttribute('viewBox')) svg.setAttribute('viewBox', `0 0 ${own.w} ${own.h}`);
     svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
     const parts = [...svg.querySelectorAll(PART)].filter((e) => !e.closest(UNSEEN)).length;
-    const png = await easel.paint(await easel.load(new XMLSerializer().serializeToString(svg)), w, h, (seen) => !seen.clear && !(seen.one && parts > 1));
-    if (png === null) return null;
-    return png.startsWith('data:image/png;base64,') ? png : null;
+    const image = await easel.load(new XMLSerializer().serializeToString(svg));
+    for (const ms of TRIES) {
+      if (ms) await easel.rest(ms);
+      const png = await easel.paint(image, w, h, (seen) => !seen.clear && !(seen.one && parts > 1));
+      if (png !== null) return png.startsWith('data:image/png;base64,') ? png : null;
+    }
+    return null;
   } catch { return null; }
 }
