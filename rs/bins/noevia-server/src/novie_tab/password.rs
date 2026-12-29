@@ -67,7 +67,7 @@ impl Secret {
 }
 
 /// The id a browser made for itself, so that the door knows a new device from one it has seen. It opens nothing.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 struct Device(String);
 
