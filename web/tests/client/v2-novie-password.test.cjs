@@ -811,6 +811,15 @@ test('a device her door knows already says nothing in `status`: the openings are
   delete n.says['/sessions list']; n.she.openings = [opening('s_six'), ...n.she.openings];
   await d.act(() => his.open());
   await d.waitFor(() => told(d).length === 2, { what: 'the sixth, after a list that did not come' });
+  // The number is gone (her door can't read its file): that is no "nobody was here", the clock asks again.
+  delete n.she.ever; n.she.openings = [opening('s_seven'), ...n.she.openings];
+  n.later(61000);
+  await d.act(() => his.open());
+  await d.waitFor(() => told(d).length === 3, { what: 'the seventh, by the clock' });
+  // It has fallen (her door counts from the start again): something has changed, too.
+  n.she.ever = 0; n.she.openings = [opening('s_anew')];
+  await d.act(() => his.open());
+  await d.waitFor(() => told(d).join() === 's_anew', { what: 'after a number that fell' });
   await d.mount(d.React.createElement((await d.ssr('/src/v2/surfaces/NovieChat.tsx')).NovieChat, { tab }));
   await d.waitFor(() => told(d).join() === 's_back', { what: 'the first page again' });
   // An opening that can't be read could be the one he has to see: then nothing is called complete.

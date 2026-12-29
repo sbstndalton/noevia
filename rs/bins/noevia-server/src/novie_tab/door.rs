@@ -369,7 +369,7 @@ pub struct HasPassword {
         skip_serializing_if = "Option::is_none"
     )]
     seen_names: Option<bool>,
-    /// How often the password has opened her, ever. It only rises.
+    /// How often the password has opened her, ever. Missing when the door can't tell: that is not 0.
     #[serde(
         default,
         deserialize_with = "if_good",
