@@ -192,8 +192,8 @@ export class NovieFiles {
   }
   /** Everything is with her, so a message can go. */
   get ready(): boolean { return this.held.every((h) => h.id !== null); }
-  /** They go with a message now. */
-  take(): Held[] { const all = this.held; this.held = []; this.put(); return all; }
+  /** They go with a message now: those that stood there when he pressed. */
+  take(which?: ReadonlySet<string>): Held[] { const all = this.held.filter((h) => !which || which.has(h.key)); this.held = this.held.filter((h) => !all.includes(h)); this.put(); return all; }
   /** The message came back, and its files with it. `spent`: her door no longer has them. The ones this page has go once more; the others he has to choose again. */
   giveBack(files: Held[], spent: boolean): void {
     if (this.closed || !files.length) return;

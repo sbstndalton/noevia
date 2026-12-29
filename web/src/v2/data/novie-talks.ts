@@ -56,6 +56,8 @@ export class NovieTalks {
   private list: Listed[] = [];
   private readonly words = new Map<string, string | null>();
   private naming: string[] = [];
+  /** The rows in his sight: a name that didn't come is asked for again with the next list. */
+  private inSight: readonly string[] = [];
   private busy = false;
   /** Where he stood in each when he left it: the first line in view and how far it was from the top. At the end there is none. Only while this page is there. */
   /** The open one made shorter. */
@@ -86,7 +88,7 @@ export class NovieTalks {
   /** Now and then while he looks at her page. */
   glance(): void { if (this.state.can && this.deps.visible() && this.deps.now() - this.askedAt >= EVERY_MS) void this.look(); }
   /** Locked, or a door without it. */
-  forget(): void { this.turn += 1; this.list = []; this.words.clear(); this.naming = []; this.askedAt = -Infinity; if (this.state.now || this.state.can || this.state.why) this.put(NOTHING); }
+  forget(): void { this.turn += 1; this.list = []; this.words.clear(); this.naming = []; this.inSight = []; this.askedAt = -Infinity; if (this.state.now || this.state.can || this.state.why) this.put(NOTHING); }
   close(): void { this.forget(); this.closed = true; }
   /** What stands in the boxes, or how far he has seen, is another. */
   drawn(): void { if (this.state.can) this.put({}); }
@@ -100,6 +102,7 @@ export class NovieTalks {
       if (turn !== this.turn) return;
       this.list = list;
       this.put({ can: true, more: more === true });
+      if (this.inSight.length) this.name(this.inSight);
     } catch (e) {
       if (turn !== this.turn) return;
       if (codeOf(e) === 'locked') this.deps.locked();
@@ -109,9 +112,12 @@ export class NovieTalks {
 
   /** These rows are in his sight: what are they called? One request after the other; what is known is not asked again. */
   name(chats: readonly string[]): void {
+    this.inSight = chats;
     this.naming = chats.filter((c) => !this.words.has(c));
     if (!this.busy) void this.nameNext();
   }
+  /** One more, beside the rows in his sight. */
+  nameAlso(chat: string): void { if (this.words.has(chat)) return; this.naming.push(chat); if (!this.busy) void this.nameNext(); }
   private async nameNext(): Promise<void> {
     this.busy = true;
     try {
@@ -139,6 +145,8 @@ export class NovieTalks {
     if (why === 'gone') void this.look();
     return why === null;
   }
+  /** What a talk is called, as far as that is known here. */
+  wordsOf(chat: string): string | null { return this.words.get(chat) ?? null; }
   /** When the last line of a talk came, by her door's clock. */
   lastOf(chat: string): number | null { const at = Date.parse(this.list.find((t) => t.chat === chat)?.last ?? ''); return Number.isNaN(at) ? null : at; }
   /** What was said about the last press is read. */

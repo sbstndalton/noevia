@@ -41,7 +41,7 @@ const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
-  busy: 'novie.why.busy', not_offered: 'novie.why.notOffered', moved_on: 'novie.why.movedOn', nothing: 'novie.why.nothing', cant_redo: 'novie.why.cantRedo', unknown_outcome: 'novie.why.unknownOutcome', added_back: 'novie.redo.back', shortening: 'novie.why.shortening', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong',
+  busy: 'novie.why.busy', not_offered: 'novie.why.notOffered', moved_on: 'novie.why.movedOn', nothing: 'novie.why.nothing', cant_redo: 'novie.why.cantRedo', unknown_outcome: 'novie.why.unknownOutcome', added_back: 'novie.redo.back', shortening: 'novie.why.shortening', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', other_chat: 'novie.why.otherChat', changed: 'novie.why.changed',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
@@ -233,7 +233,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const [ways, setWays] = useState({ up: false, before: false });
   const [metAgain, setMetAgain] = useState('');
   // What she offers for his last message, and only while nothing is under way. A picture can't be sent to her a second time.
-  const mine = lastOfHis(state), mayAgain = state.redo.again && !!mine && !mine.pictures && !mine.previews?.length, mayChange = state.redo.change && !!mine;
+  const mine = lastOfHis(state), mayAgain = state.redo.again && !!mine && !mine.pictures && !mine.previews?.length, mayChange = state.redo.change && !!mine, offers = mayAgain || mayChange;
   const redo = useMemo<Redo>(() => ({ again: mayAgain ? () => void tab.askAgain() : null, change: mayChange ? () => tab.startEdit() : null }), [tab, mayAgain, mayChange]);
   const quote = useCallback((words: string) => quoteIntoBox(tab, words), [tab]);
   /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
@@ -453,7 +453,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && (state.opening ? <p role="status" className="nt-doing">{t('common.loading')}</p> : <Hello name={name} talks={tab.chats} />)}
-          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} tapped={tapped} redo={l.id === mine?.id ? redo : undefined}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} tapped={tapped} redo={offers && l.id === mine?.id ? redo : undefined}
             edit={state.edit?.of === l.id ? <EditLast edit={state.edit} going={state.redoing === 'change'} type={(text) => tab.typeEdit(text)} send={() => void tab.sendEdit()} drop={() => tab.dropEdit()} /> : undefined} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
@@ -493,7 +493,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       )}
       {!card && <QuoteButton talk={scroll} foot={way} quote={quote} />}
       <NovieThingClosedNotice store={tab.things} />
-      <TalkMoved moved={state.moved} />
+      <TalkMoved talks={tab.chats} moved={state.moved} moving={state.moving} />
       <ShortenLine short={tab.short} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
       <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
@@ -820,12 +820,12 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
         {state.takesFiles && (
           <>
             <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
-            <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
+            <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES || state.moving} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
           </>
         )}
         <Textarea
           ref={box}
-          rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
+          rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box="" readOnly={state.moving} aria-busy={state.moving || undefined}
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
           onChange={(e) => tab.type(e.target.value)}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData?.files ?? []); if (state.takesFiles && pasted.length) { e.preventDefault(); add(pasted); } }}
@@ -849,11 +849,11 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
             : speak
               ? (
                 <button type="button" className="send stop" data-novie-speak={at} aria-label={t(listening ? 'novie.hear.stop' : 'novie.hear.start')} title={t(listening ? 'novie.hear.stop' : 'novie.hear.start')}
-                  disabled={at === 'asking' || at === 'writing'} onClick={() => void (listening ? hearing.finish() : hearing.start())}>
+                  disabled={at === 'asking' || at === 'writing' || state.moving} onClick={() => void (listening ? hearing.finish() : hearing.start())}>
                   {listening ? <Square className="i s fill-current" strokeWidth={2} aria-hidden /> : <Mic className="i s" aria-hidden />}
                 </button>
               )
-              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready}><ArrowUp className="i s" /></button>}
+              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready || state.moving}><ArrowUp className="i s" /></button>}
           </div>
         </div>
       </form>

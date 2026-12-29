@@ -15,6 +15,9 @@ const refuse = (code, status = 409) => new Response(JSON.stringify({ event: 'err
 const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
 const line = (id, who, text, at) => ({ message: id, at: iso(at), who, text, cut: false, pictures: 0 });
 
+const levelOf = (door) => ({ now: door.level?.[door.now] ?? 'low', list: ['off', 'low', 'high'], holds: 'talk', rereads: false });
+const gate = () => { let go; const until = new Promise((r) => { go = r; }); return { until, go }; };
+const sent = (door) => door.lines.map((l) => [l.body.text, l.body.chat, l.chat]);
 /** Her door as the page sees it, with three talks. Several pages can look at it. */
 function herDoor() {
   const talks = {
@@ -30,9 +33,10 @@ function page(door, { tab = 't1', user = 'u1', unsent = null, uploads } = {}) {
     fetch: async (url, init = {}) => {
       const p = url.replace('/api/novie-tab', ''), body = init.body ? JSON.parse(init.body) : undefined;
       door.asked.push(body ? { p, body } : { p });
+      const other = body?.chat && ['/send', '/choose'].includes(p) && door.checks !== false && body.chat !== door.now;
       const special = door.answer[p.split('?')[0]];
-      if (special) return special(body, init);
-      if (p === '/status') return ok(door.unlocked ? { unlocked: true, until: iso(door.at + 3e7), novie: door.runs.length ? 'answering' : 'awake', wakes: null, runs: door.runs, waiting: door.waiting, approval: door.approval, files: true, ...(door.can === 'one' ? {} : { chat: door.now }), ...(door.began === undefined ? {} : { began: door.began }) } : { unlocked: false });
+      if (special && !other) return special(body, init);
+      if (p === '/status') return ok(door.unlocked ? { unlocked: true, until: iso(door.at + 3e7), novie: door.runs.length ? 'answering' : 'awake', wakes: null, runs: door.runs, waiting: door.waiting, approval: door.approval, files: true, ...(door.levels ? { choice: door.choice } : {}), ...(door.can === 'one' ? {} : { chat: door.now }), ...(door.began === undefined ? {} : { began: door.began }) } : { unlocked: false });
       if (!door.unlocked) return refuse('locked', 423);
       if (p.startsWith('/history')) return ok({ messages: door.talks[door.now].lines, older: null });
       if (p === '/seen') return ok({ mark: body.mark });
@@ -42,6 +46,9 @@ function page(door, { tab = 't1', user = 'u1', unsent = null, uploads } = {}) {
       if (p === '/new-chat') { if (door.runs.length) return refuse('busy'); if (door.talks[door.now].lines.length) { door.n += 1; door.now = `t_new${door.n}`; door.talks[door.now] = { began: iso(door.at), lines: [] }; } return ok({ chat: door.now }); }
       if (p === '/open-chat') { if (door.runs.length) return refuse('busy'); if (!door.talks[body.chat]) return refuse('not_found'); door.now = body.chat; return ok({ chat: body.chat }); }
       if (p === '/stop') return ok({ stopping: true });
+      if (other) return refuse('other_chat');
+      if (p === '/choices') return ok({ thinking: levelOf(door) });
+      if (p === '/choose') { (door.level ??= {})[door.now] = body.thinking; door.choice += 1; return ok({ thinking: levelOf(door) }); }
       if (p === '/send') { let stream; const res = new Response(new ReadableStream({ start(c) { stream = c; } }), { status: 200 }); door.lines.push({ body, chat: door.now, say: (...events) => { for (const e of events) stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); }, cut: () => stream.close() }); return res; }
       return refuse('not_found');
     },
@@ -77,7 +84,7 @@ test('the others are listed, called by his first words, and one press goes there
   assert.equal(row(tab, 't_old').words, 'Old secretword');
   assert.equal(door.asked.filter((a) => a.p.startsWith('/opening')).length, 1, 'once');
   assert.equal(await tab.chats.go('t_old'), true);
-  assert.deepEqual([tab.snapshot().talk, said(tab), tab.snapshot().opening, tab.snapshot().moved], ['t_old', ['Old secretword', 'Long ago.'], false, false]);
+  assert.deepEqual([tab.snapshot().talk, said(tab), tab.snapshot().opening, tab.snapshot().moved], ['t_old', ['Old secretword', 'Long ago.'], false, null]);
   assert.equal(await tab.chats.go(null), true);
   assert.deepEqual([tab.snapshot().talk, said(tab), rows(tab).map((r) => r.chat)], ['t_new1', [], ['t_now', 't_old']]);
   // An empty one is new already.
@@ -174,7 +181,7 @@ test('the line broke on the way: the page shows the talk that is really open', (
   tab.type('stays here');
   door.answer['/open-chat'] = (b) => { door.now = b.chat; throw new TypeError('Load failed'); };
   assert.equal(await tab.chats.go('t_old'), true, 'it had arrived');
-  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().moved], ['t_old', '', false]);
+  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().moved], ['t_old', '', null]);
   door.answer['/open-chat'] = () => { throw new TypeError('Load failed'); };
   assert.equal(await tab.chats.go('t_now'), false);
   assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk], ['failed', 't_old']);
@@ -259,10 +266,130 @@ test('another device opens another talk: the page goes along, says so, and his w
   tab.speaks(true); await tab.look();
   assert.equal(tab.snapshot().talk, 't_now', 'not while he speaks');
   tab.speaks(false); await tab.open(); await tick();
-  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().moved, said(tab)[0]], ['t_old', '', true, 'Old secretword']);
+  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().moved, said(tab)[0]], ['t_old', '', { from: 't_now', unsent: true }, 'Old secretword']);
   assert.equal(row(tab, 't_now').draft, true);
   tab.type('x');
-  assert.equal(tab.snapshot().moved, false);
+  assert.equal(tab.snapshot().moved, null);
+}));
+
+test('a send that waits takes the words of the press, in the talk of the press, or none', () => inDom(async (NovieTab) => {
+  // The level is on its way, and he goes to a talk where a draft stands.
+  const door = herDoor(); door.levels = true;
+  const tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  await tab.chats.go('t_old'); tab.type('half a thought'); await tab.chats.go('t_now'); await tick();
+  let g = gate(); door.answer['/choose'] = async () => { await g.until; door.choice += 1; return new Response(JSON.stringify({ thinking: levelOf(door) })); };
+  let choosing = tab.level.choose('high'); tab.type('meant for the balcony'); let pressed = tab.send(); await tick();
+  await tab.chats.go('t_old'); await tick(); g.go(); await choosing; await pressed; await tick();
+  assert.deepEqual([sent(door), tab.snapshot().draft], [[], 'half a thought']);
+  await tab.chats.go('t_now');
+  assert.equal(tab.snapshot().draft, 'meant for the balcony');
+  // The same, and the other draft begins with the same words: it stays as it is, and nothing is asked.
+  await tab.chats.go('t_old'); tab.type('meant for the balcony, or not'); await tab.chats.go('t_now'); await tick();
+  g = gate(); choosing = tab.level.choose('low'); pressed = tab.send(); await tick();
+  await tab.chats.go('t_old'); await tick(); g.go(); await choosing; await pressed; await tick();
+  assert.deepEqual([door.asked.some((a) => a.p === '/send'), tab.snapshot().draft, tab.snapshot().note], [false, 'meant for the balcony, or not', null]);
+  await tab.chats.go('t_now');
+  // He writes on meanwhile: what he pressed goes, the rest stays.
+  g = gate(); choosing = tab.level.choose('off'); tab.type('Water the ferns'); pressed = tab.send(); await tick();
+  tab.type('Water the ferns and do not'); g.go(); await choosing; await tick();
+  assert.deepEqual([sent(door), tab.snapshot().draft], [[['Water the ferns', 't_now', 't_now']], ' and do not']);
+  await answers(door, 'Done.'); await pressed; await tick();
+  // Other words by then: none go.
+  g = gate(); choosing = tab.level.choose('high'); tab.type('Water the ferns'); pressed = tab.send(); await tick();
+  tab.type('Leave them'); g.go(); await choosing; await pressed; await tick();
+  assert.deepEqual([sent(door).length, tab.snapshot().draft, tab.snapshot().note.code], [1, 'Leave them', 'changed']);
+}));
+
+test('a broken answer, and another device opens another talk while the page finds out: nothing of that one goes out', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  await tab.chats.go('t_old'); tab.type('half a thought'); await tab.chats.go('t_now'); await tick();
+  tab.type('one'); const s = tab.send(); await tick();
+  door.lines[0].say({ event: 'accepted', run: 'r_1' }); door.runs = ['r_1']; await tick();
+  door.answer['/status'] = () => { throw new TypeError('Load failed'); }; door.lines[0].cut(); await s; await tick();
+  assert.equal(tab.snapshot().live.lost, true);
+  tab.type('two'); delete door.answer['/status']; door.runs = []; door.now = 't_old';
+  await tab.send(); await tick();
+  assert.deepEqual([sent(door).length, tab.snapshot().talk, tab.snapshot().draft], [1, 't_old', 'half a thought']);
+  assert.equal(row(tab, 't_now').draft, true);
+}));
+
+test('two devices: what he sends goes into the talk he sees or nowhere, and he is told where it stands', () => inDom(async (NovieTab) => {
+  const door = herDoor(), here = page(door).make(NovieTab), phone = page(door, { tab: 't2' }).make(NovieTab);
+  await here.open(); await phone.open(); await tick();
+  await phone.chats.go('t_old');
+  here.type('For the balcony: water the ferns'); await here.send(); await tick();
+  assert.deepEqual([sent(door), here.snapshot().talk, here.snapshot().draft, here.snapshot().moved], [[], 't_old', '', { from: 't_now', unsent: true }]);
+  assert.equal(here.chats.wordsOf('t_old'), 'Old secretword', 'the page can say which one is open');
+  // Back there, his words are in the box, and go out under their number.
+  await here.chats.go('t_now');
+  assert.deepEqual([here.snapshot().draft, here.snapshot().moved], ['For the balcony: water the ferns', null]);
+  void here.send(); await tick();
+  assert.deepEqual(sent(door), [['For the balcony: water the ferns', 't_now', 't_now']]);
+  assert.equal(new Set(door.asked.filter((a) => a.p === '/send').map((a) => a.body.message_id)).size, 1);
+}));
+
+test('while a talk is on its way nothing is typed, sent or said into the one he leaves', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('mine');
+  let g = gate();
+  door.answer['/new-chat'] = async () => { await g.until; door.now = 't_new'; door.talks.t_new = { began: iso(door.at), lines: [] }; return new Response(JSON.stringify({ chat: 't_new' })); };
+  const going = tab.chats.go(null); await tick();
+  assert.equal(tab.snapshot().moving, true, 'the page says so');
+  tab.type('first words of the new one'); await tab.send(); await tab.tellNow();
+  assert.deepEqual([tab.snapshot().draft, door.lines.length], ['mine', 0]);
+  g.go(); await going; await tick();
+  assert.deepEqual([tab.snapshot().moving, tab.snapshot().draft], [false, '']);
+  tab.type('first words of the new one');
+  await tab.chats.go('t_now');
+  assert.equal(tab.snapshot().draft, 'mine');
+  // The microphone was quicker than the door.
+  g = gate(); door.answer['/chats'] = async () => { await g.until; return refuse('lost', 503); };
+  const again = tab.chats.go('t_old'); await tick(); tab.speaks(true); g.go();
+  assert.equal(await again, false);
+  assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk, tab.snapshot().moving], ['speaks', 't_now', false]);
+}));
+
+test('a level belongs to its talk, also while it is on its way, and with two devices', () => inDom(async (NovieTab) => {
+  const door = herDoor(); door.levels = true;
+  const tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  let g = gate();
+  const slow = () => async (b) => { (door.level ??= {})[door.now] = b.thinking; door.choice += 1; const said = JSON.stringify({ thinking: levelOf(door) }); await g.until; return new Response(said); };
+  door.answer['/choose'] = slow();
+  let choosing = tab.level.choose('high'); await tick();
+  await tab.chats.go('t_old'); await tick(); g.go(); await choosing; await tick();
+  assert.equal(tab.level.snapshot().set.now, 'low', 'what her door says of this talk');
+  // Another device chooses in the same moment.
+  g = gate(); door.answer['/choose'] = slow();
+  choosing = tab.level.choose('high'); await tick();
+  door.level.t_old = 'off'; door.choice += 1; await tab.open(); await tick(); g.go(); await choosing; await tick();
+  assert.equal(tab.level.snapshot().set.now, 'off');
+  // Another device has opened another talk: nothing is chosen there.
+  delete door.answer['/choose']; door.now = 't_now'; door.level.t_now = 'low';
+  await tab.level.choose('high'); await tick();
+  assert.deepEqual([door.level.t_now, tab.snapshot().talk, tab.level.snapshot().set.now], ['low', 't_now', 'low']);
+}));
+
+test('a name that did not come is asked for again with the next list', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  door.answer['/opening'] = () => { throw new TypeError('Load failed'); };
+  tab.chats.name(['t_old']); await tick();
+  assert.equal(row(tab, 't_old').words, undefined);
+  delete door.answer['/opening']; await tab.chats.look(); await tick();
+  assert.equal(row(tab, 't_old').words, 'Old secretword');
+}));
+
+test('drafts that have no room together: the short ones are still written down', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('short one'); await tab.chats.go('t_old'); door.at += 1000;
+  tab.type('x'.repeat(400_001));
+  const kept = JSON.parse(global.localStorage.getItem('noevia.v2.novieTab.draft:t1'));
+  assert.deepEqual([kept.text, kept.others.map((o) => o.text)], ['', ['short one']]);
 }));
 
 test('locked: no name, no line and no list stays; his words do. In the browser are ids and times only', () => inDom(async (NovieTab) => {

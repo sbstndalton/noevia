@@ -20,6 +20,10 @@ export interface LevelDeps {
   ask: (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<unknown>;
   /** The unlock is over. */
   locked: () => void;
+  /** The talk he sees: a level belongs to it. */
+  talk: () => string | null;
+  /** Another one is open by now. */
+  moved: () => void;
 }
 
 const NOTHING: LevelState = { set: null, busy: false, why: null };
@@ -40,6 +44,8 @@ export class NovieLevel {
   /** The talk and the number of his choices for which `set` was asked: her door counts them, also those from another page. */
   private known: string | null = null;
   private going: Promise<void> | null = null;
+  /** Something was to be asked while a choice was on its way. */
+  private missed = false;
 
   constructor(private readonly deps: LevelDeps) {}
 
@@ -63,9 +69,10 @@ export class NovieLevel {
   forget(): void { this.turn += 1; this.known = null; if (this.state.set || this.state.why) this.put({ set: null, why: null }); }
   close(): void { this.turn += 1; this.closed = true; this.state = NOTHING; }
 
-  /** Asks what is set and what there is. Not while a choice is on its way: its answer is newer. */
+  /** Asks what is set and what there is. While a choice is on its way it waits for that: another talk can be open by then, or another device have chosen. */
   async look(): Promise<void> {
-    if (this.closed || this.state.busy || this.known === null) return;
+    if (this.state.busy) { this.missed = true; return; }
+    if (this.closed || this.known === null) return;
     const turn = this.turn += 1;
     try {
       const set = readLevel(await this.deps.ask('GET', '/choices'));
@@ -85,16 +92,19 @@ export class NovieLevel {
     return this.going;
   }
   private async carry(id: string): Promise<void> {
-    const turn = this.turn += 1, here = () => turn === this.turn;
+    const turn = this.turn += 1, here = () => turn === this.turn, talk = this.deps.talk();
     this.put({ busy: true, why: null });
     try {
       let set: Level | null = null, answered = false;
-      try { set = readLevel(await this.deps.ask('POST', '/choose', { thinking: id })); answered = true; } catch (e) { if (codeOf(e) === 'locked') { this.deps.locked(); return; } }
+      try { set = readLevel(await this.deps.ask('POST', '/choose', { thinking: id, ...(talk ? { chat: talk } : {}) })); answered = true; } catch (e) {
+        if (codeOf(e) === 'locked') { this.deps.locked(); return; }
+        if (codeOf(e) === 'other_chat') { if (here()) this.put({ why: 'refused' }); this.known = null; this.deps.moved(); return; }
+      }
       // Refused, or nobody knows whether it got there: her door says what is set.
       if (!set && here()) { try { set = readLevel(await this.deps.ask('GET', '/choices')); answered = true; } catch (e) { if (codeOf(e) === 'locked') { this.deps.locked(); return; } } }
       if (!here()) return;
       if (!answered) { this.known = null; this.put({ why: 'unknown' }); } else this.put({ set, why: set && set.now !== id ? 'refused' : null });
-    } finally { this.put({ busy: false }); }
+    } finally { this.put({ busy: false }); if (this.missed) { this.missed = false; void this.look(); } }
   }
   /** What was said about his last choice is read: the menu opens anew. */
   read(): void { if (this.state.why && !this.state.busy) this.put({ why: null }); }

@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, moved_on: 409, nothing: 409, cant_redo: 409, unknown_outcome: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, moved_on: 409, nothing: 409, cant_redo: 409, unknown_outcome: 409, other_chat: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422 };
 
 /** Mirrors rs/bins/noevia-server/src/novie_tab/things.rs so QA planted-fault checks match the real front. */
 function validThingSnapshot(t) {
@@ -125,6 +125,11 @@ module.exports = (on, port, hears = false) => {
       }
       said(200, { words: null });
       return;
+    }
+    // As the front does: a door that can looks itself which talk is open; for an older one it is asked right before.
+    if (['POST /send', 'POST /choose', 'POST /again', 'POST /change', 'POST /shorten'].includes(route) && pass && b.chat) {
+      const [state] = await all({ do: 'status', pass });
+      if (state.event === 'state' && !state.chat_check) { if (state.chat && state.chat !== b.chat) { refuse({ event: 'error', code: 'other_chat', retry_after: null }); return; } delete b.chat; }
     }
     if (route === 'GET /choices' || route === 'POST /choose') {
       if (!pass) { locked(); return; }

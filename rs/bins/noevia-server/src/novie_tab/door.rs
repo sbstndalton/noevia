@@ -728,6 +728,8 @@ pub enum Code {
     CantRedo,
     /// Her program was asked and gave no answer: the talk may or may not have changed.
     UnknownOutcome,
+    /// Another talk is open than the one he saw when he pressed: nothing was sent.
+    OtherChat,
     /// Another device asks already.
     Busy,
     /// Not the number the new device shows.
@@ -765,6 +767,7 @@ impl Code {
             Code::Nothing => "nothing",
             Code::CantRedo => "cant_redo",
             Code::UnknownOutcome => "unknown_outcome",
+            Code::OtherChat => "other_chat",
             Code::Busy => "busy",
             Code::WrongNumber => "wrong_number",
             Code::KeyKnown => "key_known",
@@ -971,6 +974,10 @@ pub enum Event {
         /// The open chat, for `seen`. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat: Option<Id>,
+        /// Whether the door itself looks which talk is open before it takes a message or a level (`chat` in `send` and
+        /// `choose`). Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        chat_check: Option<bool>,
         /// Revisions of active things in this chat. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRevs>,

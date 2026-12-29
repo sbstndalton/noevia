@@ -46,7 +46,7 @@ test('asked again: his message and her old answer go only when her door says so,
   tab.type('my draft');
   const done = tab.askAgain(); await tick();
   const l = m.she.lines[0];
-  assert.deepEqual([l.p, l.body], ['/again', { message_id: 'id-1', of: 'm_3' }]);
+  assert.deepEqual([l.p, l.body], ['/again', { message_id: 'id-1', of: 'm_3', chat: 't_1' }]);
   assert.deepEqual([said(tab), tab.snapshot().redoing], [['Hello', 'Hi.', 'The blue one', 'Blue it is.'], 'again'], 'nothing changes before');
   l.say({ event: 'redone', of: 'm_3', back: [] }, { event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Bl' }); await tick();
   assert.deepEqual([said(tab), tab.snapshot().live.text, tab.snapshot().live.run], [['Hello', 'Hi.', 'The blue one'], 'Bl', 'r_1']);
@@ -87,7 +87,7 @@ test('other words: written in their place, and the box stays his', () => inDom(a
   const kept = JSON.parse(global.localStorage.getItem('noevia.v2.novieTab.draft:t1'));
   assert.equal(kept.text, 'my draft\n\nThe green one');
   const done = tab.sendEdit(); await tick();
-  assert.deepEqual([m.she.lines[0].p, m.she.lines[0].body], ['/change', { message_id: 'id-1', of: 'm_3', text: 'The green one' }]);
+  assert.deepEqual([m.she.lines[0].p, m.she.lines[0].body], ['/change', { message_id: 'id-1', of: 'm_3', text: 'The green one', chat: 't_1' }]);
   assert.equal(tab.snapshot().edit.text, 'The green one', 'still there until her door has it');
   m.she.lines[0].say({ event: 'redone', of: 'm_3', back: [{ text: 'and the lime' }] }, { event: 'accepted', run: 'r_1' }); await tick();
   assert.deepEqual([said(tab).at(-1), tab.snapshot().edit, tab.snapshot().draft], ['The green one', null, 'and the lime\n\nmy draft'], 'what he had added is in the box');
@@ -174,7 +174,7 @@ test('offered only for his last message, and only while nothing is under way', (
   assert.equal(lastOfHis(hers({ began: true })), null, 'she has written something of her own since');
   assert.equal(lastOfHis(hers({ why: 'kept' })), null, 'she still has it');
   assert.equal(lastOfHis(hers({ why: 'model' })).id, 'm_3');
-  for (const more of [{ live: {} }, { waiting: [{}] }, { more: 1 }, { card: {} }, { opening: true }, { redoing: 'again' }, { told: [{ how: 'step' }] }]) assert.equal(lastOfHis({ ...s, ...more }), null, JSON.stringify(more));
+  for (const more of [{ live: {} }, { waiting: [{}] }, { more: 1 }, { card: {} }, { opening: true }, { moving: true }, { redoing: 'again' }, { told: [{ how: 'step' }] }]) assert.equal(lastOfHis({ ...s, ...more }), null, JSON.stringify(more));
   // A press that comes too late asks nothing.
   m.she.runs = ['r_9']; await tab.open(); await tick();
   await tab.askAgain(); tab.startEdit();
@@ -185,7 +185,7 @@ test('shortening: what he writes meanwhile waits in the box, nothing of the talk
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   const done = tab.short.go(); await tick();
-  assert.deepEqual([m.she.lines[0].p, m.she.lines[0].body, tab.short.snapshot().running], ['/shorten', {}, true]);
+  assert.deepEqual([m.she.lines[0].p, m.she.lines[0].body, tab.short.snapshot().running], ['/shorten', { chat: 't_1' }, true]);
   m.she.more = { shortening: true };
   tab.type('And the letters'); await tab.send(); await tab.askAgain();
   assert.deepEqual([m.she.lines.length, tab.snapshot().draft, tab.snapshot().note.code], [1, 'And the letters', 'shortening']);
@@ -196,8 +196,10 @@ test('shortening: what he writes meanwhile waits in the box, nothing of the talk
   assert.deepEqual([tab.short.snapshot().running, tab.short.snapshot().said, said(tab).length], [false, 'done', 4]);
   // The line breaks: she goes on, and `status` says when it is over.
   const again = tab.short.go(); await tick();
-  m.she.more = { shortening: true };
+  const status = m.she.answer['/status']; m.she.answer['/status'] = () => { throw new TypeError('Load failed'); };
   m.she.lines[1].cut(); await again; await tick();
+  assert.deepEqual([tab.short.snapshot().running, tab.short.snapshot().why], [true, null], 'nobody has said that it is over');
+  m.she.answer['/status'] = status; m.she.more = { shortening: true }; await tab.open(); await tick();
   assert.equal(tab.short.snapshot().running, true);
   m.she.more = {}; await tab.open(); await tick();
   assert.deepEqual([tab.short.snapshot().running, tab.short.snapshot().said], [false, 'over']);
@@ -206,6 +208,18 @@ test('shortening: what he writes meanwhile waits in the box, nothing of the talk
     await tab.short.go(); await tick();
     assert.deepEqual([tab.short.snapshot().running, tab.short.snapshot().why], [false, why], code);
   }
+}));
+
+test('another device has opened another talk: nothing there is gone back or shortened, and his words stay with the one he wrote them in', () => inDom(async (NovieTab) => {
+  const m = made(), tab = m.make(NovieTab);
+  await tab.open(); await tick();
+  tab.type('my draft'); tab.startEdit(); tab.typeEdit('The green one');
+  m.she.answer['/change'] = () => refuse('other_chat'); m.she.more = { chat: 't_2' }; m.she.history = [line('m_9', 'him', 'Another talk'), line('m_10', 'novie', 'Yes.')];
+  await tab.sendEdit(); await tick();
+  assert.deepEqual([tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().edit, tab.snapshot().moved], ['t_2', '', null, { from: 't_1', unsent: true }]);
+  m.she.answer['/open-chat'] = () => { m.she.more = {}; return new Response(JSON.stringify({ chat: 't_1' })); };
+  await tab.chats.go('t_1');
+  assert.equal(tab.snapshot().draft, 'my draft\n\nThe green one');
 }));
 
 test('a door that offers nothing of it: no button, and nothing is asked. Locked, nothing of it stays', () => inDom(async (NovieTab) => {
