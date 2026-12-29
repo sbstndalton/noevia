@@ -3475,8 +3475,16 @@ test('pictures: small in the talk, large at a press, to save under a plain name;
     assert.match(d.text(), /1 picture can’t be shown here/, 'the third of hers is told');
     assert.deepEqual(d.qa('button[data-novie-picture]').map((b) => b.getAttribute('aria-label')), ['Open large: Your picture', 'Open large: A picture from Novie, 1 of 2', 'Open large: A picture from Novie, 2 of 2', 'Open large: A picture from Novie']);
     await d.click(d.qa('button[data-novie-picture]')[2]);
-    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('a[download]');
-    assert.deepEqual([large.querySelector('img').getAttribute('src'), save.getAttribute('download'), save.getAttribute('href')], ['/api/novie-tab/picture?picture=p_3', 'novie-2026-12-24-2.webp', '/api/novie-tab/picture?picture=p_3']);
+    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('button[data-novie-picture-save]');
+    assert.deepEqual([large.querySelector('img').getAttribute('src'), large.querySelector('a[download]')], ['/api/novie-tab/picture?picture=p_3', null]);
+    const was = [URL.createObjectURL, URL.revokeObjectURL, global.fetch], given = [], got = []; let there = false;
+    URL.createObjectURL = (b) => `blob:${b.type}`; URL.revokeObjectURL = () => {}; d.w.HTMLAnchorElement.prototype.click = function () { given.push([this.download, this.href]); };
+    global.fetch = async (url) => { got.push(String(url)); return there ? new Response('x', { status: 200, headers: { 'content-type': 'image/webp' } }) : new Response('{"code":"lost"}', { status: 502 }); };
+    try {
+      await d.click(save); await d.waitFor(() => d.q('[data-novie-large] [data-save-again]'), { what: 'that it did not arrive' });
+      there = true; await d.click(d.q('[data-novie-large] [data-save-again]')); await d.waitFor(() => given.length === 1, { what: 'the picture to be saved' });
+    } finally { [URL.createObjectURL, URL.revokeObjectURL, global.fetch] = was; }
+    assert.deepEqual([given, got], [[['novie-2026-12-24-2.webp', 'blob:image/webp']], Array(2).fill('/api/novie-tab/picture?picture=p_3')]);
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-large]'));
     // Gone: the history is read again once, the picture asked for once more, and then it is said. Nothing goes on asking.
     const reads = () => m.asked.filter((x) => /^\/history/.test(x.p)).length, before = reads(), broken = async () => { const i = d.qa('[data-novie-picture] img').at(-1); await d.act(async () => { i.dispatchEvent(new d.w.Event('error')); await tick(20); }); };

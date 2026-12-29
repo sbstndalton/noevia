@@ -36,4 +36,7 @@ export const IT_IT_COMMON: Record<CommonKey, string> = {
   "common.beginsAbove": "Comincia più su",
   "common.showAll": "Mostra tutto",
   "common.details": "Dettagli",
+  "common.file.fetching": "Recupero del file…",
+  "common.file.lost": "Il file non è arrivato, quindi non è stato salvato nulla.",
+  "common.file.large": "Questo file è troppo grande per salvarlo da qui ({size}). Scaricalo da dove è conservato.",
 };

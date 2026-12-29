@@ -35,5 +35,8 @@ export const EN_GB_COMMON = {
   "common.beginsAbove": "It begins further up",
   "common.showAll": "Show all",
   "common.details": "Details",
+  "common.file.fetching": "Fetching the file…",
+  "common.file.lost": "The file didn’t arrive, so nothing was saved.",
+  "common.file.large": "This file is too large to save from here ({size}). Get it where it is stored.",
 };
 export type CommonKey = keyof typeof EN_GB_COMMON;

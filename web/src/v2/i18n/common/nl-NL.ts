@@ -36,4 +36,7 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.beginsAbove": "Het begint verder naar boven",
   "common.showAll": "Alles tonen",
   "common.details": "Details",
+  "common.file.fetching": "Bestand ophalen…",
+  "common.file.lost": "Het bestand is niet aangekomen, dus er is niets opgeslagen.",
+  "common.file.large": "Dit bestand is te groot om hier op te slaan ({size}). Haal het op waar het bewaard wordt.",
 };

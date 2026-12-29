@@ -36,4 +36,7 @@ export const NB_NO_COMMON: Record<CommonKey, string> = {
   "common.beginsAbove": "Det begynner lenger oppe",
   "common.showAll": "Vis alt",
   "common.details": "Detaljer",
+  "common.file.fetching": "Henter filen…",
+  "common.file.lost": "Filen kom ikke fram, så ingenting ble lagret.",
+  "common.file.large": "Denne filen er for stor til å lagres herfra ({size}). Hent den der den ligger.",
 };
