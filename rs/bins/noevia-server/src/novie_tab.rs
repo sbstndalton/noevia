@@ -18,6 +18,7 @@
 pub mod door;
 pub mod hear;
 mod key;
+pub mod log;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -514,6 +515,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/log") => (
+            "log",
+            log::page(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("GET", "/things") => (
             "things",
             things::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -698,6 +703,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         began,
         chat,
         things,
+        log,
         files,
         approval,
         keys,
@@ -720,6 +726,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     }
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
+    }
+    if let (Some(log), Some(state)) = (log, state.as_object_mut()) {
+        state.insert("log".into(), json!(log));
     }
     ok(state)
 }

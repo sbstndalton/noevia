@@ -259,6 +259,7 @@ async fn the_examples_of_the_format_are_understood() {
             "file" => "file",
             "picture" => "picture",
             "add_key" => "add_key",
+            "log" => "log",
             "things" => "things",
             "thing" => "thing",
             "thing-set" => "thing-set",

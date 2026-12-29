@@ -5,7 +5,8 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
-use super::things::{By, ThingRefs, ThingRevs};
+use super::log::{Change, Doing as Kinds, End, EntryId, Seconds};
+use super::things::{By, PlainLine, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -814,6 +815,26 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
+    /// How many run now, by kind; checked in `log.rs` with the lines that follow it (Section 17).
+    Running {
+        heartbeat: u16,
+        chat: u16,
+        helper: u16,
+        job: u16,
+        private: u16,
+    },
+    /// One line of her live log. While it runs it has no length and no end.
+    Entry {
+        entry: EntryId,
+        kind: Kinds,
+        at: Time,
+        #[serde(default)]
+        seconds: Option<Seconds>,
+        #[serde(default)]
+        end: Option<End>,
+        #[serde(default)]
+        line: Option<PlainLine<80>>,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -840,6 +861,9 @@ pub enum Event {
         /// Revisions of active things in this chat. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRevs>,
+        /// Rises when her live log changes. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        log: Option<Change>,
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
@@ -969,6 +993,8 @@ impl Event {
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }
+            | Event::Running { .. }
+            | Event::Entry { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }

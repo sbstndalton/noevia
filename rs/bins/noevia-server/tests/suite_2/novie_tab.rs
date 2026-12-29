@@ -703,6 +703,7 @@ async fn for_everybody_else_the_address_does_not_exist() {
         for (method, path) in [
             ("GET", "/status"),
             ("GET", "/history"),
+            ("GET", "/log"),
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
@@ -2884,4 +2885,90 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
     assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
     assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+}
+
+/// Her live log (Section 17): what runs, page after page, private time, an older door, a door that says too much, and nothing kept.
+#[tokio::test]
+async fn her_live_log_follows_section_17_and_keeps_nothing() {
+    let (data, door, him) = tab().await;
+
+    // A door from before the log: no number in the status, and no log.
+    let before = him.get("/status").await.json();
+    assert!(!before.as_object().unwrap().contains_key("log"));
+    assert_eq!(code(&him.get("/log").await), (400, "bad_request".into()));
+
+    let words = format!("sorting {MARKER} ideas <b>x</b>");
+    let mut entries = vec![
+        json!({"entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "open": true}),
+        json!({"entry": "e_chat000001", "kind": "chat", "at": "2026-12-28T22:08:41Z", "open": true, "line": words}),
+    ];
+    entries.extend((0..130).map(|n| json!({"entry": format!("e_{n:010}"), "kind": "job", "at": "2026-12-28T21:30:02Z", "seconds": n, "end": "done"})));
+    door.set(json!({"log": {"number": 17, "entries": entries}}));
+    assert_eq!(him.get("/status").await.json()["log"], json!(17));
+
+    let first = him.get("/log").await;
+    assert_eq!(first.status, 200);
+    let cache = first.headers.iter().find(|(k, _)| k == "cache-control");
+    assert!(cache.unwrap().1.starts_with("no-store"));
+    let page = first.json();
+    assert_eq!(
+        page["running"],
+        json!({"heartbeat": 0, "chat": 1, "helper": 0, "job": 0, "private": 1})
+    );
+    assert_eq!(
+        page["entries"][0],
+        json!({"entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z"})
+    );
+    assert_eq!(page["entries"][1]["line"], json!(words));
+    assert_eq!(page["entries"].as_array().unwrap().len(), 100);
+    let older = page["older"].as_str().unwrap();
+    let rest = him.get(&format!("/log?before={older}")).await.json();
+    assert_eq!(rest["entries"].as_array().unwrap().len(), 32);
+    assert_eq!(rest["older"], Value::Null);
+
+    // Nothing else can be asked, and nobody without his pass.
+    let heard = door.heard().len();
+    for bad in ["/log?limit=5", "/log?before=e_1&before=e_2", "/log?before=../x", "/log?before=", "/log?before=e_1&x=1"] {
+        assert_eq!(
+            code(&him.get(bad).await),
+            (400, "bad_request".into()),
+            "{bad}"
+        );
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/log").await), (423, "locked".into()));
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    assert!(!locked
+        .get("/status")
+        .await
+        .json()
+        .as_object()
+        .unwrap()
+        .contains_key("log"));
+
+    // A door that says more than the format allows: nothing of it is passed on.
+    let running = json!({"event": "running", "heartbeat": 0, "chat": 0, "helper": 0, "job": 0, "private": 1});
+    let last = json!({"event": "page", "older": null});
+    for told in [
+        json!({"event": "entry", "entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "line": MARKER}),
+        json!({"event": "entry", "entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "end": "done"}),
+        json!({"event": "entry", "entry": "e_private001", "kind": "dream", "at": "2026-12-28T22:10:00Z"}),
+        json!({"event": "entry", "entry": "e_private001", "kind": "chat", "at": "2026-12-28T22:10:00Z", "line": "x".repeat(81)}),
+    ] {
+        door.set(json!({"falsely": {"log": [running, told, last]}}));
+        let said = him.get("/log").await;
+        assert_eq!(code(&said), (503, "door_failed".into()));
+        assert!(!said.text.contains(MARKER), "{}", said.text);
+    }
+    // A number that is none is left out, and the rest of the status stays.
+    door.set(json!({"falsely": {"state": {"log": "17"}}}));
+    let state = him.get("/status").await.json();
+    assert_eq!((&state["unlocked"], state.get("log")), (&json!(true), None));
+    door.set(json!({"falsely": null}));
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for word in [MARKER, "e_chat000001"] {
+        let found = files_with(data.path().to_owned(), word);
+        assert!(found.is_empty(), "{word}: {found:?}");
+    }
 }
