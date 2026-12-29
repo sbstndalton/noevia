@@ -77,6 +77,9 @@ function askBeforeLeaving(talk: DiaryTalk, has: boolean): void {
   if (unsaved.size) window.addEventListener('beforeunload', ask); else window.removeEventListener('beforeunload', ask);
 }
 
+/** How a deletion ended. `left`: something stays in the day's file that the Diary doesn't show on it. */
+export type Removed = { gone: true; left: boolean } | { gone?: undefined; code: string; changed: boolean };
+
 export class DiaryTalk {
   private state: TalkState;
   private readonly listeners = new Set<() => void>();
@@ -102,7 +105,7 @@ export class DiaryTalk {
   /** "Try again", pressed while the line of that message's last answer was still open: asked for again as soon as it has ended. Whatever else is to be answered waits in the
    *  server's mailbox, not here. */
   private readonly pressed = new Set<string>();
-  private readonly removing = new Map<string, Promise<'gone' | { code: string; changed: boolean }>>();
+  private readonly removing = new Map<string, Promise<Removed>>();
   private typedAt = 0;
   private watched = 0;
   /** Ends the listening to an answer, if the server has all that this page wanted to tell it. */
@@ -259,30 +262,38 @@ export class DiaryTalk {
     this.keep(this.kept.filter((k) => k.id !== id || k.state !== 'unsaved'));
   }
 
-  /** He deletes a message, or without `id` the whole day. 'gone' only when the server said so; then nothing of it stays in this tab either. */
-  async remove(id?: string): Promise<'gone' | { code: string; changed: boolean }> {
-    const same = this.removing.get(id ?? '');
+  /** He deletes a message, the whole day (`asked`: the messages he was asked about), or goes on with a day that was begun. `gone` only when the server said so; then nothing of it
+   *  stays in this tab either. */
+  async remove(what: { id: string } | { asked: string[] } | { finish: true }): Promise<Removed> {
+    const key = 'id' in what ? what.id : 'finish' in what ? 'finish' : '';
+    const same = this.removing.get(key);
     if (same) return same; // pressed twice: one deletion
-    const run = (async () => {
+    const run = (async (): Promise<Removed> => {
+      let left = false;
+      // What was marked then, for the day that is finished now.
+      const goes = 'id' in what ? new Set([what.id]) : 'finish' in what ? new Set(this.records.filter((x) => x.deleting?.day).map((x) => x.id)) : null;
       try {
-        await this.api.remove({ entryDay: this.day, ...(id ? { exchangeId: id } : { wholeDay: true as const }) });
+        ({ left } = await this.api.remove({ entryDay: this.day, ...('id' in what ? { exchangeId: what.id } : 'finish' in what ? { finish: true as const } : { wholeDay: true as const, asked: what.asked }) }));
       } catch (e) {
         if (e instanceof Refused && e.code === 'reload') this.set({ token: tokenRefused() });
         await this.reading; await this.read();
         // Refused before anything was done (the app's own word, with a reason), or begun, or nobody knows: a line that broke, a gateway's page.
         return e instanceof Refused ? { code: e.status === 401 ? 'signedOut' : e.code ?? 'lost', changed: e.changed ?? (!e.code && !(e.status >= 400 && e.status < 500)) } : { code: 'lost', changed: true };
       }
-      const goes = (x: string) => !id || x === id;
-      for (const [x, a] of [...this.again]) if (goes(x)) { this.clock.cancel(a.timer); this.again.delete(x); }
-      for (const x of [...this.lines.keys()]) if (goes(x)) this.lines.delete(x);
-      for (const x of [...this.pressed]) if (goes(x)) this.pressed.delete(x);
-      this.records = this.records.filter((x) => !goes(x.id));
-      this.entries = id ? this.entries.filter((x) => x.xid !== id) : [];
-      if (!this.gone()) { forgetDeletedDiaryWords(this.user, this.day, id); this.keep(this.kept.filter((x) => !goes(x.id))); } else this.draw();
+      const its = (x: string) => !goes || goes.has(x);
+      for (const [x, a] of [...this.again]) if (its(x)) { this.clock.cancel(a.timer); this.again.delete(x); }
+      for (const x of [...this.lines.keys()]) if (its(x)) this.lines.delete(x);
+      for (const x of [...this.pressed]) if (its(x)) this.pressed.delete(x);
+      this.records = this.records.filter((x) => !its(x.id));
+      this.entries = goes ? this.entries.filter((x) => !x.xid || !goes.has(x.xid)) : [];
+      if (!this.gone()) {
+        if (goes) for (const x of goes) forgetDeletedDiaryWords(this.user, this.day, x); else forgetDeletedDiaryWords(this.user, this.day);
+        this.keep(this.kept.filter((x) => !its(x.id)));
+      } else this.draw();
       await this.reading; await this.read();
-      return 'gone' as const;
-    })().finally(() => { this.removing.delete(id ?? ''); });
-    this.removing.set(id ?? '', run);
+      return { gone: true, left };
+    })().finally(() => { this.removing.delete(key); });
+    this.removing.set(key, run);
     return run;
   }
 

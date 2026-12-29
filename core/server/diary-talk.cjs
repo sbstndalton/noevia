@@ -69,7 +69,7 @@ function readRow(file) {
 }
 
 /** `call(path, payload, { signal })`, given with each request, posts to the Diary service as the account that asked. */
-function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, gaps = NOTE_GAPS_MS, log = console.warn, pause = (ms) => new Promise((r) => { setTimeout(r, ms); }), background = () => undefined, enter = () => undefined, may = () => true } = {}) {
+function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, gaps = NOTE_GAPS_MS, log = console.warn, pause = (ms) => new Promise((r) => { setTimeout(r, ms); }), background = () => undefined, enter = () => undefined, may = () => true, endsMs } = {}) {
   /** Exchanges that run in this process, by the file of their record. */
   const live = new Map();
   const box = createMailbox({ may, paused: (dir) => eraser.busy(dir), now, setTimer, clearTimer, log, rowOf: (dir, rel) => readRow(recordAt(dir, rel)), isLive: (dir, rel) => live.has(recordAt(dir, rel)),
@@ -79,7 +79,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       void run(begin(dir, fileOf(dir, row.day, row.id), row, call, diagnose), { tried: true });
       return true;
     } });
-  const eraser = createEraser({ now, log, box, readRow, runs, recordAt: (dir, rel) => recordAt(dir, rel), recordsOf: (dir, day) => recordsOf(dir, day, true), isTalk: (row) => row.save === SAVE && ID.test(row.id),
+  const eraser = createEraser({ endsMs, now, log, box, readRow, runs, recordAt: (dir, rel) => recordAt(dir, rel), recordsOf: (dir, day) => recordsOf(dir, day, true), isTalk: (row) => row.save === SAVE && ID.test(row.id),
     jobs: (dir) => [...live.values()].filter((job) => job.dir === dir), post: (call, route, payload, limit, tries) => post({ call }, route, payload, limit, tries) });
   /** Missing notes that wait for their next try, by file; accounts whose missing notes are being made. */
   const waiting = new Set(), making = new Set();
@@ -462,16 +462,16 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       if (body.read === true) {
         if (!validDay(body.entryDay)) throw refusal(400, 'invalid', 'entryDay must be a day.');
         await Promise.all(recordsOf(dir, body.entryDay).map((row) => (row.save === SAVE && ID.test(row.id) && row.day === body.entryDay && row.words?.state === 'queued' && !live.has(fileOf(dir, row.day, row.id)) ? askWaiting(dir, row, call) : null)));
-        const dayOf = recordsOf(dir, body.entryDay), going = eraser.busy(dir); // as they are now: one may have been deleted meanwhile
-        json(res, 200, { exchanges: dayOf.map((row) => (row.deleting && going ? { ...row, deletingNow: true } : row)).map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
+        const dayOf = recordsOf(dir, body.entryDay); // as they are now: one may have been deleted meanwhile
+        json(res, 200, { exchanges: dayOf.map((row) => (row.deleting && eraser.now(dir, row) ? { ...row, deletingNow: true } : row)).map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
         void opened(dir, dayOf.filter((row) => row.save === SAVE && ID.test(row.id) && row.day === body.entryDay), call).catch((e) => log(`[diary] missing summaries could not be made (${e?.code || e?.name || 'error'})`));
         return undefined;
       }
       if (body.typing === true) { box.typing(dir); return json(res, 200, { ok: true }); }
       if (body.delete === true) {
-        const { exchangeId: id, entryDay: day, wholeDay } = body;
-        if (!validDay(day) || (wholeDay === true ? id !== undefined : typeof id !== 'string' || !ID.test(id))) throw refusal(400, 'invalid', 'entryDay, and exchangeId or wholeDay.');
-        return json(res, 200, await eraser.erase(dir, { day, id, wholeDay: wholeDay === true }, call));
+        const { exchangeId: id, entryDay: day, wholeDay, finish, asked } = body, whole = wholeDay === true || finish === true;
+        if (!validDay(day) || (wholeDay === true && finish === true) || (whole ? id !== undefined : typeof id !== 'string' || !ID.test(id)) || (asked !== undefined && !(Array.isArray(asked) && asked.every((x) => typeof x === 'string')))) throw refusal(400, 'invalid', 'entryDay, and exchangeId, wholeDay or finish.');
+        return json(res, 200, await eraser.erase(dir, { day, id, wholeDay: wholeDay === true, finish: finish === true, asked }, call));
       }
       const ask = asked(body);
       if (body.stop !== true) await eraser.over(dir);

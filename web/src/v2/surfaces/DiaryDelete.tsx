@@ -10,7 +10,7 @@ import '../i18n/common';
 import '../i18n/diary';
 
 /** Why it isn't deleted, where the server knows. Everything else: not finished, and the same again may help. */
-const WHY: Record<string, V2Key> = { storageAway: 'diary.del.why.storageAway', storageLogin: 'diary.del.why.storageLogin', byHand: 'diary.del.why.byHand', busy: 'diary.del.why.moment', noTalk: 'diary.del.why.noTalk', signedOut: 'diary.del.why.signedOut', serviceTooOld: 'diary.del.why.old', off: 'diary.del.why.old' };
+const WHY: Record<string, V2Key> = { storageAway: 'diary.del.why.storageAway', storageLogin: 'diary.del.why.storageLogin', byHand: 'diary.del.why.byHand', busy: 'diary.del.why.moment', noTalk: 'diary.del.why.noTalk', newer: 'diary.del.why.newer', signedOut: 'diary.del.why.signedOut', serviceTooOld: 'diary.del.why.old', off: 'diary.del.why.old' };
 const failure = (r: { code: string; changed: boolean }): V2Key => (r.changed ? 'diary.del.why.half' : WHY[r.code] ?? 'diary.del.why.moment');
 
 /** Only what the talk made itself has a record that goes with it; an entry from elsewhere is not offered. */
@@ -27,6 +27,7 @@ function said(turn: Turn | null, state: TalkState, storage: StorageHealth): { go
     goes.push(at && many === 1 ? 'diary.del.all' : 'diary.del.words');
     if (at && many > 1) goes.push(many);
     if (at === null) stays.push('diary.del.elsewhere');
+    if (at && at !== turn && at.ownSummary) stays.push('diary.del.ownSummary');
   } else {
     goes.push('diary.del.day');
     if (state.readFailed || turns.some((x) => x.kind === 'page' || !x.recorded || x.old)) goes.push('diary.del.byHand');
@@ -39,18 +40,18 @@ function said(turn: Turn | null, state: TalkState, storage: StorageHealth): { go
 }
 
 /** One question, then it is done. The window stays until the server has said that it is gone, or why not. `turn`: that message; null: the whole day. */
-export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGone }: { turn: Turn | null; day: string; talk: Talk; state: TalkState; storage: StorageHealth; onClose: () => void; onGone: () => void }) {
+export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGone }: { turn: Turn | null; day: string; talk: Talk; state: TalkState; storage: StorageHealth; onClose: () => void; onGone: (left: boolean) => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<{ code: string; changed: boolean } | null>(null);
   // What he was asked doesn't change under his eyes while it is being deleted.
-  const [{ goes, stays }] = useState(() => said(turn, state, storage));
+  const [{ goes, stays, asked }] = useState(() => ({ ...said(turn, state, storage), asked: state.turns.map((x) => x.id) }));
   const run = async () => {
     if (busy) return;
     setBusy(true); setWhy(null);
-    const end = await talk.remove(turn?.id);
+    const end = await talk.remove(turn ? { id: turn.id } : { asked });
     setBusy(false);
-    if (end === 'gone') onGone(); else setWhy(end);
+    if (end.gone) onGone(end.left); else setWhy(end);
   };
   const name = formatLongDay(new Date(`${day}T12:00:00`), true, t.locale);
   return (
@@ -77,15 +78,16 @@ export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGon
   );
 }
 
-/** A deletion that was begun and not finished (a crash, a line that broke): said as that. Nothing goes on by itself; he finishes it here, without being asked again. */
-export function Unfinished({ id, now, talk, onGone }: { id?: string; now: boolean; talk: Talk; onGone: () => void }) {
+/** A deletion that was begun and not finished (a crash, a line that broke): said as that. Nothing goes on by itself. He finishes it here without being asked again,
+ *  and only what he was asked about then: what was written on that day since stays. */
+export function Unfinished({ id, now, talk, onGone }: { id?: string; now: boolean; talk: Talk; onGone: (left: boolean) => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<{ code: string; changed: boolean } | null>(null);
   const there = useRef(true);
   useEffect(() => { there.current = true; return () => { there.current = false; }; }, []);
   if (now || busy) return <p role="status" className="dt-quiet" data-deleting="now">{t('diary.del.running')}</p>;
-  const run = async () => { setBusy(true); const end = await talk.remove(id); if (there.current) setBusy(false); if (end === 'gone') onGone(); else if (there.current) setWhy(end); };
+  const run = async () => { setBusy(true); const end = await talk.remove(id ? { id } : { finish: true }); if (there.current) setBusy(false); if (end.gone) onGone(end.left); else if (there.current) setWhy(end); };
   return (
     <div role="alert" className="dt-note" data-deleting="left">
       <p>{t(id ? 'diary.del.left' : 'diary.del.leftDay')}{why && WHY[why.code] && !why.changed && <> {t(WHY[why.code]!)}</>}</p>

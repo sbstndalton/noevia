@@ -23,8 +23,8 @@ export interface TalkApi {
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
   answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
   stop(m: { exchangeId: string; entryDay: string }): Promise<boolean>;
-  /** One message, or the whole day. Resolves only when the server says that it is gone; throws `Refused` with its reason otherwise. */
-  remove(m: { entryDay: string; exchangeId?: string; wholeDay?: true }): Promise<void>;
+  /** One message, or the whole day; `left`: lines in the day's file that the Diary doesn't show on it stay. Resolves only when the server says that it is gone; throws `Refused` with its reason otherwise. */
+  remove(m: { entryDay: string } & ({ exchangeId: string } | { wholeDay: true; /** The messages he was asked about. */ asked: string[] } | { /** A day that was begun: only what he was asked about then. */ finish: true })): Promise<{ left: boolean }>;
   /** He is writing on: the next answer waits for him a little. */
   typing(): Promise<void>;
   /** `all`: false when older ones of a long day may be missing here. */
@@ -98,8 +98,9 @@ export const talkApi: TalkApi = {
   },
   async remove(m) {
     const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', delete: true, ...m });
-    const said = await r.clone().json().catch(() => null) as { deleted?: unknown; changed?: unknown } | null;
+    const said = await r.clone().json().catch(() => null) as { deleted?: unknown; changed?: unknown; left?: unknown } | null;
     if (!r.ok || said?.deleted !== true) throw new Refused(r.status, r.ok ? null : await codeOf(r), typeof said?.changed === 'boolean' ? said.changed : undefined);
+    return { left: said.left === true };
   },
   async typing() { await post('/api/chat', { spaceId: 'diary', save: 'words-first', typing: true }).catch(() => undefined); },
   async records(day) {

@@ -2,6 +2,7 @@
 from between the pages of the databases, and nothing brings it back. Each test twice: the Diary in the app's own storage,
 and on a WebDAV server. Made-up words, accounts and days only."""
 import re
+import sqlite3
 import threading
 import uuid
 from datetime import date, datetime, timedelta
@@ -11,7 +12,7 @@ import pytest
 
 import agent.app as appmod
 from agent import corpus as fmt
-from agent import deletion
+from agent import deletion, tenant_writer
 from tests.test_webdav_dialects import SPACE_HOME
 from tests.test_words_first import ANSWER, NOTE, diary, indexed, model, until  # noqa: F401
 from tests.test_words_first_own_storage import own_page, put, server  # noqa: F401
@@ -382,6 +383,185 @@ def test_a_storage_that_refuses_the_login_is_said_as_that(talk, server, storage,
     assert any(SECRET.encode() in body for body, _ in server.files.values())
 
 
+def everywhere(talk, words):
+    """The files of the Diary that hold these words."""
+    found, storage_ = [], talk.st.store.backend
+
+    def walk(folder):
+        for item in storage_.list_dir(folder):
+            if item.get("is_dir"):
+                walk(item["path"])
+            elif words in (storage_.get_text(item["path"])[0] or ""):
+                found.append(item["path"])
+    walk("Entries")
+    return found
+
+
+NEIGHBOUR = DAY.replace(day=DAY.day - 1 if DAY.day > 2 else DAY.day + 1)
+
+
+@pytest.mark.parametrize("where", ["another day of the month", "another month", "both, a copy"])
+def test_a_message_he_moved_goes_where_it_stands_now(talk, where):
+    xid, stays = say(talk, SECRET), say(talk, OTHER)
+    text = talk.file()
+    block = f"\n### 09:00\n\n{fmt.exchange_text(text, xid)}\n\n<!-- xid:{xid} -->\n"
+    if "both" not in where:
+        put(talk, talk.path(), deletion.without_entry(text, xid))
+    day = NEIGHBOUR if where != "another month" else (DAY.replace(day=1) - timedelta(days=3))
+    neighbour = say(talk, "the neighbour", day)
+    left = talk.file(day)
+    put(talk, talk.path(day), left + block)
+    assert gone(talk, xid).status_code == 200
+    assert everywhere(talk, SECRET) == [] and talk.file(day) == left and stays in talk.file() and neighbour in left
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+def test_a_day_file_under_another_name_that_the_diary_knows(talk, whole):
+    day = DAY.replace(day=4)
+    xid = say(talk, SECRET, day)
+    zero = talk.path(day).replace(f" {day.day}, ", f" {day.day:02d}, ")
+    put(talk, zero, talk.file(day))
+    put(talk, talk.path(day), "")
+    assert zero != talk.path(day) and SECRET in talk.st.store.get_day_text(day)
+    assert gone(talk, xid, day=day, wholeDay=whole).status_code == 200
+    assert everywhere(talk, SECRET) == [] and SECRET not in talk.month() and SECRET not in talk.st.store.get_day_text(day)
+
+
+def test_his_own_page_with_a_heading_that_mentions_another_day_goes_whole(talk):
+    xid = say(talk, "talk words")
+    put(talk, own_page(DAY), f"# {DAY}\n\nfirst lines\n\n## Dentist on May 20, 2031\n\n{SECRET}\n")
+    assert SECRET in talk.month()
+    r = gone(talk, xid, wholeDay=True)
+    assert r.status_code == 200 and "left" not in r.json() and everywhere(talk, SECRET) == [] and talk.month() == ""
+
+
+def test_what_the_diary_shows_on_no_day_or_on_another_stays_and_that_is_said(talk):
+    xid = say(talk, SECRET)
+    head = fmt.canonical_day_header(DAY)
+    put(talk, talk.path(), talk.file() + f"\n## Garden\n\n{OTHER}\n")
+    put(talk, own_page(DAY), f"# {DAY}\n\nof today\n\n## {NEIGHBOUR.isoformat()}\n\nof the day beside it\n")
+    r = gone(talk, xid, wholeDay=True)
+    assert (r.status_code, r.json().get("left")) == (200, True)
+    assert talk.file() == f"{head}\n\n## Garden\n\n{OTHER}\n", "not shown on the day before, and not now"
+    assert not deletion._shows(talk.month(), DAY)
+    assert talk.st.store.backend.get_text(own_page(DAY))[0] == f"## {NEIGHBOUR.isoformat()}\n\nof the day beside it\n"
+
+
+def test_lines_of_the_day_in_a_file_of_another_day_go_too_because_the_page_shows_them_there(talk):
+    say(talk, "today's words")
+    put(talk, own_page(NEIGHBOUR), f"# {NEIGHBOUR}\n\nhis own\n\n## {DAY.isoformat()}\n\n{SECRET}\n")
+    assert gone(talk, wholeDay=True).status_code == 200
+    assert everywhere(talk, SECRET) == [] and "his own" in talk.st.store.backend.get_text(own_page(NEIGHBOUR))[0]
+
+
+@pytest.mark.parametrize("what", ["the journal", "the search", "the databases", "the mark for the search", "the account"])
+def test_any_error_at_any_step_is_not_deleted_yet_and_the_same_again_finishes_it(talk, monkeypatch, what):
+    xid, stays = say(talk, SECRET), say(talk, OTHER)
+    settled(talk)
+
+    def fails(*a, **k):
+        if what == "the account":
+            raise tenant_writer.WriterBusy(ANNA)
+        raise sqlite3.OperationalError("database or disk is full")
+    with monkeypatch.context() as m:
+        if what in ("the journal", "the account"):
+            m.setattr(talk.st.journal, "forget", fails)
+        elif what == "the search":
+            m.setattr(talk.st.retrieval, "apply_reindex", fails)
+        elif what == "the databases":
+            m.setattr(tenant_writer, "rewrite", fails)
+        else:
+            m.setattr(talk.st.journal, "mark_dirty", fails)
+        r = gone(talk, xid)
+    said = r.json()
+    assert (r.status_code, said.get("gone"), said["changed"]) == (503, None, what != "the mark for the search"), said
+    assert said["code"] == ("busy" if what == "the account" else "storageAway")
+    assert gone(talk, xid).status_code == 200 and stays in talk.file()
+    nowhere(talk, SECRET)
+
+
+def test_what_an_older_release_let_go_of_between_the_pages_goes_too(talk):
+    xid = say(talk, SECRET)
+    settled(talk)
+    old = sqlite3.connect(str(talk.st.journal.db_path))
+    old.executescript("PRAGMA secure_delete = OFF; CREATE TABLE t(x);")
+    old.execute("INSERT INTO t VALUES (?)", (SECRET + " an old copy" * 900,))
+    old.commit()
+    old.execute("DELETE FROM t")
+    old.commit()
+    old.close()
+    assert b"an old copy" in on_disk(talk)
+    assert gone(talk, xid).status_code == 200 and b"an old copy" not in on_disk(talk)
+
+
+def test_the_talks_of_the_old_way_that_are_kept_in_memory_go_and_no_other_accounts(talk):
+    xid = say(talk, SECRET)
+    who = (getattr(talk.st, "tenant_id", None) or talk.client.headers.get("X-Cowork-User-ID")).lower()
+    appmod._session("one", who)["turns"].append({"role": "user", "content": SECRET})
+    appmod._session("two", BEN)["turns"].append({"role": "user", "content": SECRET})
+    assert gone(talk, xid).status_code == 200
+    assert [key for key in appmod.SESSIONS if SECRET in str(appmod.SESSIONS[key])] == [f"{BEN}:two"]
+
+
+def test_a_day_takes_what_only_its_file_or_only_the_journal_knows(talk, monkeypatch):
+    """No id is given: one entry stands in the file and its journal is another one's; one waits in the journal only."""
+    say(talk, OTHER)
+    in_file = str(uuid.uuid4())
+    put(talk, talk.path(), talk.file() + f"\n### 09:00\n\n{fmt.render_words(SECRET, in_file)}")
+
+    def away(*a, **k):
+        raise httpx.ConnectError("away", request=httpx.Request("PUT", "https://qa-cloud.invalid/"))
+    with monkeypatch.context() as m:
+        m.setattr(talk.st.store.backend, "put", away)
+        waits, r = talk.words("waits for the storage")
+        assert r.status_code == 202
+    assert talk.st.journal.exchange_state(in_file) is None
+    talk.st.store._transient_until = float("inf")  # it goes on waiting
+    assert gone(talk, wholeDay=True).status_code == 200
+    talk.st.store.apply_pending(force=True)
+    for words in (SECRET, "waits for the storage"):
+        nowhere(talk, words)
+    assert [talk.words("again", x)[1].status_code for x in (in_file, waits)] == [410, 410]
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+def test_files_that_are_read_as_empty_while_the_search_knows_better_are_no_reading(talk, monkeypatch, whole):
+    xid = say(talk, SECRET)
+    settled(talk)
+    backend, real = talk.st.store.backend, talk.st.store.backend.get_text
+    with monkeypatch.context() as m:
+        m.setattr(backend, "get_text", lambda path: ("", real(path)[1]) if real(path)[0] else (None, None))
+        r = gone(talk, xid, wholeDay=whole)
+    assert (r.status_code, r.json()["changed"]) == (503, False) and SECRET in talk.file()
+
+
+@pytest.mark.parametrize("step", ["mark", "put", "second reading", "index", "journal", "databases", "answer"])
+def test_killed_at_any_step_the_same_request_finishes_it(talk, monkeypatch, step):
+    class Kill(BaseException):
+        pass
+
+    def kill(*a, **k):
+        raise Kill()
+    xid, stays = say(talk, SECRET), say(talk, OTHER)
+    settled(talk)
+    st, backend, wrote = talk.st, talk.st.store.backend, []
+    get, put_ = backend.get_text, backend.put
+    with monkeypatch.context() as m:
+        if step == "second reading":
+            m.setattr(backend, "put", lambda *a, **k: (wrote.append(1), put_(*a, **k))[1])
+            m.setattr(backend, "get_text", lambda path: kill() if wrote else get(path))
+        else:
+            target, name = {"mark": (st.journal, "mark_dirty"), "put": (backend, "put"), "index": (deletion, "_out_of_the_search"), "journal": (st.journal, "forget"),
+                            "databases": (tenant_writer, "rewrite"), "answer": (appmod, "_index_later")}[step]
+            m.setattr(target, name, kill)
+        with pytest.raises(BaseException):
+            gone(talk, xid)
+    st.store.apply_pending(force=True)
+    assert stays in talk.file() and gone(talk, xid).status_code == 200
+    nowhere(talk, SECRET)
+    assert stays in talk.file()
+
+
 # ---------------- the text alone ----------------
 
 A, B, C = (f"{n * 8}-{n * 4}-4{n * 3}-8{n * 3}-{n * 12}" for n in "abc")
@@ -409,10 +589,10 @@ def test_in_a_months_file_only_the_entry_goes(left):
 def test_in_a_months_file_only_the_day_goes():
     one, two = entry("one", A), entry("two", B)
     whole = "his preamble\n\n" + month((D1, [one]), (D2, [two]))
-    assert deletion.without_day(whole, D1, False) == "his preamble\n\n" + month((D2, [two]))
-    assert deletion.without_day(whole, D2, False) == "his preamble\n\n" + month((D1, [one]))
-    assert deletion.without_day(month((D1, [one])), D1, False) == ""
-    assert deletion.without_day(whole, date(2030, 6, 1), False) == whole
+    assert deletion.without_day(whole, D1, None) == "his preamble\n\n" + month((D2, [two]))
+    assert deletion.without_day(whole, D2, None) == "his preamble\n\n" + month((D1, [one]))
+    assert deletion.without_day(month((D1, [one])), D1, None) == ""
+    assert deletion.without_day(whole, date(2030, 6, 1), None) == whole
 
 
 def test_a_heading_with_other_entries_or_his_own_lines_stays():
@@ -434,3 +614,16 @@ def test_a_mark_spelled_otherwise_still_counts():
     text = entry("one", A).replace(f"<!-- xid:{A} -->", f"<!--xid:{A.upper()}-->")
     assert deletion.marks(text) == {A} and deletion.without_entry(text, A) is None
     assert re.search("one", text)
+
+
+def test_lines_of_another_day_that_mention_the_deleted_one_stay_there():
+    whole = month((D1, [entry("one", A)]), (D2, [entry("two", B)])) + "\n## Looking back at May 4, 2030\n\nhis lines of the fifth\n"
+    left = deletion.without_day(whole, D1, None)
+    assert left == month((D2, [entry("two", B)])) + "\n## Looking back at May 4, 2030\n\nhis lines of the fifth\n"
+    assert deletion.without_day(whole, D2, None) == month((D1, [entry("one", A)]))
+    assert fmt.canonical_day_header(D2) in deletion.without_entry(whole, B), "or his lines would stand under May 4"
+
+
+def test_open_questions_at_the_end_of_a_month_belong_to_no_day():
+    whole = month((D1, [entry("one", A)])) + "\n## Open questions\n\nwhat about the garden?\n"
+    assert deletion.without_day(whole, D1, None) == "## Open questions\n\nwhat about the garden?\n"

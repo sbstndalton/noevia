@@ -2152,8 +2152,8 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
 def api_entries_delete(body: dict, request: Request) -> JSONResponse:
     """He deletes a message, or with `wholeDay` everything of `entryDay` (deletion.py): out of the day's files, read again
     to be sure, out of the search and out of the journal. `ids`: the entries. `notes`: [{"id", "text"}] of messages of the
-    same day that stay, but whose note goes, because its answer was also for a deleted one. 200 only when all of it is gone;
-    otherwise the code says why, and `changed` whether it was begun and has to be finished by the same request again."""
+    same day that stay, but whose note goes, because its answer was also for a deleted one. 200 only when all of it is gone
+    (`left`: a file of that day still has lines that the Diary shows on no day, or on another); otherwise the code says why, and `changed` whether it was begun and has to be finished by the same request again."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     ids, notes = body.get("ids"), body.get("notes", [])
@@ -2172,7 +2172,7 @@ def api_entries_delete(body: dict, request: Request) -> JSONResponse:
         ended = st.__dict__.setdefault("answers_deleted", {})
         with st.store._write_lock:
             ended.update({n["id"]: time.monotonic() for n in notes})  # a note of it that is being made right now comes too late
-            deletion.delete(st.store, st.retrieval, ids, day, whole, [(n["id"], n["text"]) for n in notes])
+            left = deletion.delete(st.store, st.retrieval, ids, day, whole, [(n["id"], n["text"]) for n in notes])
     except tenant_writer.WriterBusy:
         return _talk_refusal(503, "busy", "The Diary is busy with this account; nothing was deleted yet.", changed=False)
     except deletion.NotDeleted as exc:
@@ -2188,7 +2188,7 @@ def api_entries_delete(body: dict, request: Request) -> JSONResponse:
         for key in [key for key in SESSIONS if key.lower().startswith(f"{owner}:")]:
             SESSIONS.pop(key, None)
     _index_later(st)
-    return JSONResponse({"ok": True, "gone": True, "day": day.isoformat()})
+    return JSONResponse({"ok": True, "gone": True, "day": day.isoformat(), **({"left": True} if left else {})})
 
 
 @app.post("/api/entries/edit")

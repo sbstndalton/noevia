@@ -1,0 +1,17 @@
+{
+  "about": "Where a day of the Diary begins and which lines are whose. Read by services/diary/tests/test_days.py (agent/days.py) and web/tests/client/diary-days.test.cjs (src/shared/diary-data.ts): the page, the service and the deletion must agree. Made-up lines only.",
+  "headings": [
+    ["## Saturday, May 4, 2030", "2030-05-04"], ["## May 4, 2030", "2030-05-04"], ["# 2030-05-04", "2030-05-04"], ["## 2030-05-04", "2030-05-04"], ["# Saturday 2030-05-04", "2030-05-04"],
+    ["## May 04, 2030", "2030-05-04"], ["# 2030-05-04\r", "2030-05-04"], ["## Saturday, May 4, 2030   ", "2030-05-04"],
+    ["## May 4, 2030 — The garden", "2030-05-04"], ["# 2030-05-04: a long day", "2030-05-04"], ["## May 4, 2030 (evening)", "2030-05-04"], ["## May 4, 2030 - rain", "2030-05-04"],
+    ["## Looking back at May 4, 2030", null], ["## Dentist on May 20, 2031", null], ["# Plans for 2030-05-04", null], ["## May 4, 2030 was lovely", null], ["## Since May 4, 2030", null], ["# 2030-05-04-notes", null],
+    ["### May 4, 2030", null], ["#May 4, 2030", null], [" ## May 4, 2030", null], ["May 4, 2030", null], ["\\## May 4, 2030", null], ["## February 30, 2030", null], ["# 2030-02-30", null], ["## Open questions", null], ["## ", null]
+  ],
+  "texts": [
+    { "name": "a month file with open questions at the end", "fallback": null, "lines": [["preamble", null], ["## May 4, 2030", "2030-05-04"], ["one", "2030-05-04"], ["## May 5, 2030", "2030-05-05"], ["two", "2030-05-05"], ["## Open questions", null], ["q", null]] },
+    { "name": "a heading that mentions another day stays where it stands", "fallback": null, "lines": [["## May 4, 2030", "2030-05-04"], ["one", "2030-05-04"], ["## May 5, 2030", "2030-05-05"], ["## Looking back at May 4, 2030", "2030-05-05"], ["his lines of the fifth", "2030-05-05"]] },
+    { "name": "a page of its own", "fallback": "2030-05-04", "lines": [["first lines", "2030-05-04"], ["## Notes", "2030-05-04"], ["n", "2030-05-04"], ["## Dentist on May 20, 2031", "2030-05-04"], ["d", "2030-05-04"]] },
+    { "name": "a page with its own heading, and a day of somebody else in it", "fallback": "2030-05-04", "lines": [["# 2030-05-04", "2030-05-04"], ["## Notes", "2030-05-04"], ["## May 9, 2030", "2030-05-09"], ["later", "2030-05-09"]] },
+    { "name": "a day file whose heading is of the second level", "fallback": "2030-05-04", "lines": [["## Saturday, May 4, 2030", "2030-05-04"], ["one", "2030-05-04"], ["## Garden", null], ["beans", null]] }
+  ]
+}

@@ -1,19 +1,22 @@
 'use strict';
 // He deletes a message of the Diary talk, or a whole day: POST /api/chat { save: 'words-first', delete: true, entryDay, exchangeId | wholeDay }.
+// With wholeDay `asked` names the messages he was asked about: if there are others by now, nothing is deleted and he is asked anew.
+// `finish` instead of wholeDay goes on with a day that was begun: exactly the messages he was asked about then, nothing written since.
 // Only on his own request; nothing here or elsewhere deletes a record by itself. In this order:
 //   1. what is being made of it ends (an answer that has read it, its note), and nothing new begins for the account meanwhile
 //   2. its record is marked: from here on nobody answers it, and after a crash the page can say that it isn't finished
 //   3. the Diary service takes it out of the file, reads the file again and says that it is gone (services/diary/agent/deletion.py)
 //   4. only then the record with the whole answer goes, and "deleted" is said
 // Whatever fails before 4 leaves the record where it is, and the same request can be sent again. The mark is taken back only
-// where the service says that nothing was changed.
+// where the service says that nothing was changed, and never from a record that an earlier try had marked: that one may have.
 // NOVIE: her own chat of the day would go between 1 and 3 (`erase`, wholeDay), after a touch of its own (`forget`). It is no part of this yet.
 const fs = require('node:fs');
 const path = require('node:path');
 const { atomicJson } = require('./workspace.cjs');
 
-const ENDS_MS = 30_000;
+const ENDS_MS = 30_000; // how long an answer may take to end
 const TRIES = 3;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const WORDS = {
   storageAway: 'The Diary storage cannot be reached. It is not deleted yet.',
   storageLogin: 'The Diary storage refused the saved login. It is not deleted yet.',
@@ -22,20 +25,22 @@ const WORDS = {
   serviceTooOld: 'The Diary service is too old to delete; nothing was deleted.',
   byHand: 'The entry was changed by hand and cannot be cut out safely; nothing was deleted.',
   recordLeft: 'The stored answer could not be deleted yet.',
+  newer: 'There are newer messages on this day than he was asked about; nothing was deleted.',
   noTalk: 'There is no message of the talk to delete here.',
 };
-const RESULT = { storageAway: 503, storageLogin: 424, busy: 503, companionAway: 503, serviceTooOld: 409, byHand: 409, recordLeft: 500, noTalk: 409 };
+const RESULT = { storageAway: 503, storageLogin: 424, busy: 503, companionAway: 503, serviceTooOld: 409, byHand: 409, recordLeft: 500, newer: 409, noTalk: 409 };
 
 /** `jobs(dir)`: the exchanges that run for an account. `post(call, route, payload)` as { status, body }. The rest is diary-talk.cjs's own. */
-function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf, isTalk, runs }) {
+function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf, isTalk, runs, endsMs = ENDS_MS }) {
   /** Per account: what is being deleted, one after the other. */
   const work = new Map();
+  const keyOf = (ask) => (ask.wholeDay ? ask.day : ask.finish ? `${ask.day} again` : `${ask.day}/${ask.id}`);
   const relOf = (row) => `${row.day}/${row.id}.json`;
   const failed = (code, changed) => Object.assign(new Error(WORDS[code]), { status: RESULT[code], code, changed });
 
   /** One deletion after the other for each account. The same one asked for twice at once is one. */
   function erase(dir, ask, call) {
-    const key = ask.wholeDay ? ask.day : `${ask.day}/${ask.id}`;
+    const key = keyOf(ask);
     const mine = work.get(dir) || { now: new Map(), last: Promise.resolve() };
     work.set(dir, mine);
     const same = mine.now.get(key);
@@ -52,25 +57,38 @@ function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf,
     return said;
   }
 
-  async function one(dir, { day, id, wholeDay }, call) {
-    const listed = () => (wholeDay ? recordsOf(dir, day) : [readRow(recordAt(dir, `${day}/${id}.json`))].filter(Boolean));
+  async function one(dir, { day, id, wholeDay, finish, asked }, call) {
+    /** Without a list only a day that nothing was begun of can be meant whole. */
+    const newer = (rows) => wholeDay && rows.some((row) => isTalk(row) && !row.deleting && (asked ? !asked.includes(row.id) : rows.some((x) => x.deleting)));
+    const listed = () => (finish ? recordsOf(dir, day).filter((row) => row.deleting?.wholeDay) : wholeDay ? recordsOf(dir, day) : [readRow(recordAt(dir, `${day}/${id}.json`))].filter(Boolean));
     const first = listed();
-    if (wholeDay ? !first.some(isTalk) : first.length && !isTalk(first[0])) throw failed('noTalk', false);
+    if (finish ? !first.length : wholeDay ? !first.some((row) => isTalk(row) || row.deleting) : first.length && !isTalk(first[0])) throw failed('noTalk', false);
     if (!first.length) return already(day, id, call);
+    if (newer(first)) throw failed('newer', false);
     if (first.some((row) => !jobs(dir).some((job) => job.row.id === row.id) && runs(dir, relOf(row)))) throw failed('busy', false); // one of the old way is being written
     await quiet(dir, new Set(first.map((row) => row.id)));
     const rows = listed();
-    if (!rows.length) return already(day, id, call);
+    if (!rows.length) { if (wholeDay || finish) throw failed('noTalk', false); return already(day, id, call); }
+    if (newer(rows)) throw failed('newer', false);
     const { answers, others } = shared(dir, rows);
 
-    for (const row of rows) atomicJson(recordAt(dir, relOf(row)), Object.assign(row, { deleting: { at: now(), wholeDay: wholeDay === true } }));
-    const { status, body } = await post(call, '/api/entries/delete', { entryDay: day, ids: rows.filter(isTalk).map((row) => row.id), ...(wholeDay ? { wholeDay: true } : {}),
+    // What an earlier try had marked may have left the file already, whatever this one finds: its mark stays.
+    const begun = new Set(rows.filter((row) => row.deleting).map((row) => row.id));
+    const unmark = () => { for (const row of rows) if (!begun.has(row.id) && row.deleting) { delete row.deleting; atomicJson(recordAt(dir, relOf(row)), row); } };
+    try {
+      for (const row of rows) if (!begun.has(row.id)) { atomicJson(recordAt(dir, relOf(row)), { ...row, deleting: { at: now(), wholeDay: wholeDay === true } }); row.deleting = { at: now(), wholeDay: wholeDay === true }; }
+    } catch (e) { // no room for the mark: nothing was asked of the service yet
+      log(`[diary] a deletion could not begin (${e?.code || e?.name || 'error'})`);
+      try { unmark(); } catch { /* one that keeps its mark can be finished */ }
+      throw failed('busy', begun.size > 0);
+    }
+    const { status, body } = await post(call, '/api/entries/delete', { entryDay: day, ids: [...new Set(rows.map((row) => (isTalk(row) ? row.id : row.xid)).filter((x) => UUID.test(x || '')))], ...(wholeDay ? { wholeDay: true } : {}),
       notes: answers.map((row) => ({ id: row.id, text: String(row.summary?.text || '') })) }, 64 * 1024, TRIES);
     if (!(status === 200 && body?.ok === true && body.gone === true)) {
       const code = [404, 405].includes(status) ? 'serviceTooOld' : status === 424 ? 'storageLogin' : status === 409 && body?.code === 'byHand' ? 'byHand' : status === 503 && ['busy', 'storageAway'].includes(body?.code) ? body.code : 'companionAway';
       const changed = !(code === 'serviceTooOld' || body?.changed === false);
-      if (!changed) for (const row of rows) { delete row.deleting; atomicJson(recordAt(dir, relOf(row)), row); }
-      throw failed(code, changed);
+      if (!changed) unmark();
+      throw failed(code, changed || begun.size > 0);
     }
     try {
       // Whoever shared the answer first: a crash in between never leaves one that points to an answer that is gone.
@@ -81,12 +99,13 @@ function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf,
       }
       for (const row of rows) drop(recordAt(dir, relOf(row)));
       if (wholeDay) empty(path.dirname(recordAt(dir, `${day}/x`)));
+      else if (finish) try { fs.rmdirSync(path.dirname(recordAt(dir, `${day}/x`))); } catch (e) { if (e.code !== 'ENOTEMPTY') throw e; }
     } catch (e) {
       log(`[diary] a record could not be deleted (${e?.code || e?.name || 'error'})`);
       throw failed('recordLeft', true);
     }
     box.drop(dir, rows.map(relOf));
-    return { deleted: true };
+    return { deleted: true, ...(body.left === true ? { left: true } : {}) };
   }
 
   /** No record: deleted a moment ago (a second press, another device), or an entry this talk doesn't know. The service says which. */
@@ -103,7 +122,7 @@ function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf,
     const wait = mine.filter((job) => job.row.answer.state !== 'complete' || ids.has(job.row.id) || leads.has(job.row.id));
     for (const job of wait) job.cancel();
     let timer;
-    const late = new Promise((r) => { timer = setTimeout(r, ENDS_MS, true); });
+    const late = new Promise((r) => { timer = setTimeout(r, endsMs, true); });
     const over = await Promise.race([Promise.all(wait.map((job) => job.over)).then(() => false), late]);
     clearTimeout(timer);
     if (over) throw failed('busy', false);
@@ -139,6 +158,8 @@ function createEraser({ now, log, box, jobs, post, recordAt, readRow, recordsOf,
     erase,
     /** Something is being deleted for this account: no answer and no note begins. */
     busy: (dir) => work.has(dir),
+    /** This very message is being deleted now, by itself or with its day; one of an earlier try is not. */
+    now: (dir, row) => { const mine = work.get(dir)?.now; return !!mine && (mine.has(`${row.day}/${row.id}`) || mine.has(row.day) || (row.deleting?.wholeDay === true && mine.has(`${row.day} again`))); },
     /** Resolves when nothing is being deleted any more. */
     async over(dir) { while (work.has(dir)) await work.get(dir).last; },
   };

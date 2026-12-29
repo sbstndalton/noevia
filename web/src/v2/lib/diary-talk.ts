@@ -1,7 +1,7 @@
 // A day of the Diary as a conversation: pure rules, no React, no network, and no entry text is logged.
 // The day's file is the truth for his words and for the summary; the record of an exchange holds the whole answer; this tab holds what neither has yet.
 // The one rule above all: words he has sent are on the page until the file has them, or he took them back.
-import { dateInText, localTimestamp } from '../../shared/diary-data';
+import { dateInText, dayOfHeading, localTimestamp } from '../../shared/diary-data';
 
 /** One entry of the day's text. `talk`: an exchange (`**Me:**`, `**Assistant:**`, a marker with its id). `page`: anything else he wrote on that day. */
 export interface DayEntry { kind: 'talk' | 'page'; xid: string | null; time: string | null;
@@ -54,7 +54,7 @@ export function readDay(text: string): DayEntry[] {
     const head = TIME.exec(line);
     if (head) { flush(null); time = head[1]!; topic = head[2] ?? ''; added = ADDED.test(topic) ? dateInText(topic) : null; if (added) topic = ''; continue; }
     if (PART.test(line) || (/^### \S/.test(line) && heads(i))) { flush(null); time = null; added = null; topic = line.slice(4).trim(); continue; }
-    if (/^#{1,2} /.test(line) && dateInText(line)) { flush(null); time = null; topic = ''; added = null; continue; }
+    if (dayOfHeading(line)) { flush(null); time = null; topic = ''; added = null; continue; }
     if (line.startsWith(ME)) { flush(null); part = 'me'; me.push(line.slice(ME.length).replace(/^[ \t]/, '')); block.push(raw); continue; }
     if (part !== 'page') block.push(raw);
     const label = part === 'me' ? HIS.find((l) => line.startsWith(l)) : undefined;
@@ -109,6 +109,8 @@ export interface Turn {
   deleting: Deleting | null;
   /** How many messages the answer under this one was for. */
   answers: number;
+  /** He has changed the summary himself: it isn't the one that was made of the answer. */
+  ownSummary: boolean;
   /** The entry as it stands in the file; empty while it isn't there, and then it can't be changed. */
   block: string;
 }
@@ -171,12 +173,12 @@ export function readExchange(raw: unknown): Exchange | null {
 }
 
 const blank = (id: string, kind: Turn['kind'], time: string | null, words: string): Turn => ({ id, kind, time, topic: '', added: null, words, wordsState: 'saved', wordsCode: null, answer: '', answerState: 'none', answerCode: null, answerReason: null,
-  shortened: false, lead: null, again: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, deleting: null, answers: 1, block: '' });
+  shortened: false, lead: null, again: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, deleting: null, answers: 1, ownSummary: false, block: '' });
 
 function withExchange(turn: Turn, x: Exchange | undefined): Turn {
   if (!x) return turn;
   const answered = x.answer.state;
-  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
+  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, ownSummary: !!turn.summary && !!x.summary.text && !same(turn.summary, plainEntryText(x.summary.text)), answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
     summary: turn.summary || x.summary.text, summaryState: turn.summary ? 'saved' : x.summary.state === 'saved' ? 'none' : x.summary.state, edited: x.summary.edited };
 }
 

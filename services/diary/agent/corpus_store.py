@@ -47,6 +47,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import corpus as fmt
 from . import corpus_write_native as native_write
 from .config import Config
+from .days import day_of_heading
 from .journal import Journal, JournalEntry
 from .read_again import TIME
 from .storage import CorpusBackend
@@ -61,11 +62,6 @@ class CorpusError(RuntimeError):
 
 MONTH_ID_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 EDITOR_FILE_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})\.md$", re.ASCII)
-_ISO_DATE_IN_HEADING_RE = re.compile(r"\b([0-9]{4})-([0-9]{2})-([0-9]{2})\b")
-_NAMED_DATE_IN_HEADING_RE = re.compile(
-    r"\b(January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2}), (\d{4})\b"
-)
-_MONTH_NUM_BY_NAME = {calendar.month_name[i]: i for i in range(1, 13)}
 
 
 @dataclass(frozen=True)
@@ -94,34 +90,12 @@ def parse_editor_filename(name: str) -> Optional[date]:
         return None
 
 
-def _heading_date(line: str) -> Optional[date]:
-    """Extract a valid calendar date from a ``# ...`` or ``## ...`` heading line."""
-    if not (line.startswith("# ") or line.startswith("## ")):
-        return None
-    iso = _ISO_DATE_IN_HEADING_RE.search(line)
-    if iso:
-        try:
-            return date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
-        except ValueError:
-            return None
-    named = _NAMED_DATE_IN_HEADING_RE.search(line)
-    if named:
-        mo = _MONTH_NUM_BY_NAME.get(named.group(1))
-        if mo:
-            try:
-                return date(int(named.group(3)), mo, int(named.group(2)))
-            except ValueError:
-                return None
-    return None
-
-
 def _ensure_editor_heading(text: str, day: date) -> str:
-    """Synthesize ``# YYYY-MM-DD`` when an editor file lacks a date heading for ``splitDays()``."""
+    """Synthesize ``# YYYY-MM-DD`` when a file of one day lacks its date heading, for ``splitDays()``."""
     stripped = text.strip()
     if not stripped:
         return ""
-    first_line = stripped.splitlines()[0].strip()
-    if _heading_date(first_line) == day:
+    if day_of_heading(stripped.split("\n")[0]) == day:
         return stripped
     return f"# {day.isoformat()}\n\n{stripped}"
 
@@ -132,7 +106,7 @@ def _strip_day_heading(text: str) -> str:
     if not stripped:
         return ""
     lines = stripped.splitlines()
-    if _heading_date(lines[0].strip()) is not None:
+    if day_of_heading(lines[0]) is not None:
         return "\n".join(lines[1:]).strip()
     return stripped
 
@@ -160,7 +134,7 @@ def _split_month_days(text: str, year: int, month: int) -> Tuple[str, Dict[int, 
             by_day.setdefault(current_day, []).append(block)
 
     for raw in text.splitlines():
-        hd = _heading_date(raw.strip())
+        hd = day_of_heading(raw)
         if hd is not None and hd.year == year and hd.month == month:
             flush()
             current_day = hd.day
@@ -568,34 +542,33 @@ class CorpusStore:
         if not docs:
             return ""
         texts = self._read_many([doc.path for doc in docs])
+        for raw in texts:
+            if isinstance(raw, Exception):
+                raise StorageUnread() from raw  # never a month that is shorter than it is
+        if len(texts) != len(docs):
+            raise StorageUnread()
+        return self.month_text_of(year, month, docs, texts, include_xids)
 
+    def month_text_of(self, year: int, month: int, docs: List[CorpusDocument], texts: list, include_xids: bool = False) -> str:
+        """read_month_text of files that were read already: what the page shows of a month, from their texts as they are.
+        A deletion proves with it that nothing is shown any more (deletion.py)."""
         preamble_parts: List[str] = []
         kind_order = {"editor": 0, "daily": 1, "monthly": 2}
         per_day: Dict[int, List[Tuple[int, str]]] = {}
-        try:
-            for doc, raw in zip(docs, texts):
-                if isinstance(raw, Exception):
-                    raise raw
-                if not raw:
-                    continue
-                cleaned = (raw if include_xids else fmt.strip_markers(raw)).strip()
-                if not cleaned:
-                    continue
-                if doc.kind == "editor" and doc.day is not None:
-                    cleaned = _ensure_editor_heading(cleaned, date(year, month, doc.day))
-                    if cleaned:
-                        per_day.setdefault(doc.day, []).append((kind_order["editor"], cleaned))
-                elif doc.kind == "daily" and doc.day is not None:
-                    per_day.setdefault(doc.day, []).append((kind_order["daily"], cleaned))
-                else:
-                    preamble, by_day = _split_month_days(cleaned, year, month)
-                    if preamble:
-                        preamble_parts.append(preamble)
-                    for d_num, blocks in by_day.items():
-                        for block in blocks:
-                            per_day.setdefault(d_num, []).append((kind_order["monthly"], block))
-        except Exception as exc:  # noqa: BLE001
-            raise StorageUnread() from exc  # never a month that is shorter than it is
+        for doc, raw in zip(docs, texts):
+            cleaned = ((raw or "") if include_xids else fmt.strip_markers(raw or "")).strip()
+            if not cleaned:
+                continue
+            if doc.day is not None:
+                # A file of one day without its heading would be shown on whatever day was before it.
+                per_day.setdefault(doc.day, []).append((kind_order[doc.kind], _ensure_editor_heading(cleaned, date(year, month, doc.day))))
+            else:
+                preamble, by_day = _split_month_days(cleaned, year, month)
+                if preamble:
+                    preamble_parts.append(preamble)
+                for d_num, blocks in by_day.items():
+                    for block in blocks:
+                        per_day.setdefault(d_num, []).append((kind_order["monthly"], block))
 
         parts: List[str] = list(preamble_parts)
         for d_num in sorted(per_day):

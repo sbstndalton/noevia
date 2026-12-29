@@ -125,18 +125,19 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
   const deletes = useTalkSwitch().deletes === true;
   /** What he is asked about: a message, or a day of which nothing else is named. */
   const [question, setQuestion] = useState<{ day: string; turn: Turn | null } | null>(null);
-  const [gone, setGone] = useState<'message' | 'day' | null>(null);
+  const [gone, setGone] = useState<Gone | null>(null);
   useEffect(() => { setGone(null); setQuestion(null); }, [day]);
   /** "Deleted" is said of the last one only: with the next question it goes. */
   const ask = (q: { day: string; turn: Turn | null }) => { setGone(null); setQuestion(q); };
-  const deleted = (what: 'message' | 'day') => {
+  const deleted = (what: Gone['what'], left = false) => {
     const asked = document.querySelector('[data-delete-question]');
-    setQuestion(null); setGone(what); onDeleted();
+    setQuestion(null); setGone({ what, left }); onDeleted();
     focusAfterRemoval(asked, () => document.querySelector<HTMLElement>('[data-diary-day-title]'));
   };
+  const goneWords = gone && [t(gone.what === 'day' ? 'diary.del.goneDay' : gone.what === 'finished' ? 'diary.del.finished' : 'diary.del.gone'), gone.what === 'finished' && state.turns.length > 0 && t('diary.del.restStays'), gone.left && t('diary.del.leftOver')].filter(Boolean).join(' ');
   const about = question && diaryTalkOf(userId, question.day);
   const newest = state.turns[state.turns.length - 1];
-  const said = gone ? t(gone === 'day' ? 'diary.del.goneDay' : 'diary.del.gone') : newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';
+  const said = goneWords ? goneWords : newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';
   const heading = (
     <button type="button" className="dt-day" data-diary-day-title="" aria-label={t('diary.talk.openCalendar', { day: formatLongDay(at(day), true, t.locale) })} onClick={onCalendar}>
       <b>{name(day)} <ChevronDown aria-hidden /></b>
@@ -176,7 +177,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
               {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (turn) => ask({ day: evening, turn }) : undefined} onGone={deleted} />}
               {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (x) => ask({ day, turn: x }) : undefined} onGone={deleted} />)}
               <DayLeft talk={talk} state={state} onGone={deleted} />
-              {gone && <p className="dt-quiet" data-deleted={gone}>{t(gone === 'day' ? 'diary.del.goneDay' : 'diary.del.gone')}</p>}
+              {gone && <p className="dt-quiet" data-deleted={gone.what} data-left={gone.left ? '' : undefined}>{goneWords}</p>}
               {state.deleted && <p role="status" className="dt-quiet" data-entry-gone="">{t('diary.talk.entryGone')}</p>}
               {state.ready && <Lost userId={userId} day={day} ids={state.turns.map((x) => x.id)} />}
             </div>
@@ -189,7 +190,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
             </div>
           )}
         </div>
-        {question && about && <DeleteQuestion key={`${question.day}:${question.turn?.id ?? ''}`} turn={question.turn} day={question.day} talk={about} state={about.get()} storage={storage} onClose={() => setQuestion(null)} onGone={() => deleted(question.turn ? 'message' : 'day')} />}
+        {question && about && <DeleteQuestion key={`${question.day}:${question.turn?.id ?? ''}`} turn={question.turn} day={question.day} talk={about} state={about.get()} storage={storage} onClose={() => setQuestion(null)} onGone={(left) => deleted(question.turn ? 'message' : 'day', left)} />}
         <div ref={foot} className="run-foot">
           <div className="dock print:hidden">
             {writing ? (
@@ -209,7 +210,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
 }
 
 /** The evening before, with a quiet line where the new day begins. */
-function Evening({ day, next, userId, onPage, toBox, onGrow, onDelete, onGone }: { onDelete?: (turn: Turn) => void; onGone: (what: 'message' | 'day') => void; onGrow: () => void; day: string; next: string; userId: string; onPage: (day: string) => void; toBox: (words: string) => void }) {
+function Evening({ day, next, userId, onPage, toBox, onGrow, onDelete, onGone }: { onDelete?: (turn: Turn) => void; onGone: (what: Gone['what'], left?: boolean) => void; onGrow: () => void; day: string; next: string; userId: string; onPage: (day: string) => void; toBox: (words: string) => void }) {
   const t = useT();
   const { talk, state } = useDiaryTalk(userId, day);
   return <>
@@ -219,10 +220,12 @@ function Evening({ day, next, userId, onPage, toBox, onGrow, onDelete, onGone }:
   </>;
 }
 
+interface Gone { what: 'message' | 'day' | 'finished'; left: boolean }
+
 /** A whole day whose deletion was begun: said once, under what is still there of it. */
-function DayLeft({ talk, state, onGone }: { talk: Talk; state: TalkState; onGone: (what: 'day') => void }) {
+function DayLeft({ talk, state, onGone }: { talk: Talk; state: TalkState; onGone: (what: 'finished') => void }) {
   const left = state.turns.filter((x) => x.deleting?.day);
-  return left.length ? <Unfinished talk={talk} now={left.some((x) => x.deleting!.how === 'now')} onGone={() => onGone('day')} /> : null;
+  return left.length ? <Unfinished talk={talk} now={left.some((x) => x.deleting!.how === 'now')} onGone={() => onGone('finished')} /> : null;
 }
 
 /** What a half-made change began from. */

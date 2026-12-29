@@ -53,11 +53,11 @@ function service() {
   return s;
 }
 
-function diary(t, { dir, svc = service(), log = () => {} } = {}) {
+function diary(t, { dir, svc = service(), log = () => {}, endsMs } = {}) {
   const own = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'talk-delete-'));
   if (!dir) t.after(() => fs.rmSync(own, { recursive: true, force: true }));
   const time = { at: Date.parse(`${DAY}T22:00:00-05:00`), timers: new Set() };
-  const talk = createDiaryTalk({ now: () => time.at, setTimer: (run, ms) => { const x = { run, due: time.at + ms }; time.timers.add(x); return x; }, clearTimer: (x) => time.timers.delete(x), pause: async () => {}, log });
+  const talk = createDiaryTalk({ now: () => time.at, setTimer: (run, ms) => { const x = { run, due: time.at + ms }; time.timers.add(x); return x; }, clearTimer: (x) => time.timers.delete(x), pause: async () => {}, log, endsMs });
   const ask = (body) => {
     const res = Object.assign(new EventEmitter(), { events: [], destroyed: false, writableEnded: false, write(line) { res.events.push(line); return true; }, end() { res.writableEnded = true; } });
     res.over = talk.handle({ res, body: { save: 'words-first', ...body }, dir: own, on: true, call: svc.call, json: (r, status, said) => { r.said = { status, ...said }; }, wire: { open() {}, frame: (e) => e, stop() {} } }).then(() => { res.done = true; return res.said; });
@@ -67,7 +67,8 @@ function diary(t, { dir, svc = service(), log = () => {} } = {}) {
   d.later = async (ms) => { const end = time.at + ms; for (;;) { const x = [...time.timers].filter((y) => y.due <= end).sort((a, b) => a.due - b.due)[0]; if (!x) break; time.at = Math.max(time.at, x.due); time.timers.delete(x); x.run(); await settle(); } time.at = end; await settle(); };
   d.send = async (n, day = DAY, text = `words ${n}`) => { time.at += 1; const r = ask({ exchangeId: ID(n), entryDay: day, entryTime: `${day}T22:00:00-05:00`, message: text }); await settle(); return r; };
   d.delete = (n, day = DAY) => ask({ delete: true, exchangeId: ID(n), entryDay: day }).over;
-  d.deleteDay = (day = DAY) => ask({ delete: true, wholeDay: true, entryDay: day }).over;
+  d.deleteDay = (day = DAY, asked) => ask({ delete: true, wholeDay: true, entryDay: day, ...(asked ? { asked: asked.map(ID) } : {}) }).over;
+  d.finish = (day = DAY) => ask({ delete: true, finish: true, entryDay: day }).over;
   d.path = (n, day = DAY) => path.join(own, 'diary-conversations', day, `${ID(n)}.json`);
   d.row = (n, day = DAY) => { try { return JSON.parse(fs.readFileSync(d.path(n, day), 'utf8')); } catch { return null; } };
   d.read = async (day = DAY) => (await ask({ read: true, entryDay: day }).over).exchanges;
@@ -281,4 +282,107 @@ test('no record goes without his asking, however old it is and whatever became o
   const row = d.row(1); atomicJson(d.path(1), { ...row, startedAt: 1 });
   await d.talk.resumeNotes(d.dir, d.svc.call); await d.read(); await d.later(400 * 24 * 60 * 60_000); await d.read();
   assert.equal(d.row(1).content, 'Answer to words 1');
+});
+
+test('half deleted, then the storage is still away: the mark stays, he can still finish it', async (t) => {
+  const d = diary(t); await d.send(1);
+  d.svc.onDelete = () => { d.svc.file.delete(ID(1)); };            // the file has lost it ...
+  d.svc.refuse = { status: 503, code: 'storageAway', changed: true }; // ... and the second reading failed
+  const one = await d.delete(1);
+  d.svc.onDelete = null; d.svc.refuse = { status: 503, code: 'storageAway', changed: false }; // he presses again, still away
+  const two = await d.delete(1);
+  assert.ok(d.row(1).deleting, 'the mark is gone: the page hides the message, and answer, journal and search keep it');
+  assert.equal(two.changed, true);
+});
+
+test('half deleted, and the mark stays, too, when the account is busy at the second press', async (t) => {
+  const d = diary(t); await d.send(1);
+  d.svc.refuse = 'lost'; await d.delete(1); assert.ok(d.row(1).deleting);
+  const call = d.svc.call; d.svc.call = (r, ...x) => r.endsWith('/delete') ? json({ code: 'busy', changed: false }, 503) : call(r, ...x);
+  await d.delete(1); assert.ok(d.row(1).deleting);
+});
+
+test('a day cut off when only a record of the old way is left can be finished', async (t) => {
+  const d = diary(t); await d.send(1);
+  const old = jobs.start({ dir: d.dir }, { entryDay: DAY, exchangeId: 'made-up-old-exchange', message: 'words of the old way' }); old.event({ type: 'done' }); old.finish();
+  const of_ = path.join(path.dirname(d.path(1)), 'made-up-old-exchange.json'); atomicJson(of_, { ...JSON.parse(fs.readFileSync(of_, 'utf8')), startedAt: Date.parse('2031-01-01') });
+  const real = fs.rmSync; let n = 0;
+  fs.rmSync = (f, ...x) => { if (String(f).includes(DAY) && ++n === 2) throw Object.assign(new Error('x'), { code: 'EIO' }); return real(f, ...x); };
+  let one; try { one = await d.deleteDay(); } finally { fs.rmSync = real; }
+  const left = fs.readdirSync(path.dirname(d.path(1)));
+  const two = await d.deleteDay();
+  assert.equal(two.deleted, true);
+});
+
+test('another half deleted one is not said to be going on now', async (t) => {
+  const d = diary(t); await d.send(1); await d.send(2); d.svc.refuse = 'lost'; await d.delete(1);
+  let go; d.svc.onDelete = () => new Promise((r) => { go = r; }); const g = d.delete(2); await settle();
+  const seen = await d.read(); go(); await g;
+  assert.equal(seen.find((r) => r.id === ID(1)).deletingNow, undefined);
+});
+
+test('a day that was begun: "finish" takes what he was asked about then, and nothing written since', async (t) => {
+  const d = diary(t); await d.send(1); await d.send(2); d.svc.refuse = 'lost'; await d.deleteDay();
+  await d.send(3); assert.equal(d.row(3).answer.state, 'complete');
+  assert.deepEqual([(await d.deleteDay()).code, (await d.deleteDay(DAY, [1, 2])).code, d.svc.file.has(ID(3))], ['newer', 'newer', true], 'the whole day would need the question again');
+  assert.deepEqual(await d.finish(), { status: 200, deleted: true });
+  assert.deepEqual(d.svc.calls.at(-1), ['delete', { entryDay: DAY, ids: [ID(1), ID(2)], notes: [] }]);
+  assert.deepEqual([d.row(1), d.row(2), d.row(3).content, d.svc.file.has(ID(3)), (await d.finish()).code], [null, null, 'Answer to words 3', true, 'noTalk']);
+  assert.equal((await d.deleteDay(DAY, [3])).deleted, true);
+  assert.equal(fs.existsSync(path.dirname(d.path(1))), false);
+});
+
+test('messages that came after the question are not taken with the day', async (t) => {
+  const d = diary(t); await d.send(1); await d.send(2);
+  assert.deepEqual([(await d.deleteDay(DAY, [1])).code, d.svc.calls.some(([r]) => r === 'delete'), d.row(1).deleting], ['newer', false, undefined]);
+  assert.equal((await d.deleteDay(DAY, [1, 2])).deleted, true);
+});
+
+test('half deleted: no later answer is given its words, nor those of one it was answered with', async (t) => {
+  const d = await together(t);
+  d.svc.refuse = 'lost'; await d.delete(1); d.svc.refuse = null; await d.send(5);
+  const talk = d.svc.asked.at(-1).body.talk; assert.deepEqual(talk.map((x) => [x.user, x.also.map((y) => y.user)]), [['words 4', ['words 2', 'words 3']]]);
+  // One of several, marked by an earlier try: its lead still names it.
+  const row = d.row(2); atomicJson(d.path(2), { ...row, deleting: { at: 1, wholeDay: false } }); await d.send(6);
+  assert.deepEqual(d.svc.asked.at(-1).body.talk[0].also.map((x) => x.user), ['words 3']);
+});
+
+test('the note of an answer to several ends when one of them is deleted, and none is made up later', async (t) => {
+  const d = diary(t); d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3); d.svc.hold = false; d.svc.holdNote = true; d.svc.open.shift()(); await settle(); await d.later(60_000);
+  for (const go of d.svc.notes.splice(0, 1)) go(); await settle();
+  assert.equal(d.row(3).summary.state, 'running');
+  assert.equal((await d.delete(2)).deleted, true, 'not held up by the note');
+  d.svc.holdNote = false; for (const go of d.svc.notes) go(); await settle(); await d.later(24 * 60 * 60_000);
+  assert.deepEqual([d.row(3).summary, d.row(3).content, d.svc.file.get(ID(3)).note], [{ state: 'none' }, '', '']);
+});
+
+test('a note that is due is not made for a half deleted message, nor for any while something is being deleted', async (t) => {
+  const d = diary(t); const call = d.svc.call; let away = true; d.svc.call = (route, ...x) => (route.endsWith('/summary') && away ? json({}, 502) : call(route, ...x));
+  await d.send(1); await d.send(2); away = false; const notes = () => d.svc.calls.filter(([r]) => r === 'summary').map(([, b]) => N(b.id));
+  let go; d.svc.onDelete = () => new Promise((r) => { go = r; }); d.svc.refuse = 'lost';
+  const going = d.delete(1); await settle(); await d.later(31_000); assert.deepEqual(notes(), [], 'none while it runs');
+  go(); await going; d.svc.onDelete = null; await d.later(24 * 60 * 60_000);
+  assert.deepEqual([notes(), d.row(1).summary.state], [[2], 'failed'], 'and none for the half deleted one');
+});
+
+test('an answer that does not end in time: nothing is deleted, and nothing is marked', async (t) => {
+  const d = diary(t, { endsMs: 30 }); d.svc.hold = true; d.svc.noAbort = true; await d.send(1);
+  const said = await d.delete(1); assert.deepEqual([said.code, said.changed, d.row(1).deleting, d.svc.calls.some(([r]) => r === 'delete')], ['busy', false, undefined, false]);
+  d.svc.hold = false; for (const go of d.svc.open) go(); await settle(); assert.equal((await d.delete(1)).deleted, true);
+});
+
+test('what a cut off write left beside a single record goes with it', async (t) => {
+  const d = diary(t); await d.send(1); await d.send(2); fs.writeFileSync(`${d.path(1)}.77.tmp`, 'words 1, half written');
+  assert.equal((await d.delete(1)).deleted, true); assert.equal(d.kept().includes('words 1'), false);
+});
+
+test('no room for the mark: nothing is asked of the service, and that is said', { skip: process.getuid?.() === 0 ? 'root may write everything' : false }, async (t) => {
+  const d = diary(t); await d.send(1); const folder = path.dirname(d.path(1)); fs.chmodSync(folder, 0o500);
+  const said = await d.delete(1); fs.chmodSync(folder, 0o700);
+  assert.deepEqual([said.status, said.code, said.changed, d.svc.calls.some(([r]) => r === 'delete')], [503, 'busy', false, false]);
+});
+
+test('lines that stay in the day\'s file are told on', async (t) => {
+  const d = diary(t); await d.send(1); const call = d.svc.call; d.svc.call = (r, ...x) => (r.endsWith('/delete') ? json({ ok: true, gone: true, left: true }) : call(r, ...x));
+  assert.deepEqual(await d.deleteDay(), { status: 200, deleted: true, left: true });
 });

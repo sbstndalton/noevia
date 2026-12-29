@@ -28,7 +28,7 @@ const askDay = async (t) => { await menu(t, t.q('[data-day-menu]')); await t.wai
 const win = (t) => t.w.document.querySelector('[data-delete-question]');
 const words = (t) => win(t).textContent.replace(/\s+/g, ' ');
 const yes = (t) => t.click(win(t).querySelector('[data-delete-yes]'));
-const asked = (t) => t.requests.filter((r) => r.url === '/api/chat' && r.body.delete).map(({ body: { entryDay, exchangeId, wholeDay } }) => ({ entryDay, ...(exchangeId ? { exchangeId } : {}), ...(wholeDay ? { wholeDay } : {}) }));
+const asked = (t) => t.requests.filter((r) => r.url === '/api/chat' && r.body.delete).map(({ body: { entryDay, exchangeId, wholeDay, asked: about, finish } }) => ({ entryDay, ...(exchangeId ? { exchangeId } : {}), ...(wholeDay ? { wholeDay, asked: about } : {}), ...(finish ? { finish } : {}) }));
 const opened = (t, n) => t.waitFor(() => t.bubbles().length === n && t.q('[data-day-menu]'), { what: 'the day' });
 
 test('a message: one question that says what goes, then it is gone, and only then that is said', async () => {
@@ -36,7 +36,7 @@ test('a message: one question that says what goes, then it is gone, and only the
   await diary(p, async (t) => {
     await opened(t, 2); await askMessage(t, 1);
     assert.match(words(t), /Your words, the answer and its summary are deleted from your Diary\. This can’t be undone\./);
-    assert.match(words(t), /Other answers may still mention it\. The nightly copies at home forget it within 7 days\./);
+    assert.match(words(t), /Other answers may still mention it\. The nightly copies at home normally forget it within 7 days\. Older safety copies there may keep it longer\./);
     assert.deepEqual(asked(t), [], 'nothing happens before he says yes');
     await yes(t); await yes(t); // pressed twice
     assert.deepEqual([win(t) !== null, words(t).includes('Deleting…'), t.q('[data-deleted]'), t.bubbles().length], [true, true, null, 2]);
@@ -100,7 +100,7 @@ test('the app is busy with its model or locked: nothing was begun, and that is w
 test('one of several with one answer: it says so, and the others say what became of it', async () => {
   await diary(shared(), async (t) => {
     await opened(t, 3); await askMessage(t, 1);
-    assert.match(words(t), /Your words are deleted from your Diary\. The answer was for 3 messages at once\. It goes too, with its summary; the other messages stay, without an answer\./);
+    assert.match(words(t), /Your words are deleted from your Diary\. The answer was for 3 messages at once\. It goes too; the other messages stay, without an answer\./);
     await yes(t); await t.waitFor(() => t.q('[data-deleted=message]'));
     assert.deepEqual([t.bubbles(), t.qa('[data-no-answer=answerDeleted]').length, say(t).includes('Answer 3'), say(t).split('was deleted together with another message').length], [['two', 'three'], 1, false, 2]);
   });
@@ -123,7 +123,7 @@ test('a day: his own writing in it is named, everything of it goes, no other day
     await askDay(t);
     assert.match(words(t), /Everything of .+ is deleted from your Diary: your words, the answers and the summaries\. What you wrote into this day outside the conversation goes too\. This can’t be undone\./);
     await yes(t); await t.waitFor(() => t.q('[data-deleted=day]'));
-    assert.deepEqual([t.bubbles(), asked(t), t.box().value, p.st.records.has(id(5)), p.fileOf(YEST).includes('words of yesterday'), t.q('[data-day-menu]')], [[], [{ entryDay: TODAY, wholeDay: true }], 'just being typed', true, true, null]);
+    assert.deepEqual([t.bubbles(), asked(t), t.box().value, p.st.records.has(id(5)), p.fileOf(YEST).includes('words of yesterday'), t.q('[data-day-menu]')], [[], [{ entryDay: TODAY, wholeDay: true, asked: [id(1), id(2), 'entry-2'] }], 'just being typed', true, true, null]);
     assert.equal(say(t).includes('written by hand'), false);
     assert.deepEqual(safeSession.keys().filter((k) => /words/.test(safeSession.get(k))), [], 'what was opened of it goes too');
     assert.equal(safeSession.get(`noevia.v2.diary.draft:u1:${YEST}`), 'of another day');
@@ -137,8 +137,48 @@ test('a day that was cut off in the middle is said once, and finished with one p
   await diary(p, async (t) => {
     await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t));
     assert.deepEqual([t.qa('[data-deleting=left]').length, say(t).includes('This day isn’t fully deleted yet.')], [1, true]);
-    await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=day]')); assert.deepEqual([t.bubbles(), asked(t).map((a) => a.wholeDay)], [[], [true, true]]);
+    await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=finished]')); assert.deepEqual([t.bubbles(), asked(t).map((a) => Object.keys(a)[1]), t.q('[data-deleted]').textContent], [[], ['wholeDay', 'finish'], 'That is deleted now.']);
   });
+});
+
+test('"Finish deleting" takes only what he was asked about: what he has written since stays, and that is said', async () => {
+  const p = two(); p.st.deletes.push({ code: 'companionAway', changed: true });
+  await diary(p, async (t) => {
+    await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t));
+    p.st.records.set(id(3), rec(3, 'written afterwards')); p.st.days[TODAY].push(ent(3, 'written afterwards'));
+    await t.reload(); await t.waitFor(() => t.bubbles().length === 3); await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=finished]'));
+    assert.deepEqual([t.bubbles(), p.st.records.has(id(3)), win(t)], [['written afterwards'], true, null]);
+    assert.match(t.q('[data-deleted]').textContent, /^That is deleted now\. What still stands on this day stays until you delete it\.$/);
+  });
+});
+
+test('something new came while the question stood there: nothing is deleted, and he is told why', async () => {
+  const p = two();
+  await diary(p, async (t) => {
+    await opened(t, 2); await askDay(t);
+    p.st.records.set(id(3), rec(3, 'from another device')); p.st.days[TODAY].push(ent(3, 'from another device'));
+    await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed=newer]')); assert.match(words(t), /Nothing was deleted: something new was written on this day meanwhile\./); assert.equal(p.st.days[TODAY].length, 3);
+    await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t) && t.bubbles().length === 3);
+    await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]')); assert.deepEqual(t.bubbles(), []);
+  });
+});
+
+test('half deleted, and the storage still away at the second press: it stays on the page, to be finished', async () => {
+  const p = two(); p.st.deletes.push({ code: 'storageAway', changed: true }, { code: 'storageAway', changed: false });
+  await diary(p, async (t) => {
+    await opened(t, 2); await askMessage(t, 1); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); await yes(t); await t.waitFor(() => asked(t).length === 2 && win(t).querySelector('[data-delete-failed]'));
+    assert.match(words(t), /isn’t known yet whether all of it is gone/);
+    await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t)); assert.ok(t.q('[data-deleting=left] button'));
+    await t.reload(); await opened(t, 2); await t.click(t.q('[data-deleting=left] button')); await t.waitFor(() => t.q('[data-deleted=message]')); assert.deepEqual(t.bubbles(), ['second words']);
+  });
+});
+
+test('lines that stay in the day\'s file, and a summary of his own that stays, are said', async () => {
+  const p = two(); p.st.deletes.push({ left: true });
+  await diary(p, async (t) => { await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]')); assert.match(t.q('[data-deleted]').textContent, /This day is deleted\. Some lines in this day’s file stay/); });
+  const q = shared(); q.entry(id(3)).assistant = 'My own summary.';
+  await diary(q, async (t) => { await opened(t, 3); await askMessage(t, 1); assert.match(words(t), /The summary you changed yourself stays\./); });
+  await diary(shared(), async (t) => { await opened(t, 3); await askMessage(t, 1); assert.doesNotMatch(words(t), /changed yourself/); });
 });
 
 test('what cannot be deleted here is not offered: old entries, a page of his own, an older server', async () => {
@@ -173,7 +213,7 @@ test('a second device learns of it at its next reading, also when it held the wo
 test('where the Diary lies in a storage of his own, its earlier versions are named', async () => {
   await diary(two(), async (t) => {
     const { DeleteQuestion } = await t.ssr('/src/v2/surfaces/DiaryDelete.tsx'); const h = (health, kind) => ({ health, kind, checkNow() {} });
-    const state = { turns: [], readFailed: false }; const talk = { remove: async () => 'gone' };
+    const state = { turns: [], readFailed: false }; const talk = { remove: async () => ({ gone: true, left: false }) };
     let key = 0;
     for (const [storage, has, not] of [[h({ state: 'ok', status: { mode: 'legacy', backup: 'not_configured' } }, 'webdav'), /earlier versions/, /backup in/], [h({ state: 'ok', status: { mode: 'managed', backup: 'complete' } }, 'webdav'), /The backup in your connected storage keeps what it has/, /earlier versions/], [h({ state: 'ok', status: { mode: 'managed', backup: 'not_configured' } }, 'local'), /within 7 days/, /earlier versions|backup in/], [h({ state: 'down' }, null), /earlier versions/, /backup in/]]) {
       await t.mount(t.React.createElement(DeleteQuestion, { key: ++key, turn: null, day: TODAY, talk, state, storage, onClose() {}, onGone() {} })); await t.waitFor(() => win(t));
