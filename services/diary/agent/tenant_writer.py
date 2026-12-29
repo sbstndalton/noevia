@@ -592,9 +592,9 @@ def connect(database, **kwargs) -> sqlite3.Connection:
 
 
 def rewrite(path) -> None:
-    """The database file written anew, so that nothing of what was deleted before is left between its pages: SQLite
-    only lets go of them. Done for a deletion; overwriting at every write would slow each one down. The caller holds the tenant's writer lock. A connection of its own: SQLite
-    attaches a scratch database for this, which `connect` refuses."""
+    """The database file written anew, so that nothing of what was deleted before is left between its pages: SQLite only
+    lets go of them. Done for a deletion; overwriting at every write would slow each one down. The caller holds the
+    tenant's writer lock. A connection of its own: SQLite attaches a scratch database for this, which `connect` refuses."""
     uid = tenant_of(path)
     if uid is not None and is_writer(uid) and not held(uid):
         raise LockOrderError("the database of a writer tenant is written anew without its writer lock")
