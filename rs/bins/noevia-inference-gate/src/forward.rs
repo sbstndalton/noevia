@@ -86,9 +86,29 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             return refuse(&gate, &parts, Refusal::TokenRequired);
         }
     }
+    let early_lane = crate::queue::lane_of_request(&gate, &parts.headers);
+    let (early_client, _) = crate::client_label_with_source(&parts.headers);
+    let is_wire_early =
+        crate::prefill_policy::AffinityLane::is_wire_client(early_lane, &early_client);
+    if is_wire_early {
+        // Strip X-Conversation-Id before admission/forwarding so Wire can never create router
+        // sessions or phantom hold_session pins.
+        parts.headers.remove("x-conversation-id");
+        // Fail closed before buffering or admission on any mutating non-chat endpoint.
+        if parts.method != Method::GET && path != "/v1/chat/completions" {
+            return refuse(&gate, &parts, Refusal::PathNotAllowed);
+        }
+    }
+    let body_cap = if is_wire_early {
+        gate.cfg
+            .max_body_bytes
+            .min(crate::prefill_policy::WIRE_MAX_BODY_BYTES)
+    } else {
+        gate.cfg.max_body_bytes
+    };
     let buffered = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
     let (outgoing, permit) = if buffered {
-        match read_body(&gate, body, &parts.headers).await {
+        match read_body(&gate, body, &parts.headers, body_cap).await {
             Ok((bytes, permit)) => (Outgoing::Buffered(bytes), permit),
             Err(refusal) => return refuse(&gate, &parts, refusal),
         }
@@ -459,7 +479,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         &parts,
                         &path,
                         &model,
-                        lane,
+                        effective_lane,
                         rerouted,
                         outgoing,
                         Some(guard),
@@ -494,7 +514,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         &parts,
                         &path,
                         &model,
-                        lane,
+                        effective_lane,
                         rerouted,
                         outgoing,
                         None,
@@ -834,8 +854,8 @@ async fn read_body(
     gate: &Arc<Gate>,
     mut body: Body,
     headers: &HeaderMap,
+    max: usize,
 ) -> Result<(Bytes, Option<OwnedSemaphorePermit>), Refusal> {
-    let max = gate.cfg.max_body_bytes;
     if let Some(length) = headers
         .get("content-length")
         .and_then(|v| v.to_str().ok())
@@ -1009,14 +1029,66 @@ async fn send_model_request(
     if let Some(g) = guard.as_mut() {
         g.set_affinity_lane(affinity_lane);
     }
+    let canon = gate.canon_model(model);
     if !path.ends_with("/chat/completions") {
         if affinity_lane == crate::prefill_policy::AffinityLane::Wire {
             if let Some(mut g) = guard {
                 g.mark_upstream_ended();
             }
-            return refuse(gate, parts, Refusal::InvalidJson);
+            return refuse(gate, parts, Refusal::PathNotAllowed);
         }
-        let outgoing = if gate.cfg.lane_slot_affinity {
+        let wire_active = gate.cfg.lane_slot_affinity
+            && gate
+                .cfg
+                .lane_slot_map
+                .effective_slot(crate::prefill_policy::AffinityLane::Wire)
+                .is_some();
+        let mut non_chat_lease: Option<crate::SlotLease> = None;
+        let outgoing = if wire_active {
+            if let Outgoing::Buffered(raw) = outgoing {
+                let mut val = match crate::prefill_policy::parse_json_for_slot_sanitization(&raw) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        if let Some(mut g) = guard {
+                            g.mark_upstream_ended();
+                        }
+                        return refuse(gate, parts, Refusal::InvalidJson);
+                    }
+                };
+                if gate.is_model_loaded(&canon) {
+                    let _ = gate.ensure_runtime_props(&canon).await;
+                }
+                let (decision, lease) = gate.reserve_slot(&canon, affinity_lane);
+                if let Some(lease) = lease {
+                    if let Some(g) = guard.as_mut() {
+                        g.set_slot_lease(lease);
+                    } else {
+                        non_chat_lease = Some(lease);
+                    }
+                }
+                let applied = crate::prefill_policy::apply_slot_to_body(
+                    &mut val,
+                    true,
+                    decision,
+                    affinity_lane,
+                );
+                if applied.mutated {
+                    match serde_json::to_vec(&val) {
+                        Ok(bytes) => Outgoing::Buffered(Bytes::from(bytes)),
+                        Err(_) => {
+                            if let Some(mut g) = guard {
+                                g.mark_upstream_ended();
+                            }
+                            return refuse(gate, parts, Refusal::InvalidJson);
+                        }
+                    }
+                } else {
+                    Outgoing::Buffered(raw)
+                }
+            } else {
+                outgoing
+            }
+        } else if gate.cfg.lane_slot_affinity {
             match sanitize_outgoing_json(outgoing) {
                 Ok(o) => o,
                 Err(_) => {
@@ -1030,6 +1102,7 @@ async fn send_model_request(
             outgoing
         };
         let mut resp = send(gate, parts, outgoing, guard, None, eof_watch, permit).await;
+        drop(non_chat_lease);
         attach_reroute_headers(&mut resp, rerouted.as_ref());
         return resp;
     }
@@ -1086,7 +1159,6 @@ async fn send_model_request(
     // `reasoning_effort`, respecting null/empty `reasoning_effort` and stripping stale `reasoning`.
     let mut body_mutated = normalize_reasoning_object(&mut body_val);
 
-    let canon = gate.canon_model(model);
     let requested_effort = body_val
         .get("reasoning_effort")
         .and_then(serde_json::Value::as_str)
@@ -1152,18 +1224,21 @@ async fn send_model_request(
         if gate.is_model_loaded(&canon) {
             let _ = gate.ensure_runtime_props(&canon).await;
         }
-        let (decision, lease) = gate.reserve_slot(&canon, affinity_lane);
-        if affinity_lane == crate::prefill_policy::AffinityLane::Wire && decision.assigned.is_none()
-        {
-            if let Some(mut g) = guard {
-                g.mark_upstream_ended();
+        let (decision, lease) = match gate.reserve_slot_checked(&canon, affinity_lane) {
+            Ok(pair) => pair,
+            Err(fail) => {
+                if let Some(mut g) = guard {
+                    g.mark_upstream_ended();
+                }
+                let r = match fail {
+                    crate::prefill_policy::WireSlotFailure::Busy => Refusal::EngineBusy,
+                    crate::prefill_policy::WireSlotFailure::Unavailable => {
+                        Refusal::EngineUnavailable
+                    }
+                };
+                return refuse(gate, parts, r);
             }
-            let r = match gate.wire_slot_failure_for(&canon) {
-                crate::prefill_policy::WireSlotFailure::Busy => Refusal::EngineBusy,
-                crate::prefill_policy::WireSlotFailure::Unavailable => Refusal::EngineUnavailable,
-            };
-            return refuse(gate, parts, r);
-        }
+        };
         if let Some(lease) = lease {
             if let Some(g) = guard.as_mut() {
                 g.set_slot_lease(lease);
@@ -1493,6 +1568,9 @@ async fn forward(
         .method(parts.method.clone())
         .uri(format!("{}{}", gate.cfg.upstream, path_and_query));
     let listed = connection_listed(&parts.headers);
+    let fwd_lane = crate::queue::lane_of_request(gate, &parts.headers);
+    let (fwd_client, _) = crate::client_label_with_source(&parts.headers);
+    let is_wire_fwd = crate::prefill_policy::AffinityLane::is_wire_client(fwd_lane, &fwd_client);
     if let Some(headers) = builder.headers_mut() {
         for (name, value) in &parts.headers {
             // The gate frames the forwarded body itself (its length or chunking), and answers
@@ -1500,7 +1578,8 @@ async fn forward(
             // itself what the body is: no `content-*` header of the caller goes on.
             let skip = !forwardable(name, &listed)
                 || GATE_HEADERS.contains(&name.as_str())
-                || (gate.cfg.emit_no_persist && name == crate::prefill_policy::NO_PERSIST_HEADER)
+                || ((gate.cfg.emit_no_persist || is_wire_fwd)
+                    && name == crate::prefill_policy::NO_PERSIST_HEADER)
                 || name == "host"
                 || name.as_str().starts_with("content-")
                 || name == "expect";
@@ -1518,9 +1597,13 @@ async fn forward(
         // `X-Noevia-No-Persist: 1` AFTER copying/filtering so neither caller-supplied `0`,
         // duplicate headers, nor `Connection: x-noevia-no-persist` can strip or override it.
         // When OFF, leave the wire strictly byte-identical to `origin/main`.
-        if gate.cfg.emit_no_persist {
-            let lane = crate::queue::lane_of_request(gate, &parts.headers);
-            let taint = crate::prefill_policy::classify_taint(lane, &parts.headers);
+        if is_wire_fwd {
+            headers.insert(
+                HeaderName::from_static(crate::prefill_policy::NO_PERSIST_HEADER),
+                axum::http::HeaderValue::from_static("1"),
+            );
+        } else if gate.cfg.emit_no_persist {
+            let taint = crate::prefill_policy::classify_taint(fwd_lane, &parts.headers);
             if crate::prefill_policy::should_emit_no_persist(true, taint) {
                 headers.insert(
                     HeaderName::from_static(crate::prefill_policy::NO_PERSIST_HEADER),

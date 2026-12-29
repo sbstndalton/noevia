@@ -83,12 +83,22 @@ impl AffinityLane {
     /// Derives the affinity lane from the gate's authenticated `Lane`, effective `Priority`, and
     /// sanitised client label. Unauthenticated `x-noevia-client` headers can NEVER escalate into
     /// `User`, `HermesAgent`, or `Agent`.
+    /// Returns true if `(lane, client)` belongs to the isolated wire lane (`t3-trial`).
+    /// Authenticated `User` and `HermesAgent` lanes are never downgraded, while any
+    /// `t3-trial` request on `Unproven` or `Agent` is locked into `Wire` (never silently
+    /// downgraded to `Agent` or `Background` if an agent token is present).
+    pub(crate) fn is_wire_client(lane: Lane, client: &str) -> bool {
+        client == "t3-trial" && lane != Lane::User && lane != Lane::HermesAgent
+    }
+
     pub(crate) fn from_request(lane: Lane, class: Priority, client: &str) -> Self {
+        if Self::is_wire_client(lane, client) {
+            return AffinityLane::Wire;
+        }
         match lane {
             Lane::User if class == Priority::User => AffinityLane::User,
             Lane::HermesAgent if class != Priority::Background => AffinityLane::HermesAgent,
             Lane::Agent if class != Priority::Background => AffinityLane::Agent,
-            Lane::Unproven if client == "t3-trial" => AffinityLane::Wire,
             Lane::Unproven if client == "n8n" => AffinityLane::N8n,
             _ => AffinityLane::Background,
         }
@@ -235,24 +245,38 @@ impl LaneSlotMap {
                 ));
             }
         }
-        if let Some(&wire_slot) = self.entries.get(&AffinityLane::Wire) {
-            let hermes_slot = self
-                .entries
-                .get(&AffinityLane::HermesAgent)
-                .copied()
-                .unwrap_or(1);
-            if wire_slot == hermes_slot {
+        self.validate_wire_isolation()
+    }
+
+    /// Checks that any configured `wire` slot is strictly isolated from `user` (default 0),
+    /// `hermes-agent` (default 1), and every other configured lane. Enforced whenever
+    /// `INFERENCE_GATE_LANE_SLOT_AFFINITY=1`, even if `reserve_user_slot` is false.
+    pub fn validate_wire_isolation(&self) -> Result<(), String> {
+        let Some(&wire_slot) = self.entries.get(&AffinityLane::Wire) else {
+            return Ok(());
+        };
+        let user_slot = self.entries.get(&AffinityLane::User).copied().unwrap_or(0);
+        if wire_slot == user_slot {
+            return Err(format!(
+                "INFERENCE_GATE_LANE_SLOT_MAP assigns wire lane to user's slot {user_slot}"
+            ));
+        }
+        let hermes_slot = self
+            .entries
+            .get(&AffinityLane::HermesAgent)
+            .copied()
+            .unwrap_or(1);
+        if wire_slot == hermes_slot {
+            return Err(format!(
+                "INFERENCE_GATE_LANE_SLOT_MAP assigns wire lane to hermes-agent's slot {hermes_slot}"
+            ));
+        }
+        for (&lane, &slot) in &self.entries {
+            if lane != AffinityLane::Wire && slot == wire_slot {
                 return Err(format!(
-                    "INFERENCE_GATE_LANE_SLOT_MAP assigns wire lane to hermes-agent's reserved slot {hermes_slot}"
+                    "INFERENCE_GATE_LANE_SLOT_MAP assigns lane {} to wire's dedicated slot {wire_slot}",
+                    lane.label()
                 ));
-            }
-            for (&lane, &slot) in &self.entries {
-                if lane != AffinityLane::Wire && slot == wire_slot {
-                    return Err(format!(
-                        "INFERENCE_GATE_LANE_SLOT_MAP assigns lane {} to wire's dedicated slot {wire_slot}",
-                        lane.label()
-                    ));
-                }
             }
         }
         Ok(())
@@ -318,48 +342,77 @@ pub fn choose_slot(
             reserved_user_slot,
         };
     }
-    let Some(preferred) = map.effective_slot(lane) else {
-        return SlotDecision {
-            assigned: None,
-            reserved_user_slot,
-        };
-    };
-    if preferred >= total {
-        return SlotDecision {
-            assigned: None,
-            reserved_user_slot,
-        };
-    }
-    if lane != AffinityLane::User && reserved_user_slot == Some(preferred) {
-        return SlotDecision {
-            assigned: None,
-            reserved_user_slot,
-        };
-    }
+    let wire_slot = map.effective_slot(AffinityLane::Wire);
     if lane == AffinityLane::Wire {
-        let user_slot = map.effective_slot(AffinityLane::User).unwrap_or(0);
-        let hermes_slot = map.effective_slot(AffinityLane::HermesAgent).unwrap_or(1);
-        let bg_slot = map.effective_slot(AffinityLane::Background);
-        if preferred == user_slot || preferred == hermes_slot || bg_slot == Some(preferred) {
+        if map.validate_wire_isolation().is_err() {
             return SlotDecision {
                 assigned: None,
                 reserved_user_slot,
             };
         }
-    } else if map.effective_slot(AffinityLane::Wire) == Some(preferred) {
+        let Some(preferred) = wire_slot else {
+            return SlotDecision {
+                assigned: None,
+                reserved_user_slot,
+            };
+        };
+        if preferred >= total
+            || reserved_user_slot == Some(preferred)
+            || busy_slots.get(&preferred).is_some_and(|&count| count > 0)
+        {
+            return SlotDecision {
+                assigned: None,
+                reserved_user_slot,
+            };
+        }
         return SlotDecision {
-            assigned: None,
+            assigned: Some(preferred),
             reserved_user_slot,
         };
     }
-    if busy_slots.get(&preferred).is_some_and(|&count| count > 0) {
+
+    let preferred = map.effective_slot(lane).filter(|&p| {
+        p < total
+            && wire_slot != Some(p)
+            && (lane == AffinityLane::User || reserved_user_slot != Some(p))
+    });
+    if let Some(p) = preferred {
+        if busy_slots.get(&p).copied().unwrap_or(0) == 0 {
+            return SlotDecision {
+                assigned: Some(p),
+                reserved_user_slot,
+            };
+        }
+    }
+    // When a dedicated wire slot is active within `0..total`, non-Wire lanes must NEVER omit
+    // `id_slot` (`-1` LRU), because upstream LRU could route them onto the wire slot without
+    // incrementing `slot_busy[wire_slot]`. Pin them to an eligible non-Wire slot instead.
+    if let Some(ws) = wire_slot.filter(|&w| w < total) {
+        let eligible = |s: usize| -> bool {
+            s < total && s != ws && (lane == AffinityLane::User || reserved_user_slot != Some(s))
+        };
+        if lane == AffinityLane::User {
+            let fallback = reserved_user_slot
+                .or(preferred)
+                .filter(|&s| eligible(s))
+                .or_else(|| (0..total).find(|&s| eligible(s)));
+            return SlotDecision {
+                assigned: fallback,
+                reserved_user_slot,
+            };
+        }
+        let free_non_wire =
+            (0..total).find(|&s| eligible(s) && busy_slots.get(&s).copied().unwrap_or(0) == 0);
+        let fallback = free_non_wire
+            .or(preferred)
+            .or_else(|| (0..total).find(|&s| eligible(s)));
         return SlotDecision {
-            assigned: None,
+            assigned: fallback,
             reserved_user_slot,
         };
     }
     SlotDecision {
-        assigned: Some(preferred),
+        assigned: None,
         reserved_user_slot,
     }
 }
@@ -385,23 +438,16 @@ pub fn wire_slot_failure(
     total_slots: Option<usize>,
     busy_slots: &BTreeMap<usize, usize>,
 ) -> WireSlotFailure {
-    if !affinity_enabled {
+    if !affinity_enabled || map.validate_wire_isolation().is_err() {
         return WireSlotFailure::Unavailable;
     }
     let Some(preferred) = map.effective_slot(AffinityLane::Wire) else {
         return WireSlotFailure::Unavailable;
     };
-    let Some(total) = total_slots else {
+    let Some(total) = total_slots.filter(|&n| n >= 2) else {
         return WireSlotFailure::Unavailable;
     };
-    let user_slot = map.effective_slot(AffinityLane::User).unwrap_or(0);
-    let hermes_slot = map.effective_slot(AffinityLane::HermesAgent).unwrap_or(1);
-    let bg_slot = map.effective_slot(AffinityLane::Background);
-    if preferred >= total
-        || preferred == user_slot
-        || preferred == hermes_slot
-        || bg_slot == Some(preferred)
-    {
+    if preferred >= total {
         return WireSlotFailure::Unavailable;
     }
     if busy_slots.get(&preferred).is_some_and(|&count| count > 0) {
@@ -420,22 +466,23 @@ pub fn enforce_wire_body_caps(body_val: &mut serde_json::Value, max_tokens_cap: 
         return false;
     };
     obj.insert("cache_prompt".to_owned(), serde_json::Value::Bool(false));
-    let clamped_max = obj
-        .get("max_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|&n| n > 0 && n <= max_tokens_cap)
-        .unwrap_or(max_tokens_cap);
+    let mut effective_cap = max_tokens_cap;
+    for key in ["max_tokens", "max_completion_tokens", "n_predict"] {
+        if let Some(n) = obj
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .filter(|&n| n > 0)
+        {
+            effective_cap = effective_cap.min(n);
+        }
+    }
     obj.insert(
         "max_tokens".to_owned(),
-        serde_json::Value::from(clamped_max),
+        serde_json::Value::from(effective_cap),
     );
     for alias in ["max_completion_tokens", "n_predict"] {
-        if let Some(cur) = obj.get(alias) {
-            let clamped = cur
-                .as_u64()
-                .filter(|&n| n > 0 && n <= max_tokens_cap)
-                .unwrap_or(max_tokens_cap);
-            obj.insert(alias.to_owned(), serde_json::Value::from(clamped));
+        if obj.contains_key(alias) {
+            obj.insert(alias.to_owned(), serde_json::Value::from(effective_cap));
         }
     }
     true
@@ -1480,5 +1527,91 @@ mod tests {
         // Non-object JSON must fail closed
         let mut bad = serde_json::json!([1, 2, 3]);
         assert!(!enforce_wire_body_caps(&mut bad, WIRE_MAX_TOKENS));
+    }
+    #[test]
+    fn non_wire_lanes_never_omit_slot_onto_wire_when_busy_or_unmapped() {
+        let map = LaneSlotMap::parse("user=0,hermes-agent=1,background=1,wire=2", 0).unwrap();
+        let mut busy = BTreeMap::new();
+        busy.insert(1, 1);
+
+        let d_bg = choose_slot(true, &map, true, Some(3), AffinityLane::Background, &busy);
+        assert_eq!(d_bg.assigned, Some(1));
+
+        let d_agent = choose_slot(
+            true,
+            &map,
+            true,
+            Some(3),
+            AffinityLane::Agent,
+            &BTreeMap::new(),
+        );
+        assert_eq!(d_agent.assigned, Some(1));
+        let d_n8n = choose_slot(true, &map, true, Some(3), AffinityLane::N8n, &busy);
+        assert_eq!(d_n8n.assigned, Some(1));
+
+        let mut user_busy = BTreeMap::new();
+        user_busy.insert(0, 1);
+        let d_user = choose_slot(true, &map, true, Some(3), AffinityLane::User, &user_busy);
+        assert_eq!(d_user.assigned, Some(0));
+    }
+
+    #[test]
+    fn wire_client_locked_even_with_agent_lane_and_rejects_agent_n8n_collision_and_lt2_slots() {
+        assert_eq!(
+            AffinityLane::from_request(Lane::Agent, Priority::Agent, "t3-trial"),
+            AffinityLane::Wire
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::Agent, Priority::Background, "t3-trial"),
+            AffinityLane::Wire
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::User, Priority::User, "t3-trial"),
+            AffinityLane::User
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::HermesAgent, Priority::Agent, "t3-trial"),
+            AffinityLane::HermesAgent
+        );
+
+        let c_agent = LaneSlotMap::parse("user=0,hermes-agent=1,agent=2,wire=2", 0).unwrap();
+        assert!(c_agent.validate_wire_isolation().is_err());
+        assert_eq!(
+            choose_slot(
+                true,
+                &c_agent,
+                false,
+                Some(3),
+                AffinityLane::Wire,
+                &BTreeMap::new()
+            )
+            .assigned,
+            None
+        );
+        assert_eq!(
+            wire_slot_failure(true, &c_agent, Some(3), &BTreeMap::new()),
+            WireSlotFailure::Unavailable
+        );
+
+        let remap = LaneSlotMap::parse("user=1,hermes-agent=2,wire=0", 0).unwrap();
+        let mut busy0 = BTreeMap::new();
+        busy0.insert(0, 1);
+        assert_eq!(
+            wire_slot_failure(true, &remap, Some(1), &busy0),
+            WireSlotFailure::Unavailable
+        );
+
+        let mut small = serde_json::json!({"max_completion_tokens": 120, "messages": []});
+        assert!(enforce_wire_body_caps(&mut small, WIRE_MAX_TOKENS));
+        assert_eq!(
+            small.get("max_tokens").and_then(serde_json::Value::as_u64),
+            Some(120)
+        );
+        assert_eq!(
+            small
+                .get("max_completion_tokens")
+                .and_then(serde_json::Value::as_u64),
+            Some(120)
+        );
     }
 }

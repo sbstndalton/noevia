@@ -762,9 +762,15 @@ impl Gate {
         (decision, lease)
     }
 
-    /// Classifies why a `Wire` request did not obtain a dedicated slot lease (fail-closed).
-    pub(crate) fn wire_slot_failure_for(&self, canon: &str) -> prefill_policy::WireSlotFailure {
-        let inner = self.lock();
+    /// Atomically reserves a slot under one lock acquisition, returning the exact
+    /// `WireSlotFailure` when `lane == AffinityLane::Wire` cannot obtain its dedicated slot.
+    pub(crate) fn reserve_slot_checked(
+        self: &Arc<Self>,
+        canon: &str,
+        lane: prefill_policy::AffinityLane,
+    ) -> Result<(prefill_policy::SlotDecision, Option<SlotLease>), prefill_policy::WireSlotFailure>
+    {
+        let mut inner = self.lock();
         let total_slots = inner
             .model_caps
             .get(canon)
@@ -777,12 +783,40 @@ impl Gate {
                 }
             });
         let busy = inner.slot_busy.get(canon).cloned().unwrap_or_default();
-        prefill_policy::wire_slot_failure(
+        let decision = prefill_policy::choose_slot(
             self.cfg.lane_slot_affinity,
             &self.cfg.lane_slot_map,
+            self.cfg.policy.reserve_user_slot,
             total_slots,
+            lane,
             &busy,
-        )
+        );
+        if lane == prefill_policy::AffinityLane::Wire && decision.assigned.is_none() {
+            return Err(prefill_policy::wire_slot_failure(
+                self.cfg.lane_slot_affinity,
+                &self.cfg.lane_slot_map,
+                total_slots,
+                &busy,
+            ));
+        }
+        let lease = decision.assigned.map(|slot| {
+            *inner
+                .slot_busy
+                .entry(canon.to_owned())
+                .or_default()
+                .entry(slot)
+                .or_insert(0) += 1;
+            let model_gen = *inner.slot_busy_gen.get(canon).unwrap_or(&0);
+            let global_gen = inner.slot_busy_global_gen;
+            SlotLease {
+                gate: Arc::clone(self),
+                model: canon.to_owned(),
+                slot,
+                model_gen,
+                global_gen,
+            }
+        });
+        Ok((decision, lease))
     }
 
     /// Current active reservation count for `(canon, slot)` (used by tests).
