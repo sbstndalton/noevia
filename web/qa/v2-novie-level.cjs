@@ -113,7 +113,15 @@ async function walk(browser, size, scheme) {
       // With a phone's keyboard open the talk needs that row.
       await page.setViewportSize({ width: size.width, height: 340 }); await box.focus(); await page.waitForTimeout(200);
       check(!(await page.locator(word).isVisible()), `${at}: with the keyboard open the level leaves its row to the talk`);
-      await fits('with the keyboard open', 150);
+      await fits('with the keyboard open', 140); await shot('9-keyboard');
+      // The words have exactly the room they have without it.
+      const room = await page.evaluate(() => {
+        const text = document.querySelector('[data-novie-box]'), level = document.querySelector('.nt-box .nt-level'), high = () => Math.round(document.querySelector('.nt-box .composer').getBoundingClientRect().height), wide = () => Math.round(text.getBoundingClientRect().width);
+        const parts = [...document.querySelectorAll('.nt-box .composer > *, .nt-box .nt-acts > *')].filter((e) => e.getClientRects().length).map((e) => `${e.tagName} ${e.className} ${Math.round(e.getBoundingClientRect().width)}`);
+        const now = [wide(), high()], next = level.nextSibling, at = level.parentElement; level.remove(); const without = [wide(), high()]; at.insertBefore(level, next); return { now, without, parts };
+      });
+      check(JSON.stringify(room.now) === JSON.stringify(room.without), `${at}: with the keyboard open the box is as it is without the level`, room);
+      console.log(`     ${at}: ${JSON.stringify(room)}`);
       await page.setViewportSize({ width: size.width, height: size.height }); await page.locator(word).waitFor({ timeout: 4000 });
       check(await page.locator(word).isVisible(), `${at}: and is back afterwards`);
     }
