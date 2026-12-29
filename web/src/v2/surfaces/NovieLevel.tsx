@@ -39,7 +39,7 @@ function Levels({ level, state, answering, isMobile, done }: { level: NovieLevel
   /** Under his finger. It is not set before her door says so. */
   const [over, setOver] = useState<string | null>(null);
   // Which levels there are can have changed without a choice of his: with another model of hers.
-  useEffect(() => { void level.look(); }, [level]);
+  useEffect(() => { level.read(); void level.look(); }, [level]);
   const { set, busy, why } = state;
   if (!set) return null;
   return (

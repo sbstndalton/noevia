@@ -109,6 +109,14 @@ async function walk(browser, size, scheme) {
     await shot('8-answering-open');
     await page.keyboard.press('Escape'); await page.locator(slider).waitFor({ state: 'detached' });
     await page.locator('[data-novie-stop]').click(); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 10000 });
+    if (size.width < 500) {
+      // Her question needs that row.
+      await box.fill('#command'); await page.keyboard.press('Enter');
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 8000 });
+      check(!(await page.locator(word).isVisible()), `${at}: while she asks something, the level leaves its row to that`);
+      await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 8000 });
+      check(await page.locator(word).isVisible(), `${at}: and is back afterwards`);
+    }
     for (const older of ['choices', 'days', true]) {
       await door(base, { older }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.locator('[data-novie-box]').waitFor(); await page.waitForTimeout(400);
       check(await page.locator(`[data-novie-level], ${slider}`).count() === 0, `${at}: an older door (${older}): nothing of it is there`);

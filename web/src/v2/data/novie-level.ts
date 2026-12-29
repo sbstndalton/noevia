@@ -96,6 +96,8 @@ export class NovieLevel {
       if (!answered) { this.known = null; this.put({ why: 'unknown' }); } else this.put({ set, why: set && set.now !== id ? 'refused' : null });
     } finally { this.put({ busy: false }); }
   }
+  /** What was said about his last choice is read: the menu opens anew. */
+  read(): void { if (this.state.why && !this.state.busy) this.put({ why: null }); }
   /** Until his choice is with her door: what he sends right after it is meant for the new level. Null when nothing is on its way. */
   settled(): Promise<void> | null { return this.going; }
 }

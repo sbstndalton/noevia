@@ -11,16 +11,13 @@
 .nt-levels-note { color: var(--text-muted); font-size: 14px; line-height: 1.45; text-wrap: pretty }
 .nt-levels-note:empty { display: none }
 .nt-levels-note[data-novie-level-why] { color: var(--text) }
-/* A narrow box: the words keep its whole width, and the level gets the row of the buttons below them, as while she answers. */
+/* A narrow box: the words keep its whole width, and the level gets the row of the buttons below them, as while she answers. That row costs the talk 44 px. On a low view (a phone's
+   keyboard, a phone on its side), while she asks something and while a new device asks, that room is needed: then the level is not there, and the box is as it was. */
 .nt-box { container: nt-box / inline-size }
 @container nt-box (max-width: 559px) {
-  .nt-box .composer:has(.nt-level) { flex-wrap: wrap }
-  .nt-box .composer:has(.nt-level) > textarea { flex: 1 0 100% }
-  .nt-box .composer:has(.nt-level) > .nt-plus ~ textarea { flex: 1 1 0 }
-  .nt-box .composer:has(.nt-level) > .comp-row { flex: 1 0 100%; display: flex; align-items: center }
-  /* With a phone's keyboard open the talk needs that row: he can choose before he writes, or when the keyboard is gone. */
-  :root[data-short-viewport] .nt-box .composer:has(> textarea:focus) .nt-level > *, :root[data-short-viewport] .nt-box .composer:has(> textarea:focus) .nt-level-word { display: none }
-  :root[data-short-viewport] .nt-box .composer:not([data-novie-composer="waits"]):has(> textarea:focus):has(.nt-level) { flex-wrap: nowrap }
-  :root[data-short-viewport] .nt-box .composer:not([data-novie-composer="waits"]):has(> textarea:focus):has(.nt-level) > textarea { flex: 1 1 0 }
-  :root[data-short-viewport] .nt-box .composer:not([data-novie-composer="waits"]):has(> textarea:focus):has(.nt-level) > .comp-row { flex: none }
+  :root[data-short-viewport] .nt-box .comp-row .nt-level, .nt[data-asks] .nt-box .comp-row .nt-level, .nt:has([data-novie-new-device]) .nt-box .comp-row .nt-level { display: none }
+  :root:not([data-short-viewport]) .nt:not([data-asks]):not(:has([data-novie-new-device])) .composer:has(.nt-level) { flex-wrap: wrap }
+  :root:not([data-short-viewport]) .nt:not([data-asks]):not(:has([data-novie-new-device])) .composer:has(.nt-level) > textarea { flex: 1 0 100% }
+  :root:not([data-short-viewport]) .nt:not([data-asks]):not(:has([data-novie-new-device])) .composer:has(.nt-level) > .nt-plus ~ textarea { flex: 1 1 0 }
+  :root:not([data-short-viewport]) .nt:not([data-asks]):not(:has([data-novie-new-device])) .composer:has(.nt-level) > .comp-row { flex: 1 0 100%; display: flex; align-items: center }
 }
