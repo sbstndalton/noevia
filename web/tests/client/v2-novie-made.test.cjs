@@ -245,3 +245,32 @@ test('saved it is bytes and nothing more, under its clean name: a page of hers n
     assert.deepEqual(made.map((b) => [b.type, b.size]), [['application/octet-stream', 18]]); assert.deepEqual(pressed, [['blob:made-up', 'x.html', '']]);
   });
 });
+
+test('fetching a file ends when nothing comes, never while bytes keep coming, and can be tried again', { timeout: 25_000 }, async () => {
+  await withDom(server, {}, async (d) => {
+    const { ASK_MS } = await d.ssr('/src/v2/lib/within.ts'), plan = file(1, 'plan.md', 'text/markdown', '# Plan'), m = madeUp([plan]), tab = await page(d, m), waits = [];
+    tab.made.deps.limit = (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; };
+    const due = () => waits.filter((w) => !w.off), over = async () => { assert.deepEqual(due().map((w) => w.ms), [ASK_MS]); const [w] = due(); w.off = true; await d.act(async () => { w.fn(); await tick(20); }); };
+    const how = () => tab.made.snapshot().open?.how, begin = (sel) => press(d, sel === 'again' ? d.q('[data-novie-made-again]') : card(d, 0).querySelector(sel));
+    let line; const text = { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }, comes = (words) => d.act(async () => { line.enqueue(new TextEncoder().encode(words)); await tick(20); });
+    // It never begins.
+    m.she.answer = () => new Promise(() => {});
+    await begin('.nt-made-look'); assert.equal(how(), 'fetching'); await over();
+    assert.deepEqual([how(), m.fetched().at(-1).signal.aborted], ['lost', true]); assert.match(d.q('[data-novie-made-open=lost]').textContent, /couldn’t be fetched/);
+    // Tried again it comes slowly: each piece begins the wait anew, and no older one ends it.
+    m.she.answer = () => new Response(new ReadableStream({ start(c) { line = c; } }), text);
+    await begin('again');
+    for (const piece of ['# ', 'Pl']) { const [before] = due(); await comes(piece); assert.deepEqual([before.off, due().length, how()], [true, 1, 'fetching']); }
+    await comes('an'); await d.act(async () => { line.close(); await tick(20); });
+    assert.deepEqual([how(), d.q('.nt-made-words').textContent, due().length], ['here', '# Plan', 0]); await shut(d);
+    // It stops in the middle, here on its way to be saved.
+    await begin('.nt-made-save'); await comes('# Pl'); assert.equal(tab.made.snapshot().cards.a_0000000001, 'fetching'); await over();
+    assert.deepEqual([tab.made.snapshot().cards.a_0000000001, m.saved, m.fetched().at(-1).signal.aborted], ['lost', [], true]);
+    m.she.answer = null; await begin('.nt-made-save'); assert.deepEqual([m.saved, due().length], [[['plan.md', '# Plan']], 0]);
+    // A refusal whose reason never comes, and more than a file of hers may have.
+    m.she.answer = () => new Response(new ReadableStream({ start() {} }), { status: 409 });
+    await begin('.nt-made-look'); await over(); assert.equal(how(), 'lost');
+    m.she.answer = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(5 * 1024 * 1024 + 1)); } }), text);
+    await begin('again'); assert.deepEqual([how(), due().length, m.fetched().at(-1).signal.aborted], ['lost', 0, true]);
+  });
+});

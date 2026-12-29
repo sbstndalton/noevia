@@ -2,6 +2,7 @@
 // fetched lives in this object only while it is open: no storage, no address of its own, gone with a lock and a sign-out.
 import { cleanFileName } from './novie-files';
 import { drawable, MOST as WALLED } from '../lib/wall';
+import { arrived, ASK_MS, realLater, within, type Later } from '../lib/within';
 
 /** What her door says is in a file, by what is in it. The page never goes by the name. */
 export type MadeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'application/pdf' | 'image/svg+xml' | 'text/html' | 'text/markdown' | 'text/plain' | 'application/octet-stream';
@@ -59,8 +60,11 @@ export interface MadeDeps {
   /** Her door wants a touch first. */
   locked: () => void;
   save: (bytes: Uint8Array<ArrayBuffer>, name: string) => void;
+  /** The timer that ends a line which hangs. */
+  limit?: Later;
 }
 const EMPTY: MadeState = { open: null, cards: {} };
+const codeIn = (bytes: Uint8Array): { code?: unknown } | null => { try { return JSON.parse(new TextDecoder().decode(bytes)) as { code?: unknown } | null; } catch { return null; } };
 class NotThere extends Error { constructor(readonly why: MadeFault) { super(why); } }
 
 export class NovieMadeStore {
@@ -123,16 +127,19 @@ export class NovieMadeStore {
   }
 
   private async fetched(it: Made, signal: AbortSignal): Promise<Got> {
+    const stop = new AbortController(), late = () => new NotThere('lost'), later = this.deps.limit ?? realLater;
+    signal.addEventListener('abort', () => stop.abort(), { once: true });
     // The name goes in a header, not in the address: that can end up in a log.
-    const res = await this.deps.fetch(`/api/novie-tab/made?made=${encodeURIComponent(it.made)}`, { cache: 'no-store', signal, headers: { 'x-novie-file': new URLSearchParams({ name: it.name }).toString() } });
+    const headers = { 'x-novie-file': new URLSearchParams({ name: it.name }).toString() };
+    const res = await within(ASK_MS, stop, () => this.deps.fetch(`/api/novie-tab/made?made=${encodeURIComponent(it.made)}`, { cache: 'no-store', signal: stop.signal, headers }), later, late);
+    const bytes = await arrived(res, LARGEST, stop, later, late);
     if (!res.ok) {
-      const said = await res.json().catch(() => null) as { code?: unknown } | null;
+      const said = codeIn(bytes);
       if (said?.code === 'locked' && !signal.aborted) this.deps.locked();
       throw new NotThere(said?.code === 'not_found' ? 'gone' : 'lost');
     }
-    const bytes = new Uint8Array(await res.arrayBuffer());
     // Her door says the exact size: another one is not her file, or not all of it.
-    if (bytes.length !== it.size || bytes.length > LARGEST) throw new NotThere('lost');
+    if (bytes.length !== it.size) throw new NotThere('lost');
     return { bytes, type: res.headers.get('content-type') ?? '' };
   }
 }
