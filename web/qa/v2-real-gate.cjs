@@ -8,6 +8,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
+const { pressed } = require('./steady.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const ONLY = process.env.QA_ONLY || '';
@@ -62,7 +63,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         const g = await open(size, 2, true);
         check(await g.on(1000), `${at} a request that fits can be allowed without any scrolling`);
         check(await g.p.evaluate(() => window.early) >= 1 && g.answers.length === 0, `${at} pressed in the moment it came on: no answer`, g.answers);
-        await (size.touch ? g.allow.tap() : g.allow.click()); await g.p.waitForTimeout(300);
+        await pressed(g.allow, { touch: size.touch }); await g.p.waitForTimeout(300);
         check(g.answers.join() === 'approve', `${at} the same button half a second later: one answer`, g.answers);
         return g;
       },

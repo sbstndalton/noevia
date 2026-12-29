@@ -8,7 +8,7 @@
 // - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
-const { steady } = require('./steady.cjs');
+const { steady, pressed } = require('./steady.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -161,7 +161,7 @@ async function walk(browser, size, scheme) {
     await fits('question');
     await shot('5-question');
     const before = (await door(base)).touches;
-    await (await steady(page.locator('[data-novie-allow]'))).click();
+    await pressed(page.locator('[data-novie-allow]'));
     await answered(4);
     check((await door(base)).touches === before + 1, `${at}: allowed with a touch of its own`);
     check(/You allowed it, this once\./.test(await page.locator('.nt').innerText()) && /The folder is gone/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: and it ran`);
