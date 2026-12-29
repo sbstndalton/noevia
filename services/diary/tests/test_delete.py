@@ -804,6 +804,50 @@ def test_in_any_file_the_day_goes_and_every_other_line_stays_where_it_was_or_not
     assert cut > 1000 and refused > 200
 
 
+def test_an_entry_that_lost_its_first_line_does_not_take_the_one_above_with_it():
+    above, broken = entry("two", B), f"what is left of it\n\n<!-- xid:{A} -->\n"
+    assert deletion.without_entry(f"{above}\n{broken}", A) is None
+    assert deletion.without_entry(f"{above}\n{broken}", B) == f"### 09:00\n\n{broken}"
+
+
+@pytest.mark.parametrize("head", ["# 2030-05-05", "# Notes", "## Garden", "### 10:00"])
+def test_an_entry_with_a_heading_of_his_inside_is_not_guessed_at(head):
+    text = entry("one", A).replace("**Assistant:**", f"{head}\n\nof something else\n\n**Assistant:**")
+    assert head in text and deletion.without_entry(text, A) is None
+
+
+def test_the_heading_of_the_day_goes_with_its_last_message_only_when_it_says_nothing_of_his():
+    for head, goes in ((fmt.canonical_day_header(D1), True), ("## May 4, 2030 \u2014 The garden", False), ("## Sat, May 4, 2030", False)):
+        assert deletion.without_entry(f"{head}\n\n{entry('one', A)}", A) == ("" if goes else f"{head}\n"), head
+
+
+def test_in_any_file_a_message_goes_and_every_other_line_stays_where_it_was_or_nothing_is_cut():
+    """Also with entries that he has taken apart by hand: a mark without its first line, a first line without its mark."""
+    rnd, cut, refused = random.Random(7), 0, 0
+    loose = ["**Me:** without a mark", f"<!-- xid:{B} -->", f"<!-- xid:{C} -->", *LINES]
+
+    def shown(text, own):
+        def made(line):  # a heading as the service writes it goes when nothing is under it; the lines under one tell if it was missed
+            day = days.day_of_heading(line)
+            return line.startswith("### ") or day and line.strip() == fmt.canonical_day_header(day)
+        return Counter((whose, line) for line, whose in zip(text.split("\n"), days.owners(text, D1)) if line.strip() and line not in own and not made(line))
+    for n in range(8000):
+        def some():
+            return [line.replace("his line", f"his line {rnd.random():.9f}") for line in rnd.choices(loose, k=rnd.randint(0, 6))]
+        mine = ["**Me:** the words that go", "", "**Assistant:** the note that goes", "", f"<!-- xid:{A} -->"]
+        if n % 5 == 0:
+            mine = mine[1:]
+        text = "\n".join([*some(), *entry("two", B).split("\n"), *some(), "### 09:00", "", *mine, *some(), *entry("three", C).split("\n"), *some()])
+        left = deletion.without_entry(text, A)
+        if left is None:
+            refused += 1
+            continue
+        cut += 1
+        assert shown(left, mine) == shown(text, mine), text
+        assert "the words that go" not in left and "the note that goes" not in left and Counter(fmt.MARKER_RE.findall(left)) == Counter(x for x in fmt.MARKER_RE.findall(text) if x != A), text
+    assert cut > 4000 and refused > 1000
+
+
 def away(*a, **k):
     raise httpx.ConnectError("away", request=httpx.Request("GET", "https://qa-cloud.invalid/"))
 

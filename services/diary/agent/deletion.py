@@ -66,13 +66,18 @@ def _joined(before: List[str], after: List[str]) -> str:
 
 
 def without_entry(text: str, xid: str) -> Optional[str]:
-    """`text` without this entry, and without the headings that stood over nothing else. Not a character of anything else
-    changes but blank lines where it stood. None: it is there in a shape nobody can cut out safely (changed by hand)."""
+    """`text` without this entry, and without the headings that stood over nothing else and say nothing of his. Not a
+    character of anything else changes but blank lines where it stood, and no line gets another day: no heading is inside
+    what is cut, and the day's own only goes when the next line begins a day. None: it is there in a shape nobody can cut
+    out safely (changed by hand)."""
     while xid in marks(text):
         bounds = fmt._exchange_bounds(text, xid)
         if bounds is None or bounds[0][bounds[2]].strip() != f"<!-- xid:{xid} -->":
             return None
         lines, start, end = bounds
+        # Without its own first line the search for the beginning ends in the entry above; and a heading begins something else.
+        if any(fmt.MARKER_RE.search(line) or re.match(r"#{1,3} ", line) for line in lines[start:end]):
+            return None
 
         def above(at: int) -> int:
             return next((i for i in range(at - 1, -1, -1) if lines[i].strip()), -1)
@@ -81,7 +86,8 @@ def without_entry(text: str, xid: str) -> Optional[str]:
         head = above(start)
         if head >= 0 and fmt.SUB_HEADER_RE.match(lines[head]) and (day_ends or re.match(r"#{1,3} ", lines[rest])):
             start, head = head, above(head)
-            if head >= 0 and day_ends and lines[head].startswith("## ") and day_of_heading(lines[head]) is not None:
+            named = day_of_heading(lines[head]) if head >= 0 and day_ends and lines[head].startswith("## ") else None
+            if named and lines[head].strip() == fmt.canonical_day_header(named):  # one with a title of his own stays
                 start = head
         text = _joined(lines[:start], lines[end + 1:])
     return text
