@@ -203,12 +203,78 @@ pub struct Look {
     pub parts: Vec<Part>,
 }
 
-/// One checklist item in a `list` value (Section 15: `{"text", "done"}`).
+/// Whose line it is. A line of them both has no mark at all.
+#[derive(Clone)]
+pub enum Whose {
+    Him,
+    Her,
+    /// A mark this server doesn't know, exactly as her door said it, so that it goes back there unchanged. A page only
+    /// learns that there is one. It may be anybody's, so he can't tick the line.
+    Unknown(Value),
+}
+
+impl Whose {
+    /// What a page is told.
+    fn word(&self) -> &'static str {
+        match self {
+            Whose::Him => "him",
+            Whose::Her => "her",
+            Whose::Unknown(_) => "unknown",
+        }
+    }
+
+    fn for_door(&self) -> Value {
+        match self {
+            Whose::Unknown(as_said) => as_said.clone(),
+            known => json!(known.word()),
+        }
+    }
+}
+
+impl Serialize for Whose {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.word())
+    }
+}
+
+/// `both` is the same as no mark. Anything unknown is kept as unknown: one new word must not cost him the whole list.
+fn mark<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Whose>, D::Error> {
+    let said = Value::deserialize(from)?;
+    Ok(match said.as_str() {
+        Some("him") => Some(Whose::Him),
+        Some("her") => Some(Whose::Her),
+        Some("both") => None,
+        _ => Some(Whose::Unknown(said)),
+    })
+}
+
+/// One checklist item in a `list` value (Section 15: `{"text", "done"}`, and `whose` when it is only his or only hers).
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListItem {
     pub text: PlainLine<MAX_ITEM_TEXT>,
     pub done: bool,
+    #[serde(
+        default,
+        deserialize_with = "mark",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub whose: Option<Whose>,
+}
+
+impl ListItem {
+    /// He ticks what is his and what is theirs together, and nothing else.
+    fn is_his_to_tick(&self) -> bool {
+        matches!(self.whose, None | Some(Whose::Him))
+    }
+
+    fn for_door(&self) -> Value {
+        let mut item = json!({"text": self.text, "done": self.done});
+        if let (Some(whose), Some(o)) = (&self.whose, item.as_object_mut()) {
+            o.insert("whose".into(), whose.for_door());
+        }
+        item
+    }
 }
 
 /// Checked list of checklist items (up to 200 items).
@@ -388,6 +454,57 @@ fn check_snapshot(raw: RawSnapshot) -> Result<CheckedThing, Refusal> {
     })
 }
 
+/// What her door gets for his change `set` of the version `now`, or `bad_thing`: he ticks and unticks what is his to tick
+/// and adds lines at the end, for both or only for himself. Every line that is there keeps its words, its place and its mark:
+/// one sent without a mark stays as it is, one sent with another is refused.
+fn his_change(now: &Values, set: Values) -> Result<Value, Refusal> {
+    let refused = || Refusal::code(Code::BadThing);
+    let mut out = serde_json::Map::new();
+    for (name, ThingValue(ListItems(new))) in set.0 {
+        let Some(ThingValue(ListItems(old))) = now.0.get(&name) else {
+            return Err(refused());
+        };
+        if new.len() < old.len() {
+            return Err(refused());
+        }
+        let mut items = Vec::with_capacity(new.len());
+        for (i, item) in new.iter().enumerate() {
+            let Some(kept) = old.get(i) else {
+                if !item.is_his_to_tick() {
+                    return Err(refused());
+                }
+                items.push(item.for_door());
+                continue;
+            };
+            let word = |x: &ListItem| x.whose.as_ref().map(Whose::word);
+            let same_line =
+                kept.text == item.text && (item.whose.is_none() || word(kept) == word(item));
+            if !same_line || (kept.done != item.done && !kept.is_his_to_tick()) {
+                return Err(refused());
+            }
+            // With the mark as her door said it.
+            items.push(
+                ListItem {
+                    done: item.done,
+                    ..kept.clone()
+                }
+                .for_door(),
+            );
+        }
+        out.insert(name.into(), Value::Array(items));
+    }
+    Ok(Value::Object(out))
+}
+
+/// Somebody was faster: nothing is saved, and the page gets the version there is.
+fn changed(newest: &CheckedThing) -> axum::response::Response<Body> {
+    let mut out = json!(newest);
+    if let Some(o) = out.as_object_mut() {
+        o.insert("changed".into(), json!(true));
+    }
+    reply::json(StatusCode::CONFLICT, &out, true)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThingPostRaw {
@@ -487,6 +604,11 @@ pub async fn get(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         _ => return Err(bad_request()),
     };
     let _place = place(&settings.shorts).await?;
+    ok(json!(present(settings, &pass, &id).await?))
+}
+
+/// One thing as it is now at her door, checked.
+async fn present(settings: &Settings, pass: &Pass, id: &Id) -> Result<CheckedThing, Refusal> {
     let ask = Ask::new("thing", json!({"pass": pass.secret(), "thing": id}));
     match only(door::once(settings, ask).await?)? {
         Event::Thing {
@@ -498,24 +620,23 @@ pub async fn get(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
             at,
             back,
             last,
-        } if thing == id => {
-            let checked = check_snapshot(RawSnapshot {
-                thing,
-                rev,
-                look,
-                values,
-                by,
-                at,
-                back,
-                last,
-            })?;
-            ok(json!(checked))
-        }
+        } if thing == *id => check_snapshot(RawSnapshot {
+            thing,
+            rev,
+            look,
+            values,
+            by,
+            at,
+            back,
+            last,
+        }),
         _ => Err(Refusal::Odd),
     }
 }
 
-/// `POST /api/novie-tab/thing`: sends his edits (`set`) or one step back (`back: true`) to her door.
+/// `POST /api/novie-tab/thing`: sends his edits (`set`) or one step back (`back: true`) to her door. Whose line is whose is
+/// never taken from the page: his edit is held against the version her door has, and one that isn't his to make never gets
+/// there. `base` ties the save to that version, so nothing can change in between.
 pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let pass = need(pass)?;
     let read = crate::account_routes::read_body(body, MAX_BYTES + 1024)
@@ -528,6 +649,11 @@ pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let _place = place(&settings.shorts).await?;
     let (req_id, base, is_back, ask) = match action {
         ThingAction::Set { thing, base, set } => {
+            let now = present(settings, &pass, &thing).await?;
+            if now.rev != base {
+                return Ok(changed(&now));
+            }
+            let set = his_change(&now.values, set)?;
             let ask = Ask::new(
                 "thing-set",
                 json!({"pass": pass.secret(), "thing": thing, "base": base, "set": set}),
@@ -585,11 +711,7 @@ pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
                 back,
                 last,
             })?;
-            let mut out = json!(checked);
-            if let Some(o) = out.as_object_mut() {
-                o.insert("changed".into(), json!(true));
-            }
-            Ok(reply::json(StatusCode::CONFLICT, &out, true))
+            Ok(changed(&checked))
         }
         _ => Err(Refusal::Odd),
     }
@@ -888,6 +1010,94 @@ mod tests {
             })),
             Some("bad_thing")
         );
+    }
+
+    fn list(items: Value) -> Values {
+        validate_values(json!({"items": items}))
+            .map_err(|e| e.word())
+            .unwrap()
+    }
+
+    /// What a page is told of a mark, and that no word of hers costs him the list.
+    #[test]
+    fn a_mark_is_his_hers_or_unknown_and_together_has_none() {
+        let told = |whose: Value| json!(list(json!([{"text": "Lamp", "done": false, "whose": whose}])))["items"][0].clone();
+        assert_eq!(told(json!("him"))["whose"], "him");
+        assert_eq!(told(json!("her"))["whose"], "her");
+        assert_eq!(told(json!("both")), json!({"text": "Lamp", "done": false}));
+        for odd in [json!("them"), json!("Him"), json!(""), json!(null), json!(7), json!(["him"]), json!({"a": "him"})] {
+            assert_eq!(told(odd.clone())["whose"], "unknown", "{odd}");
+        }
+        // An old list is told as it always was.
+        assert_eq!(json!(list(sample_values()["items"].clone())), sample_values());
+    }
+
+    #[test]
+    fn he_changes_only_what_is_his_to_change() {
+        let now = json!([
+            {"text": "Together", "done": false},
+            {"text": "His", "done": false, "whose": "him"},
+            {"text": "Hers", "done": false, "whose": "her"},
+            {"text": "New word", "done": true, "whose": {"of": "them"}}
+        ]);
+        let page = json!(list(now.clone()))["items"].clone();
+        let change = |edit: &dyn Fn(&mut Vec<Value>)| {
+            let mut items = page.as_array().unwrap().clone();
+            edit(&mut items);
+            his_change(&list(now.clone()), list(Value::Array(items))).map_err(|e| e.word())
+        };
+
+        // His own and theirs together; a mark this server doesn't know goes back as it came.
+        let got = change(&|v| {
+            v[0]["done"] = json!(true);
+            v[1]["done"] = json!(true);
+            v.push(json!({"text": "Added", "done": false}));
+            v.push(json!({"text": "Added too", "done": true, "whose": "him"}));
+            v.push(json!({"text": "Added both", "done": false, "whose": "both"}));
+        })
+        .unwrap();
+        assert_eq!(
+            got["items"],
+            json!([
+                {"text": "Together", "done": true},
+                {"text": "His", "done": true, "whose": "him"},
+                {"text": "Hers", "done": false, "whose": "her"},
+                {"text": "New word", "done": true, "whose": {"of": "them"}},
+                {"text": "Added", "done": false},
+                {"text": "Added too", "done": true, "whose": "him"},
+                {"text": "Added both", "done": false}
+            ])
+        );
+
+        // Nothing said of a mark (a page from before): it stays, and so does who may tick it.
+        let kept = change(&|v| {
+            for item in v.iter_mut() {
+                item.as_object_mut().unwrap().remove("whose");
+            }
+            v[1]["done"] = json!(true);
+        })
+        .unwrap();
+        let marks: Vec<_> = kept["items"].as_array().unwrap().iter().map(|i| i["whose"].clone()).collect();
+        assert_eq!(marks, [json!(null), json!("him"), json!("her"), json!({"of": "them"})]);
+
+        type Edit = Box<dyn Fn(&mut Vec<Value>)>;
+        let refused: Vec<(&str, Edit)> = vec![
+            ("ticks hers", Box::new(|v| v[2]["done"] = json!(true))),
+            ("unticks an unknown one", Box::new(|v| v[3]["done"] = json!(false))),
+            ("says hers is his, and ticks it", Box::new(|v| { v[2]["whose"] = json!("him"); v[2]["done"] = json!(true); })),
+            ("leaves her mark out, and ticks it", Box::new(|v| { v[2].as_object_mut().unwrap().remove("whose"); v[2]["done"] = json!(true); })),
+            ("makes a common one his", Box::new(|v| v[0]["whose"] = json!("him"))),
+            ("gives his away", Box::new(|v| v[1]["whose"] = json!("her"))),
+            ("adds one for her", Box::new(|v| v.push(json!({"text": "X", "done": false, "whose": "her"})))),
+            ("adds one with an unknown mark", Box::new(|v| v.push(json!({"text": "X", "done": false, "whose": "x"})))),
+            ("rewrites one", Box::new(|v| v[0]["text"] = json!("Else"))),
+            ("takes one away", Box::new(|v| { v.pop(); })),
+        ];
+        for (what, edit) in refused {
+            assert_eq!(change(&*edit).err(), Some("bad_thing"), "{what}");
+        }
+        let other = validate_values(json!({"other": []})).map_err(|e| e.word()).unwrap();
+        assert_eq!(his_change(&list(now.clone()), other).map_err(|e| e.word()).err(), Some("bad_thing"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, HardDrive, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -378,15 +378,17 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
 }
 
 /** The composer's "Add files" for a chat that belongs to a project: the files go into the project, with the same
- *  progress and limits as the Files card. Renders the hidden picker and the progress lines; the menu item clicks the picker. */
-export function ProjectUploadStrip({ project, inputRef, api = realUploadApi }: { project: Project; inputRef: RefObject<HTMLInputElement | null>; api?: UploadApi }) {
-  const t = useT();
+ *  progress and limits as the Files card. Shows the progress lines; the file field is the composer's own, because this part may still be on its way when he
+ *  presses. `picks` counts his choices, `take` hands over what he chose for this project, once. */
+export function ProjectUploadStrip({ project, picks, take, api = realUploadApi }: { project: Project; picks: number; take: (projectId: string) => File[]; api?: UploadApi }) {
   const { refresh } = useWorkspace();
   const uploads = useProjectUploads(project, refresh, api);
-  return (
-    <>
-      <input ref={inputRef} type="file" multiple hidden aria-label={t('projects.files.chooseToProject')} onChange={(e) => { const chosen = Array.from(e.target.files || []); e.target.value = ''; void uploads.addFiles(chosen); }} />
-      <UploadList rows={uploads.rows} onClear={uploads.clear} />
-    </>
-  );
+  const add = useRef(uploads.addFiles); add.current = uploads.addFiles;
+  const { busy } = uploads;
+  useEffect(() => {
+    if (busy) return; // one upload at a time: what he chooses meanwhile waits its turn
+    const files = take(project.id);
+    if (files.length) void add.current(files);
+  }, [picks, project.id, take, busy]);
+  return <UploadList rows={uploads.rows} onClear={uploads.clear} />;
 }

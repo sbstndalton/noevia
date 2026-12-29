@@ -930,6 +930,9 @@ pub enum Event {
         /// Revisions of active things in this chat. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRevs>,
+        /// Whether a line of a list can be marked as his or hers. Without it the page offers no such choice.
+        #[serde(default, deserialize_with = "if_good")]
+        whose: Option<bool>,
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
