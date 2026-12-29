@@ -1744,25 +1744,6 @@ test('his answer was on its way and no word came back, and she asks the next thi
   });
 });
 
-test('Send with a finger leaves the focus in his box, so that the keyboard stays; a mouse, a key, another field and Stop do as before', async () => {
-  await withDom(server, {}, async (d) => {
-    const m = madeUp(); await page(d, m);
-    const box = d.q('[data-novie-box]'), send = () => d.q('[data-novie-send]');
-    const held = (at, pointer) => { const p = new d.w.MouseEvent('pointerdown', { bubbles: true, cancelable: true }); Object.defineProperty(p, 'pointerType', { value: pointer }); const e = new d.w.MouseEvent('mousedown', { bubbles: true, cancelable: true }); if (pointer) at.dispatchEvent(p); at.dispatchEvent(e); return [p.defaultPrevented, e.defaultPrevented]; };
-    await d.setValue(box, 'hello'); box.focus();
-    assert.deepEqual(held(send(), 'touch'), [false, true], 'a finger: the touch itself is never held back');
-    for (const pointer of ['mouse', 'pen', null]) assert.deepEqual(held(send(), pointer), [false, false], String(pointer));
-    box.blur();
-    assert.deepEqual(held(send(), 'touch'), [false, false], 'he was not writing');
-    box.focus(); await d.click(send());
-    const stop = d.q('[data-novie-stop]'); assert.ok(stop, 'she is at it');
-    assert.deepEqual(held(stop, 'touch'), [false, false], 'Stop');
-    await d.setValue(box, 'and more');
-    assert.equal(send().dataset.novieSend, 'later');
-    assert.deepEqual(held(send(), 'touch'), [false, true], 'the Send that waits for her');
-  });
-});
-
 test('her card, for who hears it: a second press says it again, the way on takes the focus without a pointer, and once all was seen it says that he can allow', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card({ command: `ls${'\n'.repeat(90)}rm` }) });

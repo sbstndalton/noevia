@@ -82,12 +82,6 @@ async function one(browser, touch) {
     };
     const his = () => page.evaluate(() => { const b = document.querySelector('[data-novie-box]'); return { focus: document.activeElement === b, draft: b.value }; });
 
-    // Send: with a finger the keyboard stays, and what he wrote has gone off, once.
-    {
-      await box.fill('Hello Novie'); await box.focus(); await wait(300); const send = page.locator('[data-novie-send]'), sent = async () => (await door()).heard.filter((x) => x.do === 'send').length, was = await sent(), did = await press(send); await wait(400);
-      const now = await his(), many = (await sent()) - was;
-      check(many === 1 && now.draft === '' && (now.focus || !touch), `${at}: Send sends once${touch ? ', and the keyboard stays' : ''}`, { many, now, did });
-    }
     for (const [name, button, choice] of [['Allow once', allow, 'once'], ['Deny', deny, 'deny']]) {
       const from = await asks('#command'), did = await press(button), away = await gone(), got = await answers(from), now = await his(), [down, click] = [did.find((d) => d[0] === 'pointerdown'), did.find((d) => d[0] === 'click')];
       check(!!down && !!click && down[1] !== null && down[1] === click[1], `${at}: the keyboard is open, "${name}" stands where it stood when the finger came down`, did);

@@ -1,6 +1,6 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton, type Missed } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
@@ -769,12 +769,6 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
   const ready = files.every((f) => f.id !== null);
   const something = !!draft.trim() || files.length > 0;
-  // Sent with a finger, the keyboard stays, as in every messenger: he goes on writing. Only for Send, and only when his box had the focus. A mouse and a key do as before.
-  const finger = useRef(false);
-  const goesOn = {
-    onPointerDown: (e: PointerEvent) => { finger.current = e.pointerType === 'touch'; },
-    onMouseDown: (e: MouseEvent) => { if (finger.current && document.activeElement === box.current) e.preventDefault(); finger.current = false; },
-  };
   // On a computer the box is ready to write in; on a phone that would push the keyboard into view.
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -860,7 +854,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
           <div className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
-          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready} {...goesOn}>{t('novie.send.later')}</button>
+          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready}>{t('novie.send.later')}</button>
             : speak
               ? (
                 <button type="button" className="send stop" data-novie-speak={at} aria-label={t(listening ? 'novie.hear.stop' : 'novie.hear.start')} title={t(listening ? 'novie.hear.stop' : 'novie.hear.start')}
@@ -868,7 +862,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
                   {listening ? <Square className="i s fill-current" strokeWidth={2} aria-hidden /> : <Mic className="i s" aria-hidden />}
                 </button>
               )
-              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready} {...goesOn}><ArrowUp className="i s" /></button>}
+              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready}><ArrowUp className="i s" /></button>}
           </div>
         </div>
       </form>
