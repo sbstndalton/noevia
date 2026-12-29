@@ -105,12 +105,12 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   await page.evaluate((s) => { const el = document.querySelector('.nt-scroll'), m = document.querySelector(s); el.scrollTop += m.getBoundingClientRect().top - el.getBoundingClientRect().top - 60; }, msg(3)); await quiet(page); await page.waitForTimeout(150);
   const was = await topOf(page, words(3)), under = await topOf(page, words(4)); await point(3); await shot('his');
   const his = await inReach(page, copy(3)); check(!his, `${name}: his has it too`, his);
-  check(Math.abs(await topOf(page, words(3)) - was) <= 1, `${name}: his message stays where it is`);
+  const went = was - await topOf(page, words(3)); check(Math.abs(went) <= 1 || (how.h < 400 && went > 0 && went <= 60), `${name}: his message stays where it is, or gives way just as far as its row needs`, String(went));
   if (!how.phone) check(Math.abs(await topOf(page, words(4)) - under) <= 1, `${name}: and so does what follows`);
   if (!his) { await page.locator(copy(3)).click(); check(await paste() === 'Second question, and how is **she**?', `${name}: his is copied as he typed it`); await page.waitForTimeout(1700); }
   if (how.phone) { await point(3); check(await page.locator(`${msg(3)}[data-open]`).count() === 0, `${name}: another tap hides it`); }
   else {
-    await page.mouse.move(5, 5); await page.evaluate(() => document.activeElement?.blur()); await page.locator(copy(4)).focus(); await page.waitForTimeout(250);
+    await page.mouse.move(5, 5); await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Tab'); await page.locator(copy(4)).focus(); await page.waitForTimeout(250);
     check(await page.evaluate((s) => getComputedStyle(document.querySelector(s).closest('.nt-row')).opacity, copy(4)) === '1', `${name}: the keyboard shows it too`); await page.evaluate(() => document.activeElement?.blur());
   }
 

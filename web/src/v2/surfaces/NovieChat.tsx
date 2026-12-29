@@ -398,9 +398,12 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   /** He has tapped a message for its time and "Copy": that moves nothing, and what he asked for is in view. */
   const tapped = useCallback((row: HTMLElement | null) => {
     touched.current = performance.now();
-    const el = scroll.current, low = way.current?.getBoundingClientRect().top;
-    const cut = el && row && low !== undefined ? Math.ceil(row.getBoundingClientRect().bottom - low) : 0;
-    if (el && cut > 0) el.scrollTop += cut;
+    const el = scroll.current, box = way.current?.getBoundingClientRect().top;
+    if (!el || !row || box === undefined) return;
+    // Where the way to his messages stands above the box, the row ends above that: "Copy" would lie under it.
+    const ways = way.current?.parentElement?.querySelector('[data-novie-ways][data-up]')?.getBoundingClientRect(), last = (row.querySelector('button') ?? row).getBoundingClientRect();
+    const low = ways && last.right > ways.left && last.left < ways.right ? Math.min(box, ways.top) : box, cut = Math.ceil(last.bottom - low);
+    if (cut > 0) el.scrollTop += cut;
   }, []);
   const older = async () => {
     remember();
