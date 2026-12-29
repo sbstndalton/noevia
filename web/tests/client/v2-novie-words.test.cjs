@@ -23,7 +23,7 @@ async function talk(d, { messages = TALK, older = null, earlier = [], approval =
       const p = url.replace('/api/novie-tab', ''); asked.push(p);
       if (p === '/status') return ok({ unlocked: true, until, novie: 'awake', wakes: null, runs, waiting: [], approval });
       if (/^\/history.*before=/.test(p)) { if (d.gate) await d.gate; return ok({ messages: d.earlier ?? earlier, older: d.stillOlder ?? null }); }
-      if (p.startsWith('/history')) return ok({ messages, older });
+      if (p.startsWith('/history')) return ok({ messages: [...messages, ...(d.more ?? [])], older });
       return new Response('{}', { status: 404 });
     },
     touch: async () => ({}), make: async () => ({}), uuid: () => 'u', tab: () => 't1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false },
@@ -60,6 +60,7 @@ test('every message says when it was and can be copied as it was written: his pl
     await d.click(p.of('m_2').querySelector('.md-code-bar button'));
     assert.equal(p.copies.at(-1), 'const a = 1;\n\nlet  b;');
     assert.equal(d.q('[data-novie-him]').textContent, 'How is **she**?', 'his bubble holds his words only');
+    await d.settle(1300);
   });
 });
 
@@ -179,6 +180,24 @@ test('a jump that waits for earlier messages is taken back by what he does meanw
     await d.act(async () => { page.el.dispatchEvent(new d.w.Event('wheel', { bubbles: true })); }); await page.to(300); await draws('a'); assert.equal(page.at(), 300, 'where he went himself');
     await comes(); assert.equal(page.at(), 1100, 'and what he reads stays');
   });
+  // "New from Novie", while it loads.
+  await slow(async ({ d, page, comes }) => {
+    d.more = [line('m_5', 'novie', 'Something new.')]; await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(20); });
+    page.el.scrollTo = ({ top }) => { page.el.scrollTop = top; }; await d.click(d.q('[data-novie-below]')); const end = page.at(); assert.equal(end, 1400);
+    await comes(); assert.equal(page.at(), 2200, 'at the end, where he went');
+  });
+  // The page moves without a key, a wheel or a finger on it (the bar at its side, a screen reader).
+  await slow(async ({ page, comes }) => { await page.to(300); await comes(); assert.equal(page.at(), 1100); });
+  // He sends something, now and while she answers.
+  await slow(async ({ d, p, page, comes }) => {
+    await d.act(async () => { p.tab.type('Hello'); void p.tab.send(); await tick(20); }); const at = page.at(); assert.equal(at, d.qa('[data-novie-message]').length * 400 - 600);
+    await comes(); assert.equal(page.at(), at + 800, 'at what he has just sent');
+  });
+  // He went to the end and presses again while it still loads: from there it is his last message; and pressed on, the one that is still to come.
+  await slow(async ({ d, page, his, comes }) => {
+    await d.click(d.q('[data-novie-jump=end]')); await his(); assert.equal(page.at(), 776); await his(); await his(); await d.act(() => new Promise((f) => { setTimeout(f, 400); }));
+    await comes(); assert.deepEqual([page.at(), d.q('[data-novie-met]').textContent], [0, 'Long ago']);
+  });
   // Only drawn again: it still goes there, and a second press doesn't end it.
   await slow(async ({ d, page, his, draws, comes }) => { await draws('a'); await his(); await d.act(() => new Promise((f) => { setTimeout(f, 400); })); await comes(); assert.deepEqual([page.at(), d.q('[data-novie-met]').textContent], [0, 'Long ago']); });
   // Nothing came: what he loads himself later is no answer to that press.
@@ -203,7 +222,7 @@ test('a jump is a way up: her next word doesn’t take him down again; a tap on 
 });
 
 test('a quotation keeps the numbers of a list, and holds nothing that can’t be seen; neither does a copy', async () => {
-  const text = 'A \u202Eevil\u202C z\u200Bw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot';
+  const text = 'A \u202Eevil\u202C z\u200Bw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot\n\n```\nlet a\u200Bb;\n\tc\n```';
   await withDom(server, {}, async (d) => {
     const p = await talk(d, { messages: [line('m_1', 'novie', text)] }), el = p.of('m_1').querySelector('[data-novie-words]');
     await p.select(textIn(d, el, 'A '), 0, textIn(d, el, 'dot'), 3); await d.click(p.quote());
@@ -211,7 +230,9 @@ test('a quotation keeps the numbers of a list, and holds nothing that can’t be
     await d.act(async () => { p.tab.type(''); await tick(); });
     await p.select(textIn(d, el, 'three'), 2, textIn(d, el, 'more'), 4); await d.click(p.quote());
     assert.equal(p.tab.snapshot().draft, '> ree\n> 4. four more\n\n', 'a piece of a line has no number');
-    await d.click(p.of('m_1').querySelector('[data-novie-copy]')); assert.equal(p.copies.at(-1), 'A evil zw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot');
+    await d.click(p.of('m_1').querySelector('.md-code-bar button')); assert.equal(p.copies.at(-1), 'let ab;\n\tc');
+    await d.click(p.of('m_1').querySelector('[data-novie-copy]')); assert.equal(p.copies.at(-1), 'A evil zw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot\n\n```\nlet ab;\n\tc\n```');
+    await d.settle(1300); // the code block says "Copied" that long
   });
 });
 

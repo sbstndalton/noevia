@@ -241,6 +241,11 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   /** When he last had a finger, the wheel or a key on the talk. */
   const hand = useRef(-Infinity);
   const byHand = () => performance.now() - hand.current < 1000;
+  /** A jump to his message before that waits for the earlier ones. Whatever he does himself takes it back, by one rule: a hand on the talk, a way he presses, a message he sends, and
+   *  any place where the page has not put itself. */
+  const goesBack = useRef<{ first: string | undefined } | null>(null);
+  const byHim = () => { hand.current = performance.now(); goesBack.current = null; };
+  const movedAway = () => { const el = scroll.current; if (el && goesBack.current && Math.abs(el.scrollTop - top.current) > 1) goesBack.current = null; return !goesBack.current; };
   const shapeOf = (el: HTMLElement) => `${el.clientHeight} ${way.current?.parentElement?.offsetHeight}`;
   const lookBelow = useCallback(() => {
     const el = scroll.current;
@@ -258,6 +263,9 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const up = stillBelow(el) >= 48, before = !!hisBefore(el);
     setWays((was) => (was.up === up && was.before === before ? was : { up, before }));
   }, []);
+  useLayoutEffect(() => { movedAway(); });
+  const mine = `${sent} ${lastWaiting} ${told[told.length - 1]?.id}`;
+  useLayoutEffect(() => { goesBack.current = null; }, [mine]);
   // He has moved up and the browser has not said so yet: her next word must not take him back. With another box or window than before it can also be the browser,
   // which cuts the place when the talk gets more room for a moment: then only his hand on it says that it was him.
   useLayoutEffect(() => {
@@ -285,6 +293,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     metAt.current = el.scrollTop;
   }, []);
   const scrolled = (el: HTMLElement) => {
+    movedAway();
     // Or the box has changed since the page last looked, and the place was cut in between.
     const own = atEnd.current && ((put.current !== null && Math.abs(el.scrollTop - put.current) < 1) || (shapeOf(el) !== shape.current && !byHand()));
     put.current = null;
@@ -328,7 +337,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const asks = useRef(false);
   asks.current = !!card;
   const touched = useRef(-Infinity);
-  const touch = (e: { target: EventTarget }) => { hand.current = performance.now(); if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
+  const touch = (e: { target: EventTarget }) => { byHim(); if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
   const loads = useRef(false);
   const room = useRef(0);
   const edges = useRef<{ top: number; bottom: number } | null>(null);
@@ -384,6 +393,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
+    byHim();
     const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
     el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
@@ -397,20 +407,15 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     lookBelow();
     return true;
   };
-  // His message before may not be loaded yet: he gets there once, when the earlier ones are drawn, unless he has done something else meanwhile (gone to the end, moved the talk, sent).
-  const goesBack = useRef<{ since: number; first: string | undefined; sent: typeof sent } | null>(null);
-  useLayoutEffect(() => {
-    const goes = goesBack.current;
-    if (!goes || lines[0]?.id === goes.first) return;
-    goesBack.current = null;
-    if (hand.current <= goes.since && sent === goes.sent) toHis();
-  });
+  // His message before may not be loaded yet: he gets there once, when the earlier ones are drawn (`goesBack`, above: unless he has moved the talk or sent something meanwhile).
+  useLayoutEffect(() => { if (goesBack.current && lines[0]?.id !== goesBack.current.first && !movedAway()) { goesBack.current = null; toHis(); } });
   const back = () => {
-    if (toHis() || !state.older || state.loadingOlder) return;
-    const goes = goesBack.current = { since: performance.now(), first: lines[0]?.id, sent };
+    if (toHis() || !state.older) return;
+    // Also while they are loading already: the newest press counts.
+    const goes = goesBack.current = { first: lines[0]?.id };
     void older().finally(() => window.setTimeout(() => { if (goesBack.current === goes) goesBack.current = null; }, 300));
   };
-  const backToEnd = () => { const el = scroll.current; if (!el) return; goesBack.current = null; toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
+  const backToEnd = () => { const el = scroll.current; if (!el) return; byHim(); toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
   /** He has tapped a message for its time and "Copy": that moves nothing, and what he asked for is in view. */
   const tapped = useCallback((row: HTMLElement | null) => {
     touched.current = performance.now();
@@ -421,7 +426,9 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const low = ways && last.right > ways.left && last.left < ways.right ? Math.min(box, ways.top) : box, cut = Math.ceil(last.bottom - low);
     if (cut > 0) el.scrollTop += cut;
   }, []);
-  const older = async () => {
+  const loading = useRef<Promise<void> | null>(null);
+  const older = (): Promise<void> => (loading.current ??= loadOlder().finally(() => { loading.current = null; }));
+  const loadOlder = async () => {
     remember();
     loads.current = true;
     await tab.loadOlder();
@@ -433,7 +440,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   return (
     <>
       <JustBefore look={stands} what={[lines, live, card, waiting]} />
-      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
+      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={byHim} onTouchMove={byHim} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
