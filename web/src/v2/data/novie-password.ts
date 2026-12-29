@@ -37,7 +37,7 @@ export interface PasswordState {
   said: 'set' | 'removed' | 'closed' | null;
   /** What is open, as her door said it last. Null: not known. */
   list: Session[] | null;
-  listWhy: Code | 'still' | 'more' | 'through' | null;
+  listWhy: Code | 'still' | 'more' | 'through' | 'some' | null;
   /** "That wasn't me" has closed the device. Whether the password is gone too, `status` hasn't said yet (`unknown`), or it says that it still works. */
   unsure: 'unknown' | 'works' | null;
   /** Her door takes "That was me" for the sessions that are named. Without it the answer counts for every new device there is. */
@@ -64,7 +64,7 @@ export interface PasswordDeps {
 }
 
 /** What became of his press. It stands until he presses again, also when a newer list has come: only then has he had time to read it. */
-const OF_A_PRESS = new Set<unknown>(['through', 'still', 'more']);
+const OF_A_PRESS = new Set<unknown>(['through', 'still', 'more', 'some']);
 export const LEAST = 12, MOST_SIGNS = 200;
 const DEVICE = 'noevia.v2.novieTab.device', UNTIL = 'noevia.v2.novieTab.passwordUntil.', ANSWERED = 'noevia.v2.novieTab.signins.';
 const A_DAY = 86_400_000;
@@ -130,6 +130,10 @@ export class NoviePassword {
   private heard = 0;
   /** The new devices of the last list there was. They stand there also while nobody can say what is open: a notice goes only when her door has said so. */
   private last: Session[] = [];
+  /** Closed with "That wasn't me", and nobody has said yet that the password is gone. Written down only then: after a reload before that, the count tells of them again. */
+  private judged: string[] = [];
+  /** What the shown number of new devices reaches up to in her door's count. */
+  private upTo = 0;
 
   constructor(private readonly userId: string, private readonly deps: PasswordDeps) {}
 
@@ -162,7 +166,7 @@ export class NoviePassword {
   away = (): void => { this.wipe(); this.set({ asked: false, form: false, signs: 0, easy: null, why: null, said: null }); };
 
   /** A sign-out, another account. */
-  close(): void { this.turn += 1; this.last = []; this.wipe(); this.set(START); this.closed = true; safeLocal.remove(UNTIL + this.userId); }
+  close(): void { this.turn += 1; this.last = []; this.judged = []; this.wipe(); this.set(START); this.closed = true; safeLocal.remove(UNTIL + this.userId); }
 
   /** She is locked. Asked for again and again while the page is locked: only the first time after she was open is it news. */
   locked(): void {
@@ -175,6 +179,7 @@ export class NoviePassword {
       this.session = null;
       this.turn += 1;
       this.last = [];
+      this.judged = [];
       this.stale = false;
       this.signins = 0;
       this.wipe();
@@ -264,11 +269,12 @@ export class NoviePassword {
     if (!list) return; // what was left over stays
     const was = this.answered(), high = Math.max(was.high, this.signins), waits = list.filter((s) => s.new && !was.ids.includes(s.session)).length;
     if (high !== was.high) this.answer({ ...was, high });
-    const gone = Math.max(0, this.signins - was.count - waits);
+    const gone = Math.max(0, this.signins - was.count - waits - this.judged.length);
+    this.upTo = was.count + gone;
     if (gone !== this.state.gone) this.set({ gone });
   }
-  /** He has read that they were there. */
-  read(): void { const was = this.answered(); this.answer({ ...was, count: was.count + this.state.gone }); this.tally(); }
+  /** He has read that they were there. Up to where this page has shown them, and never added to: another tab of this browser may have said the same already. */
+  read(): void { const was = this.answered(); this.answer({ ...was, count: Math.max(was.count, this.upTo) }); this.tally(); }
 
   private async step(body: Record<string, unknown>): Promise<Session[]> {
     const { turn } = this, n = this.asked += 1;
@@ -310,7 +316,7 @@ export class NoviePassword {
     if (this.state.closing) return false;
     const { turn } = this;
     this.set({ closing: which, listWhy: null, said: null });
-    let why: PasswordState['listWhy'] = null;
+    let why: PasswordState['listWhy'] = null, done = 0;
     for (const body of bodies) {
       const named = body.sessions as string[] | undefined;
       const undone = (list: Session[]) => list.some((s) => (body.step === 'seen' ? s.new && !s.here && (!named || named.includes(s.session)) : body.session ? s.session === body.session : s.here));
@@ -326,7 +332,8 @@ export class NoviePassword {
         if (!list) why = 'through'; else if (undone(list)) why = unknown ? 'through' : code === 'not_found' ? 'still' : code;
       }
       if (turn !== this.turn) return false;
-      if (why) break;
+      if (why) { if (done) why = 'some'; break; } // the ones before it are closed
+      done += 1;
     }
     this.set({ closing: null, ...(why ? { listWhy: why } : {}) });
     if (!why && this.state.list && !this.state.list.some((s) => s.here)) this.deps.locked();
@@ -343,16 +350,20 @@ export class NoviePassword {
   /** "That wasn't me": it is closed and the password is gone, and he sets a new one. Until `status` has said that it is gone, the page says that it doesn't know. */
   async notMe(session: string): Promise<void> {
     if (!(await this.end(session, [{ step: 'not_me', session }])) || !this.open) return;
-    this.answeredFor([session]);
+    this.judged.push(session);
+    this.tally();
     this.set({ unsure: 'unknown' });
     await this.check();
   }
   /** Whether the password is gone. */
   check = async (): Promise<void> => { await this.deps.look().catch(() => undefined); };
+  /** The password with which they came opens nothing any more. */
+  private sure(): void { const { judged } = this; this.judged = []; this.answeredFor(judged); this.set({ unsure: null }); }
   private settle(): void {
     if (this.state.with !== 'passkey') return;
     if (this.state.set) { this.set({ unsure: 'works' }); return; }
-    this.set({ unsure: null, said: 'closed', form: true, why: null });
+    this.sure();
+    this.set({ said: 'closed', form: true, why: null });
     this.deps.show();
   }
   /** "That was me", on all his devices, for the ones he had before him. A door that takes no names clears the mark of every new device there is: so the list is fetched once more
@@ -394,7 +405,8 @@ export class NoviePassword {
       if (turn !== this.turn) return;
       if (set !== want) throw { code: 'door_failed' };
       this.wipe();
-      this.set({ busy: false, form: false, signs: 0, easy: null, set, unsure: null, said: want ? 'set' : 'removed' });
+      this.set({ busy: false, form: false, signs: 0, easy: null, set, said: want ? 'set' : 'removed' });
+      this.sure();
       await this.fetch(); // what the old one had opened is closed
     } catch (e) {
       if (turn !== this.turn) return;
@@ -404,7 +416,7 @@ export class NoviePassword {
       if (code !== 'lost' && code !== 'need_passkey') return;
       await this.deps.look().catch(() => undefined);
       // It was removed, and only the answer got lost. (Whether a new one was taken, nobody can see.)
-      if (turn === this.turn && !want && this.state.set === false) this.set({ why: null, unsure: null, said: 'removed' });
+      if (turn === this.turn && !want && this.state.set === false) { this.sure(); this.set({ why: null, said: 'removed' }); }
     }
   }
 }

@@ -133,9 +133,10 @@ with the password in that browser is no new device.
 
 One that came and closed again at once doesn't stand in any list, but her door's count has risen and stays. So each browser keeps for how many
 new devices he has answered in it (`noevia.v2.novieTab.signins.`), and what the count says beyond that and beyond the new ones in the list is a
-notice of its own: how many there were, with the ways to close the others and to remove the password. It never goes by itself, only when he
-says that he has read it, in each of his browsers. The count tells neither when it was nor whether he has answered for it elsewhere; the
-notice says both.
+notice of its own: how many there were, with the way to the list and to removing the password. It never goes by itself, only when he says that
+he has read it, in each of his browsers. The count tells neither when it was nor whether they are open now: a device is new only the first time, so
+one that came back stands in the list like any other. The notice says that it may be closed or open, and no more. A device he closed with
+"That wasn't me" is counted as answered only when `status` has said that the password is gone; after a reload before that it is told again.
 
 **What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
 doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says

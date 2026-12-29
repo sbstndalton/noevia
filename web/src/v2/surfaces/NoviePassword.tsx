@@ -35,7 +35,7 @@ function says({ code, weak }: PasswordWhy, later: boolean, t: T): string {
 }
 
 /** Why nothing was closed, or nothing said for him. */
-const notDone = (why: NonNullable<PasswordState['listWhy']>, t: T): string => (why === 'still' ? t('password.open.still') : why === 'more' ? t('password.new.more') : why === 'through' ? t('password.new.through') : says({ code: why, weak: null }, true, t));
+const notDone = (why: NonNullable<PasswordState['listWhy']>, t: T): string => (why === 'still' ? t('password.open.still') : why === 'more' ? t('password.new.more') : why === 'through' ? t('password.new.through') : why === 'some' ? t('password.open.some') : says({ code: why, weak: null }, true, t));
 
 const inMinutes = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 /** The seconds her door still wants, rounded up: never less than it said. */
@@ -207,14 +207,13 @@ function NewSignIn({ tab }: { tab: NovieTab }) {
     </div>
   );
 }
-/** New devices that were here and can't be shown any more. Her door gives only their number, so no name, no time, and no more than what is true of each of them. */
+/** New devices that were here and can't be shown any more. Her door gives only their number, so no name and no time. One may even be open: it is new only the first time, so if it came back
+ *  it stands in the list like any other. So this says that nobody knows, and leads to the list, where he can close them. */
 function Gone({ tab }: { tab: NovieTab }) {
   const t = useT();
-  const { password } = tab, state = usePassword(password), { gone, with: how, set, list, closing, busy } = state;
+  const { password } = tab, state = usePassword(password), { gone, with: how, set, closing, busy } = state;
   if (!gone) return null;
-  const off = closing !== null || busy, others = !!list?.some((s) => !s.here && mayClose(state, s)), which = `gone ${gone}`;
-  /** What he does here shows its outcome where her password and what is open stand. */
-  const then = (what: () => Promise<void>) => () => void what().then(() => { if (tab.snapshot().at === 'open') tab.keys.show(); });
+  const off = closing !== null || busy, which = `gone ${gone}`;
   return (
     <div className="nt-new-key">
       <section className="nt-told np-new" data-novie-gone={gone} role="status">
@@ -225,8 +224,8 @@ function Gone({ tab }: { tab: NovieTab }) {
         </div>
         <div className="np-acts">
           <Answer which={which} data-novie-gone-read="" press={() => password.read()}>{t('novie.keys.read')}</Answer>
-          {others && <Answer which={which} data-novie-gone-others="" disabled={off} press={then(() => password.shutOthers())}>{t('password.open.others')}</Answer>}
-          {set && how === 'passkey' && <Answer which={which} data-novie-gone-remove="" disabled={off} press={then(() => password.remove())}>{t('password.gone.remove')}</Answer>}
+          <Answer which={which} data-novie-gone-look="" press={() => tab.keys.show()}>{t('password.gone.look')}</Answer>
+          {set && how === 'passkey' && <Answer which={which} data-novie-gone-remove="" disabled={off} press={() => void password.remove().then(() => { if (tab.snapshot().at === 'open') tab.keys.show(); })}>{t('password.gone.remove')}</Answer>}
         </div>
       </section>
     </div>
@@ -331,7 +330,7 @@ function Open({ password, state }: { password: NoviePassword; state: PasswordSta
       <h3 id={title}>{t('password.open.title')}</h3>
       {list && <ul className="np-open">{list.map(line)}</ul>}
       {!list && listWhy && <p>{t('password.open.away')}</p>}
-      <p role="alert" className="nt-why">{listWhy && (list || listWhy === 'through') ? notDone(listWhy, t) : ''}</p>
+      <p role="alert" className="nt-why">{listWhy && (list || listWhy === 'through' || listWhy === 'some') ? notDone(listWhy, t) : ''}</p>
       {!list && listWhy && <div className="np-acts"><Button type="button" variant="secondary" className={TOUCH} onClick={() => void password.again()}>{t('common.tryAgain')}</Button></div>}
       {only && <p className="nt-left">{t('password.open.onlyPassword')}</p>}
       <div className="np-acts">

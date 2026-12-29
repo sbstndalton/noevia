@@ -436,8 +436,7 @@ const BUTTONS = [
   { name: '“That was me”, by name', press: '[data-novie-was-me]', step: '/sessions seen', names: true, list: () => [X(), MINE], there: NOTICE, says: '[data-novie-new-why]' },
   { name: '“That wasn’t me”', press: '[data-novie-not-me]', step: '/sessions not_me', list: () => [X(), MINE], there: NOTICE, says: '[data-novie-new-why]', done: '[data-novie-password-said="closed"]' },
   { name: '“Close” on a page with the password', press: '[data-novie-not-me]', step: '/sessions close', how: 'password', list: () => [X(), { ...MINE, with: 'password' }], there: NOTICE, says: '[data-novie-new-why]' },
-  { name: '“Close all others” at one that is gone', press: '[data-novie-gone-others]', step: '/sessions close', signins: 1, list: () => [O(), MINE], there: '[data-novie-gone]', stays: true, says: PANEL, done: '[data-novie-sessions="1"]' },
-  { name: '“Remove the password” at one that is gone', press: '[data-novie-gone-remove]', step: '/password remove', signins: 1, list: () => [MINE], there: '[data-novie-gone]', stays: true, says: '[data-novie-password-set="true"]', done: '[data-novie-password-said="removed"]' },
+  { name: '“Remove the password” at one that is gone', press: '[data-novie-gone-remove]', step: '/password remove', signins: 1, list: () => [MINE], there: '[data-novie-gone]', says: '[data-novie-password-set="true"]', done: '[data-novie-password-said="removed"]' },
   { name: '“Close” in the list', press: `${row('s_o')} [data-novie-session-close]`, step: '/sessions close', panel: true, list: () => [O(), MINE], there: row('s_o'), says: PANEL },
   { name: '“Close all others” in the list', press: '[data-novie-close-others]', step: '/sessions close', panel: true, list: () => [O(), MINE], there: row('s_o'), says: PANEL },
   { name: '“Close all, this one too”', press: '[data-novie-close-all]', step: '/sessions close_all', panel: true, list: () => [O(), MINE], there: row('s_o'), says: PANEL, done: '[data-novie-tab="locked"]' },
@@ -510,9 +509,17 @@ test('“That wasn’t me” says what it doesn’t know: closed, and the passwo
   await d.click(d.q('[data-novie-unsure-again]'));
   await d.waitFor(() => d.q('[data-novie-unsure="works"]'), { what: 'that it still works' });
   assert.match(unsure().textContent, /the password still works/);
+  assert.equal(!!d.q('[data-novie-gone]'), false, 'it is said once, not twice');
+  // He reloads: nobody has said that the password is gone, so the count still tells of that device.
+  await page(d, m);
+  await d.waitFor(() => d.q('[data-novie-gone="1"]'), { what: 'the device, after a reload' });
+  await d.mount(d.React.createElement((await d.ssr('/src/v2/surfaces/NovieChat.tsx')).NovieChat, { tab }));
+  await d.waitFor(() => d.q('[data-novie-unsure-remove]'), { what: 'the page as it was' });
   await d.click(d.q('[data-novie-unsure-remove]'));
   await d.waitFor(() => d.q('[data-novie-password-said="removed"]'), { what: 'gone' });
-  assert.deepEqual([!!unsure(), tab.password.snapshot().set], [false, false]);
+  assert.deepEqual([!!unsure(), tab.password.snapshot().set, !!d.q('[data-novie-gone]')], [false, false, false]);
+  await page(d, m); await d.settle(20);
+  assert.equal(!!d.q('[data-novie-gone]'), false, 'and now it is answered for');
 }));
 
 test('an older list that comes late brings nobody back, and nothing comes after the lock', () => withDom(server, {}, async (d) => {
@@ -536,7 +543,7 @@ test('a new device that came and closed again at once is told until he has read 
   // In and out within a second, and only then his page opens.
   const m = madeUp({ set: true, signins: 1 }), tab = await page(d, m);
   await d.waitFor(gone, { what: 'the notice' });
-  assert.match(gone().textContent, /A new device has opened Novie with the password.*closed again, or you have already answered for it on another device\. When it was there isn’t known\..*If that wasn’t you, remove the password/);
+  assert.match(gone().textContent, /A new device has opened Novie with the password.*It may be closed again, or open\. Look at what is open now\..*If that wasn’t you, remove the password/);
   assert.equal(!!d.q('[data-novie-new-sign-in]'), false);
   // Never by itself: not with another look, not when nobody can say, not after a reload.
   await d.act(() => tab.open());
@@ -583,6 +590,33 @@ test('a new device that came and closed again at once is told until he has read 
   await d.waitFor(() => many() === '1', { what: 'the new count' });
 }));
 
+test('two tabs of one browser: “OK, I know” in both counts once, and the next one is told', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ set: true, signins: 1 }), { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+  const one = new NovieTab('u1', m.deps), two = new NovieTab('u1', m.deps), gone = (tab) => tab.password.snapshot().gone;
+  await one.open(); await two.open(); await tick();
+  assert.deepEqual([gone(one), gone(two)], [1, 1]);
+  one.password.read(); two.password.read(); two.password.read();
+  assert.deepEqual([gone(one), gone(two)], [0, 0]);
+  m.she.signins = 2;
+  await one.open(); await two.open(); await tick();
+  assert.deepEqual([gone(one), gone(two)], [1, 1], 'the next one that came and went');
+  one.close(); two.close();
+}));
+
+test('“Close all others” that stops halfway says so', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ set: true, list: [O(), session('s_p', { name: 'Edge, Windows' }), MINE] });
+  const tab = await panel(d, m);
+  for (const down of [false, true]) {
+    m.she.list = [O(), session('s_p', { name: 'Edge, Windows' }), MINE];
+    await d.act(() => tab.password.list());
+    m.says['/sessions close'] = (body) => { if (body.session === 's_p') { m.she.down = down; return refuse('door_failed', {}, 503); } return m.answers['/sessions close'](body); };
+    await d.click(d.q('[data-novie-close-others]'));
+    await d.waitFor(() => /Not all of them were closed/.test(d.q(PANEL).textContent), { what: 'what became of it' });
+    assert.doesNotMatch(d.q(PANEL).textContent, /nothing has changed/);
+    if (!down) assert.deepEqual([!!d.q(row('s_o')), !!d.q(row('s_p'))], [false, true]);
+  }
+}));
+
 test('his own new browser is no news to him, and with the password he is told what he can do', () => withDom(server, {}, async (d) => {
   const m = madeUp({ how: 'password', set: true, signins: 1, list: [session('s_me', { here: true, new: true }), session('s_o')] }), tab = await page(d, m), gone = () => d.q('[data-novie-gone]');
   await d.settle(30);
@@ -594,11 +628,10 @@ test('his own new browser is no news to him, and with the password he is told wh
   await d.act(() => tab.open());
   await d.waitFor(gone, { what: 'the notice' });
   assert.match(gone().textContent, /open Novie with a passkey and remove the password/);
-  assert.deepEqual([!!d.q('[data-novie-gone-remove]'), !!d.q('[data-novie-gone-others]')], [false, true]);
-  await d.click(d.q('[data-novie-gone-others]'));
-  await d.waitFor(() => d.q('[data-novie-sessions="1"]'), { what: 'what is open now' });
-  assert.deepEqual(m.steps('/sessions close'), [{ step: 'close', session: 's_o' }]);
-  assert.ok(gone());
+  assert.equal(!!d.q('[data-novie-gone-remove]'), false);
+  await d.click(d.q('[data-novie-gone-look]'));
+  await d.waitFor(() => d.q('[data-novie-sessions="2"]'), { what: 'what is open now' });
+  assert.ok(d.q('[data-novie-close-others]') && gone(), 'closing is there, and the notice still waits');
 }));
 
 test('the new device doesn’t warn of itself, and one with the password can only close', () => withDom(server, {}, async (d) => {

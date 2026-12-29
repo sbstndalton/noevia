@@ -67,6 +67,7 @@ export const EN_GB_PASSWORD = {
   "password.open.onlyPassword": "From here you can close only what the password opened.",
   "password.open.away": "What is open can’t be shown right now.",
   "password.open.still": "That didn’t work. It is still open.",
+  "password.open.some": "Not all of them were closed.",
   "password.new.title": "A new device opened Novie",
   "password.new.me": "That was me",
   "password.new.allMe": "These were all me",
@@ -80,10 +81,11 @@ export const EN_GB_PASSWORD = {
   "password.new.works": "That device is closed, but the password still works. Remove it too.",
   "password.gone.title.one": "A new device has opened Novie with the password",
   "password.gone.title.other": "{count} new devices have opened Novie with the password",
-  "password.gone.about.one": "It has been closed again, or you have already answered for it on another device. When it was there isn’t known.",
-  "password.gone.about.other": "Each has been closed again, or you have already answered for it on another device. When they were there isn’t known.",
+  "password.gone.about.one": "It may be closed again, or open. Look at what is open now.",
+  "password.gone.about.other": "They may be closed again, or open. Look at what is open now.",
   "password.gone.what": "If that wasn’t you, remove the password. That also closes everything it has opened.",
   "password.gone.less": "If that wasn’t you, open Novie with a passkey and remove the password.",
   "password.gone.remove": "Remove the password",
+  "password.gone.look": "See what is open",
 };
 export type PasswordKey = keyof typeof EN_GB_PASSWORD;
