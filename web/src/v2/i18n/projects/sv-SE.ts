@@ -153,7 +153,6 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Lägg till en mapp",
   "projects.files.chooseFiles": "Välj filer att lägga till",
   "projects.files.chooseFolder": "Välj en mapp att lägga till",
-  "projects.files.chooseToProject": "Välj filer att lägga till i det här projektet",
   "projects.files.drop": "Släpp filerna eller mappen för att lägga till dem i det här projektet.",
   "projects.files.dropHint": "Släpp filer eller en mapp här, eller välj dem. Chattar i det här projektet kan läsa dem.",
   "projects.files.folderResult": "Resultat av mappimporten",

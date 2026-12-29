@@ -12,7 +12,8 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
   const look = () => {
     const b = button.current;
     const r = b?.getBoundingClientRect();
-    guard.current!.see(r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null, !!b && !b.disabled);
+    // Behind a window he can't press it: its time begins when that is gone, or the second tap of the one that closed it would count.
+    guard.current!.see(r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null, !!b && !b.disabled && !b.closest('[aria-hidden="true"], [inert]'));
   };
   useLayoutEffect(() => { guard.current!.reset(); began.current = null; }, [question]);
   useLayoutEffect(look);
@@ -22,6 +23,8 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
   }, []);
   return {
     ref: button,
+    // His own press must not move it either, or it would undo itself: tokens.css lets no button with this mark shrink.
+    'data-armed': '',
     onPointerDown: () => { look(); began.current = guard.current!.counts(); },
     onKeyDown: (e: KeyboardEvent) => { if (e.repeat && kind !== 'decline' && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); },
     onClick: (e: MouseEvent<HTMLButtonElement>) => {
