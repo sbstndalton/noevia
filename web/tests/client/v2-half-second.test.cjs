@@ -146,7 +146,7 @@ for (const [name, [element, ...buttons]] of Object.entries(PLACES)) {
         const b = d.qa('button').find((x) => re.test(x.textContent));
         for (const [html, keeps] of [['<textarea></textarea>', true], ['<input inputmode="numeric">', true], ['<input type="checkbox">', false], ['<button>x</button>', false]]) {
           const h = field(html);
-          assert.equal(doc.activeElement, h.firstChild, html);
+          assert.ok(doc.activeElement === h.firstChild, html);
           assert.equal(held(b, 'mousedown'), keeps, `${re} ${html}`);
           for (const type of ['pointerdown', 'touchstart', 'touchmove', 'touchend', 'mouseup']) assert.equal(held(b, type), false, `${re} ${type}`);
           h.remove();
@@ -171,7 +171,7 @@ test('every button of a card leaves the focus where he is writing, also one that
     assert.ok(all && [...card.querySelectorAll('button')].some((b) => b.disabled), 'folded: what allows is off');
     each(false, 'he is not writing');
     box.focus(); each(true, 'he is writing');
-    await d.click(all); assert.equal(doc.activeElement, box, 'after "Show all"');
+    await d.click(all); assert.ok(doc.activeElement === box, 'after "Show all"');
     each(true, 'opened');
   });
 });
@@ -194,7 +194,7 @@ test('what leads on, or reads once more: a finger leaves him writing; a press wi
         box.focus();
         assert.ok(d.q(line), `${name}: ${line}`);
         await d.act(async () => { d.q(line).dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, cancelable: true, detail })); });
-        assert.equal(doc.activeElement, at(), `${name}, detail ${detail}`);
+        assert.ok(doc.activeElement === at(), `${name}, detail ${detail}`);
       }
     }
     // A part that folds out keeps the keyboard, too.
@@ -212,7 +212,7 @@ for (const [name, [element, once]] of Object.entries(PLACES)) {
       assert.match(words, NOT_COUNTED);
       await w.tap(once);
       assert.equal(w.says(), words);
-      assert.notEqual(line.firstElementChild, first, 'a new element: or a screen reader says nothing');
+      assert.ok(line.firstElementChild !== first, 'a new element: or a screen reader says nothing');
       assert.equal(line.isConnected, true, 'in the same line');
     });
   });

@@ -1753,10 +1753,10 @@ test('her card, for who hears it: a second press says it again, the way on takes
     assert.equal(line.textContent, 'Read it to the end first');
     await d.click(d.q('[data-allow-around]'));
     assert.equal(line.textContent, 'Read it to the end first');
-    assert.notEqual(line.firstElementChild, first);
+    assert.ok(line.firstElementChild !== first);
     const box = d.q('[data-novie-box]'), way = () => d.q('[data-novie-more]'), press = (detail) => d.act(async () => { way().dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, cancelable: true, detail })); });
-    box.focus(); await press(1); assert.equal(d.w.document.activeElement, box, 'a finger');
-    await press(0); assert.equal(d.w.document.activeElement, d.q('[data-novie-ask]'), 'a screen reader');
+    box.focus(); await press(1); assert.ok(d.w.document.activeElement === box, 'a finger');
+    await press(0); assert.ok(d.w.document.activeElement === d.q('[data-novie-ask]'), 'a screen reader');
     assert.equal(heard(), '');
     await d.act(async () => ends()[0].fn([{ isIntersecting: true }])); await comesOn(d);
     assert.equal(heard(), 'You have seen all of it. You can allow it now.');
