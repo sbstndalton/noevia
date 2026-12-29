@@ -1,14 +1,16 @@
-/* The dust behind the page (dust/DustLayer.tsx). Under everything in its column and above the page's own black; it takes no height and is never in the way of a finger. A
-   layer of its own for the browser too: what scrolls above it doesn't make it be painted again. */
-/* Only while there is something to see: a page without a background may have things of its own that rise above the whole app (her screen at full size). */
+/* The band of sky (SkyBand.tsx): no word is behind or before it. Its height goes at once, never on a way: something he may want to press stands below it. */
+.sky-band { flex: none; height: 124px; pointer-events: none }
+@media (min-width: 700px) { .sky-band { height: clamp(132px, 20vh, 190px) } }
+@media (max-height: 38rem) { .sky-band { height: 0 } }
+:root[data-short-viewport] .sky-band, .sky-band[data-gone] { height: 0 }
+/* The one canvas (DustLayer.tsx), laid over the band. Under everything in its column and above the page's own black; it takes no height and is never in the way of a finger. */
 main:has(> .dust) { position: relative }
+/* Only while there is something to see: a page without a sky may have things of its own that rise above the whole app (her screen at full size). */
 main:has(> .dust[data-on]) { isolation: isolate }
-.dust { z-index: -1; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; will-change: transform }
+.dust { z-index: -1; position: absolute; pointer-events: none }
 .dust:not([data-on]) { visibility: hidden }
-/* The planet goes down behind the writing box itself, not at an edge nobody sees. Nothing scrolls under this part of the page. */
-main:has(> .dust[data-on]) .dock { background: transparent }
 /* Colours the person chose for the whole system are for reading: nothing behind the words then. */
-@media (forced-colors: active) { .dust { display: none } }
+@media (forced-colors: active) { .dust { display: none } .sky-band { height: 0 } }
 /* Never blur over moving dust: for every picture it would be worked out anew, and that costs more than everything else on the page together. Solid while it moves, as on a device
    that can't blur, so what is written there reads as well as before; the blur is back once it has settled. */
 :root[data-dust-moves] :is(.nv-glass, .nv-float, .top, .tabbar, .run-foot, .home-box, .composer, [data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important }

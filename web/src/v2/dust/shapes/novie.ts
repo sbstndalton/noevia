@@ -18,7 +18,6 @@ export const novieShape: Shape<NovieNumbers> = {
     const g = dawnGrains(), s = dawnSky(page, at!, light!, breath(seconds) * breathing!);
     return (i, out) => { dawnPlace(g, i, s, out); out[3] = g.size[i]!; out[4] = g.warm[i]!; };
   },
-  reach: (page) => { const s = dawnSky(page, 0, 1, 1); return [0, page.top, page.width, s.y + s.planet - Math.sqrt(s.planet ** 2 - s.half ** 2) + 8]; },
   // It doesn't breathe: under the grains that would be a pulse, and it is meant to be a haze.
   glow: (page, [at, light]): Glow => {
     const s = dawnSky(page, at!, light!), off = s.sun - s.x;

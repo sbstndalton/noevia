@@ -1,5 +1,5 @@
-// Two small, rare things in the sky behind Chat: a lit window (window.ts) and a moon that sits down (seat.ts). Here is what both ask first, and the one timer they
-// share. Numbers in, like all of the dust: never a word of what is said, not even its length.
+// A small, rare thing in the sky of Chat: a lit window (window.ts). Here is what it asks first, and the one timer there is. Numbers in, like all of the dust: never a word of
+// what is said, not even its length.
 
 export interface Calm {
   /** 1 on Chat. Everywhere else, the Diary above all, nothing of this kind happens. */

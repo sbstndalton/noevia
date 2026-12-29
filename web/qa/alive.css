@@ -1,5 +1,5 @@
-/* With qa/alive-mount.tsx: the empty place the Diary will keep beside its title. */
-.diary-head-t { position: relative }
-.diary-sky { --sky: 64px; position: absolute; inset: -2px 0 auto auto; width: var(--sky); height: var(--sky); pointer-events: none }
-.diary-head-t > .diary-sky ~ :is(span, h1) { width: fit-content; max-width: calc(100% - 76px) }
-@media (min-width: 768px) { .diary-sky { --sky: 72px } .diary-head-t > .diary-sky ~ :is(span, h1) { max-width: calc(100% - 88px) } }
+/* With qa/alive-mount.tsx: what the pages will do themselves once they keep a sky. On her page the line about what she is doing stands below it, without room of its own, and a
+   question takes the sky away in the moment in which it comes. */
+[data-qa-sky] { display: contents }
+.nt:has([data-sky]) .nt-sky { min-height: 0 }
+.nt[data-asks] [data-sky], main:has([data-approval="open"]) [data-sky] { height: 0 }

@@ -1,22 +1,20 @@
 // The shapes the dust settles into (drawings: hub design/glow-2026-12-24, round 3). Pure: numbers in, grains out. The same grains always, so nothing flickers between
-// two pictures. In Chat they are a small planet lit from one side, its moon, a piece of the moon's path and a little loose dust; each message lets it rise a little.
+// two pictures. Each stands in a band of sky above the words, on one horizon. In Chat they are a small planet lit from one side, its moon, a piece of the moon's path and a little loose dust; each message lets it rise a little.
 
 const TAU = Math.PI * 2;
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export const clamp = (x: number, low = 0, high = 1) => Math.min(high, Math.max(low, x));
 
-/** The page the dust lies behind, in points from the top left corner of the canvas. */
+/** The band of sky a page keeps above its words, in points from its top left corner. The canvas is exactly as large, so nothing can ever stand outside it. */
 export interface Page {
   width: number; height: number;
-  /** Where the bar at the top ends, and where the box for the next message begins and ends. */
+  /** Where the sky begins, the horizon everything stands on, and where the band ends. */
   top: number; foot: number; floor: number;
   /** Where lines of words and small signs stand: left, top, right, bottom. */
   words: readonly Box[];
-  /** The writing box as it stands at this moment; `foot` keeps its place while a long draft lets it grow. */
-  box?: { readonly left: number; readonly right: number; readonly top: number };
-  /** An empty place the page keeps for the picture. */
-  place?: Box;
 }
+/** The band, from its size. The horizon lies a little above its lower edge, a little higher in a tall one. */
+export const bandOf = (width: number, height: number, words: readonly Box[]): Page => ({ width, height, top: 0, foot: Math.round(height * mix(0.9, 0.86, clamp((width - 393) / 607))), floor: height, words });
 export type Box = readonly [left: number, top: number, right: number, bottom: number];
 
 const CELL = 6, PAD = 6, SOFT = 14;
@@ -113,10 +111,20 @@ export const riseOf = (messages: number) => 1 - Math.exp(-0.35 * messages);
 export interface Sky { page: Page; rise: number; r: number; x: number; y: number; dots: number }
 export function sky(page: Page, rise: number): Sky {
   const wide = clamp((page.width - 393) / 607);
-  const r = Math.min(mix(74, 131, wide), Math.max(0, page.foot - page.top) * 0.21);
-  // On a phone it stands under the talk and moves to the middle; on a computer it stays at the right of it.
-  return { page, rise, r, x: page.width * mix(mix(0.763, 0.545, rise), 0.73, wide), y: page.foot + r * (0.14 - 1.99 * rise), dots: Math.min(MOST.planet, Math.round(1440 * (r / 74) ** 1.7)) };
+  const r = Math.min(mix(74, 131, wide), Math.max(0, page.foot - page.top) * 0.27);
+  // It comes up over the horizon, in the middle.
+  return { page, rise, r, x: page.width / 2, y: page.foot + r * (0.14 - 1.99 * rise), dots: Math.min(GROUND_FROM, Math.round(1440 * (r / 74) ** 1.7)) };
 }
+
+/** The line every page's picture stands on: grains along the whole horizon, denser and brighter towards its middle. `u` 0 to 1 across, `up` points above it. */
+export const GROUND = 900;
+export function groundPlace(u: number, up: number, page: Page, out: Float32Array): void {
+  const off = (u - 0.5) / 0.3;
+  out[0] = page.width * u; out[1] = page.foot - up; out[2] = 0.16 + 0.42 * Math.exp(-off * off);
+}
+/** How far above it a grain of it lies, from an even number: most of them close to it. */
+export const above = (even: number) => -Math.log(1 - even * 0.97) * 0.8;
+const GROUND_FROM = MOST.planet - GROUND; // no planet ever needs these
 
 const COS = Math.cos(-0.34), SIN = Math.sin(-0.34);
 /** Where the moon is on its way. Always beside the planet, never before it: a small ball in a large one is an eye. */
@@ -124,7 +132,9 @@ const moonAt = (rise: number) => 5.45 + rise * 0.8;
 /** Where grain `i` lies in Chat, and how bright: written to `out` as x, y, light. */
 export function chatPlace(g: Grains, i: number, s: Sky, out: Float32Array): void {
   const { r, x: cx, y: cy, page } = s, a = g.a[i]!, b = g.b[i]!, light = g.light[i]!, kind = g.kind[i]!;
-  if (kind === PLANET) { out[0] = cx + a * r; out[1] = cy + b * r; out[2] = i < s.dots ? light : 0; return; }
+  if (kind === PLANET && i >= GROUND_FROM) { groundPlace((i - GROUND_FROM + 0.5 + g.dx[i]!) / GROUND, above(g.delay[i]! / 0.75), page, out); return; }
+  // What is below the horizon hasn't risen yet.
+  if (kind === PLANET) { out[0] = cx + a * r; out[1] = cy + b * r; out[2] = i < s.dots && out[1] < page.foot ? light : 0; return; }
   if (kind === LOOSE) {
     const w = page.width, h = page.foot - page.top, x = (a * w + s.rise * 150 * (0.05 + 0.12 * b)) % w, y = (((b * h - s.rise * 150 * (0.04 + 0.1 * a)) % h) + h) % h;
     out[0] = x; out[1] = page.top + y; out[2] = light; return;
@@ -132,6 +142,6 @@ export function chatPlace(g: Grains, i: number, s: Sky, out: Float32Array): void
   const near = moonAt(s.rise), turn = kind === PATH ? a : near, k = kind === PATH ? b : 1;
   const ex = Math.cos(turn) * r * 1.784 * k, ey = Math.sin(turn) * r * 0.405 * k;
   const x = ex * COS - ey * SIN, y = ex * SIN + ey * COS, behind = Math.sin(turn) < 0 && Math.hypot(x, y) < r;
-  if (kind === MOON) { out[0] = cx + x + a * r * 0.101; out[1] = cy + y + b * r * 0.101; out[2] = light; return; }
-  out[0] = cx + x; out[1] = cy + y; out[2] = behind ? 0 : light * (0.35 + 0.65 * Math.max(0, Math.cos(turn - near)));
+  if (kind === MOON) { out[0] = cx + x + a * r * 0.101; out[1] = cy + y + b * r * 0.101; out[2] = out[1] < page.foot ? light : 0; return; }
+  out[0] = cx + x; out[1] = cy + y; out[2] = behind || out[1] > page.foot ? 0 : light * (0.35 + 0.65 * Math.max(0, Math.cos(turn - near)));
 }

@@ -1,6 +1,6 @@
 // What a page's background has to say to be drawn (dust-engine.ts draws it). Numbers in, places out. A shape knows no canvas, no colour, no clock and no word; the same
 // numbers always give the same picture.
-import type { Box, Page } from './dust-world';
+import type { Page } from './dust-world';
 
 /** Writes where grain `i` lies: x, y (points on the page), light (0 to 1, 0 is not there), size (points), tint (0 to 1, how much of the theme's colour). */
 export type Place = (i: number, out: Float32Array) => void;
@@ -22,8 +22,6 @@ export interface Shape<F extends Numbers = Numbers> {
   restless?(facts: F): boolean;
   /** One picture: `now` is where the `goals` are at this moment, `seconds` runs only while it is restless. */
   scene(page: Page, now: readonly number[], facts: F, seconds: number, day: boolean): Place;
-  /** The part of the page it is in, if that is only a part: lines anywhere else are nothing to it. */
-  reach?(page: Page): Box;
   /** Only drawn at night: by day there is no light to show. */
   glow?(page: Page, now: readonly number[]): Glow;
 }

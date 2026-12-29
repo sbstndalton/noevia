@@ -1,7 +1,7 @@
 // The Diary's shape: the moon as it really is at a moment, and almost nothing else. Pure: a time and a hemisphere in, grains out. It never moves, and of the Diary it
 // knows nothing at all. Calculated here, nothing is asked of anybody: Jean Meeus, Astronomical Algorithms, 2nd edition, chapters 22, 25, 47, 48 and 53, the largest
 // terms only (the moon's place to about 0.02 degrees, so a full moon to a few minutes).
-import { clamp, mix, type Grains, type Page } from '../dust-world';
+import { above, clamp, GROUND, groundPlace, mix, type Grains, type Page } from '../dust-world';
 import { disc, handful, numbers } from './dots';
 
 const RAD = Math.PI / 180;
@@ -65,16 +65,17 @@ const SOUTH = new RegExp(`^(${[
 /** Whether a time zone (Intl's name for it) lies south of the equator. Nobody is asked where they are; a zone that says nothing counts as northern. */
 export const isSouthern = (zone: string | undefined) => SOUTH.test(zone ?? '');
 
-const FACE = 0, LOOSE = 1;
-const MOST = { face: 4000, loose: 12 };
+const FACE = 0, LOOSE = 1, LINE = 2;
+const MOST = { face: 3100, loose: 12 };
 let made: Grains | null = null;
 /** The same dots by night and by day, all over its face; the light decides which are seen. */
 export function moonGrains(): Grains {
   if (made) return made;
-  const rnd = numbers(25), { g, add } = handful(MOST.face + MOST.loose, rnd);
+  const rnd = numbers(25), { g, add } = handful(MOST.face + MOST.loose + GROUND, rnd);
   // `light` is how much light a dot needs before it is seen, so the edge of the shadow thins out instead of ending.
   for (const [x, y] of disc(MOST.face, rnd)) add(FACE, x, y, rnd.next(), 0.7, 0.1);
   for (let k = 0; k < MOST.loose; k += 1) add(LOOSE, rnd.next(), rnd.next(), 0.3, 0.7, 0.1);
+  for (let k = 0; k < GROUND; k += 1) add(LINE, (k + rnd.next()) / GROUND, above(rnd.next()), 0, 0.7, 0.4);
   made = g;
   return g;
 }
@@ -92,9 +93,9 @@ export interface MoonSky {
 }
 /** The moon as it stands when it is highest in the sky, the one position that needs no place on earth: north up from the northern half, south up from the southern. */
 export function moonSky(page: Page, moon: Moon, south: boolean, day: boolean): MoonSky {
-  const wide = clamp((page.width - 393) / 607), room = Math.max(0, page.foot - page.top), r = Math.min(mix(31, 42, wide), room * 0.1), way = south ? 1 : -1;
+  const wide = clamp((page.width - 393) / 607), room = Math.max(0, page.foot - page.top), r = Math.min(mix(31, 42, wide), room * 0.27), way = south ? 1 : -1;
   return {
-    page, day, r, x: page.width * mix(0.768, 0.86, wide), y: page.top + room * 0.76, dots: Math.min(MOST.face, Math.round(2100 * (r / 31) ** 2)),
+    page, day, r, x: page.width / 2, y: page.foot - r * 1.4, dots: Math.min(MOST.face, Math.round(2100 * (r / 31) ** 2)),
     sun: [way * sin(moon.edge) * sin(moon.phase), way * cos(moon.edge) * sin(moon.phase), cos(moon.phase)], up: [way * sin(moon.north), way * cos(moon.north)], bright: day ? 0.42 + 0.16 * (1 - moon.lit) : 0.43 + 0.2 * (1 - moon.lit), ash: (day ? 0.085 : 0.07) * (1 - moon.lit),
   };
 }
@@ -105,7 +106,8 @@ const sea = (x: number, y: number) => { const u = x * 0.82 + y * 0.57 + 0.3, v =
 /** Where grain `i` lies, and how bright: written to `out` as x, y, light. By day the lit part is drawn in ink, and the seas darker. */
 export function moonPlace(g: Grains, i: number, s: MoonSky, out: Float32Array): void {
   const a = g.a[i]!, b = g.b[i]!, needs = g.light[i]!;
-  if (g.kind[i] === LOOSE) { out[0] = s.page.width * (0.08 + 0.84 * a); out[1] = s.y + s.r * (b * 6.5 - 4.8); out[2] = needs; return; }
+  if (g.kind[i] === LINE) { groundPlace(a, b, s.page, out); return; }
+  if (g.kind[i] === LOOSE) { out[0] = s.page.width * (0.08 + 0.84 * a); out[1] = s.page.top + (s.page.foot - s.page.top) * (0.1 + 0.6 * b); out[2] = needs; return; }
   out[0] = s.x + a * s.r; out[1] = s.y + b * s.r; out[2] = 0;
   if (i >= s.dots) return;
   const falls = a * s.sun[0] + b * s.sun[1] + Math.sqrt(Math.max(0, 1 - a * a - b * b)) * s.sun[2];

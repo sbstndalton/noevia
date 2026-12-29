@@ -11,7 +11,6 @@ const LATE_MS = 50, SOME = 30, FIRST = 6; // a device that keeps to this in half
 const THERE = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
 const END = 6; // seconds after a change: whatever isn't there by then is put there, a part of a point away
 const BREATHS = 3.5; // seconds: so long something that would go on by itself does so, then it comes to rest within END
-const LEAVING = 3.5; // times faster when there is nowhere to go
 
 /** A value on its way: a spring that never swings past, and goes on smoothly when its goal changes meanwhile. */
 interface Way { now: number; speed: number; goal: number; pull: number }
@@ -25,11 +24,9 @@ const arrived = (w: Way) => Math.abs(w.now - w.goal) < 0.002 && Math.abs(w.speed
 const arrive = (w: Way) => { w.now = w.goal; w.speed = 0; };
 
 export interface DustInput {
-  /** The background of the page he sees; `null` for a page without one. */
+  /** The picture in the sky of the page he sees; `null` for a page without one, or whose sky has given its room to the words: then it is gone at once. */
   shape: Shape | null;
   facts: Numbers;
-  /** Words are on their way over the page: as dim everywhere as under them. */
-  scrolling: boolean;
   /** Something waits for him: everything goes down to a fifth. */
   waiting: boolean;
   page: Page; colors: Colors;
@@ -60,7 +57,6 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   const tell = (on: boolean) => { if (on !== told) { told = on; moves?.(on); } };
   let ways: Way[] = [];
   const calm = way(1, 7);
-  const veil = way(0, 7);
   const haze = way(0, 2.5); // how much of a shape's light there is: it comes and goes with the shape
   let light: Glow | null = null;
   let words: { page: Page; at: (x: number, y: number) => number } | null = null;
@@ -70,11 +66,11 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   const xs = new Float32Array(GRAINS), ys = new Float32Array(GRAINS), sizes = new Float32Array(GRAINS), order = new Uint16Array(GRAINS), bucket = new Uint16Array(GRAINS);
   const starts = new Uint16Array(STEPS * TINTS + 1);
 
-  const settle = () => { ways.forEach(arrive); arrive(calm); arrive(veil); arrive(haze); travel = THERE; };
+  const settle = () => { ways.forEach(arrive); arrive(calm); arrive(haze); travel = THERE; };
   const wants = () => !!input?.shape?.restless?.(input.facts);
   const restless = () => wants() && (!!input!.lively || !over);
   const goalsNow = (next: DustInput) => next.shape?.goals(next.facts, over && !next.lively) ?? [];
-  const onItsWay = () => travel < THERE || ![...ways, calm, veil, haze].every(arrived);
+  const onItsWay = () => travel < THERE || ![...ways, calm, haze].every(arrived);
   const moving = () => !!input && (onItsWay() || restless());
   let gaps: number[] = [], slow = false;
   /** How long each picture took to come, while one follows the other as fast as it may. */
@@ -85,8 +81,8 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (half > LATE_MS && !slow) { slow = true; late?.(); }
   };
   const step = (dt: number) => {
-    for (const w of [...ways, calm, veil, haze]) { walk(w, dt); if (arrived(w)) arrive(w); }
-    travel = Math.min(THERE, travel + (input!.shape ? dt : dt * LEAVING));
+    for (const w of [...ways, calm, haze]) { walk(w, dt); if (arrived(w)) arrive(w); }
+    travel = Math.min(THERE, travel + dt);
     since += dt;
     if (restless()) seconds += dt;
     if (wants() && !input!.lively && !over && seconds >= BREATHS) { over = true; goalsNow(input!).forEach((goal, i) => { ways[i]!.goal = goal; }); }
@@ -126,34 +122,34 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   };
 
   const draw = () => {
-    const { page, colors, shape, facts } = input!, ratio = Math.min(2, window.devicePixelRatio || 1);
+    const { page, colors, shape, facts } = input!;
+    if (!shape) return;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
     const [w, h] = [Math.round(page.width * ratio), Math.round(page.height * ratio)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     pen.setTransform(ratio, 0, 0, ratio, 0, 0);
     pen.clearRect(0, 0, page.width, page.height);
-    const any = !!shape || travel < THERE || haze.now > 0;
-    if (any !== on) { on = any; shown(on); }
-    if (!on) { here.fill(0); return; }
-    light = shape?.glow?.(page, ways.map((x) => x.now)) ?? light;
+    if (!on) { on = true; shown(true); }
+    light = shape.glow?.(page, ways.map((x) => x.now)) ?? light;
     if (light && colors.glow && haze.now * light.strength > 0.01) shine(light, colors.glow.color, colors.glow.most * haze.now * light.strength * calm.now, page);
     if (!here.length) { here = new Float32Array(GRAINS * FIELDS); from = new Float32Array(GRAINS * FIELDS); }
     if (words?.page !== page) words = { page, at: claimed(page) };
-    const place = shape?.scene(page, ways.map((x) => x.now), facts, seconds, colors.day), count = shape?.count ?? 0;
+    const place = shape.scene(page, ways.map((x) => x.now), facts, seconds, colors.day), { count } = shape;
     const under = (colors.underWords + 0.5) / STEPS, wide = Math.min(600, page.width) * 0.75;
     starts.fill(0);
     for (let i = 0; i < GRAINS; i += 1) {
       bucket[i] = 0;
       spot[2] = 0;
-      if (place && i < count) place(i, spot);
+      if (i < count) place(i, spot);
       if (travel < THERE) between(i, wide);
       here.set(spot, i * FIELDS);
       const x = spot[0]!, y = spot[1]!;
       let light = spot[2]!;
       if (!(light > 0) || x < 1 || x > page.width - 1 || y < page.top || y > page.floor) continue;
-      light = Math.min(1, light) * calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20) * clamp((page.floor - y) / 24);
-      // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
-      if (!shape) light = Math.min(light, under);
-      else { const much = Math.max(veil.now, words.at(x, y)); if (much > 0) light = Math.min(light, mix(1, under, much)); }
+      light = Math.min(1, light) * calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 16) * clamp((page.floor - y) / 6);
+      // The band is there for no words to be in it. Should some reach into it, it is dimmed there, so text is read, not deciphered.
+      const much = words.at(x, y);
+      if (much > 0) light = Math.min(light, mix(1, under, much));
       const level = Math.min(STEPS - 1, Math.floor(light * STEPS));
       if (level < 1) continue;
       const b = level * TINTS + Math.round(clamp(spot[4]!) * (TINTS - 1));
@@ -201,7 +197,15 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       const begin = !input, other = begin || next.shape !== input!.shape;
       // It begins anew each time there is a new reason.
       if (other || !wants()) { over = false; seconds = 0; }
-      const was = JSON.stringify([...ways, calm, veil, haze].map((w) => w.goal)), goals = goalsNow(next);
+      if (!next.shape) {
+        // Nothing of it stays while the page gives the room to something else, not for a moment.
+        input = next; ways = []; here.fill(0); rested = true; settle();
+        if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
+        if (on) { on = false; pen.clearRect(0, 0, canvas.width, canvas.height); shown(false); }
+        tell(false);
+        return;
+      }
+      const was = JSON.stringify([...ways, calm, haze].map((w) => w.goal)), goals = goalsNow(next);
       if (other) {
         // The shape stands where it belongs from the start; it is the grains that travel there. On a page opened first of all they lie there already.
         ways = goals.map((goal, i) => way(goal, next.shape!.pulls[i]!));
@@ -210,15 +214,11 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       }
       input = next;
       ways.forEach((x, i) => { x.goal = goals[i]!; });
-      for (const i of next.shape?.atOnce?.(ways.map((x) => x.now)) ?? []) arrive(ways[i]!);
+      for (const i of next.shape.atOnce?.(ways.map((x) => x.now)) ?? []) arrive(ways[i]!);
       calm.goal = next.waiting ? 0.2 : 1;
-      // Down almost at once, so no word passes over anything bright; up again slowly.
-      veil.goal = next.scrolling ? 1 : 0;
-      veil.pull = next.scrolling ? 120 : 5;
-      haze.goal = next.shape?.glow ? 1 : 0;
-      if (other || (wants() && !over) || was !== JSON.stringify([...ways, calm, veil, haze].map((w) => w.goal))) since = 0;
+      haze.goal = next.shape.glow ? 1 : 0;
+      if (other || (wants() && !over) || was !== JSON.stringify([...ways, calm, haze].map((w) => w.goal))) since = 0;
       if (begin) settle();
-      if (!next.shape && !on) { settle(); return; }
       if (document.visibilityState === 'hidden') { settle(); return; }
       ask();
     },

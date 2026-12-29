@@ -1,5 +1,5 @@
-// Where words stand on the page: every text in the column, wherever it is and whatever shows it, so a new line needs no entry anywhere. Rectangles only; that there is a
-// text is asked of the page, never what it says.
+// Words that reach into the band of sky, whatever shows them, so a new line needs no entry anywhere. Rectangles only; that there is a text is asked of the page, never what it
+// says. Everything outside the band is passed over by its rectangle alone.
 import type { Box } from './dust-world';
 
 const SIGN = 'svg, img, video, canvas, input, textarea, pre'; // taken whole: a long piece of code has a ground of its own anyway
@@ -12,9 +12,9 @@ function firstBelow(parts: HTMLCollection, top: number): number {
   return from;
 }
 
-/** The lines in sight, from the top left corner of `main`. */
-export function wordsIn(main: Element, skip: readonly (Element | null)[]): Box[] {
-  const all = main.getBoundingClientRect(), found: Box[] = [], range = document.createRange();
+/** The lines of `main` in `all` (the band), from its top left corner. */
+export function wordsIn(main: Element, all: DOMRect, skip: readonly (Element | null)[]): Box[] {
+  const found: Box[] = [], range = document.createRange();
   const add = (r: DOMRect) => {
     if (r.width <= 1 || r.height <= 1 || r.bottom <= all.top || r.top >= all.bottom) return;
     found.push([Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)]);
