@@ -23,6 +23,8 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
   }, []);
   return {
     ref: button,
+    // His own press must not move it either, or it would undo itself: tokens.css lets no button with this mark shrink.
+    'data-armed': '',
     onPointerDown: () => { look(); began.current = guard.current!.counts(); },
     onKeyDown: (e: KeyboardEvent) => { if (e.repeat && kind !== 'decline' && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); },
     onClick: (e: MouseEvent<HTMLButtonElement>) => {
