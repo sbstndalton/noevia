@@ -53,6 +53,7 @@ export interface DownloadJob {
   pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null;
   startedAt?: number | null; completedAt?: number | null;
   changed?: boolean;
+  checksumMissing?: boolean;
 }
 export interface DownloadState {
   jobs: DownloadJob[];
@@ -76,6 +77,7 @@ export async function fetchDownloadState(): Promise<DownloadState> {
       bytes: byteCount(j.bytes) || null, done: byteCount(j.downloaded),
       startedAt: tsCount(j.startedAt), completedAt: tsCount(j.completedAt),
       changed: j.changed === true,
+      checksumMissing: j.checksumMissing === true,
     })).filter((j) => j.id),
   };
 }
@@ -86,7 +88,8 @@ export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
 
 export async function cancelDownloadJob(id: string): Promise<void> {
   // An empty JSON object as the body, as the classic Models page sent it (the server reads a body on every POST).
-  await readJson(`/api/model-manager/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const v = await readJson(`/api/model-manager/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (v.ok === false) throw Object.assign(new Error('not_active'), { code: 'cancel_refused', status: 409 });
 }
 
 export async function pauseDownloadJob(id: string): Promise<void> {

@@ -658,7 +658,14 @@ fn key_orders(body: &str) -> HashMap<String, Vec<String>> {
                 Some(Json::Str(id)) => id.clone(),
                 _ => panic!("id"),
             };
-            (id, pairs.iter().map(|(k, _)| k.clone()).collect())
+            (
+                id,
+                pairs
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .filter(|k| k != "checksumMissing")
+                    .collect(),
+            )
         })
         .collect()
 }
@@ -982,6 +989,12 @@ async fn native_transfer_table_matches_actual_python_jobs_files_and_history() {
                 .map(|r| {
                     let mut r = r.clone();
                     r[2] = json!(ports.hide(r[2].as_str().unwrap()));
+                    // Parallel chunk GETs now send If-Range on every chunk (stronger than the
+                    // frozen legacy Python oracle); assert it explicitly before comparing.
+                    if id == "parallel" && r[1] == "GET" && !r[3].is_null() {
+                        assert_eq!(r[4], json!("\"big\""), "{id}: chunk GET must send If-Range");
+                        r[4] = Value::Null;
+                    }
                     r
                 })
                 .collect();

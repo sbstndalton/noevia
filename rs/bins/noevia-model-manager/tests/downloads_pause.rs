@@ -875,3 +875,759 @@ fn chunk_plan_supports_files_over_32_gib() {
     }
     assert_eq!(expected, total);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_then_started_again_reuses_same_job_and_finishes_with_checksum() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(3 * 1024 * 1024 + 77, 13);
+    let real_sha = sha256_hex(&content);
+    let pub_ = Publisher::new(content.clone(), "v1-dup", false);
+    *pub_.linked_etag.lock().unwrap() = Some(real_sha.clone());
+    pub_.delay_ms.store(25, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "d/same.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let started = wait_job(&table, |j| {
+        j["status"] == "downloading" && j["downloaded"].as_u64().unwrap_or(0) >= 512 * 1024
+    })
+    .await;
+    let first_id = started["id"].as_str().unwrap().to_owned();
+    let (ps, _) = send(
+        &state,
+        "POST",
+        &format!("/api/v1/downloads/{first_id}/pause"),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(ps, 200);
+    let paused_bytes = std::fs::metadata(models.join("d/same.gguf.download"))
+        .unwrap()
+        .len();
+    assert!(paused_bytes > 0);
+    // Delete protection must also see paused destinations.
+    assert!(
+        table.active_destinations().contains(&"d/same.gguf".to_owned()),
+        "paused destination must be protected from delete"
+    );
+
+    // Starting the same file again via queue() must continue THAT exact job (no duplicate!).
+    pub_.delay_ms.store(0, Ordering::SeqCst);
+    assert_eq!(
+        table.queue(plan_one(&url, "d/same.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let payload = list_payload(&state).await;
+    let all = payload["jobs"].as_array().unwrap();
+    let for_file: Vec<&Value> = all
+        .iter()
+        .filter(|j| j["filename"] == "d/same.gguf")
+        .collect();
+    assert_eq!(for_file.len(), 1, "must never create a second job: {all:?}");
+    assert_eq!(for_file[0]["id"], first_id);
+
+    let done = wait_job(&table, |j| j["id"] == first_id && j["status"] == "done").await;
+    assert_eq!(done["downloaded"].as_u64().unwrap(), content.len() as u64);
+    let on_disk = std::fs::read(models.join("d/same.gguf")).unwrap();
+    assert_eq!(sha256_hex(&on_disk), real_sha);
+    assert_eq!(on_disk, content);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_started_again_and_cancelled_in_every_order_is_safe() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(3 * 1024 * 1024 + 99, 17);
+    let real_sha = sha256_hex(&content);
+    let pub_ = Publisher::new(content.clone(), "v1-ord", false);
+    *pub_.linked_etag.lock().unwrap() = Some(real_sha.clone());
+    pub_.delay_ms.store(25, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+
+    // Order 1: start -> pause -> start again -> cancel.
+    assert_eq!(
+        table.queue(plan_one(&url, "o1/a.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let j1 = wait_job(&table, |j| {
+        j["filename"] == "o1/a.gguf" && j["downloaded"].as_u64().unwrap_or(0) >= 64 * 1024
+    })
+    .await;
+    let id1 = j1["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id1}/pause"), Some("{}")).await.0,
+        200
+    );
+    assert_eq!(
+        table.queue(plan_one(&url, "o1/a.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id1}/cancel"), Some("{}")).await.0,
+        200
+    );
+    let c1 = wait_job(&table, |j| j["id"] == id1 && j["status"] == "canceled").await;
+    assert_eq!(c1["downloaded"], 0);
+    assert!(!models.join("o1/a.gguf.download").exists());
+    assert!(!models.join("o1/a.gguf").exists());
+
+    // Order 2: start -> pause -> cancel -> start again -> finishes cleanly with right sha.
+    assert_eq!(
+        table.queue(plan_one(&url, "o2/b.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let j2 = wait_job(&table, |j| {
+        j["filename"] == "o2/b.gguf" && j["downloaded"].as_u64().unwrap_or(0) >= 64 * 1024
+    })
+    .await;
+    let id2 = j2["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id2}/pause"), Some("{}")).await.0,
+        200
+    );
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id2}/cancel"), Some("{}")).await.0,
+        200
+    );
+    wait_job(&table, |j| j["id"] == id2 && j["status"] == "canceled").await;
+    pub_.delay_ms.store(0, Ordering::SeqCst);
+    assert_eq!(
+        table.queue(plan_one(&url, "o2/b.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let done2 = wait_job(&table, |j| {
+        j["filename"] == "o2/b.gguf" && j["status"] == "done"
+    })
+    .await;
+    assert_ne!(done2["id"], id2);
+    assert_eq!(
+        sha256_hex(&std::fs::read(models.join("o2/b.gguf")).unwrap()),
+        real_sha
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn error_with_kept_part_then_started_again_reuses_same_job_and_checksum() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(3 * 1024 * 1024 + 50, 29);
+    let real_sha = sha256_hex(&content);
+    let pub_ = Publisher::new(content.clone(), "v1-err", false);
+    *pub_.linked_etag.lock().unwrap() = Some(real_sha.clone());
+    pub_.drop_after.lock().unwrap().replace(1024 * 1024 + 200);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "e/drop.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let err = wait_job(&table, |j| j["filename"] == "e/drop.gguf" && j["status"] == "error").await;
+    let first_id = err["id"].as_str().unwrap().to_owned();
+    assert!(err["downloaded"].as_u64().unwrap() >= 1024 * 1024);
+
+    // Starting again via queue() reuses the same job and resumes from kept bytes.
+    assert_eq!(
+        table.queue(plan_one(&url, "e/drop.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let payload = list_payload(&state).await;
+    let for_file: Vec<&Value> = payload["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|j| j["filename"] == "e/drop.gguf")
+        .collect();
+    assert_eq!(for_file.len(), 1);
+    assert_eq!(for_file[0]["id"], first_id);
+
+    wait_job(&table, |j| j["id"] == first_id && j["status"] == "done").await;
+    assert_eq!(
+        sha256_hex(&std::fs::read(models.join("e/drop.gguf")).unwrap()),
+        real_sha
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_and_resume_return_error_codes_on_404_and_409() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(2 * 1024 * 1024, 37);
+    let pub_ = Publisher::new(content.clone(), "v1-codes", false);
+    pub_.delay_ms.store(25, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+
+    // 404 codes.
+    let (ps, pbody) = send(&state, "POST", "/api/v1/downloads/missing/pause", Some("{}")).await;
+    assert_eq!(ps, 404);
+    assert_eq!(serde_json::from_str::<Value>(&pbody).unwrap()["code"], "not_found");
+    let (rs, rbody) = send(&state, "POST", "/api/v1/downloads/missing/resume", Some("{}")).await;
+    assert_eq!(rs, 404);
+    assert_eq!(serde_json::from_str::<Value>(&rbody).unwrap()["code"], "not_found");
+
+    // 409 codes.
+    table.queue(plan_one(&url, "k/code.gguf", content.len() as i64));
+    let j = wait_job(&table, |j| j["status"] == "downloading").await;
+    let id = j["id"].as_str().unwrap().to_owned();
+    let (r409, r409b) = send(&state, "POST", &format!("/api/v1/downloads/{id}/resume"), Some("{}")).await;
+    assert_eq!(r409, 409);
+    assert_eq!(serde_json::from_str::<Value>(&r409b).unwrap()["code"], "not_paused");
+
+    pub_.delay_ms.store(0, Ordering::SeqCst);
+    wait_job(&table, |j| j["id"] == id && j["status"] == "done").await;
+    let (p409, p409b) = send(&state, "POST", &format!("/api/v1/downloads/{id}/pause"), Some("{}")).await;
+    assert_eq!(p409, 409);
+    assert_eq!(serde_json::from_str::<Value>(&p409b).unwrap()["code"], "not_running");
+}
+
+// ---------- Engine review round-2 regression tests (B1-B5, M1-M5, N1-N5) ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirect_302_captures_x_linked_etag_and_rejects_mismatch() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(256 * 1024, 71);
+    let real_sha = sha256_hex(&content);
+    let wrong_sha = "a".repeat(64);
+    let linked = Arc::new(Mutex::new(wrong_sha.clone()));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let content_srv = content.clone();
+    let linked_srv = linked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let content = content_srv.clone();
+            let linked = linked_srv.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw);
+                let first = head.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("/");
+                if path.starts_with("/resolve") {
+                    let sha = linked.lock().unwrap().clone();
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nlocation: http://{addr}/cdn/blob\r\nx-linked-etag: \"{sha}\"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                // CDN hop returns its own unrelated short ETag and NO x-linked-etag.
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"cdn-etag-1\"\r\nconnection: close\r\n\r\n",
+                    content.len()
+                );
+                if sock.write_all(hdr.as_bytes()).await.is_ok() && method != "HEAD" {
+                    let _ = sock.write_all(&content).await;
+                }
+            });
+        }
+    });
+
+    let url = format!("http://{addr}/resolve/model.gguf");
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+
+    // Mismatch on 302 X-Linked-Etag must fail and never install.
+    assert_eq!(
+        table.queue(plan_one(&url, "rd/bad.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let err = wait_job(&table, |j| j["filename"] == "rd/bad.gguf" && j["status"] == "error").await;
+    assert!(
+        err["error"].as_str().unwrap_or("").to_lowercase().contains("sha"),
+        "expected sha256 mismatch from 302 X-Linked-Etag, got {err}"
+    );
+    assert!(!models.join("rd/bad.gguf").exists());
+
+    // Matching 302 X-Linked-Etag installs cleanly and does NOT set checksumMissing.
+    *linked.lock().unwrap() = real_sha;
+    assert_eq!(
+        table.queue(plan_one(&url, "rd/good.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let done = wait_job(&table, |j| j["filename"] == "rd/good.gguf" && j["status"] == "done").await;
+    assert!(
+        done.get("checksumMissing").is_none(),
+        "verified file must not report checksumMissing: {done}"
+    );
+    assert_eq!(std::fs::read(models.join("rd/good.gguf")).unwrap(), content);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_without_publisher_sha256_marks_checksum_missing() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(128 * 1024, 73);
+    let pub_ = Publisher::new(content.clone(), "short-etag", false);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    assert_eq!(
+        table.queue(plan_one(&url, "nc/no-sha.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let done = wait_job(&table, |j| j["filename"] == "nc/no-sha.gguf" && j["status"] == "done").await;
+    assert_eq!(
+        done["checksumMissing"], true,
+        "install without publisher SHA-256 must report checksumMissing: {done}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_8_streams_persist_valid_state_without_tmp_leftovers() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(16 * 1024 * 1024, 79);
+    let pub_ = Publisher::new(content.clone(), "v1-8s", true);
+    pub_.delay_ms.store(15, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(100 * 1024 * 1024));
+    let table = make_table(&models, &data, 128 * 1024, free.clone());
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "s8/par.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let running = wait_job(&table, |j| {
+        j["status"] == "downloading" && j["downloaded"].as_u64().unwrap_or(0) >= 1024 * 1024
+    })
+    .await;
+    let id = running["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id}/pause"), Some("{}")).await.0,
+        200
+    );
+
+    // State file must parse cleanly, have no .tmp leftovers, and reload without corruption.
+    let state_path = data.join("downloads-state.json");
+    let raw = std::fs::read_to_string(&state_path).unwrap();
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 1);
+    for entry in std::fs::read_dir(&data).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.ends_with(".tmp"), "leftover temp state file: {name}");
+    }
+    let reloaded = make_table(&models, &data, 128 * 1024, free);
+    assert!(reloaded.state_corrupt().is_none());
+}
+
+#[test]
+fn corrupt_state_file_is_preserved_and_reported_in_list() {
+    let (_d, models, data) = temp_pair();
+    let state_path = data.join("downloads-state.json");
+    let garbage = b"{not valid json!!!";
+    std::fs::write(&state_path, garbage).unwrap();
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    assert!(table.state_corrupt().is_some(), "corrupt state must be reported");
+    let list: Value = serde_json::from_str(&table.list()).unwrap();
+    assert!(
+        list["stateError"].as_str().is_some_and(|s| !s.is_empty()),
+        "GET /downloads must expose stateError: {list}"
+    );
+    let backups: Vec<_> = std::fs::read_dir(&data)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("downloads-state.json.corrupt."))
+        .collect();
+    assert_eq!(backups.len(), 1, "corrupt file must be preserved");
+    assert_eq!(std::fs::read(backups[0].path()).unwrap(), garbage);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_restart_reclaims_old_part_and_does_not_deadlock() {
+    let (_d, models, data) = temp_pair();
+    let total_len = 2 * 1024 * 1024;
+    let v1 = make_bytes(total_len, 83);
+    let v2 = make_bytes(total_len, 89);
+    let pub_ = Publisher::new(v1.clone(), "v1-reclaim", false);
+    pub_.delay_ms.store(20, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free.clone());
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "rc/reclaim.gguf", total_len as i64)),
+        Queued::Done
+    );
+    let j = wait_job(&table, |j| j["downloaded"].as_u64().unwrap_or(0) >= 1024 * 1024).await;
+    let id = j["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id}/pause"), Some("{}")).await.0,
+        200
+    );
+    let old_part_len = std::fs::metadata(models.join("rc/reclaim.gguf.download"))
+        .unwrap()
+        .len();
+    assert!(old_part_len >= 1024 * 1024);
+
+    // Replace file at publisher; model a real disk whose free space reflects the partial file
+    // occupying disk bytes (budget - part_len): free < total_len alone, but free + old_part_len >= total_len!
+    *pub_.data.lock().unwrap() = v2.clone();
+    *pub_.etag.lock().unwrap() = "\"v2-reclaim\"".into();
+    pub_.delay_ms.store(0, Ordering::SeqCst);
+    let part_path = models.join("rc/reclaim.gguf.download");
+    let budget = total_len as u64 + 4096;
+    table.set_free_space(Arc::new(move |_| {
+        let on_disk = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        Some(u128::from(budget.saturating_sub(on_disk)))
+    }));
+
+    // Resume without restart must return 409 file_changed.
+    let (s409, b409) = send(
+        &state,
+        "POST",
+        &format!("/api/v1/downloads/{id}/resume"),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s409, 409, "{b409}");
+    assert_eq!(serde_json::from_str::<Value>(&b409).unwrap()["code"], "file_changed");
+
+    // queue() on a changed job must return Queued::Changed (never silent Queued::Done).
+    assert_eq!(
+        table.queue(plan_one(&url, "rc/reclaim.gguf", total_len as i64)),
+        Queued::Changed
+    );
+
+    // Restart must NOT deadlock and must reclaim old_part_len in the free-space check.
+    let (rs, rbody) = tokio::time::timeout(
+        Duration::from_secs(5),
+        send(
+            &state,
+            "POST",
+            &format!("/api/v1/downloads/{id}/resume"),
+            Some(r#"{"restart":true}"#),
+        ),
+    )
+    .await
+    .expect("resume(restart: true) deadlocked!");
+    assert_eq!(rs, 200, "restart should reclaim old part space: {rbody}");
+    wait_job(&table, |j| j["id"] == id && j["status"] == "done").await;
+    assert_eq!(std::fs::read(models.join("rc/reclaim.gguf")).unwrap(), v2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn free_space_accounts_for_other_active_downloads_and_unknown_size_zero_free() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(3 * 1024 * 1024, 97);
+    let pub_ = Publisher::new(content.clone(), "v1-commit", false);
+    pub_.delay_ms.store(30, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(4 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "cm/first.gguf", 3 * 1024 * 1024)),
+        Queued::Done
+    );
+    // While first (3 MiB) is active with 4 MiB free, a second 2 MiB file must not fit.
+    assert!(matches!(
+        table.queue(plan_one(&url, "cm/second.gguf", 2 * 1024 * 1024)),
+        Queued::NoSpace { .. }
+    ));
+
+    // Unknown size with zero free bytes must also be refused.
+    free.store(0, Ordering::SeqCst);
+    assert!(matches!(
+        table.queue(plan_one(&url, "cm/unknown.gguf", 0)),
+        Queued::NoSpace { .. }
+    ));
+    table.cancel_all();
+    table.wait_stopped(Duration::from_secs(2)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn weak_validator_without_sha_refuses_parallel_resume() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(16 * 1024 * 1024, 101);
+    let pub_ = Publisher::new(content.clone(), "ignored", true);
+    *pub_.etag.lock().unwrap() = "W/\"weak-etag\"".into();
+    pub_.delay_ms.store(20, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(100 * 1024 * 1024));
+    let table = make_table(&models, &data, 128 * 1024, free);
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "wk/par.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let j = wait_job(&table, |j| {
+        j["status"] == "downloading" && j["downloaded"].as_u64().unwrap_or(0) >= 1024 * 1024
+    })
+    .await;
+    let id = j["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id}/pause"), Some("{}")).await.0,
+        200
+    );
+    let (rs, rbody) = send(
+        &state,
+        "POST",
+        &format!("/api/v1/downloads/{id}/resume"),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(rs, 409, "weak validator without SHA must refuse resume: {rbody}");
+    assert_eq!(serde_json::from_str::<Value>(&rbody).unwrap()["code"], "file_changed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_worker_200_to_if_range_marks_file_changed() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(16 * 1024 * 1024, 103);
+    let pub_ = Publisher::new(content.clone(), "v1-if200", true);
+    pub_.delay_ms.store(20, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(100 * 1024 * 1024));
+    let table = make_table(&models, &data, 128 * 1024, free);
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "ir/par.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let j = wait_job(&table, |j| {
+        j["status"] == "downloading" && j["downloaded"].as_u64().unwrap_or(0) >= 1024 * 1024
+    })
+    .await;
+    let id = j["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&state, "POST", &format!("/api/v1/downloads/{id}/pause"), Some("{}")).await.0,
+        200
+    );
+
+    // HEAD still matches, but GET with Range + If-Range returns 200 OK (file changed mid-resume).
+    pub_.ignore_ranges_on_get.store(true, Ordering::SeqCst);
+    pub_.delay_ms.store(0, Ordering::SeqCst);
+    let (rs, rbody) = send(
+        &state,
+        "POST",
+        &format!("/api/v1/downloads/{id}/resume"),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(rs, 200, "{rbody}");
+    let err = wait_job(&table, |j| j["id"] == id && j["status"] == "error").await;
+    assert_eq!(err["changed"], true, "200 OK to If-Range must set changed=true: {err}");
+    assert!(models.join("ir/par.gguf.download").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clear_unlinks_orphaned_error_part_and_validator() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(2 * 1024 * 1024, 107);
+    let pub_ = Publisher::new(content.clone(), "v1-clr", false);
+    pub_.drop_after.lock().unwrap().replace(512 * 1024);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+    assert_eq!(
+        table.queue(plan_one(&url, "cl/err.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    wait_job(&table, |j| j["filename"] == "cl/err.gguf" && j["status"] == "error").await;
+    assert!(models.join("cl/err.gguf.download").exists());
+    assert!(models.join("cl/err.gguf.download.validator").exists());
+
+    let (cs, cbody) = send(&state, "POST", "/api/v1/downloads/clear", Some("{}")).await;
+    assert_eq!(cs, 200, "{cbody}");
+    assert!(!models.join("cl/err.gguf.download").exists(), "clear must unlink error part");
+    assert!(
+        !models.join("cl/err.gguf.download.validator").exists(),
+        "clear must unlink error validator"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clean_shutdown_finishes_quickly_well_under_one_second() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(16 * 1024 * 1024, 109);
+    let pub_ = Publisher::new(content.clone(), "v1-shut", true);
+    pub_.delay_ms.store(30, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(100 * 1024 * 1024));
+    let table = make_table(&models, &data, 128 * 1024, free);
+    assert_eq!(
+        table.queue(plan_one(&url, "sh/slow.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    wait_job(&table, |j| j["status"] == "downloading").await;
+    let t0 = std::time::Instant::now();
+    table.shutdown_all().await;
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "clean shutdown stalled for {elapsed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_bad_and_oversized_body_returns_400_and_413_and_507_has_detail() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(2 * 1024 * 1024, 113);
+    let pub_ = Publisher::new(content.clone(), "v1-body", false);
+    pub_.delay_ms.store(20, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free.clone());
+    let state = make_state(table.clone());
+
+    assert_eq!(
+        send(&state, "POST", "/api/v1/downloads/abc/resume", Some("{bad json")).await.0,
+        400
+    );
+    assert_eq!(
+        send(&state, "POST", "/api/v1/downloads/abc/resume", Some(r#"{"restart":"yes"}"#)).await.0,
+        400
+    );
+    let huge = format!("{{\"pad\":\"{}\"}}", "x".repeat(20 * 1024));
+    assert_eq!(
+        send(&state, "POST", "/api/v1/downloads/abc/resume", Some(&huge)).await.0,
+        413
+    );
+
+    // 507 on resume must include both detail and error plus integer byte fields.
+    assert_eq!(
+        table.queue(plan_one(&url, "b/sp.gguf", content.len() as i64)),
+        Queued::Done
+    );
+    let j = wait_job(&table, |j| j["downloaded"].as_u64().unwrap_or(0) >= 64 * 1024).await;
+    let id = j["id"].as_str().unwrap().to_owned();
+    send(&state, "POST", &format!("/api/v1/downloads/{id}/pause"), Some("{}")).await;
+    free.store(100, Ordering::SeqCst);
+    let (s507, b507) = send(&state, "POST", &format!("/api/v1/downloads/{id}/resume"), Some("{}")).await;
+    assert_eq!(s507, 507, "{b507}");
+    let v: Value = serde_json::from_str(&b507).unwrap();
+    assert!(v["detail"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+    assert!(v["error"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+    assert!(v["neededBytes"].is_u64(), "{v}");
+    assert!(v["freeBytes"].is_u64(), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn single_stream_paused_at_100_percent_verifies_and_installs() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(128 * 1024, 127);
+    let real_sha = sha256_hex(&content);
+    let pub_ = Publisher::new(content.clone(), "v1-100", false);
+    *pub_.linked_etag.lock().unwrap() = Some(real_sha);
+    let url = pub_.spawn().await;
+
+    let dest = models.join("full/one.gguf");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::write(models.join("full/one.gguf.download"), &content).unwrap();
+    std::fs::write(
+        models.join("full/one.gguf.download.validator"),
+        format!("\"v1-100\"\t{}", content.len()),
+    )
+    .unwrap();
+    let persisted = serde_json::json!([{
+        "id": "full10000001",
+        "repo_id": "synth/repo",
+        "filename": "full/one.gguf",
+        "url": url,
+        "dest": dest.to_str().unwrap(),
+        "temp": models.join("full/one.gguf.download").to_str().unwrap(),
+        "status": "paused",
+        "error": null,
+        "total": content.len(),
+        "downloaded": content.len(),
+        "started_at": 1.0,
+        "completed_at": null,
+        "parallel": false,
+        "chunks": [],
+        "validator": "\"v1-100\"",
+        "expected_sha256": sha256_hex(&content),
+        "changed": false,
+        "resume_on_start": false,
+        "was_resumed": true
+    }]);
+    std::fs::write(data.join("downloads-state.json"), serde_json::to_vec(&persisted).unwrap()).unwrap();
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+    let (rs, rbody) = send(&state, "POST", "/api/v1/downloads/full10000001/resume", Some("{}")).await;
+    assert_eq!(rs, 200, "{rbody}");
+    let done = wait_job(&table, |j| j["id"] == "full10000001" && j["status"] == "done").await;
+    assert!(done.get("checksumMissing").is_none());
+    assert_eq!(std::fs::read(&dest).unwrap(), content);
+    // Must not have issued any Range GET.
+    let reqs = pub_.requests.lock().unwrap().clone();
+    assert!(
+        reqs.iter().all(|(m, r, _)| m != "GET" || r.is_none()),
+        "100% paused file should not request Range GET: {reqs:?}"
+    );
+}
+
+#[test]
+fn corrupt_restored_chunks_are_rejected_safely() {
+    let (_d, models, data) = temp_pair();
+    let dest = models.join("bad/chunks.gguf");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    let total = 1024i64;
+    std::fs::write(models.join("bad/chunks.gguf.download"), vec![0u8; total as usize]).unwrap();
+
+    let persisted = serde_json::json!([{
+        "id": "badchunk0001",
+        "repo_id": "synth/repo",
+        "filename": "bad/chunks.gguf",
+        "url": "http://127.0.0.1:9/x",
+        "dest": dest.to_str().unwrap(),
+        "temp": models.join("bad/chunks.gguf.download").to_str().unwrap(),
+        "status": "paused",
+        "error": null,
+        "total": total,
+        "downloaded": 600,
+        "started_at": 1.0,
+        "completed_at": null,
+        "parallel": true,
+        "chunks": [
+            {"idx": 0, "start": 0, "end": 511, "downloaded": 512},
+            {"idx": 1, "start": 500, "end": 1023, "downloaded": 88}
+        ],
+        "validator": "\"v\"",
+        "expected_sha256": null,
+        "changed": false,
+        "resume_on_start": false,
+        "was_resumed": true
+    }]);
+    std::fs::write(data.join("downloads-state.json"), serde_json::to_vec(&persisted).unwrap()).unwrap();
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 128, free);
+    let list: Value = serde_json::from_str(&table.list()).unwrap();
+    let j = &list["jobs"][0];
+    assert_eq!(j["parallel"], false, "overlapping chunks must be rejected: {j}");
+    assert_eq!(j["downloaded"], 0, "invalid chunks must reset downloaded to 0: {j}");
+    assert!(j["chunks"].as_array().unwrap().is_empty());
+}

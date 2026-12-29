@@ -3392,31 +3392,59 @@ async fn native_downloads(
             }
             downloads::PauseOutcome::NotFound => json_bytes(
                 StatusCode::NOT_FOUND,
-                r#"{"ok":false,"error":"Download not found."}"#,
+                r#"{"ok":false,"code":"not_found","error":"Download not found."}"#,
             ),
             downloads::PauseOutcome::NotPausable => json_bytes(
                 StatusCode::CONFLICT,
-                r#"{"ok":false,"error":"Download is not running."}"#,
+                r#"{"ok":false,"code":"not_running","error":"Download is not running."}"#,
             ),
         },
         DownloadRoute::Resume(id) => {
-            let restart = to_bytes(req.into_body(), 16 * 1024)
-                .await
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .and_then(|v| v.get("restart").and_then(serde_json::Value::as_bool))
-                .unwrap_or(false);
+            let body_bytes = match to_bytes(req.into_body(), 16 * 1024).await {
+                Ok(b) => b,
+                Err(_) => {
+                    return json_bytes(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        r#"{"ok":false,"code":"body_too_large","detail":"Request body exceeded limit.","error":"Request body exceeded limit."}"#,
+                    );
+                }
+            };
+            let restart = if body_bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                false
+            } else {
+                let parsed = match serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return json_bytes(
+                            StatusCode::BAD_REQUEST,
+                            r#"{"ok":false,"code":"bad_request","detail":"Invalid JSON body.","error":"Invalid JSON body."}"#,
+                        );
+                    }
+                };
+                match parsed.get("restart") {
+                    None => false,
+                    Some(v) => match v.as_bool() {
+                        Some(b) => b,
+                        None => {
+                            return json_bytes(
+                                StatusCode::BAD_REQUEST,
+                                r#"{"ok":false,"code":"bad_request","detail":"restart must be a boolean.","error":"restart must be a boolean."}"#,
+                            );
+                        }
+                    },
+                }
+            };
             match table.resume(&id, restart).await {
                 downloads::ResumeOutcome::Resumed => {
                     json_bytes(StatusCode::OK, r#"{"ok":true,"status":"queued"}"#)
                 }
                 downloads::ResumeOutcome::NotFound => json_bytes(
                     StatusCode::NOT_FOUND,
-                    r#"{"ok":false,"error":"Download not found."}"#,
+                    r#"{"ok":false,"code":"not_found","detail":"Download not found.","error":"Download not found."}"#,
                 ),
                 downloads::ResumeOutcome::NotResumable => json_bytes(
                     StatusCode::CONFLICT,
-                    r#"{"ok":false,"error":"Download is not paused."}"#,
+                    r#"{"ok":false,"code":"not_paused","detail":"Download is not paused.","error":"Download is not paused."}"#,
                 ),
                 downloads::ResumeOutcome::Deleting => {
                     detail(StatusCode::CONFLICT, downloads::DELETE_IN_PROGRESS)
@@ -3429,6 +3457,7 @@ async fn native_downloads(
                     serde_json::json!({
                         "ok": false,
                         "code": "file_changed",
+                        "detail": "The file changed at the publisher. Start over to download the new file.",
                         "error": "The file changed at the publisher. Start over to download the new file.",
                         "savedBytes": saved_bytes,
                         "newBytes": new_bytes,
@@ -3440,9 +3469,10 @@ async fn native_downloads(
                     serde_json::json!({
                         "ok": false,
                         "code": "no_space",
+                        "detail": "Not enough free space to continue this download.",
                         "error": "Not enough free space to continue this download.",
-                        "neededBytes": needed.to_string(),
-                        "freeBytes": free.to_string(),
+                        "neededBytes": needed,
+                        "freeBytes": free,
                     })
                     .to_string(),
                 ),
@@ -3451,6 +3481,7 @@ async fn native_downloads(
                     serde_json::json!({
                         "ok": false,
                         "code": "check_failed",
+                        "detail": err,
                         "error": err,
                     })
                     .to_string(),
@@ -3602,15 +3633,28 @@ fn download_plan_response_with_setups(
                     "too many downloads are held; clear the finished ones",
                 )
             }
+            downloads::Queued::Changed => {
+                return json_bytes(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "file_changed",
+                        "detail": "The file changed at the publisher. Start over to download the new file.",
+                        "error": "The file changed at the publisher. Start over to download the new file.",
+                    })
+                    .to_string(),
+                );
+            }
             downloads::Queued::NoSpace { needed, free } => {
                 return json_bytes(
                     StatusCode::INSUFFICIENT_STORAGE,
                     serde_json::json!({
                         "ok": false,
                         "code": "no_space",
+                        "detail": "Not enough free space on the models disk.",
                         "error": "Not enough free space on the models disk.",
-                        "neededBytes": needed.to_string(),
-                        "freeBytes": free.to_string(),
+                        "neededBytes": needed,
+                        "freeBytes": free,
                     })
                     .to_string(),
                 );
@@ -3638,15 +3682,28 @@ fn download_plan_response(table: &Arc<downloads::Downloads>, plan: downloads::Pl
                     "too many downloads are held; clear the finished ones",
                 )
             }
+            downloads::Queued::Changed => {
+                return json_bytes(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "file_changed",
+                        "detail": "The file changed at the publisher. Start over to download the new file.",
+                        "error": "The file changed at the publisher. Start over to download the new file.",
+                    })
+                    .to_string(),
+                );
+            }
             downloads::Queued::NoSpace { needed, free } => {
                 return json_bytes(
                     StatusCode::INSUFFICIENT_STORAGE,
                     serde_json::json!({
                         "ok": false,
                         "code": "no_space",
+                        "detail": "Not enough free space on the models disk.",
                         "error": "Not enough free space on the models disk.",
-                        "neededBytes": needed.to_string(),
-                        "freeBytes": free.to_string(),
+                        "neededBytes": needed,
+                        "freeBytes": free,
                     })
                     .to_string(),
                 );
