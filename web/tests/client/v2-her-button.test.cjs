@@ -37,12 +37,45 @@ function ownButtons(src) {
 function* files(dir, ext) { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) yield* files(p, ext); else if (e.name.endsWith(ext)) yield p; } }
 const named = (p) => path.relative(V2, p).split(path.sep).join('/');
 
-test('no page of the new look has a button of its own', () => {
+/** Its stylesheets. */
+const NEW_CSS = /^(?:components\/her-button|shell\/one-nav|surfaces\/novie-(?:task|overview|voice)[\w-]*)\.css$/;
+/** A stylesheet without its comments and without what only a device gets that asks for more contrast or draws in its own colours. */
+function ordinary(css) {
+  let out = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (let m; (m = /@media[^{]*(?:prefers-contrast:\s*more|forced-colors:\s*active)[^{]*\{/.exec(out));) {
+    let depth = 1, i = m.index + m[0].length;
+    for (; i < out.length && depth; i += 1) { if (out[i] === '{') depth += 1; else if (out[i] === '}') depth -= 1; }
+    out = out.slice(0, m.index) + out.slice(i);
+  }
+  return out;
+}
+/** Lines round or between things (the owner, 29 Dec 2026: no outlines). The focus mark is the one that stays. */
+function linesIn(css) {
+  const found = [], none = /^(?:0(?:px|rem)?|none|transparent|inherit|unset)(?:\s*!important)?$/;
+  for (const [, selector, body] of ordinary(css).matchAll(/([^{}]*)\{([^{}]*)\}/g)) for (const part of body.split(';')) {
+    const [name, ...rest] = part.split(':'), prop = name.trim(), value = rest.join(':').trim();
+    if (!value || none.test(value)) continue;
+    const says = `${selector.trim()} { ${prop}: ${value} }`;
+    if (/^border(?!-(?:[\w-]*radius|spacing|collapse)$)/.test(prop)) found.push(says);
+    else if (/^outline(?!-offset$)/.test(prop) && !/:focus/.test(selector)) found.push(says);
+    // A shadow with no blur is a line: a ring, or a hair under something.
+    else if (prop === 'box-shadow' && value.split(/,(?![^(]*\))/).some((x) => { const n = x.replace(/[\w-]+\([^)]*\)/g, '').match(/-?[\d.]+(?:px|rem|em)?(?![\w%])/g) ?? []; return n.length >= 2 && !parseFloat(n[2] ?? '0'); })) found.push(says);
+  }
+  return found;
+}
+/** The same in classes. */
+const lineClasses = (src) => [...src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').matchAll(/["'`\s]((?:[\w-]+:)*(?:border|divide|ring|outline)(?:-[\w-]+)?)(?=["'`\s])/g)].map((m) => m[1])
+  .filter((c) => !/(?:^|:)(?:focus|focus-visible|contrast-more|forced-colors):/.test(c) && !/(?:border|divide|ring|outline)-(?:0|none|transparent|hidden)$/.test(c) && /(?:^|:)(?:border(?:-[trblxyse])?|divide-[xy]|ring|outline)(?:-|$)/.test(c));
+
+test('no page of the new look has a button of its own, or draws an outline', () => {
   for (const p of files(V2, '.tsx')) {
     const name = named(p), src = fs.readFileSync(p, 'utf8');
     if (name === 'components/HerButton.tsx' || !(NEW_LOOK.test(name) || /from '[^']*\/HerButton'/.test(src))) continue;
-    if (!STILL_OLD[name]) assert.deepEqual(ownButtons(src), [], `${name}: use HerButton (or data-row on a row that opens something)`);
+    if (STILL_OLD[name]) continue;
+    assert.deepEqual(ownButtons(src), [], `${name}: use HerButton (or data-row on a row that opens something)`);
+    assert.deepEqual(lineClasses(src), [], `${name}: no outlines; tone, space or weight instead`);
   }
+  for (const p of files(V2, '.css')) if (NEW_CSS.test(named(p))) assert.deepEqual(linesIn(fs.readFileSync(p, 'utf8')), [], `${named(p)}: no outlines; tone, space or weight instead`);
   for (const name of Object.keys(STILL_OLD)) assert.ok(ownButtons(fs.readFileSync(path.join(V2, name), 'utf8')).length > 0, `${name} has no older button any more: take it off the list`);
   for (const p of files(V2, '.css')) if (named(p) !== 'components/her-button.css') assert.doesNotMatch(fs.readFileSync(p, 'utf8'), /\.hb\b|\.hb-/, `${named(p)} styles HerButton: only her-button.css does`);
 });
@@ -55,6 +88,39 @@ test('the check sees every way to make one\'s own, and leaves a row alone', () =
   for (const fine of ['<HerButton kind="pill" onClick={stop}>Stop</HerButton>', '<button type="button" data-row="" onClick={() => open(id)}>', '<button data-row={id} className="row">', '// <button> in words', '/* <Button> */', '<a href="#/diary" data-row="">']) {
     assert.deepEqual(ownButtons(fine), [], fine);
   }
+});
+
+test('the check sees a line however it is drawn, and leaves the focus mark and a device\'s own wish alone', () => {
+  for (const line of ['.a { border: 1px solid var(--border) }', '.a { color: red; border-top: 1px solid }', '.a { border-inline-end: 2px dotted var(--x) }', '.a { border-width: 1px }', '.a { outline: 1px solid var(--border) }', '.a { box-shadow: 0 0 0 1px var(--border) }',
+    '.a { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 10%, transparent) }', '.a { box-shadow: 0 1px var(--border) }', '.a { box-shadow: 0 8px 24px var(--x), 0 0 0 1px var(--y) }', '@media (max-width: 767px) { .a { border-bottom: 1px solid } }', '@media (forced-colors: active) { .b { border: 1px solid } } .a { border: 1px solid }']) {
+    assert.equal(linesIn(line).length, 1, line);
+  }
+  for (const fine of ['.a { border: 0 }', '.a { border-radius: 1rem }', '.a { border-color: transparent }', '.a { outline: none }', '.a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }', '.a { box-shadow: 0 8px 24px var(--x) }', '.a { box-shadow: none }', '/* border: 1px solid */',
+    '@media (prefers-contrast: more) { .a { box-shadow: inset 0 0 0 1px } .b { border: 1px solid } }', '@media (forced-colors: active) { .a { border: 1px solid } }']) {
+    assert.deepEqual(linesIn(fine), [], fine);
+  }
+  for (const line of ['className="flex border p-2"', 'className="border-t border-border"', "cn('ring-1', x)", 'className="divide-y"', 'className="md:border-b"']) assert.ok(lineClasses(line).length > 0, line);
+  for (const fine of ['className="border-0 rounded-lg"', 'className="focus-visible:ring-2"', 'className="outline-none"', '// border', 'className="truncate"']) assert.deepEqual(lineClasses(fine), [], fine);
+});
+
+test('the tones are steps on every theme: 2 can be seen on the page, 3 on 2, and words can be read on both', () => {
+  const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
+  const part = (n) => Number(new RegExp(`--tone-${n}: color-mix\\(in srgb, var\\(--text\\) (\\d+)%, var\\(--bg\\)\\)`).exec(css)[1]) / 100;
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)), lum = (c) => c.reduce((s, x, i) => { const v = x / 255; return s + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); }, 0);
+  const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  let themes = 0;
+  for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const of = (k) => [...body.matchAll(new RegExp(`(?<![\\w-])${k}:\\s*(#[0-9a-f]{6})\\b`, 'gi'))].at(-1)?.[1], bg = of('--bg'), text = of('--text'), muted = of('--text-muted');
+    if (!bg || !text || !muted) continue;
+    themes += 1;
+    for (const page of lum(rgb(bg)) < 0.1 ? [bg, '#000000'] : [bg]) {
+      const at = `${selector.trim().slice(-60)} on ${page}`, tone = (n) => rgb(text).map((x, i) => Math.round(x * part(n) + rgb(page)[i] * (1 - part(n))));
+      assert.ok(contrast(tone(2), rgb(page)) >= 1.27, `${at}: tone 2 is ${contrast(tone(2), rgb(page)).toFixed(2)}`);
+      assert.ok(contrast(tone(3), rgb(page)) >= 1.5, `${at}: tone 3 is ${contrast(tone(3), rgb(page)).toFixed(2)}`);
+      for (const n of [1, 2, 3]) for (const [what, words] of [['words', text], ['muted words', muted]]) assert.ok(contrast(rgb(words), tone(n)) >= 4.5, `${at}: ${what} on tone ${n}`);
+    }
+  }
+  assert.ok(themes >= 20, `${themes} themes`);
 });
 
 test('the five kinds: a name for a sign alone, no form is sent by accident, a link where it leads, and no look from outside', async () => {
