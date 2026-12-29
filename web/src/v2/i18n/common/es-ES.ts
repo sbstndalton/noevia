@@ -30,6 +30,8 @@ export const ES_ES_COMMON: Record<CommonKey, string> = {
   "common.approvalNeeded": "Se necesita tu aprobación",
   "common.restNotShown": "El resto no se muestra.",
   "common.foldedFirst": "Parte del texto aún no se muestra. Muéstralo todo primero.",
+  "common.pressMoved": "Esa pulsación no contó: el botón acababa de aparecer o de moverse. No se permitió nada. Púlsalo otra vez.",
+  "common.readFirst": "Léelo primero hasta el final.",
   "common.goesOnBelow": "Continúa más abajo",
   "common.beginsAbove": "Empieza más arriba",
   "common.showAll": "Mostrar todo",

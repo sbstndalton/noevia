@@ -223,6 +223,47 @@ test('files not yet sent stay with their talk, also after a reload; one on its w
   assert.deepEqual(names(again), ['c.txt there']);
 }));
 
+const PLAN = { made: 'a_0000000001', name: 'plan.md', type: 'text/markdown', size: 6 };
+test('a file of an answer he stopped before a word stands in its own talk only, also when he said the same in both, and is there again when he is back', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab);
+  const cards = () => tab.snapshot().lines.filter((l) => l.made).map((l) => l.made[0].name);
+  await tab.open(); await tick();
+  tab.type('Make me a plan'); const gone = tab.send(); await tick();
+  door.at += 5000;
+  door.talks.t_now.lines.push(line('m_h', 'him', 'Make me a plan', door.at - 4000)); // the history has no message for the stopped answer
+  door.talks.t_old.lines.push(line('m_same', 'him', 'Make me a plan', door.at - 3000));
+  door.lines[0].say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'stopped', code: null, text: '', cut: false, pictures: 0, made: [PLAN] }, { event: 'end' }); door.lines[0].cut();
+  await gone; await tick(); await tab.look(); await tick();
+  assert.deepEqual(cards(), ['plan.md']);
+  await tab.chats.go('t_old'); await tick();
+  assert.ok(said(tab).includes('Make me a plan'));
+  assert.deepEqual(cards(), [], 'it is not of this talk');
+  await tab.chats.go('t_now'); await tick();
+  assert.deepEqual(cards(), ['plan.md']);
+}));
+
+test('an open file closes with its talk, whoever opens the other one, and nothing of it stays; one he is saving still arrives', () => inDom(async (NovieTab) => {
+  const door = herDoor(), tab = page(door).make(NovieTab), saved = [], asked = [];
+  tab.made.deps.save = (bytes, name) => saved.push([name, Buffer.from(bytes).toString()]);
+  let hold = null;
+  door.answer['/made'] = async (_b, init) => { asked.push(init.signal); await hold?.until; return new Response('# Plan', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }); };
+  await tab.open(); await tick();
+  await tab.made.look(PLAN);
+  assert.equal(tab.made.snapshot().open.how, 'here');
+  await tab.chats.go('t_old');
+  assert.equal(tab.made.snapshot().open, null, 'he went on');
+  await tab.made.look(PLAN);
+  assert.equal(tab.made.snapshot().open.how, 'here');
+  door.now = 't_now'; await tab.look(); await tick();
+  assert.deepEqual([tab.snapshot().talk, tab.made.snapshot().open], ['t_now', null], 'another device did');
+  // Still on its way: the open one is dropped, the one he saves is not.
+  hold = gate();
+  const looks = tab.made.look(PLAN), saves = tab.made.save({ ...PLAN, made: 'a_0000000002', name: 'seeds.md' }); await tick();
+  await tab.chats.go('t_old');
+  hold.go(); await looks; await saves; await tick();
+  assert.deepEqual([asked.slice(-2).map((s) => s.aborted), tab.made.snapshot().open, saved], [[true, false], null, [['seeds.md', '# Plan']]]);
+}));
+
 test('something that comes into another talk is new there, until he has seen it', () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
@@ -299,7 +340,7 @@ test('a send that waits takes the words of the press, in the talk of the press, 
   // Other words by then: none go.
   g = gate(); choosing = tab.level.choose('high'); tab.type('Water the ferns'); pressed = tab.send(); await tick();
   tab.type('Leave them'); g.go(); await choosing; await pressed; await tick();
-  assert.deepEqual([sent(door).length, tab.snapshot().draft, tab.snapshot().note.code], [1, 'Leave them', 'changed']);
+  assert.deepEqual([sent(door).length, tab.snapshot().draft, tab.snapshot().note.code], [1, 'Leave them', 'typed_on']);
 }));
 
 test('Send pressed twice while it waits is one message, and nothing untrue is said about it', () => inDom(async (NovieTab) => {

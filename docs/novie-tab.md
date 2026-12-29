@@ -231,6 +231,29 @@ one plain line of at most 40 and 60 characters without invisible signs. A step t
 and the answer goes on. `status` and `history` have no steps, and the log has none. The page does not show
 them yet.
 
+## Files she made
+
+She can give him files with an answer. `reply` and `message` then carry `made`: an id, a name, a type and a size for each, at most ten.
+Under her message stands a card for each one. Nothing is fetched before he presses it, or its Save.
+
+`GET /made?made=<id>` asks her door for one by its id, never by a path. The bytes are counted as they come, and over 5 MB the line is hung up. Nothing of
+a file is written to a disk here, and the log has `made`, one word and the milliseconds. The answer is always something to save: `attachment`,
+`nosniff`, `no-store`, a policy that lets nothing run or load, and a type from a list of our own, told by the bytes themselves: the four kinds of picture,
+PDF, plain text, or just bytes. **A web page or a drawing of hers is plain text there, never `text/html` or `image/svg+xml`.** The name for saving
+comes from the page in a header, because her door gives only the bytes here and an address can end up in a log; folders, line breaks and hidden signs are taken out of it.
+
+| Her door says | The page |
+|---|---|
+| Markdown, text (code too) | The words as they are, with Copy. Of more than 512 KB only the beginning, and it says so |
+| PNG, JPEG, WebP, GIF | Large |
+| Web page | Behind the wall of the previews (`web/src/v2/lib/wall.ts`): no scripts, nothing loaded or sent. Not over 512 KB |
+| SVG | A photograph of it: drawn once onto a canvas by the same file, and shown as a PNG. One that moves stands still. When it can't be drawn it can only be saved. Not over 512 KB |
+| PDF | Save only, and it says so |
+| Anything else | Save only |
+
+The name decides nothing. When her door's word and what the server found in the bytes don't agree, the file can only be saved. `not_found` means that the
+file is gone: her door keeps the newest ones, and an older message goes on naming those it no longer has. An older door has no `made`, and then there are no cards.
+
 ## What is kept
 
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
