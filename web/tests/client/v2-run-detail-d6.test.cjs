@@ -156,10 +156,13 @@ test('RunDetail renders live steps, redacted tools + Diary (hidden), XSS-safe ou
     assert.ok(d.q('[data-run-tool-diary-hidden]'), 'Diary touch renders Diary (hidden) placeholder');
     assert.match(d.q('[data-run-tool-diary-hidden]').textContent, /Diary \(hidden\)/);
 
-    // Download anchor uses attachment URL
-    const dl = d.q('[data-run-output-download="report.md"]');
-    assert.equal(dl.getAttribute('download'), 'report.md');
-    assert.equal(dl.getAttribute('href'), `/api/agents/runs/${runId}/outputs/report.md`);
+    // It is fetched from the attachment URL and saved under its own name (v2-save-links.test.cjs has the rest).
+    const was = [URL.createObjectURL, URL.revokeObjectURL], given = [];
+    URL.createObjectURL = () => 'blob:made-up'; URL.revokeObjectURL = () => {};
+    d.w.HTMLAnchorElement.prototype.click = function () { given.push([this.download, this.href]); };
+    const reads = () => d.requests.filter((r) => r.url === `/api/agents/runs/${runId}/outputs/report.md`).length, before = reads();
+    try { await d.click(d.q('button[data-run-output-download="report.md"]')); await d.waitFor(() => given.length === 1, { what: 'the output to be saved' }); } finally { [URL.createObjectURL, URL.revokeObjectURL] = was; }
+    assert.deepEqual([given, reads() - before], [[['report.md', 'blob:made-up']], 1]);
 
     // Preview renders XSS-safe Markdown
     await d.click(d.q('[data-run-output-preview-btn="report.md"]'));

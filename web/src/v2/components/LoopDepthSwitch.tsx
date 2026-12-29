@@ -40,7 +40,7 @@ export function LoopDepthSwitch({ adapter, depth, onChange, className }: { adapt
               aria-label={d === 1 ? t("chat.loop.segOff") : t("chat.loop.segTimes", { n: d })}
               tabIndex={on ? 0 : -1}
               onClick={() => onChange(d)}
-              className={cn("inline-flex h-7 min-w-9 items-center justify-center rounded-sm px-2 text-xs transition-colors duration-instant phone:min-h-touch phone:min-w-touch", on ? "bg-elevated text-fg shadow-raised" : "text-fg-muted hover:text-fg")}
+              className={cn("inline-flex h-line-7 min-w-9 items-center justify-center rounded-sm px-2 text-xs transition-colors duration-instant phone:min-h-touch phone:min-w-touch", on ? "bg-elevated text-fg shadow-raised" : "text-fg-muted hover:text-fg")}
             >
               {word}
             </button>

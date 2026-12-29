@@ -46,6 +46,7 @@ import {
   type RunOutputArtifact,
 } from '../lib/run-detail-model';
 import { bytesText } from '../lib/spaces-model';
+import { SaveSays, useSaveFile } from '../components/SaveFile';
 import { createPage, listSpaces } from '../../shared/spaces-api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useT } from '../i18n';
@@ -149,6 +150,25 @@ function asTaskState(s: string | undefined): TaskState | null {
  * (Markdown preview, Download, Save to Space), redacted tool-call log (with `Diary (hidden)`),
  * uploaded attachments, feed result items, and audit timeline.
  */
+function SaveOutput({ url, name }: { url: string; name: string }) {
+  const t = useT(), saving = useSaveFile();
+  return (
+    <>
+      <button
+        type="button"
+        data-run-output-download={name}
+        aria-disabled={saving.how.at === 'fetching' || undefined}
+        onClick={() => void saving.save(url, name)}
+        className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+      >
+        <Download className="size-3.5" aria-hidden />
+        <span>{t('agents.run.downloadOutput')}</span>
+      </button>
+      <SaveSays saving={saving} className="order-last basis-full" />
+    </>
+  );
+}
+
 export function RunDetail({
   id,
   runs,
@@ -645,15 +665,7 @@ export function RunDetail({
                           <Eye className="size-3.5" aria-hidden />
                           <span>{isOpen ? t('common.close') : t('agents.run.previewOutput')}</span>
                         </button>
-                        <a
-                          data-run-output-download={out.name}
-                          href={runOutputDownloadUrl(id, out.name)}
-                          download={out.name}
-                          className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
-                        >
-                          <Download className="size-3.5" aria-hidden />
-                          <span>{t('agents.run.downloadOutput')}</span>
-                        </a>
+                        <SaveOutput url={runOutputDownloadUrl(id, out.name)} name={out.name} />
                         {facts.spacesAvailable && (
                           saved ? (
                             <button

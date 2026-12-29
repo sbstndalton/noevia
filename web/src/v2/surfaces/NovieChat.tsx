@@ -4,7 +4,8 @@ import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEff
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton, type Missed } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
-import { isWriting } from '../components/use-armed';
+import { CanAllow } from '../components/CanAllow';
+import { mayTakeFocus } from '../components/use-armed';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
@@ -693,9 +694,9 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = !state.byTap && typeof window.PublicKeyCredential !== 'function';
   useEffect(() => setMissed(null), [questionOf(card)]); // other words under the same number: nobody has pressed on these yet
   const lead = () => (says === 'above' ? showStart(start.current, end.current) : showEnd(end.current, start.current));
-  const miss = (what: Missed) => { setMissed((was) => (what === 'counted' ? null : what === 'read' ? (was === 'unread' ? null : was) : what)); if (what === 'unread') setLeads((n) => n + 1); };
+  const miss = (what: Missed) => { setMissed((was) => (what === 'counted' ? null : what === 'read' ? (was === 'unread' ? null : was) : what)); /* Only a press is news. That it was read is none: the same words would be said once more. */ if (what === 'moved' || what === 'unread') setTimes((n) => n + 1); if (what === 'unread') setLeads((n) => n + 1); };
   // Only once the line that says so is drawn: it makes the row with the answers higher, and that row would lie over the end he was just led to.
-  const [leads, setLeads] = useState(0);
+  const [leads, setLeads] = useState(0), [times, setTimes] = useState(0);
   useLayoutEffect(() => { if (leads) lead(); }, [leads]);
   /** His passkey didn't come: maybe this device has none for her. */
   const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
@@ -714,7 +715,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
       <div className="nt-foot">
         {/* The line goes away once he has been there: the focus stays with the question, not nowhere. */}
         {more && (
-          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { if (!isWriting()) e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); lead(); }}>
+          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { if (mayTakeFocus(e)) e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); lead(); }}>
             {says === 'above' ? <><ArrowUp aria-hidden className="size-4" /> {t('common.beginsAbove')}</> : <><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</>}
           </button>
         )}
@@ -723,8 +724,9 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
-        <p role="status" className="nt-reason empty:hidden" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
-        <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst') : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
+        <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
+        <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
+        {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over} />}
         {stuck && !noKey && !locked && !byPassword && may(card) && (
           <div className="nt-key" data-novie-key="">
             <p>{t('novie.ask.elsewhere')}</p>
