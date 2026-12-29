@@ -101,6 +101,18 @@ test('his own press moves no button that answers: each has the mark, and the sty
     });
   }
 });
+test('a press that comes too early says that it did not count; one that counts says nothing', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const [element, once] = PLACES['a card in Chat'], w = await stage(d, element), said = () => d.q('[data-approval="open"] [role="alert"]')?.textContent ?? null;
+    assert.equal(said(), '');
+    await w.tap(once);
+    assert.match(said(), /^That press didn’t count: .*Nothing was allowed\. Press it once more\.$/);
+    await w.draw('q2');
+    assert.equal(said(), '', 'another question');
+    await d.settle(560); await w.tap(once);
+    assert.deepEqual([w.got, said()], [[['q2', 'approve']], '']);
+  });
+});
 test('half a second in the app', () => {
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/lib/answer-guard.ts'), 'utf8'), /ARM = \{ ms: 500 \}/);
 });

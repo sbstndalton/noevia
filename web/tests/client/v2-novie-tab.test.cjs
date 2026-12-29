@@ -1827,8 +1827,15 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.click(d.q('[data-novie-more]'));
     d.w.HTMLElement.prototype.scrollIntoView = into;
     assert.deepEqual(went, [true], 'one press leads to its end');
+    const why = () => ask.querySelector('.nt-why').textContent;
     await d.click(allow);
     assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
+    // A browser gives a press on a button that is off to what lies around it: that says why, leads to the end, and can allow nothing.
+    assert.equal(why(), '');
+    d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-novie-end')); };
+    await d.click(allow.closest('[data-allow-around]'));
+    d.w.HTMLElement.prototype.scrollIntoView = into;
+    assert.deepEqual([why(), went, m.asked.some((a) => a.p === '/approval')], ['Read it to the end first', [true, true], false]);
     const [end] = ends();
     // The mark sits after the last word.
     assert.ok(ask.querySelector('pre').compareDocumentPosition(end.el) & 4);
@@ -1836,6 +1843,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     await d.act(async () => end.fn([{ isIntersecting: true }]));
     await comesOn(d);
+    assert.equal(why(), '', 'read: said no longer');
     assert.equal(d.q('[data-novie-more]'), null);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
@@ -2515,7 +2523,7 @@ test('new words under the same number: the page shows them, nobody has read them
     await d.act(async () => { finger(); await tick(); });
     const sent = () => m.asked.filter((a) => a.p === '/approval').map((a) => `${a.body.step} ${a.body.generation} ${a.body.choice}`);
     assert.deepEqual(sent(), ['begin 8 once']);
-    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy], ['rm -rf / --no-preserve-root', true, false]);
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy, tab.snapshot().cardWhy], ['rm -rf / --no-preserve-root', true, false, 'changed'], 'and it says that nothing was allowed');
     // He says no to these. Asked again under the same number it is a question of its own, and never hidden.
     await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
     assert.deepEqual([sent().at(-1), d.q('[data-novie-ask]')], ['answer 9 deny', null]);
