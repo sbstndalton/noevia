@@ -391,7 +391,12 @@ test('a request that never answers: Send is his again after a few seconds, his w
   tab.type('two'); const two = tab.send(); await tick();
   assert.equal(tab.snapshot().holding, true);
   await pass(5000); await two;
-  assert.deepEqual([tab.snapshot().holding, tab.snapshot().draft, tab.snapshot().note.code, sent(door).length], [false, 'two', 'lost', 1]);
+  assert.deepEqual([tab.snapshot().holding, tab.snapshot().draft, tab.snapshot().note.code, sent(door).length], [false, 'two', 'finding', 1]);
+  // Pressed again on a slow line, he waits for the same look; begun anew each time it would never end.
+  const looks = () => door.asked.filter((a) => a.p === '/status').length, before = looks();
+  const three = tab.send(); await tick();
+  assert.equal(looks(), before, 'the look under way is joined');
+  await pass(5000); await three;
   // The question itself ends as well, and the page asks again.
   await pass(45_000);
   delete door.answer['/status']; door.runs = [];
@@ -410,6 +415,17 @@ test('a request that never answers: Send is his again after a few seconds, his w
   assert.equal(numbers().at(-1), numbers().at(-2), 'the same');
   tab.type('three, changed'); await tab.send(); await tick();
   assert.notEqual(numbers().at(-1), numbers().at(-2), 'another message');
+}));
+
+test('a message is refused and the reason never comes: that is a broken line, and nothing stays stuck', () => inDom(async (NovieTab) => {
+  const door = herDoor(), pg = page(door), tab = pg.make(NovieTab);
+  await tab.open(); await tick();
+  door.answer['/send'] = () => new Response(new ReadableStream({ start() {} }), { status: 503 });
+  tab.type('one'); void tab.send(); await tick();
+  const due = pg.waits.filter((w) => !w.off && w.ms === 45_000); assert.ok(due.length, 'it has a limit');
+  for (const w of due) { w.off = true; void w.fn(); }
+  await tick();
+  assert.deepEqual([tab.snapshot().draft, tab.snapshot().note.code, tab.snapshot().live], ['one', 'lost', null]);
 }));
 
 test('she thinks for minutes before her first word: her door keeps saying that it is there, and that is no broken line', () => inDom(async (NovieTab) => {

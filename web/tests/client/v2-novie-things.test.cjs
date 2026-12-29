@@ -2223,3 +2223,25 @@ test('the sheet takes its own height back when the keyboard goes, also after the
     store.dispose();
   });
 });
+
+test('a request for a list that never answers ends, also when only its beginning came, and what came whole is passed on as it was', async () => {
+  const { limited, ASK_MS, BODY_MS } = await server.ssrLoadModule('/src/v2/lib/within.ts');
+  const { NovieThingsStore } = await server.ssrLoadModule('/src/v2/data/novie-things.ts');
+  const waits = [], later = (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; }, tick = async () => { for (let i = 0; i < 10; i += 1) await new Promise((r) => { setImmediate(r); }); };
+  const pass = (ms) => { const due = waits.filter((w) => !w.off && w.ms === ms); assert.equal(due.length, 1); due[0].off = true; due[0].fn(); };
+  let signal;
+  const never = limited((_url, init) => { signal = init.signal; return new Promise(() => {}); }, later)('/x');
+  await tick(); pass(ASK_MS);
+  await assert.rejects(never, TypeError);
+  assert.equal(signal.aborted, true, 'the browser gives it up too');
+  const half = limited(async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{')); } })), later)('/x');
+  await tick(); pass(BODY_MS);
+  await assert.rejects(half, TypeError);
+  const res = await limited(async () => new Response('{"code":"bad_thing"}', { status: 422 }), later)('/x');
+  assert.deepEqual([res.ok, res.status, await res.json(), waits.filter((w) => !w.off).length], [false, 422, { code: 'bad_thing' }, 0]);
+  // The lists go that way.
+  const store = new NovieThingsStore({ fetch: () => new Promise(() => {}), later: () => () => {}, visible: () => true, limit: later });
+  store.syncStatus([{ thing: 'h_1', rev: 1 }]); await tick();
+  assert.equal(waits.filter((w) => !w.off && w.ms === ASK_MS).length, 1);
+  store.dispose();
+});

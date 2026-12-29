@@ -350,4 +350,5 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.short.failed": "Das hat nicht geklappt. Das Gespräch ist, wie es war.",
   "novie.talks.went": "Deine letzte Nachricht ging in dieses Gespräch.",
   "novie.file.leftOut": "Diese Datei wurde nicht hinzugefügt, weil gerade ein anderes Gespräch aufging. Füge sie noch einmal hinzu.",
+  "novie.why.finding": "Es wird noch geprüft, was aus deiner letzten Nachricht geworden ist. Deine Worte stehen im Feld.",
 };

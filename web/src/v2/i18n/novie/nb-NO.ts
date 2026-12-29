@@ -350,4 +350,5 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.short.failed": "Det gikk ikke. Samtalen er som den var.",
   "novie.talks.went": "Den siste meldingen din gikk inn i denne samtalen.",
   "novie.file.leftOut": "Filen ble ikke lagt til, fordi en annen samtale holdt på å åpnes. Legg den til igjen.",
+  "novie.why.finding": "Det sjekkes fortsatt hva som ble av den siste meldingen din. Ordene dine står i feltet.",
 };

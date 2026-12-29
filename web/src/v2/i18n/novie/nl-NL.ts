@@ -350,4 +350,5 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.short.failed": "Dat is niet gelukt. Het gesprek is zoals het was.",
   "novie.talks.went": "Je laatste bericht ging naar dit gesprek.",
   "novie.file.leftOut": "Dat bestand is niet toegevoegd, omdat er net een ander gesprek openging. Voeg het opnieuw toe.",
+  "novie.why.finding": "Er wordt nog gekeken wat er van je laatste bericht is geworden. Je woorden staan in het veld.",
 };

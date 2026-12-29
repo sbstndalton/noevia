@@ -349,5 +349,6 @@ export const EN_GB_NOVIE = {
   "novie.short.failed": "That didn’t work. The talk is as it was.",
   "novie.talks.went": "Your last message went into this talk.",
   "novie.file.leftOut": "That file was not added, because another talk was just opening. Add it again.",
+  "novie.why.finding": "Still finding out what became of your last message. Your words are in the box.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

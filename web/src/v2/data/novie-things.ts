@@ -4,6 +4,7 @@
 // changes not known to be saved). What he sees is always computed by `applyChanges(active, server)` with no stored draft.
 // One sender per list sends changes in order; `stepBack` is a change in the same line so nothing overtakes.
 // Everything lives in memory for the current account and browser tab and is wiped on lock, sign-out or account switch.
+import { limited, type Later } from '../lib/within';
 import { useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 
@@ -96,6 +97,8 @@ export interface ThingsDeps {
   fetch: (path: string, init?: RequestInit) => Promise<Response>;
   later: (fn: () => void, ms: number) => () => void;
   visible: () => boolean;
+  /** Counts how long a request may take; for tests. */
+  limit?: Later;
   now: () => number;
   debounceMs?: number;
   pollMs?: number;
@@ -456,7 +459,8 @@ export class NovieThingsStore {
   private round = 0;
   private disposed = false;
 
-  constructor(private readonly deps: ThingsDeps = realDeps) {}
+  private readonly deps: ThingsDeps;
+  constructor(deps: ThingsDeps = realDeps) { this.deps = { ...deps, fetch: limited(deps.fetch, deps.limit) }; }
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);

@@ -21,6 +21,7 @@ import { apiFetch } from '../../shared/api';
 import { dropHint, keepDraft, keepFiles, keepHint, keepSeen, keptDraft, keptFiles, keptHints, keptSeen, leftDraft, leftFiles, thisTab, type KeptDraft, type KeptWords } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
 import type { Heard, HearWhy } from './hearing';
+import { ASK_MS, BODY_MS, within } from '../lib/within';
 import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type Held } from './novie-files';
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
@@ -80,10 +81,6 @@ const LEVEL_MS = 5000;
 const SHORTENS_MS = 5000;
 /** And how long for what became of a broken answer. Then the box is his again. */
 const HOLD_MS = 5000;
-/** The server gives up on her door after 30 seconds. A request whose answer hasn't begun by then has none: a line can hang without breaking. */
-const ASK_MS = 45_000;
-/** What has begun may take its time: a long stretch of the talk is 4 MB at most, and a phone on the road is slow. */
-const BODY_MS = 300_000;
 /** How many pages are fetched to join new messages to the ones he has loaded. */
 const BETWEEN = 4;
 /** How far back the way to earlier messages is looked for after a restart of her door, in pages of 100. */
@@ -94,7 +91,7 @@ export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'c
   | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read' | 'unfinished' | 'no_older' | 'busy' | 'wrong_number' | 'key_known' | 'keys_full'
   /** Another talk is open than the one he saw. By the page itself: he went on changing the words while they waited to go out. */
   | 'other_chat' | 'changed'
-  | 'not_offered' | 'moved_on' | 'nothing' | 'cant_redo' | 'unknown_outcome' /* and by the page itself: lines he had added are in the box again; the talk is being shortened */ | 'added_back' | 'shortening';
+  | 'not_offered' | 'moved_on' | 'nothing' | 'cant_redo' | 'unknown_outcome' /* and by the page itself: lines he had added are in the box again; the talk is being shortened */ | 'added_back' | 'shortening' /* what became of the last answer isn't known yet */ | 'finding';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 /** Why an answer of hers failed. `kept`: she has the message and answers later, so it is never to be sent again; the page makes `back` of it once she is there
  *  again, and `silent` when nothing has come for an hour. `away`: she may have it and still answer; `gone` is what becomes of that when nothing has come. */
@@ -476,11 +473,10 @@ export class NovieTab {
   }
   /** Not longer than that. Then it counts as a broken line, whatever the browser still waits for. */
   private async within<T>(ms: number, stop: AbortController, work: () => Promise<T>): Promise<T> {
-    let off = () => {};
-    const over = new Promise<never>((_, no) => { off = this.deps.later(() => { stop.abort(); no(new Refused('lost')); }, ms); });
-    over.catch(() => undefined);
-    try { return await Promise.race([work(), over]); } finally { off(); }
+    return within(ms, stop, work, this.deps.later, () => new Refused('lost'));
   }
+  /** Why it was refused. One whose reason doesn't come is a broken line. */
+  private async refusal(res: Response, stop: AbortController): Promise<Refused> { return refusedBy(await this.within(ASK_MS, stop, () => res.json().catch(() => null) as Promise<unknown>)); }
   private setClock(res: Response): void {
     const at = Date.parse(res.headers.get('date') ?? '');
     if (!Number.isNaN(at)) this.skew = Math.abs(at - this.deps.now()) > 2000 ? at - this.deps.now() : 0;
@@ -1049,7 +1045,7 @@ export class NovieTab {
     if (this.closed) throw new Refused('lost');
     const res = await this.within(QUIET_MS, stream, () => this.deps.fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: stream.signal }));
     this.setClock(res);
-    if (!res.ok || !res.body) throw refusedBy(await res.json().catch(() => null));
+    if (!res.ok || !res.body) throw await this.refusal(res, stream);
     await this.read(res.body, stream, (e) => { if (e.event === 'error') throw refusedBy(e); tell(e); });
   }
 
@@ -1238,6 +1234,8 @@ export class NovieTab {
 
   type(draft: string): void { if (this.moving) return; this.set({ draft, ...(this.state.moved ? { moved: null } : {}), ...(this.state.leftOut ? { leftOut: false } : {}), ...(this.state.note ? { note: null } : {}) }); }
 
+  /** What became of a broken answer is being found out for a press of his. */
+  private finding: Promise<void> | null = null;
   /** A press is waiting to go out. */
   private pressed = false;
   /** One press is one message: a second one while the first still waits is the same. What he has written behind it by then stays in the box. */
@@ -1261,10 +1259,12 @@ export class NovieTab {
       // First what became of the answer that broke off; then his next words, in their order. If she is still at it, they wait in the box.
       this.set({ holding: true });
       let off = () => {};
-      const over = await Promise.race([this.refresh(true).then(() => false), new Promise<boolean>((r) => { off = this.deps.later(() => r(true), HOLD_MS); })]);
+      // Pressed again meanwhile, he waits for the same look: begun anew each time, it would never end on a slow line.
+      this.finding ??= this.refresh(true).finally(() => { this.finding = null; });
+      const over = await Promise.race([this.finding.then(() => false), new Promise<boolean>((r) => { off = this.deps.later(() => r(true), HOLD_MS); })]);
       off();
       if (elsewhere()) return;
-      if (over || this.state.live?.lost) { this.set({ note: { code: 'lost', cameBack: false, retryAfter: null } }); return; }
+      if (over || this.state.live?.lost) { this.set({ note: { code: over ? 'finding' : 'lost', cameBack: false, retryAfter: null } }); return; }
     }
     out();
     const text = pressed, whole = this.state.draft.trim(), rest = whole === text ? '' : this.state.draft.trimStart().slice(text.length);
@@ -1322,7 +1322,7 @@ export class NovieTab {
     try {
       const res = await this.within(QUIET_MS, hint.stream!, () => this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: id, text, while: 'steer', run, ...(hint.chat ? { chat: hint.chat } : {}) }), signal: hint.stream!.signal }));
       this.setClock(res);
-      if (!res.ok || !res.body) throw refusedBy(await res.json().catch(() => null));
+      if (!res.ok || !res.body) throw await this.refusal(res, hint.stream!);
       await this.read(res.body, hint.stream!, (e) => {
         if (e.event === 'end') { ended = true; return; }
         if (e.event === 'error') throw refusedBy(e);
@@ -1471,7 +1471,7 @@ export class NovieTab {
       this.lastOut = null;
       const res = await this.within(QUIET_MS, stream, () => this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: talk.id, text: talk.text, ...(talk.chat ? { chat: talk.chat } : {}), ...(talk.files.length ? { files: talk.files.map((f) => f.id) } : {}) }), signal: stream.signal }));
       this.setClock(res);
-      if (!res.ok || !res.body) throw refusedBy(await res.json().catch(() => null));
+      if (!res.ok || !res.body) throw await this.refusal(res, stream);
       await this.read(res.body, stream, (e) => {
         if (e.event === 'end') { ended = true; return; }
         if (e.event === 'error') throw refusedBy(e);
