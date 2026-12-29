@@ -17,6 +17,7 @@ import { AgentStopSection, RailList, RailPrimary, RailSearch, type AgentNav, typ
 import type { RailEntry } from './layout-model';
 import type { RailMode } from './rail-mode';
 import type { Surface } from './routes';
+import '../look.css';
 import './one-nav.css';
 
 const ICON: Record<PlaceId, LucideIcon> = { agent: Bot, tasks: ListChecks, screen: Monitor, classic: MessageCircle, code: Code2, diary: BookOpen, make: LayoutGrid, settings: Settings };

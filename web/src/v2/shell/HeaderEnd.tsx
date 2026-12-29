@@ -10,6 +10,7 @@ import '../i18n/common';
 import '../i18n/shell';
 import { MODE_LABEL } from './ModeSwitch';
 import { ShellContext } from './shell-context';
+import '../look.css';
 import './one-nav.css';
 
 /** The last thing in every page's header in the one navigation, always at the same place: Settings, or in Code the way back. Nothing in today's look. */
