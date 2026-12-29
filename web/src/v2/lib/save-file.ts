@@ -1,5 +1,5 @@
 import { apiFetch } from '../../shared/api';
-import { saveBlob } from './download';
+import { registerSaveClearer } from '../data/streaming-state';
 import { stripUnsafeNameChars } from './storage-picker-model';
 
 // A file of this server is fetched by the page and saved from there, never by a link with `download`. WebKit, which is every browser on an iPhone, sends such a press without
@@ -13,6 +13,7 @@ export const LARGEST = 128 * 1024 * 1024;
 /** `lost`: it didn't arrive, and can be asked for again. `large`: it is over the limit, and wasn't fetched. */
 export type NoFile = 'lost' | 'large';
 export class NotFetched extends Error {
+  /** `size`: 0 when only the limit is known. */
   constructor(readonly why: NoFile, readonly size = 0) { super(why); }
 }
 
@@ -27,21 +28,31 @@ export function nameIn(disposition: string | null): string | null {
   return stripUnsafeNameChars(name.split(/[/\\]/).pop() ?? '').trim() || null;
 }
 
+/** All of it, read piece by piece when the server didn't say how large it is: never more than the limit. */
+async function bytesOf(res: Response): Promise<Blob> {
+  if (!res.body) return res.blob();
+  const reader = res.body.getReader(), pieces: BlobPart[] = [];
+  for (let size = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(pieces);
+    size += value.byteLength;
+    if (size > LARGEST) { void reader.cancel().catch(() => undefined); throw new NotFetched('large'); }
+    pieces.push(value);
+  }
+}
+
 /** The file at `url`, one of this server's own addresses. `named` is only for one that the server gives no name. */
 export async function fetchFile(url: string, named: string, signal?: AbortSignal): Promise<{ blob: Blob; name: string }> {
   const res = await apiFetch(url, { cache: 'no-store', signal });
-  const size = Number(res.headers.get('content-length') ?? 0);
+  const told = res.headers.get('content-encoding') ? null : res.headers.get('content-length'), size = Number(told);
   if (!res.ok || size > LARGEST) {
     void res.body?.cancel().catch(() => undefined);
     throw res.ok ? new NotFetched('large', size) : new NotFetched('lost');
   }
-  const type = res.headers.get('content-type') ?? '', bytes = await res.blob();
+  const type = res.headers.get('content-type') ?? '', bytes = told && size >= 0 ? await res.blob() : await bytesOf(res);
   return { blob: new Blob([bytes], { type: KEEPS.test(type) ? type : 'application/octet-stream' }), name: nameIn(res.headers.get('content-disposition')) ?? named };
 }
 
-/** Fetched, and handed to the browser to save. Gives back what ends the address of its copy; by itself that ends after a minute (an iPhone asks him first, and needs it until he said yes). */
-export async function saveFile(url: string, named: string, signal?: AbortSignal): Promise<() => void> {
-  const { blob, name } = await fetchFile(url, named, signal);
-  signal?.throwIfAborted();
-  return saveBlob(blob, name);
-}
+/** What is being fetched now. A file that is still on its way when he signs out is dropped, wherever its button stood. */
+export const onTheWay = new Set<AbortController>();
+registerSaveClearer(() => { for (const one of onTheWay) one.abort(); onTheWay.clear(); });

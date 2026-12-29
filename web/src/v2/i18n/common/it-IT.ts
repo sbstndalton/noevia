@@ -39,4 +39,6 @@ export const IT_IT_COMMON: Record<CommonKey, string> = {
   "common.file.fetching": "Recupero del file…",
   "common.file.lost": "Il file non è arrivato, quindi non è stato salvato nulla.",
   "common.file.large": "Questo file è troppo grande per salvarlo da qui ({size}). Scaricalo da dove è conservato.",
+  "common.file.ready": "Il file è arrivato. Se non è stato salvato, premi Salva.",
+  "common.file.other": "È ancora in corso il recupero di un altro file. Premi di nuovo quando ha finito.",
 };

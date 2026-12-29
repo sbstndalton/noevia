@@ -28,6 +28,63 @@ function badLinks(name, text) {
   walk(file);
   return found;
 }
+/** Plain links into /api/ that may stay, each with its reason: a page that he goes to by a link is asked for by his browser, not by this page. None today. */
+const MAY = [/* { file: 'v2/…', why: '…' } */];
+/** Every name in these files that stands for an address under /api/: a constant, what a function gives back, a field. One that is not exported counts only in its own file. */
+function addresses(parsed) {
+  const wide = new Set(), near = new Map(parsed.map(({ name }) => [name, new Set()]));
+  const is = (node, names) => {
+    if (!node) return false;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return is(node.expression, names);
+    if (ts.isConditionalExpression(node)) return is(node.whenTrue, names) || is(node.whenFalse, names);
+    if (ts.isBinaryExpression(node)) return is(node.left, names) || (node.operatorToken.kind !== ts.SyntaxKind.PlusToken && is(node.right, names));
+    if (ts.isStringLiteralLike(node)) return node.text.startsWith('/api/');
+    if (ts.isTemplateExpression(node)) return node.head.text.startsWith('/api/') || (node.head.text === '' && is(node.templateSpans[0].expression, names));
+    if (ts.isIdentifier(node)) return names.has(node.text);
+    if (ts.isPropertyAccessExpression(node)) return names.has(`.${node.name.text}`);
+    if (ts.isCallExpression(node)) return is(node.expression, names);
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) {
+      if (!node.body) return false;
+      if (!ts.isBlock(node.body)) return is(node.body, names);
+      return node.body.statements.some((x) => ts.isReturnStatement(x) && is(x.expression, names));
+    }
+    return false;
+  };
+  const known = (name) => ({ has: (n) => near.get(name).has(n) || wide.has(n) });
+  // Until nothing new is found: an address is built from a constant, that from another.
+  for (let before = -1, now = 0; now !== before;) {
+    before = now;
+    for (const { name, file } of parsed) {
+      const add = (node, id) => { ((ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) ? wide : near.get(name)).add(id); };
+      const walk = (node) => {
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && is(node.initializer, known(name))) add(node, node.name.text);
+        if (ts.isFunctionDeclaration(node) && node.name && is(node, known(name))) add(node, node.name.text);
+        // A field is known by its name everywhere, unless the name is one that every link has.
+        if (ts.isPropertyAssignment(node) && /href|url|link|address/i.test(node.name.getText()) && !/^(href|url|link|address|src)$/i.test(node.name.getText()) && is(node.initializer, known(name))) wide.add(`.${node.name.getText()}`);
+        ts.forEachChild(node, walk);
+      };
+      walk(file);
+    }
+    now = wide.size + [...near.values()].reduce((n, x) => n + x.size, 0);
+  }
+  return (name, node) => is(node, known(name));
+}
+/** Links and calls that open an address under /api/ as a page: `href`, `window.open`, `location`. */
+function apiLinks(files) {
+  const parsed = files.map(({ name, text }) => ({ name, file: ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, name.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS) }));
+  const isAddress = addresses(parsed), found = [];
+  for (const { name, file } of parsed) {
+    const say = (node) => found.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} a link into /api/`);
+    const walk = (node) => {
+      if (ts.isJsxAttribute(node) && /^(href|action|formAction)$/.test(node.name.getText()) && node.initializer && isAddress(name, ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer)) say(node);
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && /(\.href|\blocation)$/.test(node.left.getText()) && isAddress(name, node.right)) say(node);
+      if (ts.isCallExpression(node) && /(^|\.)(open|assign|replace)$/.test(node.expression.getText()) && /^(window\.)?(open|location\.(assign|replace))$|\.location\.(assign|replace)$/.test(node.expression.getText()) && isAddress(name, node.arguments[0])) say(node);
+      ts.forEachChild(node, walk);
+    };
+    walk(file);
+  }
+  return found.filter((f) => !MAY.some((m) => f.startsWith(`${m.file}:`)));
+}
 function* sources(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
@@ -49,6 +106,17 @@ test('the rule sees such a link however it is written, and leaves the rest alone
   const good = ['const a = <a href={url} target="_blank">x</a>;', '// <a href="/api/x" download>', 'const a = <button onClick={() => void download()}>Download</button>;', 'const state = { download: true }; save(state.download);',
     "const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'x';"];
   for (const text of good) assert.deepEqual(badLinks('x.tsx', text), [], text);
+});
+
+test('and no plain link opens an address under /api/ either; what may is written down in MAY', () => {
+  const src = path.join(__dirname, '..', '..', 'src'), files = [...sources(src)].map((f) => ({ name: path.relative(src, f), text: fs.readFileSync(f, 'utf8') }));
+  assert.deepEqual(apiLinks(files), []);
+  // The four of Dec 29, as they were, beside the files their addresses came from.
+  const was = [['a.tsx', "const x = <a href={RECOVERY_KEY_URL}>x</a>;"], ['b.tsx', "const x = <a href={row.originalHref}>x</a>;"], ['c.tsx', "const x = <a href={runOutputDownloadUrl(id, out.name)}>x</a>;"],
+    ['d.tsx', "const from = (p: string) => `/api/novie-tab/picture?picture=${p}`; const x = <a href={from(open.picture)}>x</a>;"]];
+  assert.deepEqual(apiLinks([...files, ...was.map(([name, text]) => ({ name, text }))]), was.map(([name]) => `${name}:1 a link into /api/`));
+  for (const text of ['const x = <a href="/api/x">x</a>;', "window.open('/api/x', '_blank');", 'window.location.assign(`/api/x/${id}`);', "tab.location.href = '/api/x';", "const B = '/api/x'; const U = `${B}/y`; const x = <a href={ok ? U : undefined}>x</a>;"]) assert.equal(apiLinks([{ name: 'e.tsx', text }]).length, 1, text);
+  for (const text of ['const x = <a href="#/api/x">x</a>;', "const x = <img src='/api/x' />;", "void apiFetch('/api/x');", "const url = '/api/x'; void apiFetch(url); const x = <a href={r.url}>x</a>;", "text.replace('/api/', '');", "xs.open('/api/x');"]) assert.deepEqual(apiLinks([{ name: 'f.tsx', text }]), [], text);
 });
 
 /** What the browser was given to save: the name, and the bytes behind the address. */
@@ -76,6 +144,11 @@ test('the name and the type are the server\'s; what could open as a page is only
     assert.equal((await got({ 'content-type': 'text/plain; charset=utf-8' })).blob.type, 'text/plain; charset=utf-8');
     await assert.rejects(got({ 'content-length': String(LARGEST + 1) }), (e) => e.why === 'large' && e.size === LARGEST + 1);
     assert.equal((await got({ 'content-length': String(LARGEST) })).name, 'mine.bin', 'the limit itself is allowed');
+    // Without a size it is read piece by piece, and never further than the limit.
+    const piece = new Uint8Array(1024 * 1024); let given = 0, ended = false;
+    const flows = (n) => { given = 0; ended = false; return new Response(new ReadableStream({ pull(c) { if (given === n) c.close(); else { given += 1; c.enqueue(piece); } }, cancel() { ended = true; } }), { status: 200 }); };
+    global.fetch = async () => flows(3); assert.equal((await fetchFile('/api/x', 'x')).blob.size, 3 * 1024 * 1024);
+    global.fetch = async () => flows(1000); await assert.rejects(fetchFile('/api/x', 'x'), (e) => e.why === 'large' && e.size === 0); assert.ok(ended && given <= 131, `it stopped after ${given} MB`);
     global.fetch = async () => json({ error: 'origin not allowed' }, 403);
     await assert.rejects(fetchFile('/api/x', 'x'), (e) => e.why === 'lost');
   });
@@ -125,8 +198,8 @@ test('one that is on its way when he leaves is dropped: nothing is saved behind 
 });
 
 test('it did not arrive: that is said, and "Try again" fetches it; one that is too large says so and is not fetched again', async () => {
-  let how = 403, asked = 0;
-  await withDom(server, { role: 'admin', handler: (rel) => { if (rel !== KEY_AT) return undefined; asked += 1; if (how === 'cut') throw new TypeError('Load failed'); return how === 200 ? keyFile() : how === 'large' ? file('x', { 'content-length': String(200 * 1024 * 1024) }) : json({ error: 'origin not allowed' }, how); } }, async (d) => {
+  let how = 403, asked = 0, held = null;
+  await withDom(server, { role: 'admin', handler: (rel) => { if (rel !== KEY_AT) return undefined; asked += 1; if (how === 'wait') return held; if (how === 'cut') throw new TypeError('Load failed'); return how === 200 ? keyFile() : how === 'large' ? file('x', { 'content-length': String(200 * 1024 * 1024) }) : json({ error: 'origin not allowed' }, how); } }, async (d) => {
     const s = saves(d);
     try {
       const { RecoveryKey } = await d.ssr('/src/v2/shell/BackupsPane.tsx');
@@ -134,6 +207,12 @@ test('it did not arrive: that is said, and "Try again" fetches it; one that is t
       const says = () => d.q('[data-save-says]').textContent;
       await d.click(d.q('[data-save-key]')); await d.settle();
       assert.equal(says(), 'The file didn’t arrive, so nothing was saved.Try again');
+      // "Try again" stays while it fetches, and the focus with it.
+      const small = d.q('[data-save-again]'); d.q('[data-save-key]').focus(); small.focus();
+      let go; how = 'wait'; held = new Promise((r) => { go = r; }); await d.click(small);
+      assert.deepEqual([says(), small.getAttribute('aria-disabled'), d.w.document.activeElement === small && small.isConnected], ['Fetching the file…Try again', 'true', true]);
+      await d.click(small); assert.equal(asked, 2, 'one at a time');
+      await d.act(async () => { go(json({}, 502)); }); await d.settle(); assert.ok(d.w.document.activeElement === small && small.getAttribute('aria-disabled') === null); asked -= 1;
       how = 'cut'; await d.click(d.q('[data-save-again]')); await d.settle();
       assert.deepEqual([says(), asked, s.saved.length], ['The file didn’t arrive, so nothing was saved.Try again', 2, 0]);
       how = 200; await d.click(d.q('[data-save-again]')); await d.waitFor(() => s.saved.length === 1, { what: 'the file' }); await d.settle();
@@ -141,6 +220,57 @@ test('it did not arrive: that is said, and "Try again" fetches it; one that is t
       how = 'large'; await d.click(d.q('[data-save-key]')); await d.settle();
       assert.match(says(), /^This file is too large to save from here \(2\d\d MB\)\. Get it where it is stored\.$/);
       assert.deepEqual([d.q('[data-save-again]'), s.saved.length], [null, 1]);
+    } finally { s.back(); }
+  });
+});
+
+test('after a long fetch it is saved, and the page says that it is here, with "Save" for a press of now', async () => {
+  await withDom(server, { role: 'admin', handler: (rel) => (rel === KEY_AT ? keyFile() : undefined) }, async (d) => {
+    const s = saves(d), { LATE } = await d.ssr('/src/v2/components/SaveFile.tsx'), was = LATE.ms;
+    try {
+      const { RecoveryKey } = await d.ssr('/src/v2/shell/BackupsPane.tsx');
+      await d.mount(d.React.createElement(RecoveryKey));
+      assert.equal(was, 4000); LATE.ms = -1; // whatever he fetches now took too long
+      const button = d.q('[data-save-key]'); button.focus(); await d.click(button); await d.waitFor(() => d.q('[data-save-says=ready]'), { what: 'that it is here' });
+      assert.deepEqual([d.q('[data-save-says]').textContent, s.saved.length], ['The file is here. If it wasn’t saved, press Save.Save', 1]);
+      const small = d.q('[data-save-again]'); small.focus(); await d.click(small);
+      assert.deepEqual([s.saved.map((x) => x.name), s.saved[1].blob === s.saved[0].blob, d.requests.filter((r) => r.url === KEY_AT).length], [Array(2).fill('noevia-backup-recovery-key.txt'), true, 1], 'the same file, not fetched again');
+      assert.deepEqual([d.q('[data-save-says]').textContent, d.w.document.activeElement === button, s.ended], ['', true, [s.saved[0].at]], 'the focus is back, and the first copy is gone');
+    } finally { LATE.ms = was; s.back(); }
+  });
+});
+
+test('a sign-out drops a file that is on its way, also when its page is long gone; without one it still arrives', async () => {
+  let answer = null;
+  await withDom(server, { handler: (rel) => (rel === '/api/projects/p1/uploads/original' ? new Promise((r) => { answer = r; }) : undefined) }, async (d) => {
+    const s = saves(d);
+    try {
+      const { useSaveFile, SaveSays } = await d.ssr('/src/v2/components/SaveFile.tsx'), { clearChatStreams } = await d.ssr('/src/v2/data/streaming-state.ts'), h = d.React.createElement;
+      const One = () => { const saving = useSaveFile(); return h('div', null, h('button', { id: 'one', onClick: () => void saving.save('/api/projects/p1/uploads/original', 'a.bin') }), h(SaveSays, { saving })); };
+      for (const [out, gone] of [[false, true], [true, true], [true, false]]) {
+        const before = s.saved.length;
+        await d.mount(h(One, { key: `${out}${gone}` })); await d.click(d.q('#one')); if (gone) await d.mount(null);
+        if (out) await d.act(async () => clearChatStreams());
+        await d.act(async () => { answer(file('x')); }); await d.settle();
+        assert.equal(s.saved.length - before, out ? 0 : 1, `signed out: ${out}, the page gone: ${gone}`);
+        if (!gone) assert.equal(d.q('[data-save-says]').dataset.saveSays, 'idle');
+      }
+    } finally { s.back(); }
+  });
+});
+
+test('one button for several files: a press for another one while one is fetched says so', async () => {
+  let answer = null;
+  await withDom(server, { handler: (rel) => (rel.startsWith('/api/x/') ? new Promise((r) => { answer = r; }) : undefined) }, async (d) => {
+    const s = saves(d);
+    try {
+      const { useSaveFile, SaveSays } = await d.ssr('/src/v2/components/SaveFile.tsx'), h = d.React.createElement;
+      const Two = () => { const saving = useSaveFile(); return ['a', 'b'].map((n) => h('div', { key: n, id: n }, h('button', { onClick: () => void saving.save(`/api/x/${n}`, n) }), h(SaveSays, { saving, url: `/api/x/${n}` }))); };
+      await d.mount(h(Two)); const says = (n) => d.q(`#${n} [data-save-says]`).textContent;
+      await d.click(d.q('#a button')); assert.deepEqual([says('a'), says('b')], ['Fetching the file…', '']);
+      await d.click(d.q('#b button')); assert.deepEqual([says('a'), says('b'), d.requests.filter((r) => r.url.startsWith('/api/x/')).length], ['Fetching the file…', 'Another file is still being fetched. Press again when it’s done.', 1]);
+      await d.act(async () => { answer(file('x')); }); await d.settle();
+      assert.deepEqual([says('a'), says('b'), s.saved.map((x) => x.name)], ['', '', ['a']]);
     } finally { s.back(); }
   });
 });

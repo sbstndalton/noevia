@@ -39,4 +39,6 @@ export const ES_ES_COMMON: Record<CommonKey, string> = {
   "common.file.fetching": "Obteniendo el archivo…",
   "common.file.lost": "El archivo no llegó, así que no se guardó nada.",
   "common.file.large": "Este archivo es demasiado grande para guardarlo desde aquí ({size}). Descárgalo desde donde está guardado.",
+  "common.file.ready": "El archivo ya está aquí. Si no se ha guardado, pulsa Guardar.",
+  "common.file.other": "Aún se está obteniendo otro archivo. Vuelve a pulsar cuando termine.",
 };

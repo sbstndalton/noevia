@@ -27,7 +27,7 @@ export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; 
         {open && (
           <NovieView data-novie-large="" className="sm:max-w-4xl" title={name} close={() => setLarge(null)}>
             <Large src={from(open.picture)} name={name} />
-            <Button variant="secondary" data-novie-picture-save="" aria-disabled={saving.how.at === 'fetching' || undefined} onClick={() => { const { picture } = open; void saving.save(from(picture), saveAs(open, large!)).then((how) => { if (how === 'lost') void gone(picture); }); }}><Download aria-hidden className="size-4" /> {t('novie.picture.save')}</Button>
+            <Button variant="secondary" data-novie-picture-save="" aria-disabled={(saving.how.at === 'fetching' && saving.how.url === from(open.picture)) || undefined} onClick={() => { const { picture } = open; void saving.save(from(picture), saveAs(open, large!)).then((how) => { if (how === 'lost') void gone(picture); }); }}><Download aria-hidden className="size-4" /> {t('novie.picture.save')}</Button>
             <SaveSays saving={saving} url={from(open.picture)} />
           </NovieView>
         )}
