@@ -260,6 +260,8 @@ async fn the_examples_of_the_format_are_understood() {
             "picture" => "picture",
             "made" => "made",
             "add_key" => "add_key",
+            "password" => "password",
+            "sessions" => "sessions",
             "things" => "things",
             "thing" => "thing",
             "thing-set" => "thing-set",
@@ -348,9 +350,10 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(json!(retry_after), line["retry_after"]);
         assert_eq!(events[0].for_page().unwrap()["left"], line["left"]);
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
+        assert_eq!(events[0].for_page().unwrap()["why"], line["why"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 21);
+    assert_eq!(words.len(), 27);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -849,9 +852,25 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
         ),
         "no place and no thread for something of her own"
     );
-    for quiet in ["here", "night"] {
-        assert_eq!(doing(all(quiet)), line(quiet, json!({})));
+    assert_eq!(
+        doing(all("here")),
+        line("here", json!({"since": 7, "step": "looking"})),
+        "of an answer to him only since when, and the step"
+    );
+    for step in [
+        json!("diary"),
+        json!("moonwalking"),
+        json!("<b>x</b>"),
+        json!(7),
+        json!(null),
+    ] {
+        assert_eq!(
+            doing(json!({"kind": "here", "since": 7, "step": step})),
+            line("here", json!({"since": 7})),
+            "{step}"
+        );
     }
+    assert_eq!(doing(all("night")), line("night", json!({})));
     // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
     for step in ["diary", "moonwalking"] {
         let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});

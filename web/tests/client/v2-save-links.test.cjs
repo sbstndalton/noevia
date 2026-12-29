@@ -259,6 +259,28 @@ test('a sign-out drops a file that is on its way, also when its page is long gon
   });
 });
 
+test('a sign-out also drops a file that is here and waits for a second press: the copy, its address and the button', async () => {
+  await withDom(server, { handler: (rel) => (rel === '/api/projects/p1/uploads/original' ? file('x') : undefined) }, async (d) => {
+    const s = saves(d), { useSaveFile, SaveSays, LATE } = await d.ssr('/src/v2/components/SaveFile.tsx'), { clearChatStreams } = await d.ssr('/src/v2/data/streaming-state.ts'), { untilSignOut } = await d.ssr('/src/v2/lib/save-file.ts'), h = d.React.createElement, was = LATE.ms;
+    try {
+      LATE.ms = -1; let one;
+      const One = () => { one = useSaveFile(); return h('div', null, h('button', { id: 'one', onClick: () => void one.save('/api/projects/p1/uploads/original', 'a.bin') }), h(SaveSays, { saving: one })); };
+      await d.mount(h(One)); const ready = () => d.waitFor(() => d.q('[data-save-says=ready]'), { what: 'that it is here' });
+      await d.click(d.q('#one')); await ready();
+      assert.deepEqual([s.saved.length, s.ended, untilSignOut.size], [1, [], 1]);
+      // The page is still there in this moment, as it may be on the real one.
+      await d.act(async () => clearChatStreams());
+      assert.deepEqual([d.q('[data-save-says]').dataset.saveSays, d.q('[data-save-again]'), s.ended, untilSignOut.size], ['idle', null, [s.saved[0].at], 0]);
+      // What the button did before now has nothing to give: it could only ask the server anew.
+      const asked = d.requests.length; await d.act(async () => one.again()); await d.settle();
+      assert.ok(d.requests.length > asked, 'the copy is gone');
+      // Pressed, or left: nothing stays on the list.
+      await ready(); assert.equal(untilSignOut.size, 1); await d.click(d.q('[data-save-again]')); assert.equal(untilSignOut.size, 0);
+      await d.click(d.q('#one')); await ready(); await d.mount(null); assert.equal(untilSignOut.size, 0);
+    } finally { LATE.ms = was; s.back(); }
+  });
+});
+
 test('one button for several files: a press for another one while one is fetched says so', async () => {
   let answer = null;
   await withDom(server, { handler: (rel) => (rel.startsWith('/api/x/') ? new Promise((r) => { answer = r; }) : undefined) }, async (d) => {
