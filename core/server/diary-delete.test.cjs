@@ -225,8 +225,11 @@ test('the page is told whether an answer on another day has a note, and the reco
     if (how === 'failed') d.svc.call = (route, ...x) => (route.endsWith('/summary') ? json({}, 502) : call(route, ...x));
     d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3, NEXT); d.svc.hold = false; d.svc.open.shift()(); await settle(); await d.later(60_000);
     // Read as it lies there: a missing note would be made up for otherwise.
-    const kept = fs.readFileSync(d.path(2), 'utf8'), row = (await d.read()).find((r) => N(r.id) === 2);
+    const kept = fs.readFileSync(d.path(2), 'utf8'), said = await d.read(), row = said.find((r) => N(r.id) === 2);
     assert.deepEqual([how, row.answer], [how, { state: 'with', id: ID(3), day: NEXT, ...(want ? { note: true } : {}) }]);
+    // A yes and nothing else: not a word of that day's message, answer or note, and all the rest is the record as it is kept.
+    assert.equal(JSON.stringify(said).includes('words 3'), false); assert.equal(d.row(3, NEXT).content.includes('words 3'), true);
+    const { note, ...answer } = row.answer; assert.deepEqual({ ...row, answer }, JSON.parse(kept)); assert.equal(note, want);
     assert.equal(fs.readFileSync(d.path(2), 'utf8'), kept);
     for (const go of d.svc.notes) go(); await settle();
   }

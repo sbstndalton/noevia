@@ -36,7 +36,7 @@ test('a message: one question that says what goes, then it is gone, and only the
   await diary(p, async (t) => {
     await opened(t, 2); await askMessage(t, 1);
     assert.match(words(t), /Your words, the answer and its summary are deleted from your Diary\. This can’t be undone\./);
-    assert.match(words(t), /Other answers may still mention it\. The nightly copies at home normally forget it within 7 days\. Older safety copies there may keep it longer\./);
+    assert.match(words(t), /Other answers may still mention it\. What Novie or the model still remembers of it isn’t removed by this\. The nightly copies at home normally forget it within 7 days\. Older safety copies there may keep it longer\./);
     assert.deepEqual(asked(t), [], 'nothing happens before he says yes');
     await yes(t); await yes(t); // pressed twice
     assert.deepEqual([win(t) !== null, words(t).includes('Deleting…'), t.q('[data-deleted]'), t.bubbles().length], [true, true, null, 2]);
@@ -229,6 +229,8 @@ test('where the Diary lies in a storage of his own, its earlier versions are nam
     for (const [storage, has, not] of [[h({ state: 'ok', status: { mode: 'legacy', backup: 'not_configured' } }, 'webdav'), /earlier versions/, /backup in/], [h({ state: 'ok', status: { mode: 'managed', backup: 'complete' } }, 'webdav'), /The backup in your connected storage keeps what it has/, /earlier versions/], [h({ state: 'ok', status: { mode: 'managed', backup: 'not_configured' } }, 'local'), /within 7 days/, /earlier versions|backup in/], [h({ state: 'down' }, null), /earlier versions/, /backup in/]]) {
       await t.mount(t.React.createElement(DeleteQuestion, { key: ++key, turn: null, day: TODAY, talk, state, storage, onClose() {}, onGone() {} })); await t.waitFor(() => win(t));
       assert.match(words(t), has); assert.doesNotMatch(words(t), not);
+      // For a day too, wherever the Diary lies; and nothing says that it will be forgotten later.
+      assert.equal(words(t).split('What Novie or the model still remembers of it isn’t removed by this.').length, 2); assert.doesNotMatch(words(t), /clears|will forget|later/);
     }
   });
 });

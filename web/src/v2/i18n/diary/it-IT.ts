@@ -533,6 +533,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.del.elsewhere": "Una risposta che si trova in un altro giorno resta lì.",
   "diary.del.elsewhereNote": "Una risposta che si trova in un altro giorno resta lì, come il suo riassunto, che può menzionare questo.",
   "diary.del.mention": "Altre risposte possono ancora parlarne.",
+  "diary.del.remembers": "Ciò che Novie o il modello ne ricorda ancora non viene rimosso con questo.",
   "diary.del.copies": "Le copie notturne a casa di solito lo dimenticano entro 7 giorni. Copie di sicurezza più vecchie possono conservarlo lì più a lungo.",
   "diary.del.versions": "Se il tuo archivio conserva versioni precedenti dei file, restano lì.",
   "diary.del.backup": "Il backup nell’archivio collegato conserva ciò che ha.",

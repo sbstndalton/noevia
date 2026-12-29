@@ -533,6 +533,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.del.elsewhere": "Une réponse qui se trouve à une autre date y reste.",
   "diary.del.elsewhereNote": "Une réponse qui se trouve à une autre date y reste, tout comme son résumé, qui peut mentionner ceci.",
   "diary.del.mention": "D’autres réponses peuvent encore en parler.",
+  "diary.del.remembers": "Ce que Novie ou le modèle en garde encore en mémoire n’est pas supprimé pour autant.",
   "diary.del.copies": "Les copies nocturnes à la maison l’oublient normalement en 7 jours. Des copies de sécurité plus anciennes peuvent l’y garder plus longtemps.",
   "diary.del.versions": "Si votre stockage garde d’anciennes versions de ses fichiers, elles y restent.",
   "diary.del.backup": "La sauvegarde dans votre stockage connecté garde ce qu’elle contient.",

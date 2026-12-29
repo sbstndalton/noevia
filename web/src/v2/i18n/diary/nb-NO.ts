@@ -533,6 +533,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.del.elsewhere": "Et svar som står på en annen dag, blir der.",
   "diary.del.elsewhereNote": "Et svar som står på en annen dag, blir der, og det gjør også sammendraget, som kan nevne dette.",
   "diary.del.mention": "Andre svar kan fortsatt nevne det.",
+  "diary.del.remembers": "Det Novie eller modellen fortsatt husker av det, fjernes ikke av dette.",
   "diary.del.copies": "De nattlige kopiene hjemme glemmer det vanligvis innen 7 dager. Eldre sikkerhetskopier der kan beholde det lenger.",
   "diary.del.versions": "Hvis lagringen din tar vare på tidligere versjoner av filene, blir de der.",
   "diary.del.backup": "Sikkerhetskopien i den tilkoblede lagringen beholder det den har.",

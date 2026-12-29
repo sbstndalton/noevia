@@ -35,7 +35,7 @@ function said(turn: Turn | null, state: TalkState, storage: StorageHealth): { go
     if (away.length) stays.push(away.some((x) => x.leadNote) ? 'diary.del.elsewhereNote' : 'diary.del.elsewhere');
   }
   const h = storage.health, status = h.state === 'ok' || h.state === 'slow' ? h.status : null;
-  stays.push('diary.del.mention', 'diary.del.copies');
+  stays.push('diary.del.mention', 'diary.del.remembers', 'diary.del.copies');
   if (status?.mode === 'managed' ? status.backup !== 'not_configured' : storage.kind !== 'local') stays.push(status?.mode === 'managed' ? 'diary.del.backup' : 'diary.del.versions');
   return { goes, stays };
 }

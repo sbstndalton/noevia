@@ -1,4 +1,4 @@
-"""He deletes a message of the talk with his Diary, or a whole day of it, and it is really gone. Only ever on his own
+"""He deletes a message of the talk with his Diary, or a whole day of it, and it is gone from his Diary. Only ever on his own
 request (/api/entries/delete): nothing here runs by itself, by age or by number.
 
 In this order, all under the account's writer lock: the day's files without it; the same files read again, whole, and it is

@@ -533,6 +533,7 @@ export const EN_GB_DIARY = {
   "diary.del.elsewhere": "An answer that stands on another day stays there.",
   "diary.del.elsewhereNote": "An answer that stands on another day stays there, and so does its summary, which may mention this.",
   "diary.del.mention": "Other answers may still mention it.",
+  "diary.del.remembers": "What Novie or the model still remembers of it isn’t removed by this.",
   "diary.del.copies": "The nightly copies at home normally forget it within 7 days. Older safety copies there may keep it longer.",
   "diary.del.versions": "If your storage keeps earlier versions of its files, they stay there.",
   "diary.del.backup": "The backup in your connected storage keeps what it has.",

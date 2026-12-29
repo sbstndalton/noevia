@@ -550,6 +550,32 @@ def test_no_word_and_no_vector_of_it_is_left_in_the_raw_bytes_of_any_file(pages_
     assert (OTHER.encode() in after) is not whole
 
 
+@pytest.mark.parametrize("beside", ["-wal", "-journal"])
+def test_a_word_that_is_left_only_beside_a_database_is_seen_by_these_tests(talk, beside):
+    """`nowhere` and `on_disk` have to turn red for it: a real `-wal`, and a real `-journal`, with the database itself clean."""
+    xid = say(talk, SECRET)
+    settled(talk)
+    assert gone(talk, xid).status_code == 200
+    nowhere(talk, SECRET)
+    path = Path(talk.st.journal.db_path).with_name("beside.db")
+    db = sqlite3.connect(str(path))
+    try:
+        db.execute(f"PRAGMA journal_mode = {'WAL' if beside == '-wal' else 'PERSIST'}")
+        db.execute("PRAGMA secure_delete = ON")
+        db.execute("CREATE TABLE t(x)")
+        db.execute("INSERT INTO t VALUES (?)", (SECRET,))
+        db.commit()
+        if beside == "-journal":  # the page as it was goes into the journal, which stays
+            db.execute("DELETE FROM t")
+            db.commit()
+        assert SECRET.encode() not in path.read_bytes() and SECRET.encode() in Path(f"{path}{beside}").read_bytes()
+        assert SECRET.encode() in on_disk(talk)
+        with pytest.raises(AssertionError, match="in a database"):
+            nowhere(talk, SECRET)
+    finally:
+        db.close()
+
+
 def test_what_an_older_release_let_go_of_between_the_pages_goes_too(talk):
     xid = say(talk, SECRET)
     settled(talk)

@@ -533,6 +533,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.del.elsewhere": "Een antwoord dat op een andere dag staat, blijft daar.",
   "diary.del.elsewhereNote": "Een antwoord dat op een andere dag staat, blijft daar, net als de samenvatting ervan, die dit kan noemen.",
   "diary.del.mention": "Andere antwoorden kunnen het nog noemen.",
+  "diary.del.remembers": "Wat Novie of het model er nog van onthoudt, wordt hiermee niet verwijderd.",
   "diary.del.copies": "De nachtelijke kopieën thuis vergeten het normaal binnen 7 dagen. Oudere veiligheidskopieën daar kunnen het langer bewaren.",
   "diary.del.versions": "Als je opslag eerdere versies van bestanden bewaart, blijven die daar.",
   "diary.del.backup": "De back-up in je gekoppelde opslag houdt wat erin staat.",
