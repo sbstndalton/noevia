@@ -153,7 +153,6 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Legg til en mappe",
   "projects.files.chooseFiles": "Velg filer som skal legges til",
   "projects.files.chooseFolder": "Velg en mappe som skal legges til",
-  "projects.files.chooseToProject": "Velg filer som skal legges til i dette prosjektet",
   "projects.files.drop": "Slipp filene eller mappen for å legge dem til i dette prosjektet.",
   "projects.files.dropHint": "Slipp filer eller en mappe her, eller velg dem. Chatter i dette prosjektet kan lese dem.",
   "projects.files.folderResult": "Resultat av mappeimport",

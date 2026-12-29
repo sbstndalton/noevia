@@ -27,9 +27,12 @@ export function useProjectUploads(project: Project | null, onChanged: () => void
   const [folder, setFolder] = useState<FolderResult | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
 
-  const start = (names: string[]): number[] => {
+  const of = useRef(project?.id);
+  /** What failed before stays to be read until he clears it, tries that file again, or uploads into another project. */
+  const start = (names: string[], to: string): number[] => {
+    const same = of.current === to; of.current = to;
     const ids = names.map(() => next.current++);
-    setRows(names.map((name, i) => ({ id: ids[i], name, stage: t('projects.upload.waiting'), done: false, failed: false })));
+    setRows((list) => [...list.filter((r) => same && r.failed && !names.includes(r.name)), ...names.map((name, i) => ({ id: ids[i], name, stage: t('projects.upload.waiting'), done: false, failed: false }))]);
     return ids;
   };
   const patch = (id: number, value: Partial<UploadRow>) => setRows((list) => list.map((r) => (r.id === id ? { ...r, ...value } : r)));
@@ -39,7 +42,7 @@ export function useProjectUploads(project: Project | null, onChanged: () => void
     const target = latest.current;
     if (!target || !files.length || working.current) return;
     working.current = true; setBusy(true);
-    const ids = start(files.map((f) => f.name));
+    const ids = start(files.map((f) => f.name), target.id);
     // The names already taken, plus the ones this batch is given, so two files in one go cannot collide.
     const taken = uploadTakenNames(target);
     try {
@@ -75,7 +78,7 @@ export function useProjectUploads(project: Project | null, onChanged: () => void
       const { candidates, skipped } = sortFolder(items);
       result.skipped.push(...skipped);
       if (candidates.length) {
-        const [checking] = start([`Checking ${candidates.length} ${candidates.length === 1 ? 'file' : 'files'} in the folder`]);
+        const [checking] = start([`Checking ${candidates.length} ${candidates.length === 1 ? 'file' : 'files'} in the folder`], target.id);
         patch(checking, { stage: t('projects.upload.readingFiles') });
         const byPath = new Map(candidates.map((c) => [c.path, c.file]));
         const entries = [];
@@ -84,7 +87,7 @@ export function useProjectUploads(project: Project | null, onChanged: () => void
         result.limits = plan.limits;
         result.unchanged = plan.unchanged.length;
         result.skipped.push(...plan.skipped.map((s) => ({ path: s.path, code: s.code as SkippedItem['code'], reason: s.reason, max: s.max })));
-        const ids = start(plan.accepted.map((a) => a.path));
+        const ids = start(plan.accepted.map((a) => a.path), target.id);
         for (let i = 0; i < plan.accepted.length; i++) {
           const a = plan.accepted[i];
           const file = byPath.get(a.path);
