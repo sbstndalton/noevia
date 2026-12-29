@@ -630,7 +630,8 @@ async fn full_flow_pkce_host_header_independence_and_no_secret_leaks() {
         }
         let res = call(on.addr, "GET", &back_path, &h, "").await;
         assert_eq!(res.status, 403, "mode={mode} dest={dest}");
-        assert_eq!(res.referrer_policy(), Some("no-referrer"));
+        // The server-wide origin refusal (a fixed JSON body that loads nothing) sets this one.
+        assert_eq!(res.referrer_policy(), Some("same-origin"));
     }
 
     // Real top-level cross-site navigation completes and passes matching PKCE verifier + fixed redirect.
