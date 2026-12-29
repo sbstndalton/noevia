@@ -37,4 +37,9 @@ export const SV_SE_COMMON: Record<CommonKey, string> = {
   "common.beginsAbove": "Det börjar längre upp",
   "common.showAll": "Visa allt",
   "common.details": "Detaljer",
+  "common.file.fetching": "Hämtar filen…",
+  "common.file.lost": "Filen kom inte fram, så inget sparades.",
+  "common.file.large": "Filen är för stor för att sparas härifrån ({size}). Hämta den där den ligger.",
+  "common.file.ready": "Filen är här. Tryck på Spara om den inte sparades.",
+  "common.file.another": "En annan fil hämtas fortfarande. Tryck igen när den är klar.",
 };

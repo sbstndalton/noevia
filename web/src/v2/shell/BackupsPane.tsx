@@ -17,6 +17,7 @@ import {
   verifyBackup, type BackupStatus, type GoogleState,
 } from '../data/backup-api';
 import { plainError } from '../lib/errors';
+import { SaveSays, useSaveFile } from '../components/SaveFile';
 import { Section } from './SettingsPanes';
 import { useVisibleInterval } from '../lib/poll';
 
@@ -230,6 +231,8 @@ export function RecoveryKey() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle');
+  // As a file it goes straight to the browser to save. Its copy ends with this page, or after a minute.
+  const file = useSaveFile({ ends: true });
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => {
@@ -259,7 +262,8 @@ export function RecoveryKey() {
       {secret === null ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" disabled={busy} onClick={() => void show()}><Eye />{busy ? t('common.loading') : t('account.backups.showKey')}</Button>
-          <a className={buttonVariants({ variant: 'ghost' })} href={RECOVERY_KEY_URL} download>{t('account.backups.downloadKey')}</a>
+          <Button variant="ghost" data-save-key="" aria-disabled={file.how.at === 'fetching' || undefined} onClick={() => void file.save(RECOVERY_KEY_URL, 'noevia-backup-recovery-key.txt')}>{t('account.backups.downloadKey')}</Button>
+          <SaveSays saving={file} className="basis-full" />
         </div>
       ) : (
         <section aria-label={t('account.backups.keyTitle')} className="flex flex-col gap-2 rounded-lg p-3 bg-brand/10">

@@ -261,6 +261,7 @@ pub enum ApiReadPolicy {
 pub const SIGN_IN_RETURNS: &[&str] = &[
     "/api/mcp-oauth/callback",
     "/api/providers/{kind}/auth/callback",
+    "/api/mail/google/back",
 ];
 
 /// Explicit exceptions to [`ApiReadPolicy::OwnPageOnly`]: `(method, pattern, policy)`.
@@ -683,6 +684,7 @@ mod api_origin_policy_tests {
             &[
                 "/api/mcp-oauth/callback",
                 "/api/providers/{kind}/auth/callback",
+                "/api/mail/google/back",
             ]
         );
         assert_eq!(
@@ -717,8 +719,6 @@ mod api_origin_policy_tests {
                 ),
             ]
         );
-        // Planned routes must not be listed before they exist.
-        assert!(!SIGN_IN_RETURNS.contains(&"/api/mail/google/back"));
     }
 
     #[test]
@@ -1199,6 +1199,7 @@ mod api_origin_policy_tests {
         for path in [
             "/api/mcp-oauth/callback",
             "/api/providers/openrouter/auth/callback",
+            "/api/mail/google/back",
         ] {
             let pol = api_read_policy("GET", path);
             assert_eq!(pol, ApiReadPolicy::SignInReturn, "{path}");
@@ -1262,11 +1263,18 @@ mod api_origin_policy_tests {
                 );
             }
         }
-        // Planned route is not exempted yet.
-        assert_eq!(
-            api_read_policy("GET", "/api/mail/google/back"),
-            ApiReadPolicy::OwnPageOnly
-        );
+        // Only the exact GET return is exempted, not the other mail routes.
+        for (method, path) in [
+            ("POST", "/api/mail/google/back"),
+            ("GET", "/api/mail/accounts"),
+            ("GET", "/api/mail/google/back/x"),
+        ] {
+            assert_eq!(
+                api_read_policy(method, path),
+                ApiReadPolicy::OwnPageOnly,
+                "{method} {path}"
+            );
+        }
     }
 
     #[test]
