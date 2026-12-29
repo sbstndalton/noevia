@@ -7,6 +7,7 @@ export const TINTS = 7;
 type Rgb = [number, number, number];
 export interface Colors { day: boolean; /** `paint[step * TINTS + tint]` */ paint: string[]; /** The brightest step under words. */ underWords: number; /** The light under the grains, and how much of it there may be; `null` by day. */ glow: { color: string; most: number } | null; key: string }
 
+const BEHIND = 0.08; // and half of what could be read well enough: words are for reading
 const PALE = 4.6; // a little over 4.5, for what the browser rounds
 export function dustColors(bg: string, text: string, quiet: string, accent: string): Colors | null {
   const [b, t, a] = [parseHex(bg), parseHex(text), parseHex(accent)];
@@ -26,7 +27,7 @@ export function dustColors(bg: string, text: string, quiet: string, accent: stri
       paint.push(hex);
       readable &&= contrast(quiet, hex) >= PALE;
     }
-    still &&= readable && v <= 0.16;
+    still &&= readable && v <= BEHIND;
     if (still) underWords = step;
   }
   // The theme's colour, deeper: a light behind something, not a surface. Never so much that the quietest text on it couldn't be read.

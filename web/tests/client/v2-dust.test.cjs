@@ -164,18 +164,18 @@ test('a shape with fewer grains: the others go into the dark, and come out of it
   assert.equal(e.seen.dots.length, 900);
 }));
 
-test('what goes on by itself is drawn at most 30 times a second, and stops with its reason, out of sight, and when it should be still', () => withDom(server, {}, async (d) => {
+test('what goes on by itself is drawn at half the pace of what is on its way, and stops with its reason, out of sight, and when it should be still', () => withDom(server, {}, async (d) => {
   const e = await engine(d);
   const clock = [];
   const alive = square(100, 300, { restless: (f) => f.messages > 0, scene: (p, now, f, seconds) => { clock.push(seconds); return square(100 + seconds, 300).scene(); } });
-  e.set({ shape: alive, page: ROOM, messages: 1 }); e.run(300);
+  e.set({ shape: alive, page: ROOM, messages: 1, lively: true }); e.run(300);
   const n = e.run(10_000);
-  assert.ok(n > 280 && n <= 310, `${n}`);
+  assert.ok(n > 130 && n <= 167, `${n}`);
   assert.ok(Math.abs(clock.at(-1) - 10.2) < 0.6, `its clock is a clock: ${clock.at(-1)}`);
   e.turn('hidden');
   assert.equal(e.run(5000), 0);
   e.turn('visible');
-  assert.ok(e.run(1000) > 25);
+  assert.ok(e.run(1000) > 12);
   e.set({ messages: 0 });
   assert.ok(e.run(5000) <= 2);
   assert.equal(e.seen.asked, null);
@@ -271,7 +271,7 @@ test('on the page: unseen by a screen reader, untouched by a finger, and it read
   d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = box[this.tagName === 'MAIN' ? 'main' : this.className] ?? [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
   d.w.Range.prototype.getClientRects = () => [d.q('.thread').getBoundingClientRect()];
   const h = d.React.createElement;
-  const main = (here) => h('main', null, h('div', { className: 'thread' }, 'Is there life on a balcony?'), h('div', { className: 'dock' }, h('div', { className: 'composer' })), h(DustLayer, { room: here ? 'chat' : null, motion: 'still' }));
+  const main = (here) => h('main', null, h('div', { className: 'thread' }, 'Is there life on a balcony?'), h('div', { className: 'dock' }, h('div', { className: 'composer' })), h(DustLayer, { room: here ? 'chat' : null, movement: 'calm' }));
   await d.mount(main(true));
   const read = [];
   for (const [proto, names] of [[d.w.Node.prototype, ['textContent', 'nodeValue']], [d.w.CharacterData.prototype, ['data']], [d.w.Element.prototype, ['innerHTML', 'outerHTML']]]) for (const name of names) {
@@ -307,7 +307,7 @@ async function column(d, rects) {
   d.w.Range.prototype.selectNode = function select(n) { at = n.parentElement; };
   d.w.Range.prototype.getClientRects = () => { seen.lines += 1; const r = rect(at); return r.width ? [r] : []; };
   const h = d.React.createElement;
-  return { seen, h, main: (...parts) => h('main', null, ...parts, h(DustLayer, { key: 'dust', room: 'chat', motion: 'still' })) };
+  return { seen, h, main: (...parts) => h('main', null, ...parts, h(DustLayer, { key: 'dust', room: 'chat', movement: 'calm' })) };
 }
 
 test('any line on the page dims the dust beneath it, whatever shows it, as soon as it comes, and until it goes', () => withDom(server, {}, async (d) => {
@@ -380,7 +380,7 @@ test('looked at before the writing box is there, it finds its place once it is',
   d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = this.tagName === 'MAIN' ? [0, 0, 393, 760] : this.className === 'composer' ? [16, 640, 377, 740] : [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
   d.w.Range.prototype.getClientRects = () => [];
   const h = d.React.createElement;
-  const main = (box) => h('main', null, box ? h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })) : null, h(DustLayer, { key: 'dust', room: 'chat', motion: 'still' }));
+  const main = (box) => h('main', null, box ? h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })) : null, h(DustLayer, { key: 'dust', room: 'chat', movement: 'calm' }));
   await d.act(() => tellDust('chat', { messages: 0, waiting: 0 }));
   await d.mount(main(false));
   await d.settle(80);
@@ -407,7 +407,7 @@ async function layered(d, room, more = {}) {
   d.w.clearTimeout = (n) => { seen.timers.delete(n); };
   const h = d.React.createElement;
   await d.act(() => tellDust('chat', { ...FACTS, opened: Date.now(), last: Date.now() }));
-  const main = (late) => h('main', null, h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), late ? null : h('div', { key: 'head', className: 'diary-head-t' }, more.none ? null : h('span', { className: 'diary-sky' }), h('p', { className: 'text' }, 'A secret of the day')), h(DustLayer, { key: 'dust', room, motion: 'still' }));
+  const main = (late) => h('main', null, h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), late ? null : h('div', { key: 'head', className: 'diary-head-t' }, more.none ? null : h('span', { className: 'diary-sky' }), h('p', { className: 'text' }, 'A secret of the day')), h(DustLayer, { key: 'dust', room, movement: 'calm' }));
   await d.mount(main(!!more.late));
   await d.settle(80);
   seen.arrive = async () => { await d.mount(main(false)); await d.settle(80); };
@@ -489,9 +489,10 @@ test("Novie's page: a light only when her door has said how she is, where she is
   assert.equal(look(30_000), 0, 'and still');
   be('awake', 26); look(12_000);
   assert.ok(e.seen.sun > 280, `late at the right: ${e.seen.sun}`);
-  be('answering', 26); look(1000);
+  e.set({ lively: true }); be('answering', 26); look(1000);
   const n = look(10_000);
   assert.ok(n > 130 && n <= 167, `breathing, and slower than what is on its way: ${n}`);
+  e.set({ lively: false });
   be('awake', 26); look(12_000);
   assert.equal(look(30_000), 0, 'still again when she has answered');
   const bright = strong() || 1;
@@ -527,7 +528,7 @@ test('a device that can not keep up is told of once, a quick one never', () => w
     let asked = null, clock = 1000, n = 0;
     d.w.requestAnimationFrame = (f) => { asked = f; return 7; }; d.w.cancelAnimationFrame = () => { asked = null; };
     const pen = { setTransform() {}, clearRect() {}, fillRect() {} };
-    const dust = createDust({ width: 0, height: 0, getContext: () => pen }, () => {}, () => { n += 1; });
+    const dust = createDust({ width: 0, height: 0, getContext: () => pen }, () => {}, { late: () => { n += 1; } });
     const run = (ms) => { for (const end = clock + ms; clock < end;) { clock += 1000 / hz; const f = asked; asked = null; f?.(clock); } };
     for (const messages of [0, 3, 9, 1, 12, 2]) { dust.set({ shape: chatShape, facts: { messages, sits: 0, lit: 0, litA: 0, litB: 0 }, page: PAGE, colors, waiting: false, scrolling: false, still: false }); run(9000); }
     dust.stop();
@@ -544,7 +545,7 @@ test('the keyboard: one dim picture, then nothing, whatever is typed or comes; b
   for (const [k, v] of [['clientHeight', 760], ['clientWidth', 393]]) Object.defineProperty(d.w.document.documentElement, k, { configurable: true, value: v });
   const { seen, h } = await column(d, (e) => ({ MAIN: [0, 0, 393, 760] })[e.tagName] ?? { composer: [16, 640, 377, 740] }[e.className]);
   await d.act(() => tellDust('chat', { messages: 4, waiting: 0 }));
-  const page = (n, motion = 'still') => h('main', null, h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), Array.from({ length: n }, (_, i) => h('i', { key: `l${i}` })), h(DustLayer, { key: 'dust', room: 'chat', motion }));
+  const page = (n, off = false) => h('main', null, h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), Array.from({ length: n }, (_, i) => h('i', { key: `l${i}` })), h(DustLayer, { key: 'dust', room: 'chat', movement: 'calm', off }));
   await d.mount(page(0)); await d.settle(120);
   const bright = () => seen.dots.filter((p) => Math.floor(colors.paint.indexOf(p.paint) / (colors.paint.length / 64)) > colors.underWords).length;
   assert.ok(bright() > 50, `before: ${bright()}`);
@@ -557,7 +558,7 @@ test('the keyboard: one dim picture, then nothing, whatever is typed or comes; b
   assert.ok(seen.pictures - n <= 1, `typing and a new message draw nothing more than the message: ${seen.pictures - n}`);
   await keyboard(760);
   assert.ok(bright() > 50, 'as before when it is gone');
-  await d.mount(page(3, 'off')); await d.settle(80);
+  await d.mount(page(3, true)); await d.settle(80);
   assert.equal(d.q('canvas'), null, 'off: there is no canvas at all');
 }));
 
@@ -584,4 +585,66 @@ test("the large moon at the lower edge: dim, still, and not a grain where anythi
   assert.ok(half.every((p) => days.every(([l, t, r, b]) => p.x < l - 5 || p.x > r + 5 || p.y < t - 5 || p.y > b + 5)), 'behind no day, and not close to one');
   assert.equal(see({ ...free, words: [[0, 0, 393, 760]] }).length, 0, 'a full page has none');
   assert.equal(e.run(30_000), 0, 'and it stands still');
+}));
+
+test('settled is settled: six seconds after any change not one picture more, in a minute, whatever the page is and whatever she does', () => withDom(server, {}, async (d) => {
+  const { chatShape } = await d.ssr('/src/v2/dust/shapes/chat.ts'), { diaryShape } = await d.ssr('/src/v2/dust/shapes/diary.ts'), { lowShape } = await d.ssr('/src/v2/dust/shapes/low.ts'), { novieShape, MOODS } = await d.ssr('/src/v2/dust/shapes/novie.ts');
+  const time = Date.UTC(2026, 11, 24, 1), place = [313, 84, 377, 148], she = (mood) => ({ shape: novieShape, facts: { mood: MOODS.indexOf(mood), hour: 15 } });
+  const states = { 'a chat': { shape: chatShape, messages: 7 }, 'the moon on the box': { shape: chatShape, sits: 1, page: { ...PAGE, box: { left: 16, right: 377, top: 620 } } }, 'the Diary': { shape: diaryShape, page: { ...PAGE, place }, facts: { time, south: 0 } }, 'the Diary, below': { shape: lowShape, facts: { time, south: 0 } },
+    'nobody knows how she is': she('unknown'), awake: she('awake'), 'she answers': she('answering'), asleep: she('asleep'), 'a question waits': { waiting: 1 }, 'he scrolls': { waiting: 0, scrolling: true }, 'no background': { scrolling: false, here: false } };
+  for (const movement of ['soft', 'calm']) {
+    const e = await engine(d);
+    e.set({ still: movement === 'calm' }); e.run(8000);
+    for (const [name, state] of Object.entries(states)) {
+      e.set({ here: true, page: PAGE, facts: undefined, ...state });
+      const first = e.run(6300), after = e.run(60_000);
+      assert.equal(after, 0, `${movement}, ${name}: ${after} pictures in the minute after`);
+      assert.equal(e.seen.asked, null, `${movement}, ${name}: and no frame is asked for`);
+      if (movement === 'calm') assert.ok(first <= 1, `calm, ${name}: ${first}`);
+    }
+    e.dust.stop();
+  }
+  // Lively: her light goes on for as long as she answers, at half the pace, and nothing else does.
+  const e = await engine(d); e.set({ lively: true }); e.run(8000);
+  for (const [name, state] of Object.entries(states)) {
+    e.set({ here: true, page: PAGE, facts: undefined, ...state }); e.run(6300);
+    const n = e.run(60_000);
+    if (name === 'she answers') assert.ok(n > 700 && n <= 1000, `${n}`); else assert.equal(n, 0, `lively, ${name}: ${n}`);
+  }
+  // She answers once more: a new reason, so it breathes again for a moment.
+  e.set({ lively: false, here: true, page: PAGE, ...she('awake') }); e.run(7000); e.set(she('answering')); assert.ok(e.run(3000) > 25); e.run(4000); assert.equal(e.run(60_000), 0);
+}));
+
+test('it says when it moves, so that nothing over it is blurred then', () => withDom(server, {}, async (d) => {
+  const { createDust } = await d.ssr('/src/v2/dust/dust-engine.ts'), { dustColors } = await d.ssr('/src/v2/dust/dust-colors.ts'), { chatShape } = await d.ssr('/src/v2/dust/shapes/chat.ts'), heard = [];
+  let asked = null, clock = 1000; d.w.requestAnimationFrame = (f) => { asked = f; return 7; }; d.w.cancelAnimationFrame = () => { asked = null; };
+  const dust = createDust({ width: 0, height: 0, getContext: () => ({ setTransform() {}, clearRect() {}, fillRect() {} }) }, () => {}, { moves: (on) => heard.push(on) });
+  const run = (ms) => { for (const end = clock + ms; clock < end;) { clock += 1000 / 60; const f = asked; asked = null; f?.(clock); } };
+  const set = (messages, still = false) => dust.set({ shape: chatShape, facts: { messages, sits: 0, lit: 0, litA: 0, litB: 0 }, page: PAGE, colors: dustColors(...night), waiting: false, scrolling: false, still });
+  set(1); run(2000); assert.deepEqual(heard, [], 'it stood there from the start');
+  set(4); run(500); assert.deepEqual(heard, [true]); run(8000); assert.deepEqual(heard, [true, false]);
+  set(9, true); run(8000); assert.deepEqual(heard, [true, false], 'a still picture is no movement');
+  assert.match(fs.readFileSync(path.join(DIR, 'dust.css'), 'utf8'), /:root\[data-dust-moves\] :is\([^{]*\.nv-glass[^{]*\.run-foot[^{]*\{[^}]*backdrop-filter: none !important/);
+  dust.stop();
+}));
+
+test('while an answer is written: dim once, and not a picture for its lines; on her page only lines that cross her light count', () => withDom(server, {}, async (d) => {
+  const { tellDust } = await d.ssr('/src/v2/dust/dust-facts.ts'), { DustLayer } = await d.ssr('/src/v2/dust/DustLayer.tsx'), { MOODS } = await d.ssr('/src/v2/dust/shapes/novie.ts');
+  let lines = 1; const at = (e) => ({ MAIN: [0, 0, 393, 760] })[e.tagName] ?? (e.dataset?.y ? [16, Number(e.dataset.y), 300, Number(e.dataset.y) + 20] : { composer: [16, 640, 377, 740], thread: [0, 56, 393, 620] }[e.className]);
+  const { seen, h } = await column(d, at);
+  const page = (room, ys) => h('main', null, h('div', { key: 'top', className: 'top' }), h('div', { key: 't', className: 'thread' }, ys.map((y, i) => h('p', { key: i, 'data-y': y }, 'Ferns.'))), h('div', { key: 'dock', className: room === 'chat' ? 'dock' : 'nt-box' }, h('div', { className: 'composer' })), h(DustLayer, { key: 'dust', room, movement: 'calm' }));
+  const FACTS2 = { messages: 6, waiting: 0, last: 0, opened: 0, error: 0 };
+  await d.act(() => tellDust('chat', { ...FACTS2, writing: 0 })); await d.mount(page('chat', [500])); await d.settle(120);
+  await d.act(() => tellDust('chat', { ...FACTS2, writing: 1 })); await d.settle(80);
+  const n = seen.pictures;
+  for (lines = 1; lines < 8; lines += 1) { await d.mount(page('chat', Array.from({ length: lines }, (_, i) => 500 - i * 24))); await d.settle(40); }
+  assert.equal(seen.pictures - n, 0, 'no picture for a line');
+  await d.act(() => tellDust('chat', { ...FACTS2, writing: 0 })); await d.settle(80);
+  assert.equal(seen.pictures - n, 1, 'one when it is over');
+  await d.act(() => tellDust('novie', { mood: MOODS.indexOf('answering'), waiting: 0 })); await d.mount(page('novie', [500])); await d.settle(120);
+  const m = seen.pictures;
+  for (let i = 1; i < 8; i += 1) { await d.mount(page('novie', Array.from({ length: i }, (_, k) => 500 - k * 24))); await d.settle(40); }
+  assert.equal(seen.pictures - m, 0, 'far below her light');
+  await d.mount(page('novie', [40])); await d.settle(80);
+  assert.equal(seen.pictures - m, 1, 'on it: it is dimmed there');
 }));

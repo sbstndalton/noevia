@@ -1,5 +1,5 @@
-// Draws the dust, and stops. A frame is asked for only while something still moves or something on the page has changed; once it has settled there is no frame and no
-// timer until the next change. At most 30 pictures a second. What it draws is a shape (shape.ts); from one shape to the next the same grains travel.
+// Draws the dust, and stops. A frame is asked for only while something still moves or something on the page has changed; six seconds after the last change at the latest it has
+// settled, and then there is no frame and no timer until the next one. Only with "Lively" does her light go on breathing while she answers. At most 30 pictures a second. What it draws is a shape (shape.ts); from one shape to the next the same grains travel.
 import type { Colors } from './dust-colors';
 import { STEPS, TINTS } from './dust-colors';
 import { claimed, clamp, grains, GRAINS, mix, type Page } from './dust-world';
@@ -9,6 +9,8 @@ const EVERY_MS = 30; // so every second frame of a 60 Hz screen, every fourth of
 const BREATH_MS = 60; // while nothing moves but her light, half of that is enough
 const LATE_MS = 50, SOME = 30, FIRST = 6; // a device that keeps to this in half of so many pictures doesn't keep up; the first few hold the work of beginning
 const THERE = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
+const END = 6; // seconds after a change: whatever isn't there by then is put there, a part of a point away
+const BREATHS = 3.5; // seconds: so long something that would go on by itself does so, then it comes to rest within END
 const LEAVING = 3.5; // times faster when there is nowhere to go
 
 /** A value on its way: a spring that never swings past, and goes on smoothly when its goal changes meanwhile. */
@@ -33,14 +35,16 @@ export interface DustInput {
   page: Page; colors: Colors;
   /** One still picture instead of a moving one. */
   still: boolean;
+  /** What goes on by itself may go on for as long as its reason lasts. Otherwise it comes to rest. */
+  lively?: boolean;
 }
 export interface Dust { set: (next: DustInput) => void; stop: () => void }
 
 /** For each grain x, y, light, size, tint. */
 const FIELDS = 5;
 
-/** `shown` hears whether there is anything on the canvas. `late` hears, once, that this device can't keep up. */
-export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => void, late?: () => void): Dust | null {
+/** `shown` hears whether there is anything on the canvas. `late` hears, once, that this device can't keep up, `moves` whether pictures follow each other now. */
+export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => void, { late, moves }: { late?: () => void; moves?: (on: boolean) => void } = {}): Dust | null {
   const pen = canvas.getContext('2d');
   if (!pen) return null;
   let input: DustInput | null = null;
@@ -50,6 +54,10 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let on = false;
   let travel = THERE; // seconds since the shape changed
   let seconds = 0;
+  let since = 0; // seconds since something was changed
+  let over = false; // it has gone on by itself long enough
+  let told = false;
+  const tell = (on: boolean) => { if (on !== told) { told = on; moves?.(on); } };
   let ways: Way[] = [];
   const calm = way(1, 7);
   const veil = way(0, 7);
@@ -63,21 +71,26 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   const starts = new Uint16Array(STEPS * TINTS + 1);
 
   const settle = () => { ways.forEach(arrive); arrive(calm); arrive(veil); arrive(haze); travel = THERE; };
-  const restless = () => !!input?.shape?.restless?.(input.facts);
+  const wants = () => !!input?.shape?.restless?.(input.facts);
+  const restless = () => wants() && (!!input!.lively || !over);
+  const goalsNow = (next: DustInput) => next.shape?.goals(next.facts, over && !next.lively) ?? [];
   const onItsWay = () => travel < THERE || ![...ways, calm, veil, haze].every(arrived);
   const moving = () => !!input && (onItsWay() || restless());
-  let gaps: number[] = [];
+  let gaps: number[] = [], slow = false;
   /** How long each picture took to come, while one follows the other as fast as it may. */
   const count = (gap: number) => {
     if (gaps.push(gap) < SOME) return;
     const half = gaps.slice(FIRST).sort((a, b) => a - b)[(SOME - FIRST) / 2]!;
     gaps = [];
-    if (half > LATE_MS) { late?.(); late = undefined; }
+    if (half > LATE_MS && !slow) { slow = true; late?.(); }
   };
   const step = (dt: number) => {
     for (const w of [...ways, calm, veil, haze]) { walk(w, dt); if (arrived(w)) arrive(w); }
     travel = Math.min(THERE, travel + (input!.shape ? dt : dt * LEAVING));
+    since += dt;
     if (restless()) seconds += dt;
+    if (wants() && !input!.lively && !over && seconds >= BREATHS) { over = true; goalsNow(input!).forEach((goal, i) => { ways[i]!.goal = goal; }); }
+    if (since >= END && !restless()) settle();
   };
 
   /** Where grain `i` is between its two places: written to `spot`. A grain that has only one of them comes out of, or goes into, the dark around it. */
@@ -169,6 +182,7 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (input!.still) settle(); else if (moving()) step(dt);
     draw();
     rested = input!.still || !moving();
+    tell(!rested);
     if (!rested) ask();
   };
   const ask = () => { if (!frame && input) frame = window.requestAnimationFrame(tick); };
@@ -177,17 +191,20 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (document.visibilityState !== 'hidden') { ask(); return; }
     if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
     rested = true;
+    tell(false);
     settle();
   };
   document.addEventListener('visibilitychange', turn);
 
   return {
     set: (next) => {
-      const begin = !input, goals = next.shape?.goals(next.facts) ?? [];
-      if (begin || next.shape !== input!.shape) {
+      const begin = !input, other = begin || next.shape !== input!.shape;
+      // It begins anew each time there is a new reason.
+      if (other || !wants()) { over = false; seconds = 0; }
+      const was = JSON.stringify([...ways, calm, veil, haze].map((w) => w.goal)), goals = goalsNow(next);
+      if (other) {
         // The shape stands where it belongs from the start; it is the grains that travel there. On a page opened first of all they lie there already.
         ways = goals.map((goal, i) => way(goal, next.shape!.pulls[i]!));
-        seconds = 0;
         travel = begin ? THERE : 0;
         from.set(here);
       }
@@ -199,11 +216,12 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       veil.goal = next.scrolling ? 1 : 0;
       veil.pull = next.scrolling ? 120 : 5;
       haze.goal = next.shape?.glow ? 1 : 0;
+      if (other || (wants() && !over) || was !== JSON.stringify([...ways, calm, veil, haze].map((w) => w.goal))) since = 0;
       if (begin) settle();
       if (!next.shape && !on) { settle(); return; }
       if (document.visibilityState === 'hidden') { settle(); return; }
       ask();
     },
-    stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; input = null; },
+    stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; tell(false); input = null; },
   };
 }

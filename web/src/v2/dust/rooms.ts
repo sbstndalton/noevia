@@ -16,6 +16,8 @@ export interface Room<Told, Drawn extends Numbers> {
   numbers(told: Told, now: number, day: boolean): { numbers: Drawn; next: number | null };
   /** What holds words. `lines`: the dust steps aside for each line by itself. Without it, for the whole of each part, and nothing inside is looked at. */
   words: string; lines: boolean;
+  /** Lines come one after the other now, and would be followed with a picture each: as dim everywhere as under words instead, until that is over. */
+  writes?(told: Told): boolean;
   /** The box the picture goes down behind. */
   box: string | null;
   /** What stands above the picture. */
@@ -33,6 +35,7 @@ const DIARY_PARTS = '.journal-column > :not(.diary-head, [data-diary-section]), 
 export const ROOMS: { readonly chat: Room<DustRooms['chat'], ChatNumbers>; readonly diary: Room<DustRooms['diary'], DiaryNumbers>; readonly low: Room<DustRooms['low'], DiaryNumbers>; readonly novie: Room<DustRooms['novie'], NovieNumbers> } = {
   chat: {
     shape: chatShape,
+    writes: (told) => told.writing > 0,
     numbers: (told, now, day) => {
       const talk = { chat: 1, ...told }, window = windowAt(now, talk, day), seat = seatAt(now, talk);
       return { numbers: { messages: told.messages, sits: seat.sits ? 1 : 0, lit: window.lit ? 1 : 0, litA: window.lit?.a ?? 0, litB: window.lit?.b ?? 0 }, next: sooner(window.next, seat.next) };

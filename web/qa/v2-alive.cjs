@@ -425,19 +425,54 @@ async function few(n, jobs) {
     } finally { on.child.kill(); }
   };
 
-  const rest = async (size) => {
-    const on = await stub();
+  // The most important one: settled, nothing is drawn. Counted for a minute in every state and every setting, six seconds after the last change; on her page also while an answer
+  // is being written and new lines come. Only "Lively" draws then, for as long as she answers.
+  const rest = async (size, movement) => {
+    const on = await stub({ AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }), at = `rest/${size.name}/${movement}`;
+    const door = async (set) => (await fetch(`${on.base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
     try {
-      const { ctx, page } = await open(on, size, 'dark');
+      const { ctx, page, to } = await open(on, size, 'dark');
+      await page.addInitScript((m) => { window.qaMotion = m; Document.prototype.hasFocus = () => false; }, movement);
+      const minute = async (state, whole = true) => {
+        await page.waitForTimeout(6500);
+        const read = () => page.evaluate(() => ({ pictures: window.qa.pictures, frames: window.qa.frames })), from = await read();
+        await page.waitForTimeout(REST_MS);
+        const till = await read(), n = till.pictures - from.pictures, frames = till.frames - from.frames, lively = movement === 'lively' && state === 'she answers';
+        check(lively ? n > 0 && n <= (REST_MS / 1000) * 17 : n === 0, `${at}/${state}: ${n} pictures of dust in ${REST_MS / 1000} s${whole ? `, ${frames} frames asked for by the whole page` : ''}`);
+        if (whole && !lively) check(frames === 0, `${at}/${state}: and the page asks for no frame`, frames);
+      };
       await page.goto(`${on.base}/ui-v2.html#/chat/qa-c1`);
-      await page.locator('.thread').waitFor({ timeout: 20_000 });
-      await page.waitForTimeout(4000);
-      await settled(page);
-      const from = await page.evaluate(() => ({ ...window.qa }));
-      await page.waitForTimeout(REST_MS);
-      const till = await page.evaluate(() => ({ ...window.qa }));
-      check(till.pictures === from.pictures, `rest/${size.name}: ${till.pictures - from.pictures} pictures of dust in ${REST_MS / 1000} s`);
-      check(till.frames === from.frames, `rest/${size.name}: ${till.frames - from.frames} frames asked for by the whole page`);
+      await page.locator('.thread').waitFor({ timeout: 20_000 }); await minute('a chat');
+      await to('#/diary'); await page.locator('.journal-days button').first().waitFor({ timeout: 20_000 }); await minute('the Diary');
+      await to('#/agents'); await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20_000 }); await minute('her page, locked', false);
+      const { key } = await door(), cdp = await ctx.newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+      await page.locator('[data-novie-unlock]').click(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15_000 });
+      await minute('awake', false);
+      const say = async (words) => { await page.locator('[data-novie-box]').fill(words); await page.locator('[data-novie-send]').click(); };
+      await say('#tillstop please'); await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 }); await minute('she answers', false);
+      await page.locator('[data-novie-stop]').click(); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15_000 });
+      await say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 10_000 }); await minute('her question waits', false);
+      await ctx.close();
+    } finally { on.child.kill(); }
+  };
+
+  // Nothing over it is blurred while it moves: with Transparency on, every element is asked in the middle of a journey, and once more when it has settled.
+  const unblurred = async (size) => {
+    const on = await stub(), at = `blur/${size.name}`;
+    try {
+      const { ctx, page, to } = await open(on, size, 'dark');
+      await page.addInitScript(() => { localStorage.setItem('noevia.v2.appearance', JSON.stringify({ glass: 'more' })); });
+      const blurs = () => page.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && /blur/.test(getComputedStyle(e).backdropFilter || '') && !e.classList.contains('glass-mini')).map((e) => e.className.toString().slice(0, 50)));
+      await page.goto(`${on.base}/ui-v2.html#/chat/qa-c1`); await page.locator('.thread').waitFor({ timeout: 20_000 }); await page.waitForTimeout(4000); await settled(page);
+      const before = await blurs();
+      await to('#/diary'); await page.waitForFunction(() => document.documentElement.hasAttribute('data-dust-moves'), null, { timeout: 5000 });
+      const during = await blurs(), going = await page.evaluate(() => document.documentElement.hasAttribute('data-dust-moves'));
+      check(going && during.length === 0, `${at}: on the way nothing is blurred`, { going, during });
+      await page.waitForTimeout(6500); check(!(await page.evaluate(() => document.documentElement.hasAttribute('data-dust-moves'))), `${at}: settled, it says so`);
+      await to('#/chat/qa-c1'); await page.waitForTimeout(6800); const after = await blurs(); check(after.length === before.length, `${at}: and what was blurred is again`, { before: before.length, after: after.length });
       await ctx.close();
     } finally { on.child.kill(); }
   };
@@ -573,7 +608,7 @@ async function few(n, jobs) {
   const still = async () => {
     const on = await stub();
     try {
-      for (const [name, more, motion] of [['reduce motion', { reducedMotion: 'reduce' }], ['stands still', {}, 'still'], ['off', {}, 'off']]) {
+      for (const [name, more, motion] of [['reduce motion', { reducedMotion: 'reduce' }], ['calm', {}, 'calm'], ['off', {}, 'off']]) {
         const { ctx, page, to } = await open(on, phone, 'dark', more);
         await page.addInitScript((m) => { window.qaMotion = m; }, motion);
         await page.goto(`${on.base}/ui-v2.html#/projects`);
@@ -622,14 +657,16 @@ async function few(n, jobs) {
       await page.waitForTimeout(900);
       const typing = await reach(); check(!typing.length, `${at}: with the keyboard open too`, typing);
       await page.screenshot({ path: path.join(OUT, `question-${width}-${big ? 200 : 100}-${motion}-keyboard.png`) });
-      if (motion === 'moves') { const n = await page.evaluate(() => window.qa.pictures); await page.locator('[data-novie-box]').fill('a longer line that he types while the keyboard is open'); await page.waitForTimeout(1200); check(await page.evaluate(() => window.qa.pictures) === n, `${at}: and nothing is drawn while he types`); }
+      if (motion === 'soft') { const n = await page.evaluate(() => window.qa.pictures); await page.locator('[data-novie-box]').fill('a longer line that he types while the keyboard is open'); await page.waitForTimeout(1200); check(await page.evaluate(() => window.qa.pictures) === n, `${at}: and nothing is drawn while he types`); }
       check(wrong.length === 0, `${at}: no errors`, wrong);
       await ctx.close();
     } finally { on.child.kill(); if (own !== browser) await own.close(); }
   };
   try {
     // Six pages at a time: more of them wait for each other, and the pictures come late.
-    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => low(phone, 'dark'), () => low(phone, 'light'), () => low({ name: 'phone', width: 320, height: 640, phone: true }, 'dark', 'de-DE'), () => low(computer, 'dark'), () => low(computer, 'light'), ...[320, 393].flatMap((w) => [false, true].flatMap((big) => ['moves', 'still', 'off'].map((m) => () => question(w, big, m)))), () => alone('dark'), () => alone('light'), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => novie(phone, 'dark'), () => novie(phone, 'light'), () => novie(computer, 'dark'), () => novie(computer, 'light'), () => novie(phone, 'dark', ['cobalt', { preset: 'cobalt' }]), () => novie(phone, 'dark', ['not-black', { trueBlack: false }]), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('burgundy', {}, true, computer), () => looks('cobalt', { preset: 'cobalt' }, true, computer), () => looks('not-black', { trueBlack: false }, false, computer), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false, computer), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
+    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => unblurred(phone), () => unblurred(computer), () => still(), () => low(phone, 'dark'), () => low(phone, 'light'), () => low({ name: 'phone', width: 320, height: 640, phone: true }, 'dark', 'de-DE'), () => low(computer, 'dark'), () => low(computer, 'light'), ...[320, 393].flatMap((w) => [false, true].flatMap((big) => ['soft', 'calm', 'off'].map((m) => () => question(w, big, m)))), () => alone('dark'), () => alone('light'), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => novie(phone, 'dark'), () => novie(phone, 'light'), () => novie(computer, 'dark'), () => novie(computer, 'light'), () => novie(phone, 'dark', ['cobalt', { preset: 'cobalt' }]), () => novie(phone, 'dark', ['not-black', { trueBlack: false }]), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('burgundy', {}, true, computer), () => looks('cobalt', { preset: 'cobalt' }, true, computer), () => looks('not-black', { trueBlack: false }, false, computer), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false, computer), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
+    // The minutes: nothing else runs beside them but each other.
+    all.push(...await few(6, [phone, computer].flatMap((size) => ['soft', 'calm', 'lively'].map((m) => () => rest(size, m)))));
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]), ...await Promise.allSettled([scrolls(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);

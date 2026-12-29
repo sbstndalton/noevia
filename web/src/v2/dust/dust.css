@@ -9,3 +9,7 @@ main:has(> .dust[data-on]) { isolation: isolate }
 main:has(> .dust[data-on]) .dock { background: transparent }
 /* Colours the person chose for the whole system are for reading: nothing behind the words then. */
 @media (forced-colors: active) { .dust { display: none } }
+/* Never blur over moving dust: for every picture it would be worked out anew, and that costs more than everything else on the page together. Solid while it moves, as on a device
+   that can't blur, so what is written there reads as well as before; the blur is back once it has settled. */
+:root[data-dust-moves] :is(.nv-glass, .nv-float, .top, .tabbar, .run-foot, .home-box, .composer, [data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important }
+:root[data-dust-moves]:not([data-transparency="off"]) :is(.nv-glass, .nv-float) { background-color: var(--glass-base) !important }

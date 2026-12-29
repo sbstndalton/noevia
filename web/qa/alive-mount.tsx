@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { DustLayer, type Motion } from '../src/v2/dust/DustLayer';
+import { DustLayer, type Movement } from '../src/v2/dust/DustLayer';
 import { tellDust, type DustRoom } from '../src/v2/dust/dust-facts';
 import { MOODS } from '../src/v2/dust/shapes/novie';
 
@@ -27,17 +27,17 @@ function tell() {
   if (head && (window as { qaMoon?: string }).qaMoon !== 'low' && !head.querySelector('.diary-sky')) { const place = document.createElement('span'); place.className = 'diary-sky'; place.setAttribute('aria-hidden', 'true'); head.prepend(place); }
 }
 function Alive() {
-  const [at, setAt] = useState<{ main: Element | null; room: DustRoom | null; motion: Motion }>({ main: null, room: null, motion: 'moves' });
+  const [at, setAt] = useState<{ main: Element | null; room: DustRoom | null; motion: Movement | 'off' }>({ main: null, room: null, motion: 'soft' });
   useEffect(() => {
     let frame = 0;
-    const look = () => { frame = 0; const next = { main: main(), room: roomNow(), motion: ((window as { qaMotion?: Motion }).qaMotion ?? 'moves') }; setAt((was) => (was.main === next.main && was.room === next.room && was.motion === next.motion ? was : next)); tell(); };
+    const look = () => { frame = 0; const next = { main: main(), room: roomNow(), motion: ((window as { qaMotion?: Movement | 'off' }).qaMotion ?? 'soft') }; setAt((was) => (was.main === next.main && was.room === next.room && was.motion === next.motion ? was : next)); tell(); };
     const soon = () => { if (!frame) frame = window.setTimeout(look, 0); };
     const seen = new MutationObserver((all) => { if (all.some((m) => !(m.target as Element).classList?.contains('dust'))) soon(); });
     seen.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-novie-tab', 'data-asks'] });
     window.addEventListener('hashchange', soon); window.addEventListener('qa-motion', soon); soon();
     return () => { seen.disconnect(); window.removeEventListener('hashchange', soon); };
   }, []);
-  return at.main && createPortal(<DustLayer room={at.room} motion={at.motion} />, at.main);
+  return at.main && createPortal(<DustLayer room={at.room} movement={at.motion === 'off' ? 'calm' : at.motion} off={at.motion === 'off'} />, at.main);
 }
 const root = document.createElement('div');
 document.body.append(root);
