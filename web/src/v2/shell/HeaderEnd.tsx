@@ -1,7 +1,9 @@
 import { useContext } from 'react';
 import { MessageCircle } from 'lucide-react';
-import { NovieSays, NovieSign } from '../components/NovieSign';
+import { HerButton } from '../components/HerButton';
+import { NovieSign } from '../components/NovieSign';
 import { useEngineStats } from '../data/engine-status';
+import { useHer } from '../data/novie-mood';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/common';
@@ -19,15 +21,10 @@ export function HeaderEnd() {
 
 function Back({ hers, onPress }: { hers: boolean; onPress: () => void }) {
   const t = useT();
-  const name = t(hers ? 'shell.mode.novie' : MODE_LABEL.classic);
-  return (
-    <button type="button" className="one-back" data-one-back="" onClick={onPress}>
-      <span className="sr-only">{t('common.back')}: </span>
-      {hers ? <NovieSign /> : <MessageCircle className="i" strokeWidth={1.6} aria-hidden />}
-      <span>{name}</span>
-      {hers && <NovieSays />}
-    </button>
-  );
+  const { mood, wrote } = useHer();
+  const says = hers ? [mood && t(mood === 'awake' ? 'rail.hers.awake' : 'rail.hers.asleep'), wrote && t('rail.hers.wrote')].filter(Boolean) : [];
+  const label = [`${t('common.back')}: ${t(hers ? 'shell.mode.novie' : MODE_LABEL.classic)}`, ...says].join(', ');
+  return <HerButton kind="round" data-one-back="" label={label} icon={hers ? <NovieSign /> : <MessageCircle strokeWidth={1.6} />} onClick={onPress} />;
 }
 
 function ToSettings({ onPress }: { onPress: () => void }) {
@@ -37,8 +34,7 @@ function ToSettings({ onPress }: { onPress: () => void }) {
   // "All fine" needs no light: the mark is there only while the models' engine is down.
   const down = useEngineStats()?.up === false;
   return (
-    <button type="button" className="one-end" data-one-settings="" aria-label={down ? `${t('common.settings')}, ${t('rail.engineDown')}` : t('common.settings')} onClick={onPress}>
-      <span aria-hidden className="one-s">{name.slice(0, 1).toUpperCase()}{down && <i className="one-down" data-one-down="" />}</span>
-    </button>
+    <HerButton kind="round" data-one-settings="" label={down ? `${t('common.settings')}, ${t('rail.engineDown')}` : t('common.settings')} onClick={onPress}
+      icon={<span className="one-s">{name.slice(0, 1).toUpperCase()}{down && <i className="one-down" data-one-down="" />}</span>} />
   );
 }

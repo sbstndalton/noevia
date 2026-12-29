@@ -80,7 +80,7 @@ test('in Code there is no bar, but at the header\'s end one way back to her, on 
   for (const hash of ['#/code', '#/code/p1/t1']) await app({ hash }, async (d) => {
     const back = await d.waitFor(() => d.q('main [data-one-back]'), { what: `the way back on ${hash}` });
     assert.equal(d.q('[data-one-bar]'), null);
-    assert.match(back.textContent, /Novie/);
+    assert.match(back.getAttribute('aria-label'), /^Back: Novie/);
     await d.click(back);
     await d.settle(60);
     assert.equal(at(d), '#/agents');

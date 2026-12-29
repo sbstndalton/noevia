@@ -55,7 +55,7 @@ const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const box = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(innerWidth - r.right) }; };
   const parts = [...document.querySelectorAll('[data-one-bar] button, [data-one-settings], [data-one-back], [data-one-place], main [data-menu-button]')].filter(seen);
-  const words = [...document.querySelectorAll('.one-word, .one-row > span:not(.sr-only), .one-back > span:not(.sr-only)')].filter(seen);
+  const words = [...document.querySelectorAll('.one-word, .one-row > span:not(.sr-only)')].filter(seen);
   const bar = document.querySelector('[data-one-bar]'), end = [...document.querySelectorAll('main :is([data-one-settings], [data-one-back])')].filter(seen);
   const rect = (e) => e.getBoundingClientRect(), hit = (a, b) => { const x = rect(a), y = rect(b); return Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1; };
   // Anything to press or to read as a heading that lies under the header's end.

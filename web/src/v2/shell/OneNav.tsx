@@ -48,7 +48,7 @@ export function OneBar({ nav, codeWaits, onPick, inert }: { nav: Nav; codeWaits:
   if (!nav.bar) return null;
   if (nav.bar.length === 0) return <div className="tabbar one-bar" data-one-bar="kept" aria-hidden="true" />;
   const button = (place: NavPlace, count: number | undefined, className?: string) => (
-    <button key={place.id} type="button" data-phone-tab={place.id} aria-current={place.lit ? 'page' : undefined} className={cn(className, place.lit && 'cur')} onClick={() => onPick(place)}>
+    <button key={place.id} type="button" data-row="" data-phone-tab={place.id} aria-current={place.lit ? 'page' : undefined} className={cn(className, place.lit && 'cur')} onClick={() => onPick(place)}>
       <Sign id={place.id} />
       <span className="one-word">{nameOf(place.id)}</span>
       <Says id={place.id} count={count} />
