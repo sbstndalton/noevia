@@ -339,7 +339,12 @@ pub async fn sessions(settings: &Settings, pass: Option<Pass>, body: Body) -> Re
     }
     let _place = place(lane).await?;
     match only(door::once(settings, Ask::new("sessions", fields)).await?)? {
-        Event::Sessions { list } => ok(json!({"list": list})),
+        Event::Sessions {
+            list,
+            openings: Some(openings),
+            openings_dropped,
+        } => ok(json!({"list": list, "openings": openings, "openings_dropped": openings_dropped.unwrap_or(0)})),
+        Event::Sessions { list, .. } => ok(json!({"list": list})),
         _ => Err(Refusal::Odd),
     }
 }

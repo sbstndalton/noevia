@@ -311,7 +311,7 @@ export class NovieTab {
       ask: (body, keepalive) => this.ask('POST', '/key', body, keepalive), status: () => this.status(), touch: (begin) => this.touch(begin), make: (options) => deps.make(options), name: thisDevice,
       now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(), changed: () => this.tell(), begins: () => this.set({ unlockWhy: null }),
     });
-    this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { await this.status(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
+    this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { if (!(await this.status()).unlocked) this.lock(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });

@@ -386,6 +386,42 @@ pub struct Session {
     new: bool,
 }
 
+/// How an opening with the password ended.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Locked,
+    Closed,
+    ClosedByPassword,
+    Time,
+    NotMe,
+    Password,
+    /// Also every way this version does not know.
+    #[serde(other)]
+    Over,
+}
+
+/// What he has said about it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaidOfIt {
+    Me,
+    NotMe,
+}
+
+/// One opening with the password, kept past its end. `name` and `from` are foreign words.
+#[derive(Serialize, Deserialize)]
+pub struct Opening {
+    session: Id,
+    opened: Time,
+    ended: Option<Time>,
+    how: Option<How>,
+    said: Option<SaidOfIt>,
+    name: Option<Words<60>>,
+    from: Option<Words<60>>,
+    new: bool,
+}
+
 /// Why a password is too weak. `Noevia` is this server's own word: the door can't know that one.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -766,8 +802,14 @@ pub enum Event {
         set: bool,
     },
     /// Everything that is open, the newest first.
+    /// The openings are not there with an older door. One that can't be read makes the whole answer unreadable: it could be
+    /// the one he has to see.
     Sessions {
         list: Vec<Session>,
+        #[serde(default)]
+        openings: Option<Vec<Opening>>,
+        #[serde(default)]
+        openings_dropped: Option<u32>,
     },
     Locked,
     Accepted {
