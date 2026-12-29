@@ -398,8 +398,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (!a.choices.includes(body.choice)) throw new Problem('bad_request');
       const bound = [run.id, a.request, a.generation, body.choice, sha(a.command).toString('hex')];
       if (body.step === 'begin') return [challenge('once', bound)];
-      // `byTap`: a "once" without any touch is enough. One that has a touch is checked as ever.
-      if (body.choice === 'once' && !(door.byTap && body.challenge_id === undefined && body.credential === undefined)) touched(body, 'once', bound);
+      // `byTap`: a "once" without any touch is enough, but not with `needKey`. One that has a touch is checked as ever.
+      const bare = body.choice === 'once' && body.challenge_id === undefined && body.credential === undefined;
+      if (bare && (!door.byTap || door.needKey)) throw new Problem('need_passkey');
+      if (body.choice === 'once' && !bare) touched(body, 'once', bound);
       a.answer(body.choice);
       return [{ event: 'answered', request: a.request, choice: body.choice, ...door.falsely?.answered }];
     },
@@ -648,7 +650,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey']) if (k in what) door[k] = what[k];
     if (what.forget) door.passes.clear();
     if (what.forgetPages) pages.clear();
     if (what.forgetFiles) files.clear();

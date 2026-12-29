@@ -36,7 +36,7 @@ import './novie-chat.css';
 
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
-  touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
+  touch_refused: 'novie.why.refused', need_passkey: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
   busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', changed: 'novie.ask.changed',
 } as const satisfies Record<Code, string>;
@@ -686,7 +686,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const miss = (what: Missed) => { setMissed((was) => (what === 'read' ? (was === 'unread' ? null : was) : what)); if (what === 'unread') lead(); };
   const allow = (byPhone: boolean) => { setMissed(null); void tab.allow(byPhone); };
   /** His passkey didn't come: maybe this device has none for her. */
-  const stuck = !state.byTap && !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;

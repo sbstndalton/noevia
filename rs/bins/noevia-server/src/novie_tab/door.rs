@@ -617,6 +617,8 @@ pub enum Code {
     TooLarge,
     Locked,
     TouchRefused,
+    /// "Once" without a touch, and here it takes one.
+    NeedPasskey,
     ChallengeOver,
     NotFound,
     ApprovalOver,
@@ -653,6 +655,7 @@ impl Code {
             Code::TooLarge => "too_large",
             Code::Locked => "locked",
             Code::TouchRefused => "touch_refused",
+            Code::NeedPasskey => "need_passkey",
             Code::ChallengeOver => "challenge_over",
             Code::NotFound => "not_found",
             Code::ApprovalOver => "approval_over",

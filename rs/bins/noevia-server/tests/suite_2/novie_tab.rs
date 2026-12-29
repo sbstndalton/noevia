@@ -982,7 +982,8 @@ async fn a_touch_opens_one_thing_once() {
         code(&him.post("/approval", once).await),
         (403, "touch_refused".into())
     );
-    // "Once" without a touch, "deny" with one, and a "begin" for "deny" are no requests at all.
+    // "Once" with half a touch, "deny" with one, and a "begin" for "deny" are no requests at all; "once" without any
+    // needs his passkey.
     let (good, asked) = him.once(&card, &door).await;
     let mut without = good.clone();
     without.as_object_mut().unwrap().remove("credential");
@@ -995,12 +996,14 @@ async fn a_touch_opens_one_thing_once() {
         heard.iter().filter(|h| h["do"] == "approval").count()
     };
     let asked_before = approvals();
-    for body in [question(&card, "once"), without, deny, begin] {
+    for body in [without, deny, begin] {
         assert_eq!(
             code(&him.post("/approval", body).await),
             (400, "bad_request".into())
         );
     }
+    let bare = him.post("/approval", question(&card, "once")).await;
+    assert_eq!(code(&bare), (403, "need_passkey".into()));
     // Another browser of his that isn't unlocked can't allow either.
     assert_eq!(
         code(&fresh.post("/approval", good.clone()).await),
@@ -1054,7 +1057,7 @@ async fn once_by_a_tap_only_while_her_door_says_so() {
         door.set(json!({"falsely": {"state": said}}));
         assert_eq!(says().await, Value::Null, "{said}");
         let got = him.post("/approval", once.clone()).await;
-        assert_eq!(code(&got), (400, "bad_request".into()), "{said}");
+        assert_eq!(code(&got), (403, "need_passkey".into()), "{said}");
     }
     assert!(answers().is_empty(), "nothing got as far as the door");
 
@@ -1090,7 +1093,12 @@ async fn once_by_a_tap_only_while_her_door_says_so() {
     // The door takes it back: from then on a touch, as ever.
     let (next, _rest) = him.say_until("#command", "approval").await;
     door.set(json!({"byTap": false}));
-    assert_eq!(code(&him.post("/approval", question(&next, "once")).await), (400, "bad_request".into()));
+    let bare = || him.post("/approval", question(&next, "once"));
+    assert_eq!(code(&bare().await), (403, "need_passkey".into()));
+    // It says so in its state, and still refuses this one (a talk of his Diary): its word counts.
+    door.set(json!({"byTap": true, "needKey": true}));
+    assert_eq!(says().await, json!(false));
+    assert_eq!(code(&bare().await), (403, "need_passkey".into()));
     let (good, _) = him.once(&next, &door).await;
     assert_eq!(him.post("/approval", good).await.json(), json!({"choice": "once"}));
 }

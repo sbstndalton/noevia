@@ -585,7 +585,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
-            Code::TouchRefused => StatusCode::FORBIDDEN,
+            Code::TouchRefused | Code::NeedPasskey => StatusCode::FORBIDDEN,
             Code::ChallengeOver
             | Code::NotFound
             | Code::ApprovalOver
@@ -1168,7 +1168,7 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
         (Step::Answer, Choice::Once, None, None) => {
             let pass = need(pass)?;
             if !once_by_a_tap(settings, &pass).await? {
-                return Err(bad_request());
+                return Err(Refusal::code(Code::NeedPasskey));
             }
             o.insert("pass".into(), json!(pass.secret()));
             &settings.shorts

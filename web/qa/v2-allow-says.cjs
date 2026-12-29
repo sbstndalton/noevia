@@ -110,7 +110,10 @@ async function one(browser, view) {
     check(await allow.isDisabled(), `${at}: by a tap: still off until it was read`);
     await page.evaluate(() => { window.qaAsked.length = 0; }); await page.locator('[data-novie-more]').click(); await on(); await press(allow); await allowed(id, was, 'by a tap: read, then one tap allows it, once');
     check(await begins() === begun && await page.evaluate(() => window.qaAsked.length) === 0, `${at}: by a tap: no passkey was asked for`);
-    await door({ byTap: false }); await page.reload(); await unlocked();
+    // It says so, and wants the passkey for this one all the same: the same press goes on to it.
+    await door({ needKey: true }); ({ id, was } = await asks('#command')); await on(); await press(allow);
+    check(await gone() && (await answers()).slice(was.length).at(-1) === `once ${id}` && await begins() === begun + 1 && await page.evaluate(() => window.qaAsked.length) === 1, `${at}: by a tap, but her door wants the passkey: the same press asks for it, and it is allowed`, await answers());
+    await door({ byTap: false, needKey: false }); await page.reload(); await unlocked();
 
     // A browser without passkeys, for whatever reason: he reads it before he presses.
     await page.evaluate(() => { window.PublicKeyCredential = undefined; });

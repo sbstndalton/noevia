@@ -1744,14 +1744,21 @@ test('"Allow once" by a tap: only while her door says so, once, for this questio
     // What can't be shown whole can't be allowed by a tap either.
     ({ tab, sent } = await open({ command: '', choices: ['deny'] }, { once_touch: false }));
     await tab.allow(); assert.deepEqual(sent(), []);
-    // Her door has changed its mind: nothing was allowed, and the next press asks for his passkey.
+    // Her door wants his passkey after all: the same press goes on to it, and the card says so meanwhile.
     ({ m, tab, sent } = await open({}, { once_touch: false }));
-    m.she.answer['/approval answer'] = () => refuse('bad_request', 400);
+    let first = true, waits = null;
+    m.she.answer['/approval answer'] = () => { if (first) { first = false; return refuse('need_passkey', 403); } return new Response(JSON.stringify({ choice: 'once' }), { status: 200 }); };
+    m.deps.touch = async (o) => { m.touches.push(o); waits = tab.snapshot().cardTouch; return { id: 'k' }; };
     await tab.allow();
-    assert.deepEqual([tab.snapshot().card.request, tab.snapshot().cardWhy, m.touches.length], ['a_1', 'bad_request', 0]);
-    delete m.she.answer['/approval answer'];
+    assert.deepEqual([sent().map((b) => `${b.step} ${b.challenge_id ?? ''}`.trim()), m.touches.length, waits], [['answer', 'begin', 'answer c_2'], 1, true]);
+    assert.equal(tab.snapshot().lines.at(-1).outcome, 'once');
+    // And if the passkey doesn't come then, it says so, and nothing was allowed.
+    ({ m, tab, sent } = await open({}, { once_touch: false }));
+    m.she.answer['/approval answer'] = () => refuse('need_passkey', 403);
+    m.deps.touch = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
     await tab.allow();
-    assert.deepEqual([sent().slice(1).map((b) => b.step), m.touches.length], [['begin', 'answer'], 1]);
+    const { card: still, cardWhy, cardBusy, cardTouch } = tab.snapshot();
+    assert.deepEqual([still.request, cardWhy, cardBusy, cardTouch, sent().map((b) => b.step)], ['a_1', 'cancelled', false, false, ['answer', 'begin']]);
   });
 });
 
