@@ -1171,7 +1171,7 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
 }
 
 /// Whether the browser names the app's own address as where this comes from. Anything unclear is a no.
-pub(super) async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
+async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
     let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
     let asked = tokio::task::spawn_blocking(move || layer.says_own_origin_blocking(&creds)).await;
     matches!(asked, Ok(Ok(true)))

@@ -585,24 +585,40 @@ async fn the_recovery_code_opens_her() {
     assert_eq!(new.post("/password", both).await.status, 400);
 }
 
-/// What is typed is taken only from a page that says it is the app's own.
+/// What is typed is taken from every page of the app's own, however its browser says so, and from no other.
 #[tokio::test]
 async fn what_is_typed_comes_from_the_apps_own_page() {
-    let (_data, door, him) = tab().await;
-    door.set(json!({"password": WORD, "does": ["change"]}));
+    let (data, door, him) = tab().await;
+    door.set(json!({"password": WORD}));
     let new = stranger(him.at);
-    let before = heard(&door, "open").len();
-    // Everything as it should be, only the word of where it comes from is missing.
-    let headers = [
-        ("cookie", new.cookie.as_str()),
-        ("x-csrf-token", "csrf"),
-        ("sec-fetch-site", "same-origin"),
-    ];
     let body = open(WORD).to_string();
-    let said = call(him.at, "POST", "/api/novie-tab/password", &headers, &body).await;
-    assert_ne!(said.status, 200, "{}", said.text);
-    assert!(said.cookies().is_empty());
-    assert_eq!(heard(&door, "open").len(), before);
+    let same = ("sec-fetch-site", "same-origin");
+    for (what, more, good) in [
+        ("a browser that says both", vec![("origin", OURS), same], true),
+        ("one that only names the origin", vec![("origin", OURS)], true),
+        ("one that only says same-origin", vec![same], true),
+        ("one that says neither", vec![], false),
+        ("another site", vec![("origin", "https://elsewhere.example")], false),
+        ("a page without an address", vec![("origin", "null")], false),
+        ("a neighbour", vec![("origin", OURS), ("sec-fetch-site", "same-site")], false),
+    ] {
+        let mut headers = vec![("cookie", new.cookie.as_str()), ("x-csrf-token", "csrf")];
+        headers.extend(more);
+        let before = heard(&door, "open").len();
+        let said = call(him.at, "POST", "/api/novie-tab/password", &headers, &body).await;
+        assert_eq!(said.status == 200, good, "{what}: {}", said.text);
+        assert_eq!(heard(&door, "open").len() - before, usize::from(good), "{what}");
+    }
+    // A server that nobody has told its address: its page is the one at the address it is asked at.
+    let mut env = environment(data.path(), Some(&door));
+    env.remove("PUBLIC_ORIGIN");
+    let at = front_of(env).await;
+    let (here, other) = ("http://front.test", "http://203.0.113.5:8021");
+    for (origin, good) in [(here, true), (other, false)] {
+        let headers = [("cookie", new.cookie.as_str()), ("x-csrf-token", "csrf"), ("origin", origin)];
+        let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
+        assert_eq!(said.status == 200, good, "{origin}: {}", said.text);
+    }
 }
 
 /// Who typed it goes along as a hash, only behind a trusted proxy and only to a door that takes it.

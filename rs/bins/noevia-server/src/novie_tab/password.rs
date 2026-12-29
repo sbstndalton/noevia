@@ -12,14 +12,14 @@
 //!   said that the unlock is a passkey's, and only as often as a sign-in may be tried.
 
 use super::door::{self, Ask, Code, Does, Event, Id, Weakness, With, Words};
-use super::{bad_request, body_of, need, ok, only, place, put_cookie, says_own_origin, sender};
+use super::{bad_request, body_of, need, ok, only, place, put_cookie, sender};
 use super::{Him, Pass, Refusal};
 use super::{Reply, Settings};
 use crate::serve::Conn;
 use crate::{identity, reply, App};
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{request::Parts, HeaderMap, StatusCode};
+use axum::http::{header::HOST, request::Parts, HeaderMap, StatusCode};
 use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -159,7 +159,7 @@ pub async fn serve(
     let (step, device, name) = (said.step, said.device, said.name);
     drop(bytes);
     let typed = password.is_some() || old.is_some() || recovery.is_some();
-    if typed && !says_own_origin(app, creds).await {
+    if typed && !typed_here(app, creds, &parts.headers).await {
         return Err(bad_request());
     }
     match (step, password, old, recovery, device, name) {
@@ -233,6 +233,17 @@ async fn does(settings: &Settings) -> Result<Option<Vec<Does>>, Refusal> {
             _ => Err(Refusal::Odd),
         },
     }
+}
+
+/// Whether it was typed on a page of the app's own. When nobody can say, it wasn't.
+async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool {
+    let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
+    let host = headers.get(HOST).and_then(|v| v.to_str().ok());
+    let host = host.map(str::to_owned);
+    let asked = tokio::task::spawn_blocking(move || {
+        layer.typed_here_blocking(&creds, host.as_deref())
+    });
+    matches!(asked.await, Ok(Ok(true)))
 }
 
 /// Who typed it, for a door that takes that. Asked first when nobody has asked since the start: an older door refuses

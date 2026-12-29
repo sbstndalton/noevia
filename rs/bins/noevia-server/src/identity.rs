@@ -190,6 +190,29 @@ impl IdentityLayer {
             .map_err(|_| Rejection::Unavailable)
     }
 
+    /// Whether something typed comes from a page of this server's own. Every browser says that in one of two ways, and one
+    /// is enough: the fetch-site it sets by itself, or the `Origin` of a POST. A request with neither is a no.
+    /// While no address of this server is known, its page is the one at the address it was asked at. Blocking (SQLite).
+    pub fn typed_here_blocking(&self, creds: &Creds, host: Option<&str>) -> Result<bool, Rejection> {
+        let site = creds.sec_fetch_site.as_deref();
+        if !matches!(site, None | Some("same-origin")) {
+            return Ok(false);
+        }
+        let Some(origin) = creds.origin.as_deref().filter(|o| !o.is_empty()) else {
+            return Ok(site.is_some());
+        };
+        if self.says_own_origin_blocking(creds)? {
+            return Ok(true);
+        }
+        let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
+        let store = self.store().map_err(|_| Rejection::Unavailable)?;
+        let known = store
+            .read(|r| auth.current_origin(r))
+            .map_err(|_| Rejection::Unavailable)?;
+        let at = origin.split_once("://").map(|(_, at)| at);
+        Ok(known == server_auth::CurrentOrigin::Unset && at.is_some() && at == host)
+    }
+
     /// Checks whether an `/api/` request satisfies [`api_read_policy`] for `method` and `path`.
     /// Fails closed (returns `Ok(false)` -> 403) when origin or fetch-site is disallowed.
     pub fn api_origin_allowed_blocking(
