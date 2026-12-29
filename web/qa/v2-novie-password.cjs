@@ -316,6 +316,8 @@ const CASES = [
     const known = await make(LARGE, 'hers'), there = await make(SMALL, 'none');
     await open(there.page, base); await there.page.waitForTimeout(1500);
     check(await word(there.page).count() === 0 && await there.page.locator('[data-novie-password]').count() === 0 && await there.page.locator('[data-novie-unlock]').count() === 1, 'older: a door without passwords offers none, and the lock is as it was');
+    await there.page.locator('[data-novie-unlock]').click({ timeout: 8000 }); await there.page.locator('[data-novie-key]').waitFor({ timeout: 8000 });
+    check(/gehen Passkeys nicht/.test(await there.page.locator('[data-novie-key]').innerText()) && await there.page.locator('[data-novie-phone]').count() === 0, 'older: and without passkeys a press says why, and offers no phone');
     await open(known.page, base); await unlock(known.page);
     await known.page.locator('.nav-i:has(.lucide-key-round)').click(); await known.page.locator('[data-novie-keys]').waitFor({ timeout: 8000 });
     check(await known.page.locator('[data-novie-password-set], [data-novie-sessions]').count() === 0, 'older: nor in her menu');
