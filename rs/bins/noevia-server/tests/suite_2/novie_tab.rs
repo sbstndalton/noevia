@@ -982,7 +982,8 @@ async fn a_touch_opens_one_thing_once() {
         code(&him.post("/approval", once).await),
         (403, "touch_refused".into())
     );
-    // "Once" without a touch, "deny" with one, and a "begin" for "deny" are no requests at all.
+    // "Once" with half a touch, "deny" with one, and a "begin" for "deny" are no requests at all; "once" without any
+    // needs his passkey.
     let (good, asked) = him.once(&card, &door).await;
     let mut without = good.clone();
     without.as_object_mut().unwrap().remove("credential");
@@ -990,20 +991,26 @@ async fn a_touch_opens_one_thing_once() {
     deny["choice"] = json!("deny");
     let mut begin = question(&card, "deny");
     begin["step"] = json!("begin");
-    let asked_before = door.heard().len();
-    for body in [question(&card, "once"), without, deny, begin] {
+    let approvals = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "approval").count()
+    };
+    let asked_before = approvals();
+    for body in [without, deny, begin] {
         assert_eq!(
             code(&him.post("/approval", body).await),
             (400, "bad_request".into())
         );
     }
+    let bare = him.post("/approval", question(&card, "once")).await;
+    assert_eq!(code(&bare), (403, "need_passkey".into()));
     // Another browser of his that isn't unlocked can't allow either.
     assert_eq!(
         code(&fresh.post("/approval", good.clone()).await),
         (423, "locked".into())
     );
     // None of them got as far as the door.
-    assert_eq!(door.heard().len(), asked_before);
+    assert_eq!(approvals(), asked_before);
     // Its own touch, made for this question: she goes on.
     assert_eq!(
         him.post("/approval", good.clone()).await.json(),
@@ -1025,6 +1032,214 @@ async fn a_touch_opens_one_thing_once() {
     assert_eq!(
         code(&him.post("/approval", replay).await),
         (409, "challenge_over".into())
+    );
+}
+
+/// Her door may say that "once" needs no touch of its own. Only then a tap is enough, with the pass, once, and for this
+/// one question.
+#[tokio::test]
+async fn once_by_a_tap_only_while_her_door_says_so() {
+    let (_data, door, him) = tab().await;
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let answers = || {
+        let heard = door.heard();
+        heard
+            .iter()
+            .filter(|h| h["do"] == "approval")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let says = || async { him.get("/status").await.json()["once_touch"].clone() };
+
+    // An older door, and anything that is not `false`.
+    for said in [
+        json!({}),
+        json!({"once_touch": true}),
+        json!({"once_touch": null}),
+        json!({"once_touch": "false"}),
+        json!({"once_touch": 0}),
+    ] {
+        door.set(json!({"falsely": {"state": said}}));
+        assert_eq!(says().await, Value::Null, "{said}");
+        let got = him.post("/approval", once.clone()).await;
+        assert_eq!(code(&got), (403, "need_passkey".into()), "{said}");
+    }
+    assert!(answers().is_empty(), "nothing got as far as the door");
+
+    door.set(json!({"falsely": null, "byTap": true}));
+    assert_eq!(says().await, json!(false));
+    // Without the unlock it allows nothing, and half a touch is no request.
+    let fresh = Him::new(him.at);
+    assert_eq!(
+        code(&fresh.post("/approval", once.clone()).await),
+        (423, "locked".into())
+    );
+    let mut half = once.clone();
+    half["challenge_id"] = json!("c_1");
+    assert_eq!(
+        code(&him.post("/approval", half).await),
+        (400, "bad_request".into())
+    );
+    // Another question, and other words under the same number.
+    for (key, other) in [
+        ("request", json!(format!("a_{}", "x".repeat(22)))),
+        ("generation", json!(8)),
+    ] {
+        let mut wrong = once.clone();
+        wrong[key] = other;
+        assert_eq!(
+            code(&him.post("/approval", wrong).await),
+            (409, "approval_over".into()),
+            "{key}"
+        );
+    }
+
+    let before = answers().len();
+    assert_eq!(
+        him.post("/approval", once.clone()).await.json(),
+        json!({"choice": "once"})
+    );
+    let sent = answers().split_off(before);
+    assert_eq!(sent.len(), 1);
+    for (key, is) in [("step", "answer"), ("choice", "once")] {
+        assert_eq!(sent[0][key], is);
+    }
+    for key in ["run", "request", "generation"] {
+        assert_eq!(sent[0][key], once[key], "{key}");
+    }
+    assert!(sent[0].get("challenge_id").is_none() && sent[0].get("credential").is_none());
+    // Not a second time.
+    assert_eq!(
+        code(&him.post("/approval", once.clone()).await),
+        (409, "approval_over".into())
+    );
+
+    // The door takes it back: from then on a touch, as ever.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    door.set(json!({"byTap": false}));
+    let bare = || him.post("/approval", question(&next, "once"));
+    assert_eq!(code(&bare().await), (403, "need_passkey".into()));
+    // It says so in its state, and still refuses this one (a talk of his Diary): its word counts.
+    door.set(json!({"byTap": true, "needKey": true}));
+    assert_eq!(says().await, json!(false));
+    assert_eq!(code(&bare().await), (403, "need_passkey".into()));
+    let (good, _) = him.once(&next, &door).await;
+    assert_eq!(
+        him.post("/approval", good).await.json(),
+        json!({"choice": "once"})
+    );
+}
+
+/// Everything about the tap is right but one thing: where it comes from, who sends it, or what it asks for.
+#[tokio::test]
+async fn a_tap_counts_only_from_his_own_page_and_session() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"byTap": true}));
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let answers = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "approval").count()
+    };
+    let pass = him.cookie.strip_prefix(ADMIN).unwrap()[2..].to_owned();
+    let with = |who: &str| format!("{who}; {pass}");
+    let (member, other, nobody) = (with(MEMBER), with(OTHER_ADMIN), pass.clone());
+    let as_he = him.headers();
+    // His own headers with one of them said otherwise, or left out.
+    let but = |name: &'static str, value: Option<&'static str>| {
+        let mut h: Headers = as_he.clone();
+        h.retain(|(k, _)| *k != name);
+        h.extend(value.map(|v| (name, v)));
+        h
+    };
+    let from = |cookie: &'static str| but("cookie", Some(cookie));
+    let member: &'static str = Box::leak(member.into_boxed_str());
+    let other: &'static str = Box::leak(other.into_boxed_str());
+    let nobody: &'static str = Box::leak(nobody.into_boxed_str());
+    let mut form = but("x-csrf-token", None);
+    form.push(("sec-fetch-mode", "navigate"));
+    form.push(("content-type", "application/x-www-form-urlencoded"));
+    let mut silent = but("origin", None);
+    silent.retain(|(k, _)| *k != "sec-fetch-site");
+    let mut navigation = as_he.clone();
+    navigation.push(("sec-fetch-mode", "navigate"));
+    let refused: Vec<(&str, Headers)> = vec![
+        ("signed out, with his pass", from(nobody)),
+        ("a member with his pass", from(member)),
+        ("another admin with his pass", from(other)),
+        ("another site", but("sec-fetch-site", Some("cross-site"))),
+        ("a sister site", but("sec-fetch-site", Some("same-site"))),
+        ("a typed address", but("sec-fetch-site", Some("none"))),
+        ("another origin", but("origin", Some("https://evil.test"))),
+        ("no origin", but("origin", None)),
+        ("an empty origin", but("origin", Some(""))),
+        ("an origin that is hidden", but("origin", Some("null"))),
+        (
+            "our address with another port",
+            but("origin", Some("http://127.0.0.1:18022")),
+        ),
+        ("neither origin nor site", silent),
+        ("no token", but("x-csrf-token", None)),
+        ("a form", form),
+        ("a navigation that has everything else", navigation),
+    ];
+    let path = "/api/novie-tab/approval";
+    for (who, headers) in &refused {
+        let said = call(him.at, "POST", path, headers, &once.to_string()).await;
+        assert!(said.status >= 400, "{who}: {} {}", said.status, said.text);
+        assert!(!said.text.contains("once"), "{who}: {}", said.text);
+        assert_eq!(answers(), 0, "{who}");
+    }
+    for method in ["GET", "PUT"] {
+        let said = call(him.at, method, path, &as_he, &once.to_string()).await;
+        assert!(said.status >= 400, "{method}: {}", said.status);
+    }
+    // With a touch, and for "Deny", the rule is the one of every other write: the browser's "same-origin" is enough.
+    let mut begin = once.clone();
+    begin["step"] = json!("begin");
+    let shared = but("origin", None);
+    let said = call(him.at, "POST", path, &shared, &begin.to_string()).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(answers(), 1, "that was the question for a touch");
+    // Nothing that lasts.
+    for wide in ["always", "session", "approve_all", "Once", ""] {
+        let mut ask = once.clone();
+        ask["choice"] = json!(wide);
+        assert_eq!(
+            code(&him.post("/approval", ask).await),
+            (400, "bad_request".into()),
+            "{wide}"
+        );
+    }
+    assert_eq!(answers(), 1, "none of them got as far as the door");
+    let mut elsewhere = once.clone();
+    elsewhere["run"] = json!(format!("r_{}", "x".repeat(22)));
+    assert!(him.post("/approval", elsewhere).await.status >= 400);
+    // Sent twice in the same breath, and once more later: she hears one yes.
+    let (one, two) = tokio::join!(
+        him.post("/approval", once.clone()),
+        him.post("/approval", once.clone())
+    );
+    let mut both = [one.status, two.status];
+    both.sort_unstable();
+    assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
+    assert_eq!(
+        code(&him.post("/approval", once).await),
+        (409, "approval_over".into())
+    );
+    // And his yes was for that question alone.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    let mut replay = question(&card, "once");
+    assert_eq!(him.post("/approval", replay.clone()).await.status, 409);
+    replay["run"] = next["run"].clone();
+    assert_eq!(
+        code(&him.post("/approval", replay).await),
+        (409, "approval_over".into())
+    );
+    assert_eq!(
+        him.post("/approval", question(&next, "deny")).await.json(),
+        json!({"choice": "deny"})
     );
 }
 
@@ -2595,6 +2810,12 @@ async fn the_microphone_is_open_on_his_page_only() {
             for path in ["/", "/chat"] {
                 let said = call(at, "GET", path, &h, "").await;
                 assert_eq!(said.status, 200, "{path}");
+                // Nor can any other page put it in a frame and lay something over "Allow".
+                let has = |name: &str, what: &str| {
+                    let mut all = said.headers.iter();
+                    all.any(|(k, v)| k == name && v.contains(what))
+                };
+                assert!(has("content-security-policy", "frame-ancestors 'none'"));
                 let open = policy(&said).contains("microphone=(self)");
                 assert_eq!(open, on, "{path} {site}: {}", policy(&said));
                 assert!(policy(&said).contains("camera=()"));
@@ -2676,11 +2897,17 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         .clone();
     assert!(cache.starts_with("no-store"), "{cache}");
     let snap = fetched.json();
-    assert_eq!((&snap["rev"], &snap["by"], &snap["back"]), (&json!(1), &json!("her"), &json!(false)));
+    assert_eq!(
+        (&snap["rev"], &snap["by"], &snap["back"]),
+        (&json!(1), &json!("her"), &json!(false))
+    );
 
     // Step back at rev 1 has nothing before it -> bad_thing (422).
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 1, "back": true})).await),
+        code(
+            &him.post("/thing", json!({"thing": tid, "base": 1, "back": true}))
+                .await
+        ),
         (422, "bad_thing".into())
     );
 
@@ -2767,7 +2994,10 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         .await;
     assert_eq!(conflict.status, 409, "{}", conflict.text);
     let cj = conflict.json();
-    assert_eq!((&cj["changed"], &cj["rev"], &cj["by"]), (&json!(true), &json!(5), &json!("her")));
+    assert_eq!(
+        (&cj["changed"], &cj["rev"], &cj["by"]),
+        (&json!(true), &json!(5), &json!("her"))
+    );
     assert_eq!(cj["look"]["title"], "Garden shed");
     assert_eq!(cj["last"]["added"], json!(["Roof felt, 5 m"]));
 
@@ -2827,8 +3057,17 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         (413, "too_large".into())
     );
     let heard = door.heard().len();
-    for bad_q in ["/thing", "/thing?thing=../x", "/thing?thing=h_1&x=1", "/things?x=1"] {
-        assert_eq!(code(&him.get(bad_q).await), (400, "bad_request".into()), "{bad_q}");
+    for bad_q in [
+        "/thing",
+        "/thing?thing=../x",
+        "/thing?thing=h_1&x=1",
+        "/things?x=1",
+    ] {
+        assert_eq!(
+            code(&him.get(bad_q).await),
+            (400, "bad_request".into()),
+            "{bad_q}"
+        );
     }
     let locked = Him::new(him.at);
     assert_eq!(code(&locked.get("/things").await), (423, "locked".into()));
@@ -2837,10 +3076,18 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         (423, "locked".into())
     );
     assert_eq!(
-        code(&locked.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        code(
+            &locked
+                .post("/thing", json!({"thing": tid, "base": 5, "back": true}))
+                .await
+        ),
         (423, "locked".into())
     );
-    assert_eq!(door.heard().len(), heard, "bad/locked requests must not reach door");
+    assert_eq!(
+        door.heard().len(),
+        heard,
+        "bad/locked requests must not reach door"
+    );
 
     // HTML/URL/script strings in title/label/item stay plain text and nothing of them is stored on disk.
     let hostile_said = him.say("#list-hostile").await;
@@ -2848,26 +3095,47 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
     let h_id = h_reply["things"][0]["thing"].as_str().unwrap().to_owned();
     let h_got = him.get(&format!("/thing?thing={h_id}")).await;
     assert_eq!(h_got.status, 200);
-    assert!(h_got.json()["look"]["title"].as_str().unwrap().contains("<script>"));
+    assert!(h_got.json()["look"]["title"]
+        .as_str()
+        .unwrap()
+        .contains("<script>"));
     assert!(files_with(data.path().to_owned(), "Garden shed").is_empty());
     assert!(files_with(data.path().to_owned(), "Roof felt").is_empty());
 
     // Mismatched answers from the door (wrong thing id, rev < base on set, rev == base on back or changed) are rejected.
     door.set(json!({"falsely": "thing-id"}));
-    assert_eq!(code(&him.get(&format!("/thing?thing={tid}")).await), (503, "door_failed".into()));
+    assert_eq!(
+        code(&him.get(&format!("/thing?thing={tid}")).await),
+        (503, "door_failed".into())
+    );
     door.set(json!({"falsely": "thing-old-rev"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})
+            )
+            .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": "thing-same-changed"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})
+            )
+            .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": "thing-back-same"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        code(
+            &him.post("/thing", json!({"thing": tid, "base": 5, "back": true}))
+                .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": null}));
@@ -2881,7 +3149,13 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
 
     // Older door (no things): status omits `things`, routes return 400 bad_request, normal chat works.
     door.set(json!({"older": true}));
-    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
+    assert!(!him
+        .get("/status")
+        .await
+        .json()
+        .as_object()
+        .unwrap()
+        .contains_key("things"));
     assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }
@@ -2899,18 +3173,35 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
         items.iter().map(|i| i["whose"].clone()).collect()
     };
     let snap = him.get(&format!("/thing?thing={tid}")).await.json();
-    assert_eq!(marks(&snap), [json!(null), json!("him"), json!("her"), json!(null)]);
+    assert_eq!(
+        marks(&snap),
+        [json!(null), json!("him"), json!("her"), json!(null)]
+    );
     let items = snap["values"]["items"].as_array().unwrap().clone();
     assert!(!items[0].as_object().unwrap().contains_key("whose"));
-    let sets = || door.heard().iter().filter(|h| h["do"] == "thing-set").count();
-    let send = |base: u64, items: Vec<Value>| him.post("/thing", json!({"thing": tid, "base": base, "set": {"items": items}}));
+    let sets = || {
+        door.heard()
+            .iter()
+            .filter(|h| h["do"] == "thing-set")
+            .count()
+    };
+    let send = |base: u64, items: Vec<Value>| {
+        him.post(
+            "/thing",
+            json!({"thing": tid, "base": base, "set": {"items": items}}),
+        )
+    };
 
     // Hers ticked, also under another mark: refused here, and her door is never asked to save it.
     for whose in [json!("her"), json!("him"), json!("both"), json!("unknown")] {
         let mut his = items.clone();
         his[2]["done"] = json!(true);
         his[2]["whose"] = whose.clone();
-        assert_eq!(code(&send(1, his).await), (422, "bad_thing".into()), "{whose}");
+        assert_eq!(
+            code(&send(1, his).await),
+            (422, "bad_thing".into()),
+            "{whose}"
+        );
     }
     assert_eq!(sets(), 0, "her door was asked to save a tick on hers");
 
@@ -2921,7 +3212,16 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
     let saved = send(1, his).await;
     assert_eq!(saved.status, 200, "{}", saved.text);
     let v2 = saved.json();
-    assert_eq!(marks(&v2), [json!(null), json!("him"), json!("her"), json!(null), json!("him")]);
+    assert_eq!(
+        marks(&v2),
+        [
+            json!(null),
+            json!("him"),
+            json!("her"),
+            json!(null),
+            json!("him")
+        ]
+    );
 
     // A word this server doesn't know: the list stays, that line can't be ticked, and it goes back to her door as it came.
     door.set(json!({"herThingEdit": {"thing": tid, "values": {"items": [
@@ -2944,15 +3244,34 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
     assert_eq!(last["set"]["items"][0]["whose"], "the-neighbor");
 
     // One step back takes marks and ticks along, hers too.
-    let back = him.post("/thing", json!({"thing": tid, "base": 4, "back": true})).await;
+    let back = him
+        .post("/thing", json!({"thing": tid, "base": 4, "back": true}))
+        .await;
     assert_eq!(back.json()["values"], v3["values"]);
 
     // The door from before the marks: nothing says it could, a list without marks works, and "only mine" is refused with nothing saved.
     door.set(json!({"older": "unmarked", "openThing": {"id": "h_unmarked01", "title": "Errands", "values": {"items": [{"text": "Basil", "done": false}]}}}));
-    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("whose"));
-    let plain = |items: Value, base: u64| him.post("/thing", json!({"thing": "h_unmarked01", "base": base, "set": {"items": items}}));
-    let mine = json!([{"text": "Basil", "done": false}, {"text": "Card", "done": false, "whose": "him"}]);
+    assert!(!him
+        .get("/status")
+        .await
+        .json()
+        .as_object()
+        .unwrap()
+        .contains_key("whose"));
+    let plain = |items: Value, base: u64| {
+        him.post(
+            "/thing",
+            json!({"thing": "h_unmarked01", "base": base, "set": {"items": items}}),
+        )
+    };
+    let mine =
+        json!([{"text": "Basil", "done": false}, {"text": "Card", "done": false, "whose": "him"}]);
     assert_eq!(code(&plain(mine, 1).await), (422, "bad_thing".into()));
     assert_eq!(him.get("/thing?thing=h_unmarked01").await.json()["rev"], 1);
-    assert_eq!(plain(json!([{"text": "Basil", "done": true}]), 1).await.status, 200);
+    assert_eq!(
+        plain(json!([{"text": "Basil", "done": true}]), 1)
+            .await
+            .status,
+        200
+    );
 }

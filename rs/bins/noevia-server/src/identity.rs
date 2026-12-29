@@ -174,6 +174,22 @@ impl IdentityLayer {
         Ok(origin && server_auth::identity::open_fetch_site_valid(creds))
     }
 
+    /// Whether the request names an `Origin` and it is one of this server's own. Stricter than the rule for every
+    /// write: a missing one is a no, and so is every one while no address is known. Blocking (SQLite).
+    pub fn says_own_origin_blocking(&self, creds: &Creds) -> Result<bool, Rejection> {
+        if creds.origin.as_deref().is_none_or(str::is_empty) {
+            return Ok(false);
+        }
+        let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
+        let store = self.store().map_err(|_| Rejection::Unavailable)?;
+        store
+            .read(|r| {
+                let known = auth.current_origin(r)? != server_auth::CurrentOrigin::Unset;
+                Ok(known && auth.origin_valid(r, creds)?)
+            })
+            .map_err(|_| Rejection::Unavailable)
+    }
+
     /// Checks whether an `/api/` request satisfies [`api_read_policy`] for `method` and `path`.
     /// Fails closed (returns `Ok(false)` -> 403) when origin or fetch-site is disallowed.
     pub fn api_origin_allowed_blocking(

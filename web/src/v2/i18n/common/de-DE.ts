@@ -30,6 +30,8 @@ export const DE_DE_COMMON: Record<CommonKey, string> = {
   "common.approvalNeeded": "Freigabe nötig",
   "common.restNotShown": "Der Rest wird nicht angezeigt.",
   "common.foldedFirst": "Ein Teil des Textes wird noch nicht angezeigt. Zuerst alles anzeigen.",
+  "common.pressMoved": "Dieser Druck zählte nicht: Der Knopf war gerade erst erschienen oder hatte sich bewegt. Nichts wurde erlaubt. Drück ihn noch einmal.",
+  "common.readFirst": "Lies es erst bis zum Ende.",
   "common.goesOnBelow": "Es geht unten weiter",
   "common.beginsAbove": "Es fängt weiter oben an",
   "common.showAll": "Alles anzeigen",
