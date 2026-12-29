@@ -49,7 +49,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
     uuid: () => 'id', tab: () => 't1', now: () => Date.now() + clock, visible: () => true, later: () => () => {}, opening: { take: () => false, still: () => false },
   };
   const steps = (name) => asked.filter((a) => `${a.p} ${a.body?.step}`.startsWith(name)).map((a) => a.body);
-  return { she, says, asked, touches, deps, steps, later: (ms) => { clock += ms; } };
+  return { she, says, answers, asked, touches, deps, steps, later: (ms) => { clock += ms; } };
 }
 async function page(d, m, { passkeys = true } = {}) {
   if (passkeys) d.w.PublicKeyCredential = function PublicKeyCredential() {}; else delete d.w.PublicKeyCredential;
@@ -325,7 +325,7 @@ test('what is open is what her door says, never an older list', () => withDom(se
   const rows = () => d.qa('[data-novie-session]').map((li) => li.dataset.novieSession), row = (id) => d.q(`[data-novie-session="${id}"]`);
   assert.deepEqual(rows(), ['s_me', 's_1', 's_2']);
   assert.match(row('s_me').textContent, /^This device.*Opened with a passkey, since .*last used/);
-  assert.match(row('s_1').textContent, /Firefox, Windows.*Opened with the password.*from outside your home network, roughly from Germany/);
+  assert.match(row('s_1').textContent, /Firefox, Windows.*Opened with the password.*over the internet, roughly from Germany/);
   assert.match(row('s_2').textContent, /PC<U\+202E> <b>x<\/b>.*<i>y<\/i>/);
   assert.equal(!!row('s_2').querySelector('p b, i'), false, 'foreign words are plain text');
   assert.match(row('s_1').querySelector('button').getAttribute('aria-label'), /^Close: Firefox, Windows, since /);
@@ -409,8 +409,10 @@ test('“That was me” is said for nobody he hasn’t had before him', () => wi
   await d.click(d.q('[data-novie-were-me]'));
   await d.settle(20);
   assert.equal(m.steps('/sessions seen').length, 0);
+  assert.deepEqual([names().length, /didn’t get through/.test(d.q('[data-novie-new-why]').textContent)], [3, true], 'and he sees that');
   delete m.says['/sessions list'];
-  await d.act(() => tab.password.list());
+  await d.click(d.q('[data-novie-new-again]'));
+  await d.waitFor(() => !d.q('[data-novie-new-why]'), { what: 'the list again' });
   await d.click(d.q('[data-novie-were-me]'));
   await d.waitFor(() => !names().length, { what: 'all of them known' });
   assert.deepEqual(m.steps('/sessions seen'), [{ step: 'seen' }]);
@@ -423,6 +425,180 @@ test('“That was me” is said for nobody he hasn’t had before him', () => wi
   await d.click(d.qa('[data-novie-was-me]')[1]);
   await d.waitFor(() => m.steps('/sessions seen').length === 2 && names().length === 2, { what: 'the other two' });
   assert.deepEqual([m.steps('/sessions seen').at(-1), names()], [{ step: 'seen', sessions: ['s_x'] }, ['Stranger, Linux', 'Edge, Windows']]);
+}));
+
+// Every button that ends something or answers for something, on a line that breaks, with an answer that comes late, and with a refusal: it looks done only when her door has said so.
+const X = () => session('s_x', { new: true }), Y = () => session('s_y', { new: true, name: 'Edge, Windows' }), O = () => session('s_o');
+const NOTICE = '[data-novie-new-sign-in]', PANEL = '[data-novie-sessions]', row = (id) => `[data-novie-session="${id}"]`;
+const BUTTONS = [
+  { name: '“That was me”', press: '[data-novie-was-me]', step: '/sessions seen', list: () => [X(), MINE], there: NOTICE, says: '[data-novie-new-why]' },
+  { name: '“These were all me”', press: '[data-novie-were-me]', step: '/sessions seen', list: () => [Y(), X(), MINE], there: NOTICE, says: '[data-novie-new-why]' },
+  { name: '“That was me”, by name', press: '[data-novie-was-me]', step: '/sessions seen', names: true, list: () => [X(), MINE], there: NOTICE, says: '[data-novie-new-why]' },
+  { name: '“That wasn’t me”', press: '[data-novie-not-me]', step: '/sessions not_me', list: () => [X(), MINE], there: NOTICE, says: '[data-novie-new-why]', done: '[data-novie-password-said="closed"]' },
+  { name: '“Close” on a page with the password', press: '[data-novie-not-me]', step: '/sessions close', how: 'password', list: () => [X(), { ...MINE, with: 'password' }], there: NOTICE, says: '[data-novie-new-why]' },
+  { name: '“Close all others” at one that is gone', press: '[data-novie-gone-others]', step: '/sessions close', signins: 1, list: () => [O(), MINE], there: '[data-novie-gone]', stays: true, says: PANEL, done: '[data-novie-sessions="1"]' },
+  { name: '“Remove the password” at one that is gone', press: '[data-novie-gone-remove]', step: '/password remove', signins: 1, list: () => [MINE], there: '[data-novie-gone]', stays: true, says: '[data-novie-password-set="true"]', done: '[data-novie-password-said="removed"]' },
+  { name: '“Close” in the list', press: `${row('s_o')} [data-novie-session-close]`, step: '/sessions close', panel: true, list: () => [O(), MINE], there: row('s_o'), says: PANEL },
+  { name: '“Close all others” in the list', press: '[data-novie-close-others]', step: '/sessions close', panel: true, list: () => [O(), MINE], there: row('s_o'), says: PANEL },
+  { name: '“Close all, this one too”', press: '[data-novie-close-all]', step: '/sessions close_all', panel: true, list: () => [O(), MINE], there: row('s_o'), says: PANEL, done: '[data-novie-tab="locked"]' },
+];
+for (const b of BUTTONS) {
+  const start = async (d) => {
+    const m = madeUp({ set: true, how: b.how ?? 'passkey', signins: b.signins ?? b.list().filter((s) => s.new).length, list: b.list(), ...(b.names ? { names: true } : {}) }), tab = await (b.panel ? panel : page)(d, m);
+    await d.waitFor(() => d.q(b.there) && d.q(b.press), { what: 'the button' });
+    return { m, tab };
+  };
+  const looksDone = (d) => !d.q(b.there) || (b.done && !!d.q(b.done));
+  const isDone = (d) => (b.done ? !!d.q(b.done) : !d.q(b.there));
+
+  test(`${b.name}: a line that breaks`, () => withDom(server, {}, async (d) => {
+    const { m, tab } = await start(d);
+    m.she.down = true;
+    await d.click(d.q(b.press));
+    await d.settle(30);
+    const said = d.q(b.says)?.textContent ?? '';
+    assert.match(said, /didn’t get through|broke off/, 'he sees that it didn’t arrive');
+    if (!b.panel) assert.equal(looksDone(d), false, 'and it doesn’t look done'); // in the list nobody can say what is open, so there is none, and it says so
+    else assert.match(said, /can’t be shown right now/);
+    // The line is back: the next look at her brings the truth by itself, and the same button works.
+    m.she.down = false;
+    await d.act(() => tab.open());
+    await d.waitFor(() => d.q(b.there) && d.q(b.press) && !d.q(b.press).disabled, { what: 'the button again' });
+    if (b.done !== '[data-novie-tab="locked"]') assert.equal(isDone(d), false);
+    await d.click(d.q(b.press));
+    await d.waitFor(() => isDone(d), { what: 'done' });
+  }));
+
+  test(`${b.name}: it arrived, and only the answer got lost`, () => withDom(server, {}, async (d) => {
+    const { m } = await start(d);
+    m.says[b.step] = (body) => { m.answers[b.step](body); throw new TypeError('Failed to fetch'); };
+    await d.click(d.q(b.press));
+    await d.waitFor(() => isDone(d), { what: 'what her door says' });
+  }));
+
+  test(`${b.name}: an answer that comes late, and a refusal`, () => withDom(server, {}, async (d) => {
+    const { m } = await start(d);
+    m.says[b.step] = () => refuse('door_failed', {}, 503);
+    await d.click(d.q(b.press));
+    await d.settle(30);
+    assert.equal(looksDone(d), false, 'refused');
+    assert.match(d.q(b.says)?.textContent ?? '', /didn’t get through|went wrong/);
+    let go;
+    m.says[b.step] = (body) => new Promise((r) => { go = () => r(m.answers[b.step](body)); });
+    await d.click(d.q(b.press));
+    await d.waitFor(() => go, { what: 'the request' });
+    await d.settle(30);
+    assert.equal(looksDone(d), false, 'nobody has answered yet');
+    assert.equal(d.q(b.press).disabled, true);
+    await d.act(async () => { go(); await tick(); });
+    await d.waitFor(() => isDone(d), { what: 'done' });
+  }));
+}
+
+test('“That wasn’t me” says what it doesn’t know: closed, and the password perhaps not', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ set: true, signins: 1, list: [X(), MINE] }), tab = await page(d, m);
+  await d.waitFor(() => d.q('[data-novie-not-me]'), { what: 'the notice' });
+  // Closed, and then the line breaks before anybody has said that the password is gone.
+  m.says['/status'] = () => { throw new TypeError('Failed to fetch'); };
+  await d.click(d.q('[data-novie-not-me]'));
+  const unsure = () => d.q('[data-novie-unsure]');
+  await d.waitFor(unsure, { what: 'what isn’t known' });
+  assert.match(unsure().textContent, /Whether the password is gone too can’t be seen right now/);
+  assert.equal(!!d.q('[data-novie-password-said="closed"]'), false);
+  // It was over already when he pressed: closed, but the password is still there.
+  delete m.says['/status']; m.she.set = true;
+  await d.click(d.q('[data-novie-unsure-again]'));
+  await d.waitFor(() => d.q('[data-novie-unsure="works"]'), { what: 'that it still works' });
+  assert.match(unsure().textContent, /the password still works/);
+  await d.click(d.q('[data-novie-unsure-remove]'));
+  await d.waitFor(() => d.q('[data-novie-password-said="removed"]'), { what: 'gone' });
+  assert.deepEqual([!!unsure(), tab.password.snapshot().set], [false, false]);
+}));
+
+test('an older list that comes late brings nobody back, and nothing comes after the lock', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ set: true, list: [O(), MINE] }), tab = await panel(d, m);
+  let late;
+  m.says['/sessions list'] = () => { const list = [...m.she.list]; return new Promise((r) => { late = () => r({ list }); }); };
+  await d.act(async () => { void tab.password.list(); await tick(); });
+  await d.click(d.q(`${row('s_o')} [data-novie-session-close]`));
+  await d.waitFor(() => !d.q(row('s_o')), { what: 'closed' });
+  await d.act(async () => { late(); await tick(); });
+  assert.equal(!!d.q(row('s_o')), false, 'closed stays closed');
+  await d.act(async () => { void tab.password.list(); await tick(); });
+  m.she.unlocked = false;
+  await d.act(() => tab.open());
+  await d.act(async () => { late(); await tick(); });
+  assert.deepEqual([tab.password.snapshot().list, tab.password.snapshot().set, tab.password.news()], [null, null, []]);
+}));
+
+test('a new device that came and closed again at once is told until he has read it, in each of his browsers', () => withDom(server, {}, async (d) => {
+  const gone = () => d.q('[data-novie-gone]'), many = () => gone()?.dataset.novieGone;
+  // In and out within a second, and only then his page opens.
+  const m = madeUp({ set: true, signins: 1 }), tab = await page(d, m);
+  await d.waitFor(gone, { what: 'the notice' });
+  assert.match(gone().textContent, /A new device has opened Novie with the password.*closed again, or you have already answered for it on another device\. When it was there isn’t known\..*If that wasn’t you, remove the password/);
+  assert.equal(!!d.q('[data-novie-new-sign-in]'), false);
+  // Never by itself: not with another look, not when nobody can say, not after a reload.
+  await d.act(() => tab.open());
+  m.says['/sessions list'] = () => refuse('away', {}, 503);
+  await d.act(() => tab.password.list());
+  assert.equal(many(), '1');
+  delete m.says['/sessions list'];
+  const again = await page(d, m);
+  await d.waitFor(gone, { what: 'the notice after a reload' });
+  await d.click(d.q('[data-novie-gone-read]'));
+  assert.equal(!!gone(), false);
+  await d.act(() => again.open());
+  await page(d, m); await d.settle(20);
+  assert.equal(!!gone(), false, 'read, here');
+  // One that he sees as open and that closes before he has answered: from the one notice into the other.
+  m.she.signins = 2; m.she.list = [session('s_x', { new: true }), MINE];
+  const his = await page(d, m);
+  await d.waitFor(() => d.q('[data-novie-new-sign-in]'), { what: 'the new device' });
+  assert.equal(!!gone(), false, 'it is open');
+  m.she.list = [MINE];
+  await d.act(() => his.password.list());
+  assert.deepEqual([!!d.q('[data-novie-new-sign-in]'), many()], [false, '1']);
+  // Two more. One he knows, the other is gone.
+  m.she.signins = 4; m.she.list = [session('s_y', { new: true }), MINE];
+  await d.act(() => his.open());
+  await d.waitFor(() => many() === '2', { what: 'two that are gone' });
+  assert.match(gone().textContent, /^2 new devices have opened/);
+  await d.click(d.q('[data-novie-was-me]'));
+  await d.waitFor(() => !d.q('[data-novie-new-sign-in]'), { what: 'known' });
+  assert.equal(many(), '2', 'his answer for one says nothing of the others');
+  // Another browser of his has answered for none of them.
+  d.w.localStorage.clear();
+  const other = await page(d, m);
+  await d.waitFor(() => many() === '4', { what: 'all of them, there' });
+  // The way out removes the password at her door, and the notice still waits for his answer.
+  await d.click(d.q('[data-novie-gone-remove]'));
+  await d.waitFor(() => d.q('[data-novie-password-said="removed"]'), { what: 'the password is gone' });
+  assert.deepEqual([m.steps('/password remove').length, many(), !!d.q('[data-novie-gone-remove]')], [1, '4', false]);
+  await d.act(async () => { other.password.read(); });
+  assert.equal(!!gone(), false);
+  // Her door begins to count anew: what it counts then is news again.
+  m.she.signins = 1;
+  await d.act(() => other.open());
+  await d.waitFor(() => many() === '1', { what: 'the new count' });
+}));
+
+test('his own new browser is no news to him, and with the password he is told what he can do', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ how: 'password', set: true, signins: 1, list: [session('s_me', { here: true, new: true }), session('s_o')] }), tab = await page(d, m), gone = () => d.q('[data-novie-gone]');
+  await d.settle(30);
+  assert.equal(!!gone(), false);
+  m.she.list = [session('s_me', { here: true }), session('s_o')]; // answered for on another device
+  await d.act(() => tab.password.list());
+  assert.equal(!!gone(), false);
+  m.she.signins = 2;
+  await d.act(() => tab.open());
+  await d.waitFor(gone, { what: 'the notice' });
+  assert.match(gone().textContent, /open Novie with a passkey and remove the password/);
+  assert.deepEqual([!!d.q('[data-novie-gone-remove]'), !!d.q('[data-novie-gone-others]')], [false, true]);
+  await d.click(d.q('[data-novie-gone-others]'));
+  await d.waitFor(() => d.q('[data-novie-sessions="1"]'), { what: 'what is open now' });
+  assert.deepEqual(m.steps('/sessions close'), [{ step: 'close', session: 's_o' }]);
+  assert.ok(gone());
 }));
 
 test('the new device doesn’t warn of itself, and one with the password can only close', () => withDom(server, {}, async (d) => {

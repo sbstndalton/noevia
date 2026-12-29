@@ -35,7 +35,7 @@ function says({ code, weak }: PasswordWhy, later: boolean, t: T): string {
 }
 
 /** Why nothing was closed, or nothing said for him. */
-const notDone = (why: NonNullable<PasswordState['listWhy']>, t: T): string => (why === 'still' ? t('password.open.still') : why === 'more' ? t('password.new.more') : says({ code: why, weak: null }, true, t));
+const notDone = (why: NonNullable<PasswordState['listWhy']>, t: T): string => (why === 'still' ? t('password.open.still') : why === 'more' ? t('password.new.more') : why === 'through' ? t('password.new.through') : says({ code: why, weak: null }, true, t));
 
 const inMinutes = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 /** The seconds her door still wants, rounded up: never less than it said. */
@@ -142,7 +142,6 @@ const Foreign = ({ name }: { name: string }) => <bdi className="nt-name">{showDi
 function Where({ from }: { from: string | null }) {
   const t = useT(), land = from && /^internet ([A-Z]{2})$/.exec(from)?.[1];
   if (!from) return <>{t('password.open.unknown')}</>;
-  if (from === 'home') return <>{t('password.open.indoors')}</>;
   if (from === 'internet') return <>{t('password.open.internet')}</>;
   if (!land) return <Foreign name={from} />;
   let country = land;
@@ -162,14 +161,15 @@ export function Notices({ tab }: { tab: NovieTab }) {
   return (
     <>
       {how !== 'password' ? <NewDevice keys={tab.keys} /> : less && <div className="nt-new-key"><section className="nt-told" role="status"><NeedsPasskey tab={tab} what={less} /></section></div>}
-      <NewSignIn password={tab.password} />
+      <NewSignIn tab={tab} />
+      <Gone tab={tab} />
     </>
   );
 }
-function NewSignIn({ password }: { password: NoviePassword }) {
+function NewSignIn({ tab }: { tab: NovieTab }) {
   const t = useT();
-  const state = usePassword(password), news = password.news(), busy = state.closing !== null;
-  if (!news.length) return null;
+  const { password } = tab, state = usePassword(password), news = password.news(), busy = state.closing !== null, { unsure, listWhy: why } = state;
+  if (!news.length && !unsure) return null;
   const may = state.with === 'passkey', all = news.map((s) => s.session);
   /** Her door takes the answer for one of them; or there is only one. Otherwise there is one answer for all, below the last. */
   const each = state.names || news.length === 1;
@@ -184,12 +184,51 @@ function NewSignIn({ password }: { password: NoviePassword }) {
           </div>
           <div className="np-acts">
             {may && each && <Answer which={s.session} data-novie-was-me="" disabled={busy} press={() => void password.known([s.session])}>{t('password.new.me')}</Answer>}
-            <Answer which={s.session} data-novie-not-me="" disabled={busy} press={() => void (may ? password.notMe(s.session) : password.shut(s.session))}>{t(may ? 'password.new.notMe' : 'password.open.close')}</Answer>
+            <Answer which={s.session} data-novie-not-me="" disabled={busy} press={() => void (may ? password.notMe(s.session) : password.shutNew(s.session))}>{t(state.closing === s.session ? 'password.open.closing' : may ? 'password.new.notMe' : 'password.open.close')}</Answer>
           </div>
         </section>
       ))}
       {may && !each && <div className="np-acts"><Answer which={all.join(' ')} data-novie-were-me="" disabled={busy} press={() => void password.known(all)}>{t('password.new.allMe')}</Answer></div>}
-      {state.listWhy && <p role="alert" className="nt-why" data-novie-new-why={state.listWhy}>{notDone(state.listWhy, t)}</p>}
+      {/* A notice goes only when her door has said so. Until then it stands here, with what became of the press, or that nobody can say who is open. */}
+      {news.length > 0 && why && (
+        <div className="nt-told" data-novie-new-why={why}>
+          <p role="alert">{!state.list && why !== 'through' ? t('password.open.away') : notDone(why, t)}</p>
+          {why !== 'more' && <Button type="button" size="sm" variant="secondary" className={TOUCH} data-novie-new-again="" disabled={busy} onClick={() => void password.again()}>{t('common.tryAgain')}</Button>}
+        </div>
+      )}
+      {unsure && (
+        <section className="nt-told" data-novie-unsure={unsure} role="alert">
+          <p>{t(unsure === 'works' ? 'password.new.works' : 'password.new.unsure')}</p>
+          {unsure === 'works'
+            ? <Answer which="works" data-novie-unsure-remove="" disabled={state.busy} press={() => void password.remove().then(() => { if (tab.snapshot().at === 'open') tab.keys.show(); })}>{t('password.gone.remove')}</Answer>
+            : <Button type="button" size="sm" variant="secondary" className={TOUCH} data-novie-unsure-again="" onClick={() => void password.check()}>{t('common.tryAgain')}</Button>}
+        </section>
+      )}
+    </div>
+  );
+}
+/** New devices that were here and can't be shown any more. Her door gives only their number, so no name, no time, and no more than what is true of each of them. */
+function Gone({ tab }: { tab: NovieTab }) {
+  const t = useT();
+  const { password } = tab, state = usePassword(password), { gone, with: how, set, list, closing, busy } = state;
+  if (!gone) return null;
+  const off = closing !== null || busy, others = !!list?.some((s) => !s.here && mayClose(state, s)), which = `gone ${gone}`;
+  /** What he does here shows its outcome where her password and what is open stand. */
+  const then = (what: () => Promise<void>) => () => void what().then(() => { if (tab.snapshot().at === 'open') tab.keys.show(); });
+  return (
+    <div className="nt-new-key">
+      <section className="nt-told np-new" data-novie-gone={gone} role="status">
+        <div>
+          <p className="font-semibold">{t.plural('password.gone.title', gone)}</p>
+          <p>{t.plural('password.gone.about', gone)}</p>
+          {set && <p className="nt-left">{t(how === 'passkey' ? 'password.gone.what' : 'password.gone.less')}</p>}
+        </div>
+        <div className="np-acts">
+          <Answer which={which} data-novie-gone-read="" press={() => password.read()}>{t('novie.keys.read')}</Answer>
+          {others && <Answer which={which} data-novie-gone-others="" disabled={off} press={then(() => password.shutOthers())}>{t('password.open.others')}</Answer>}
+          {set && how === 'passkey' && <Answer which={which} data-novie-gone-remove="" disabled={off} press={then(() => password.remove())}>{t('password.gone.remove')}</Answer>}
+        </div>
+      </section>
     </div>
   );
 }
@@ -292,8 +331,8 @@ function Open({ password, state }: { password: NoviePassword; state: PasswordSta
       <h3 id={title}>{t('password.open.title')}</h3>
       {list && <ul className="np-open">{list.map(line)}</ul>}
       {!list && listWhy && <p>{t('password.open.away')}</p>}
-      <p role="alert" className="nt-why">{list && listWhy ? notDone(listWhy, t) : ''}</p>
-      {!list && listWhy && <div className="np-acts"><Button type="button" variant="secondary" className={TOUCH} onClick={() => void password.list()}>{t('common.tryAgain')}</Button></div>}
+      <p role="alert" className="nt-why">{listWhy && (list || listWhy === 'through') ? notDone(listWhy, t) : ''}</p>
+      {!list && listWhy && <div className="np-acts"><Button type="button" variant="secondary" className={TOUCH} onClick={() => void password.again()}>{t('common.tryAgain')}</Button></div>}
       {only && <p className="nt-left">{t('password.open.onlyPassword')}</p>}
       <div className="np-acts">
         {others.length > 0 && <Button type="button" variant="secondary" className={TOUCH} data-novie-close-others="" disabled={closing !== null} onClick={() => void password.shutOthers()}>{t(closing === 'others' ? 'password.open.closing' : 'password.open.others')}</Button>}

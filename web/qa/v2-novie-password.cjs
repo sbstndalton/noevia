@@ -222,6 +222,39 @@ const CASES = [
     check(true, 'less: when its hours are over the lock says so'); await looks(d, 'ended');
     await page.reload(); await page.locator('[data-novie-password-ended]').waitFor({ timeout: 10000 }); check(true, 'less: after a reload too');
   }),
+  // In and out within a second, and only then his pages open: each of them says it, until he has read it there.
+  (browser) => withDoor(browser, 'gone', async ({ base, door, make }) => {
+    await door({ password: WORD });
+    const there = await make(LARGE, 'none');
+    await open(there.page, base); await word(there.page).waitFor({ timeout: 10000 }); await enter(there.page, WORD); await isOpen(there.page);
+    await there.page.evaluate(() => fetch('/api/novie-tab/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"step":"lock"}' }));
+    for (const [name, how] of [['gone-320', SMALL], ['gone-light', LIGHT]]) {
+      const his = await make(how, 'hers'), notice = his.page.locator('[data-novie-gone]');
+      await open(his.page, base); await unlock(his.page); await notice.waitFor({ timeout: 10000 });
+      check(await his.page.locator('[data-novie-new-sign-in]').count() === 0, `${name}: nobody is open, and he is told that somebody was`);
+      await looks(his, name);
+      await his.page.reload(); await notice.waitFor({ timeout: 15000 }); await his.page.waitForTimeout(700);
+      await his.page.locator('[data-novie-gone-read]').click(); await notice.waitFor({ state: 'detached', timeout: 5000 });
+      await his.page.reload(); await isOpen(his.page); await his.page.waitForTimeout(1500);
+      check(await notice.count() === 0, `${name}: it stays over a reload, and goes when he has read it`);
+    }
+  }),
+  // A stranger is in, he presses "That wasn't me", and the line is broken: it must not look done.
+  (browser) => withDoor(browser, 'broken-line', async ({ base, door, make }) => {
+    await door({ password: WORD });
+    const known = await make(SMALL, 'hers'), there = await make(LARGE, 'none'), page = known.page, notice = page.locator('[data-novie-new-sign-in]');
+    await open(page, base); await unlock(page);
+    await open(there.page, base); await word(there.page).waitFor({ timeout: 10000 }); await enter(there.page, WORD); await isOpen(there.page);
+    await back(page); await notice.waitFor({ timeout: 10000 }); await page.waitForTimeout(700);
+    await page.route('**/api/novie-tab/**', (r) => r.abort()); await page.locator('[data-novie-not-me]').click();
+    await page.locator('[data-novie-new-why="through"]').waitFor({ timeout: 8000 });
+    check(await notice.count() === 1 && await page.locator('[data-novie-password-said="closed"]').count() === 0, 'broken-line: the notice stays, and he reads that it didn’t get through'); await looks(known, 'broken-line');
+    await page.unroute('**/api/novie-tab/**'); await back(there.page); await there.page.waitForTimeout(500);
+    check(await there.page.locator('[data-novie-tab="open"]').count() === 1, 'broken-line: and the other one is still in, as it says');
+    await page.locator('[data-novie-new-again]').click(); await page.locator('[data-novie-new-why]').waitFor({ state: 'detached', timeout: 8000 }); await page.waitForTimeout(700);
+    await page.locator('[data-novie-not-me]').click(); await page.locator('[data-novie-password-said="closed"]').waitFor({ timeout: 8000 });
+    await back(there.page); await there.page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 8000 }); check(true, 'broken-line: the second press closes it');
+  }),
   // Her door says that a tap is enough: then it is enough on a page the password has opened, too, and nothing else is.
   ...[['tap-320', SMALL], ['tap-computer', LARGE]].map(([name, how]) => (browser) => withDoor(browser, name, async ({ base, door, make }) => {
     await door({ password: WORD, byTap: true });
@@ -243,14 +276,14 @@ const CASES = [
     await door({ password: WORD });
     const known = await make(SMALL, 'hers'), others = [await make(SMALL, 'none'), await make(LARGE, 'none')];
     await open(known.page, base); await unlock(known.page);
-    for (const [i, o] of others.entries()) { await door({ place: i ? 'internet DE' : 'home' }); await open(o.page, base); await word(o.page).waitFor({ timeout: 10000 }); await enter(o.page, WORD); await isOpen(o.page); }
+    for (const [i, o] of others.entries()) { await door({ place: i ? 'internet DE' : 'internet' }); await open(o.page, base); await word(o.page).waitFor({ timeout: 10000 }); await enter(o.page, WORD); await isOpen(o.page); }
     // Two new ones: "That wasn't me" for each, one "That was me" for both.
     await back(known.page); await known.page.locator('[data-novie-new-sign-in]').nth(1).waitFor({ timeout: 10000 }); await looks(known, 'several-new');
     check(await known.page.locator('[data-novie-were-me]').count() === 1 && await known.page.locator('[data-novie-was-me]').count() === 0 && await known.page.locator('[data-novie-not-me]').count() === 2, 'several: one answer says that all of them were him');
     await known.page.waitForTimeout(700); await known.page.locator('[data-novie-were-me]').click(); await known.page.locator('[data-novie-new-sign-in]').first().waitFor({ state: 'detached', timeout: 8000 });
     await panel(known); await known.page.locator('[data-novie-session]').nth(2).waitFor({ timeout: 8000 });
     const text = await known.page.locator('[data-novie-sessions]').innerText();
-    check(/Heimnetz/.test(text) && /Deutschland/.test(text), 'several: from where, in his language'); await known.page.locator('[data-novie-sessions]').scrollIntoViewIfNeeded(); await looks(known, 'several-list', '[data-novie-sessions]');
+    check(/über das Internet, ungefähr aus Deutschland/.test(text) && !/Heim|zu Hause/.test(text), 'several: from where, in his language, and never that somebody is at home'); await known.page.locator('[data-novie-sessions]').scrollIntoViewIfNeeded(); await looks(known, 'several-list', '[data-novie-sessions]');
     await known.page.locator('[data-novie-close-others]').click();
     await known.page.waitForFunction(() => document.querySelectorAll('[data-novie-session]').length === 1, null, { timeout: 8000 });
     for (const o of others) { await back(o.page); await o.page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 8000 }); }

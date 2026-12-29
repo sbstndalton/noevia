@@ -70,7 +70,7 @@ module.exports = (on, port, hears = false) => {
   const { makeDoor, signed, cbor, kindOf, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
-  let gone = false, ear = 'ok', closed = false, place = 'home';
+  let gone = false, ear = 'ok', closed = false, place = 'internet';
   const sounds = [];
   /** The challenges for a passkey of a new device, each good once. */
   const given = new Map();

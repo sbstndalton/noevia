@@ -12,15 +12,13 @@
 use super::door::{self, Ask, Code, Event, Id, Weakness, With, Words};
 use super::{bad_request, body_of, need, ok, only, place, put_cookie, Him, Pass, Refusal};
 use super::{Reply, Settings};
-use crate::{identity, reply, serve::Conn, App};
+use crate::{identity, reply, App};
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::http::{request::Parts, HeaderMap, StatusCode};
 use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
-use std::net::IpAddr;
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -147,9 +145,15 @@ pub async fn serve(
     match (step, secret, device, name) {
         (Step::Can, None, None, None) => can(settings).await,
         (Step::Open, Some(secret), Some(device), Some(name)) => {
-            let peer = parts.extensions.get::<ConnectInfo<Conn>>();
-            let from = place_of(&parts.headers, peer.map(|c| c.0.peer.ip()));
-            open(settings, him, secret, device, name, from).await
+            open(
+                settings,
+                him,
+                secret,
+                device,
+                name,
+                place_of(&parts.headers),
+            )
+            .await
         }
         (Step::Set, Some(secret), None, None) => set(app, settings, need(pass)?, secret).await,
         (Step::Remove, None, None, None) => {
@@ -273,26 +277,17 @@ async fn has(settings: &Settings, ask: Ask, want: bool) -> Reply {
     }
 }
 
-/// Where a request comes from, as coarse as it gets and only when that is certain; the page has the words for it.
-/// Somebody from outside passes the tunnel, which leaves its marks and lets nobody take them away.
-fn place_of(headers: &HeaderMap, peer: Option<IpAddr>) -> Option<String> {
-    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    if headers.contains_key("cf-ray") || headers.contains_key("cf-connecting-ip") {
-        let country = text("cf-ipcountry")
-            .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) && *c != "XX");
-        return Some(country.map_or_else(|| "internet".into(), |c| format!("internet {c}")));
-    }
-    // Another proxy: what it says of an address can be made up.
-    if ["x-forwarded-for", "x-real-ip", "forwarded"]
-        .iter()
-        .any(|h| headers.contains_key(*h))
-    {
+/// Where a request comes from, and only when it came through the tunnel, which leaves its marks: then the country it
+/// names. Never that somebody is at home: behind a tunnel or a proxy a private address proves nothing, and a stranger who
+/// reads as home would be worse than no word at all.
+fn place_of(headers: &HeaderMap) -> Option<String> {
+    if !headers.contains_key("cf-ray") && !headers.contains_key("cf-connecting-ip") {
         return None;
     }
-    match peer?.to_canonical() {
-        IpAddr::V4(ip) if ip.is_private() => Some("home".into()),
-        _ => None,
-    }
+    let country = headers.get("cf-ipcountry").and_then(|v| v.to_str().ok());
+    let country = country
+        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) && *c != "XX");
+    Some(country.map_or_else(|| "internet".into(), |c| format!("internet {c}")))
 }
 
 #[derive(Deserialize)]
@@ -386,34 +381,27 @@ mod tests {
     }
 
     #[test]
-    fn where_it_comes_from_is_said_only_when_it_is_certain() {
-        let at = |headers: &[(&'static str, &'static str)], peer: &str| {
+    fn where_it_comes_from_is_said_only_when_the_tunnel_says_it() {
+        let at = |headers: &[(&'static str, &'static str)]| {
             let mut all = HeaderMap::new();
             for (k, v) in headers {
                 all.insert(*k, v.parse().unwrap());
             }
-            place_of(&all, peer.parse().ok())
+            place_of(&all)
         };
-        let home = "192.168.7.7"; // host-hygiene: allow private-ipv4 -- a made-up address for this test
-        assert_eq!(at(&[], home).as_deref(), Some("home"));
-        assert_eq!(at(&[], "::ffff:10.0.0.9").as_deref(), Some("home")); // host-hygiene: allow private-ipv4 -- a made-up address for this test
-
-        // Whoever comes through the tunnel is not at home, whatever else he says.
         let ray = ("cf-ray", "1");
-        assert_eq!(at(&[ray], home).as_deref(), Some("internet"));
-        let forged = ("x-forwarded-for", "192.168.7.8"); // host-hygiene: allow private-ipv4 -- a made-up address for this test
-        assert_eq!(at(&[ray, forged], home).as_deref(), Some("internet"));
+        assert_eq!(at(&[ray]).as_deref(), Some("internet"));
         assert_eq!(
-            at(&[ray, ("cf-ipcountry", "DE")], home).as_deref(),
+            at(&[ray, ("cf-ipcountry", "DE")]).as_deref(),
             Some("internet DE")
         );
         for odd in ["XX", "T1", "de", "<b>"] {
-            let said = at(&[ray, ("cf-ipcountry", odd)], home);
+            let said = at(&[ray, ("cf-ipcountry", odd)]);
             assert_eq!(said.as_deref(), Some("internet"), "{odd}");
         }
-        assert_eq!(at(&[forged], home), None);
-        for unclear in ["127.0.0.1", "203.0.113.9", "::1", ""] {
-            assert_eq!(at(&[], unclear), None, "{unclear}");
-        }
+        // Without its marks nobody knows, whatever address or country somebody names.
+        assert_eq!(at(&[]), None);
+        let forged = ("x-forwarded-for", "127.0.0.1");
+        assert_eq!(at(&[forged, ("cf-ipcountry", "DE")]), None);
     }
 }

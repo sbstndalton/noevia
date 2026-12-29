@@ -80,7 +80,7 @@ async fn set_with_a_passkey_it_opens_her_elsewhere_for_four_hours() {
     let told = heard(&door, "open").pop().unwrap();
     assert_eq!(told["password"], WORD);
     assert_eq!(told["name"], "Firefox, Windows");
-    // This test's browser is on the machine itself: that is neither at home nor away, so nothing is said.
+    // It didn't come through the tunnel: nobody knows from where, so nothing is said.
     assert!(told.get("from").is_none(), "{told}");
 
     let there = opened(him.at).await;

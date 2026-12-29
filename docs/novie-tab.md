@@ -117,8 +117,11 @@ has said that the unlock is good and a passkey's, and as often as a sign-in may 
 account. If it can't be compared, nothing is set. Setting and removing close everything the password had opened.
 
 **What is open** stands in "What opens Novie": what opened it, since when, last used when, what the device calls itself and roughly from
-where. The server fills in the place, and only when it is certain: the home network, or outside with the country the tunnel names. Every
-step answers with her door's own list, and the page shows nothing else: a session is closed when that list no longer has it. A page opened
+where. The server fills in the place, and only from the marks of the tunnel: over the internet, and the country it names. Without them the page says
+that nobody knows. It never says that somebody is at home, because an address in the home network proves nothing behind a tunnel. Every
+step answers with her door's own list, and the page shows nothing else: a session is closed when that list no longer has it. When no answer
+comes, the list is fetched; when that doesn't come either, the notice and the page say that it didn't get through, and the next look at her asks
+again. "That wasn't me" looks done only when `status` has said that the password is gone. A page opened
 with the password closes only what the password has opened.
 
 **A new device.** `signins` in `status` rises when a device her door doesn't know opens her with the password. Every other open page then
@@ -127,6 +130,12 @@ list is fetched once more right before it: when somebody stands in it who wasn't
 `password` in `status` has `"seen_names": true` is told which ones he means (`sessions`), and each has its own answer. "That wasn't me" ends that session, removes the password and leads to setting a new one. The
 browser's id for this is random, kept in `noevia.v2.novieTab.device`, and opens nothing. It stays there after a sign-out: the next one who opens her
 with the password in that browser is no new device.
+
+One that came and closed again at once doesn't stand in any list, but her door's count has risen and stays. So each browser keeps for how many
+new devices he has answered in it (`noevia.v2.novieTab.signins.`), and what the count says beyond that and beyond the new ones in the list is a
+notice of its own: how many there were, with the ways to close the others and to remove the password. It never goes by itself, only when he
+says that he has read it, in each of his browsers. The count tells neither when it was nor whether he has answered for it elsewhere; the
+notice says both.
 
 **What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
 doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says
