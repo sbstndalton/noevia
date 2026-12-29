@@ -25,6 +25,8 @@ import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type H
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { NovieKeys, thisDevice } from './novie-keys';
+import { NovieLog } from './novie-log';
+import { OnePane } from './novie-panes';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -291,6 +293,10 @@ export class NovieTab {
   /** What opens her, and adding a device to that. */
   readonly keys: NovieKeys;
   readonly things: NovieThingsStore;
+  /** What she does, one line a turn. */
+  readonly log: NovieLog;
+  /** What stands beside the talk, or in its place on a phone: one at a time. */
+  readonly panes: OnePane<'thing' | 'log'>;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     this.keys = new NovieKeys({
@@ -300,6 +306,14 @@ export class NovieTab {
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
+    this.log = new NovieLog({
+      page: (before) => this.ask('GET', `/log${before ? `?before=${encodeURIComponent(before)}` : ''}`), status: () => this.ask('GET', '/status'), now: deps.now, later: deps.later, visible: deps.visible,
+      locked: () => this.lock(), isLocked: (e) => codeOf(e).code === 'locked',
+    });
+    this.panes = new OnePane([
+      { name: 'thing', subscribe: this.things.subscribe, open: () => this.things.snapshot().openId !== null, shut: () => this.things.closeThing() },
+      { name: 'log', subscribe: this.log.subscribe, open: () => this.log.snapshot().open, shut: () => this.log.shut() },
+    ]);
     this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now() })), gone));
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now(), tab = deps.tab();
@@ -379,7 +393,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.files.close(); this.written = ''; this.things.clear(); this.log.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -464,7 +478,7 @@ export class NovieTab {
     const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
     const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' || this.awayUntil() ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
     // A new device waits five minutes at most: it is seen also while she answers, sleeps or is away.
-    if (this.listeners.size && this.state.at === 'open' && now - this.askedAt >= AWAKE_MS - 500) void this.keys.glance(AWAKE_MS - 500);
+    if (this.listeners.size && this.state.at === 'open' && now - this.askedAt >= AWAKE_MS - 500) { void this.keys.glance(AWAKE_MS - 500); void this.log.glance(AWAKE_MS - 500); }
     // From the asking, not from the answer: one that takes a second would let every other look go by.
     return now - this.askedAt >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
   }
@@ -519,6 +533,7 @@ export class NovieTab {
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
       this.things.syncStatus(thingRevsOf(status.things));
+      this.log.told(status.log);
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
@@ -538,6 +553,7 @@ export class NovieTab {
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') { this.lock(); return; }
       this.set({ doing: null });
+      this.log.unknown();
       const first = this.fails === 0;
       this.fails += 1;
       if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, code, retryAfter);
@@ -701,6 +717,7 @@ export class NovieTab {
     this.hush();
     this.keys.locked();
     this.things.clear();
+    this.log.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
     this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
@@ -1403,7 +1420,7 @@ export class NovieTab {
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; things?: unknown;
+interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; things?: unknown; log?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }

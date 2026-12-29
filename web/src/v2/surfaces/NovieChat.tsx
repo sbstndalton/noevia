@@ -22,6 +22,7 @@ import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Message, QuoteButton, quoteIntoBox } from './NovieWords';
 import { NoviePictures } from './NoviePictures';
 import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
+import { NovieLogButton, NovieLogPane, useLogPlace } from './NovieLog';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
 import { previewTool } from './NoviePreview';
@@ -96,24 +97,30 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
     return () => window.clearTimeout(timer);
   }, [ends]);
+  const first = at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null;
+  // What she does, beside the talk or in its place: her question, and a device that asks, come before it.
+  const log = useLogPlace(tab.log, side, at !== 'open' ? null : state.card ? 'question' : asking ? 'device' : null), clock = useCallback(() => tab.clock(), [tab]);
+  const logButton = at === 'open' && !(side && log.state.open) && <NovieLogButton log={tab.log} place={log} />, logPane = at === 'open' && (side ? log.state.open : log.over) && <NovieLogPane log={tab.log} state={log.state} side={side} asleep={state.mood === 'asleep'} clock={clock} />;
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
-    <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
-      <BehindContext.Provider value={at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null}>
+    <SurfaceLayout bare runs ownHeading calm actions={isMobile && logButton} title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+      <BehindContext.Provider value={first}>
       <div ref={splitRef} className="nt-split">
-        <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
-          {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
+        <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} data-log-over={log.over ? '' : undefined} aria-label="Novie">
+          {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}{logButton}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
-          <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
+          <div className="nt-sky">{up?.more && !log.state.open && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && <NewDevice keys={tab.keys} />}
           {at === 'open' && <HerKeys keys={tab.keys} />}
           {at === 'checking' ? null
             : at === 'locked' ? <Locked state={state} tab={tab} />
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
-            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
+            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} beneath={log.over} />}
+          {!side && logPane}
         </section>
+        {side && logPane}
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
       </div>
       </BehindContext.Provider>
@@ -205,7 +212,7 @@ const hisBefore = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[da
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
-function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean; /** A list lies over the page, with her question on it. */ covered: boolean }) {
+function Talk({ state, tab, name, awayAt, side, covered, beneath }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean; /** A list lies over the page, with her question on it. */ covered: boolean; /** What she does stands in the place of the talk: nothing in it is before him, and it keeps its place. */ beneath: boolean }) {
   // What waits for her: on a low view one line in the box stands for the list, and he opens it from there. While she asks something, her question needs the room: the list folds.
   const listId = useId(), [opened, setListOpen] = useState(false), waitingFor = state.waiting.length + state.more, asking = !!state.card, listOpen = opened && waitingFor > 0 && !asking;
   useEffect(() => { if (!waitingFor || asking) setListOpen(false); }, [waitingFor, asking]);
@@ -424,12 +431,12 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   return (
     <>
       <JustBefore look={stands} what={[lines, live, card, waiting]} />
-      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
+      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} inert={beneath} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} tapped={tapped} />)}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) && !beneath ? saw : undefined} gone={gone} things={tab.things} side={side} tapped={tapped} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -466,10 +473,10 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           <p role="status" className="sr-only" data-novie-met="">{metAgain}</p>
         </div>
       )}
-      {!card && <QuoteButton talk={scroll} foot={way} quote={quote} />}
+      {!card && !beneath && <QuoteButton talk={scroll} foot={way} quote={quote} />}
       <NovieThingClosedNotice store={tab.things} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
-      <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
+      <Box state={state} tab={tab} covered={covered} sends={beneath ? () => tab.log.shut() : undefined} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
     </>
   );
@@ -717,7 +724,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, covered = false, waits: list, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, covered = false, waits: list, sends, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** He sends something. */ sends?: () => void; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note, files } = state;
@@ -745,6 +752,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const mayHear = useFeature('novieHears').on || !!deps;
   // Her answer has begun: its Stop needs the button.
   const answering = !!live && !live.lost;
+  const send = () => { if (something) sends?.(); void tab.send(); };
   useEffect(() => { if (answering) hearing.hidden(); }, [answering, hearing]);
   // Nor may it stay open where he can't see it: a list that lies over the page lies over its "Cancel" too. What he has said so far is written down.
   useEffect(() => { if (covered) hearing.hidden(); }, [covered, hearing]);
@@ -780,7 +788,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
         className="composer forced-outline"
         data-novie-composer={waits ? 'waits' : undefined}
         data-novie-dropping={dropping ? '' : undefined}
-        onSubmit={(e) => { e.preventDefault(); void tab.send(); }}
+        onSubmit={(e) => { e.preventDefault(); send(); }}
         onKeyDown={(e) => { if (e.key === 'Escape' && at !== 'off') { e.preventDefault(); hearing.cancel(); } }}
         onDragEnter={(e) => { if (!state.takesFiles || !hasFiles(e)) return; e.preventDefault(); dragDepth.current += 1; setDropping(true); }}
         onDragOver={(e) => { if (!state.takesFiles || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }}
@@ -802,7 +810,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
           onKeyDown={(e) => {
             if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return;
             e.preventDefault();
-            void tab.send();
+            send();
           }}
         />
         {list && (list.toggle ? (
@@ -814,7 +822,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
           {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
           <div className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
-          {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
+          {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => { sends?.(); void tab.tellNow(); }}>{t('novie.send.now')}</button>}
           {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready}>{t('novie.send.later')}</button>
             : speak
               ? (
