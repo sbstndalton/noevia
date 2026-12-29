@@ -14,7 +14,7 @@ const { spawn } = require("node:child_process");
  * `never`: no turn asks. `onlyWeb`: only the web question asks. `privateCard`, `privateAsks`: a chat that its id makes private is
  * drawn a card, or asks the filter. `noWeb`: the web tools are gone from the web question. `casualTool`: the filter leaves the web
  * tools on a casual turn, and one is used. `others(n)`: how often somebody else asks during the nth turn. `restart(n)`: the filter
- * starts anew during it. `answers`: whether the filter answers the nth request. `calls(kind)`: the tool events a `casual`,
+ * starts anew during it. `answers`: whether the filter answers the nth request. `calls(kind)`: the tool events a `web`, `casual`,
  * `diary` (private by its words) or `private` (by its chat id) turn streams.
  */
 async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, noWeb = false, casualTool = false, others = () => 0, restart = () => false, answers = () => true, ms = 9, firstOnly = false, calls = () => [] }) {
@@ -46,7 +46,7 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
     send({ type: "tools_scope", text: tools.includes("tavily_search") ? "Web search" : "" });
     if ((web && !noWeb) || (casualTool && !web && !offline && !priv && tools.includes("tavily_search"))) send({ type: "tool_result", name: "tavily_search", text: "synthetic" });
     if (/checklist card/.test(body.message) && (!priv || privateCard)) send({ type: "ui", uiId: "ui_x", v: 1 });
-    const kind = priv ? "private" : offline ? "diary" : /penguins/.test(body.message) ? "casual" : "";
+    const kind = web ? "web" : priv ? "private" : offline ? "diary" : /penguins/.test(body.message) ? "casual" : "";
     for (const event of kind ? calls(kind) : []) send(event);
     send({ type: "delta", text: "Synthetic answer." });
     send({ type: "done" });
@@ -273,4 +273,44 @@ test("any other tool on a casual turn is red, sources too", async () => {
   const { code, log } = await verify({ calls: (kind) => (kind === "casual" ? call("read_project_file") : []) });
   assert.equal(code, 1, log);
   assert.ok(log.includes("FAIL: casual turn that asked nothing used no tool"), log);
+});
+
+const WEB_LINE = "live-web turn kept/used web tools";
+/** A web question whose turn streams these events and nothing else about tools. */
+const webTurn = (events) => verify({ card: true, noWeb: true, calls: (kind) => (kind === "web" ? events : []) });
+
+test("a web question that only read the clock, or named no tool, is red", async () => {
+  for (const events of [
+    call("get_current_time"),
+    [{ type: "tool", name: "get_current_time" }],
+    call(""),
+    call(undefined),
+    call(["tavily_search"]),
+    [{ type: "tool" }],
+    [{ type: "tool_call" }],
+    [{ type: "tool_result", text: "synthetic" }],
+    [...call("get_current_time"), ...call(undefined)],
+    [{ type: "sources", sources: [] }],
+    [...call("get_current_time"), { type: "sources", sources: [] }],
+    // Tools that are not the web's, and names that only look like one.
+    ...["read_project_file", "project_search", "drive_search_files", "wikipedia_search", "web_status", "Tavily_Search", "tavily_search_v2", "mcp__x__web_search"].map(call),
+  ]) {
+    const { code, log } = await webTurn(events);
+    assert.equal(code, 1, `${JSON.stringify(events)}\n${log}`);
+    assert.ok(log.includes(`FAIL: ${WEB_LINE}`) && !functional(log), `${JSON.stringify(events)}\n${log}`);
+  }
+});
+
+test("each web tool by its name satisfies the web question, the clock beside it or not", async () => {
+  for (const name of ["tavily_search", "tavily_extract", "tavily_research", "tavily_crawl", "tavily_map", "web_search", "web_read", "web_fetch",
+    "web_extract", "web_crawl", "fetch_url", "browse", "browse_url"]) {
+    const { code, log } = await webTurn([...call("get_current_time"), ...call(name)]);
+    assert.equal(code, 0, `${name}\n${log}`);
+    assert.ok(functional(log) && log.includes(`PASS: ${WEB_LINE}`), `${name}\n${log}`);
+  }
+  // The call alone, the result alone.
+  for (const type of ["tool", "tool_call", "tool_result"]) {
+    const { code, log } = await webTurn([{ type, name: "tavily_search" }]);
+    assert.equal(code, 0, `${type}\n${log}`);
+  }
 });
