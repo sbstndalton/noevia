@@ -91,6 +91,16 @@ const usedTool = (t) => calledTool(t) || (t.types.sources || 0) > 0;
 /** Said in a check's line when the clock was called, so a count above zero in it explains itself. */
 const clockNote = (t) => ((t.toolEvents || []).some((e) => e.name === CLOCK) ? `, ${CLOCK} not counted` : "");
 
+/** The tools that reach the web, by exact name: the app's own list (rs/crates/chat-turn/src/web_dedup.rs) without the offline
+ *  Wikipedia two, and the self-hosted web server's web_read. */
+const WEB_TOOLS = new Set([
+  "tavily_search", "tavily_extract", "tavily_research", "tavily_crawl", "tavily_map",
+  "web_search", "web_read", "web_fetch", "web_extract", "web_crawl", "fetch_url", "browse", "browse_url",
+]);
+
+/** Whether a turn called a web tool. The clock, any other tool, an event with no name and bare sources do not show one. */
+const calledWebTool = (t) => (t.toolEvents || []).some((e) => WEB_TOOLS.has(e.name));
+
 if (require.main === module) {
   let opts;
   try {
@@ -178,11 +188,11 @@ if (require.main === module) {
         webMode: "auto",
         turnImageIds: [],
       }, 90000));
-      const webToolUsed = (tWeb.toolResults || []).some((r) => /web|search|fetch/i.test(r.name)) || (tWeb.types.tool || 0) > 0 || (tWeb.types.tool_call || 0) > 0 || (tWeb.types.sources || 0) > 0;
+      const webToolUsed = calledWebTool(tWeb);
       console.log("WEB_TURN:", JSON.stringify({ st: tWeb.st, ms: tWeb.ms, npuDelta: webNpuDelta, types: tWeb.types, toolNames: (tWeb.toolResults || []).map((x) => x.name), toolsScopeSample: tWeb.samples.tools_scope }));
       check(tWeb.st === 200 && (tWeb.types.done || 0) >= 1, `live-web turn completed (st=${tWeb.st})`);
       check(webNpuDelta >= 1, `live-web turn called NPU s1-router (classify_ok delta=${webNpuDelta})`);
-      check(webToolUsed, `live-web turn kept/used web tools (toolResults=${(tWeb.toolResults || []).map((x) => x.name).join(",")}, types=${Object.keys(tWeb.types).join(",")})`);
+      check(webToolUsed, `live-web turn kept/used web tools (tools=${[...new Set((tWeb.toolEvents || []).map((x) => x.name))].join(",")}, types=${Object.keys(tWeb.types).join(",")})`);
 
       // 2. Casual chat (narrows / strips web tools)
       const joke = async (tag, webMode) => {
