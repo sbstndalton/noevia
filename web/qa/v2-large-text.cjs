@@ -159,7 +159,13 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
               check(end && room >= 60, `${at} ${name}: "No" is one move away (${end}), and the card has the sheet (${room} % of the screen)`);
             }
           }
-          if (name === 'novie') { await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900); }
+          if (name === 'novie') { await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900);
+            // When it was, and "Copy": by a tap on his message, or by pointing at hers.
+            const mine = p.locator('[data-novie-message][data-who="him"]').last(), hers = p.locator('[data-novie-message][data-who="novie"]').first(); await hers.waitFor({ timeout: 10000 });
+            if (phone) await mine.locator('.msg-u').tap(); else await hers.hover(); await p.clock.runFor(600); await wait(200);
+            const row = await (phone ? mine : hers).locator('[data-novie-row]').evaluate((e) => { const o = getComputedStyle(e), time = e.querySelector('time').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-col .msg-u, .nt-col [data-novie-words], .nt-col .nt-day')].map((x) => x.getBoundingClientRect()); return [o.opacity === '1' && time.width > 10, all.filter((x) => Math.min(x.right, time.right) - Math.max(x.left, time.left) > 2 && Math.min(x.bottom, time.bottom - time.height / 5) - Math.max(x.top, time.top + time.height / 5) > 2).length]; });
+            check(row[0] && row[1] === 0, `${at} novie: the time and "Copy" of a message are to be seen and lie on nobody's words (${row})`);
+          }
         }
         if (name === 'add') {
           await p.locator('[data-hub-search]').fill('made up'); await p.locator('[data-hub-search]').press('Enter'); await p.clock.runFor(1500);
