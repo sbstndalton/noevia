@@ -153,7 +153,6 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Ordner hinzufügen",
   "projects.files.chooseFiles": "Dateien zum Hinzufügen auswählen",
   "projects.files.chooseFolder": "Ordner zum Hinzufügen auswählen",
-  "projects.files.chooseToProject": "Dateien für dieses Projekt auswählen",
   "projects.files.drop": "Lege die Dateien oder den Ordner hier ab, um sie diesem Projekt hinzuzufügen.",
   "projects.files.dropHint": "Lege Dateien oder einen Ordner hier ab oder wähle sie aus. Chats in diesem Projekt können sie lesen.",
   "projects.files.folderResult": "Ergebnis des Ordnerimports",

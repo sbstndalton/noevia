@@ -708,6 +708,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         began,
         chat,
         things,
+        whose,
         files,
         approval,
         keys,
@@ -735,6 +736,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     // Without the number her door has nothing to choose, or can't say.
     if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
         state.insert("choice".into(), json!(choice));
+    }
+    if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
+        state.insert("whose".into(), json!(true));
     }
     ok(state)
 }

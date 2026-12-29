@@ -88,6 +88,8 @@
   .nt-thing-row:hover { background: var(--hover) }
   .nt-thing-row[data-fresh="her"]:hover { background: var(--accent-soft) }
 }
+.nt-thing-row[aria-disabled="true"] { cursor: default }
+@media (hover: hover) and (pointer: fine) { .nt-thing-row[aria-disabled="true"]:not([data-fresh="her"]):hover { background: transparent } }
 .nt-thing-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 .nt-thing-box {
   display: inline-flex; flex: none; align-items: center; justify-content: center;
@@ -96,10 +98,13 @@
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 .nt-thing-row[aria-checked="true"] .nt-thing-box { border-color: var(--accent); background: var(--accent) }
+/* Not his to tick: no box to press, only a dashed place for her tick. The words beside it say whose it is. */
+.nt-thing-row[aria-disabled="true"] .nt-thing-box { border-style: dashed; border-color: var(--border-strong); background: transparent; color: var(--text-muted) }
 .nt-thing-item-body { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: var(--sp-half) }
 .nt-thing-item-text { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere }
 .nt-thing-row[aria-checked="true"] .nt-thing-item-text { color: var(--text-muted); text-decoration: line-through }
 .nt-thing-item-meta { color: var(--text-muted); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere }
+.nt-thing-whose { color: var(--text); font-weight: 600 }
 .nt-thing-removed { margin: var(--sp-1) 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere }
 
 /* Add-item row & footer. */
@@ -112,6 +117,8 @@
 .nt-thing-add input::placeholder { color: var(--text-subtle) }
 .nt-thing-add input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
 .nt-thing-add button { flex: none; min-height: var(--tap) }
+.nt-thing-for { display: flex; flex-wrap: wrap; gap: 0 var(--sp-4) }
+.nt-thing-for-one { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: var(--tap); font-size: 14px; cursor: pointer }
 .nt-thing-input-err { margin: 0; color: var(--danger); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere }
 
 .nt-thing-foot {

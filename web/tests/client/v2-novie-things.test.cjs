@@ -1288,9 +1288,24 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
           for (let m = 0; m < 8; m += 1) await Promise.resolve();
         };
 
+        const barred = (it) => it.whose !== undefined && it.whose !== 'him';
+        /** For every line he added: whether it was to be only his. */
+        const hisMine = new Map();
+        const addHis = (text) => {
+          if (rng() < 0.4) store.setMine('h_q7m2x9k4ta', 'items', true);
+          const mine = !!store.snapshot().mine.h_q7m2x9k4ta?.items;
+          if (!store.addItem('h_q7m2x9k4ta', 'items', text)) return false;
+          hisMine.set(text, mine);
+          return true;
+        };
         const recordToggle = (idx) => {
           const list = store.valuesFor('h_q7m2x9k4ta').items || [];
           if (idx < 0 || idx >= list.length) return;
+          if (barred(list[idx])) {
+            store.toggle('h_q7m2x9k4ta', 'items', idx);
+            assert.deepEqual(store.valuesFor('h_q7m2x9k4ta').items, list, 'a press on hers changed something');
+            return;
+          }
           const text = list[idx].text;
           const want = !list[idx].done;
           hisTicks.add(`${text}:${want}`);
@@ -1313,7 +1328,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
         const doorHerEdit = (forceAdd = false) => {
           const prev = curDoor();
           const items = clone(prev.values.items);
-          const action = forceAdd ? 0 : pick(4);
+          const action = forceAdd ? 0 : pick(6);
           let last = { added: [], removed: [], ticked: [], unticked: [] };
           // Occasionally Novie adds the same text as an unsaved add of his (unticked), testing R2_PROBE2A.
           const unsavedAdd = [...hisAdds].find((t) => !everSavedAdds.has(t) && !items.some((it) => it.text === t));
@@ -1328,6 +1343,11 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
             const idx = pick(items.length);
             items[idx].done = !items[idx].done;
             (items[idx].done ? last.ticked : last.unticked).push(items[idx].text);
+          } else if (action >= 4 && items.length > 0) {
+            // She takes a common line over, or gives one of hers back. Never one of his.
+            const free = items.filter((it) => it.whose !== 'him');
+            const it = free[pick(free.length || 1)];
+            if (it?.whose) delete it.whose; else if (it) it.whose = rng() < 0.8 ? 'her' : 'them';
           } else if (items.length > 1) {
             const idx = pick(items.length);
             const [rem] = items.splice(idx, 1);
@@ -1341,6 +1361,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
           const items = clone(prev.values.items);
           if (items.length > 0 && rng() < 0.6) {
             const idx = pick(items.length);
+            if (barred(items[idx])) return;
             items[idx].done = !items[idx].done;
             const last = { added: [], removed: [], ticked: items[idx].done ? [items[idx].text] : [], unticked: items[idx].done ? [] : [items[idx].text] };
             versions.push({ ...prev, rev: prev.rev + 1, by: 'him', back: true, values: { items }, last });
@@ -1410,10 +1431,16 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
                   }
                   // What he saves may change only what he asked for: nothing of hers is rewritten, moved, or ticked back without a word.
                   cur.values.items.forEach((it, i) => {
+                    const told = it.whose === 'them' ? 'unknown' : it.whose;
+                    if (nextItems[i]?.whose !== told) untouched.push(`"${it.text}" is ${it.whose ?? 'for both'} and was sent as ${nextItems[i]?.whose ?? 'for both'} in rev ${cur.rev}`);
+                    if (barred(it) && nextItems[i]?.done !== it.done) untouched.push(`"${it.text}" isn't his, and he ticked it in rev ${cur.rev}`);
+                    if (nextItems[i] && it.whose) nextItems[i].whose = it.whose; // as our server does
                     if (nextItems[i]?.text !== it.text) untouched.push(`"${it.text}" was rewritten or moved in rev ${cur.rev}`);
                     else if (nextItems[i].done !== it.done && !hisTicks.has(`${it.text}:${nextItems[i].done}`)) untouched.push(`"${it.text}" was set to ${nextItems[i].done} in rev ${cur.rev}, which he never asked for`);
                   });
                   for (const it of nextItems.slice(cur.values.items.length)) if (!hisAdds.has(it.text)) untouched.push(`"${it.text}" came back, and he didn't add it`);
+                  for (const it of nextItems.slice(cur.values.items.length)) if (it.whose === 'him' && it.done) untouched.push(`"${it.text}" is new and only his, and started ticked`);
+                  for (const it of nextItems.slice(cur.values.items.length)) if (hisAdds.has(it.text) && it.whose !== (hisMine.get(it.text) ? 'him' : undefined)) untouched.push(`"${it.text}" lost its mark, or got one`);
                   for (const it of nextItems) {
                     if (hisAdds.has(it.text)) everSavedAdds.add(it.text);
                     const wanted = lastWantedTick.get(it.text);
@@ -1481,7 +1508,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
             const boxed = (store.snapshot().inputs.h_q7m2x9k4ta?.items || '').trim();
             const text = boxed || (() => { addSeq += 1; return addSeq % 5 === 0 ? `His_${runIdx}_${addSeq} 🍋‍🟩` : `His_${runIdx}_${addSeq}`; })();
             if (boxed) for (const k of [...lastWantedTick.keys()]) if (hisAdds.has(k) && boxed.includes(k)) lastWantedTick.delete(k);
-            if (store.addItem('h_q7m2x9k4ta', 'items', text)) {
+            if (addHis(text)) {
               hisAdds.add(text);
               // Sometimes tick the newly added item immediately inside the same moment (tests [add X, tick X]).
               if (rng() < 0.45) {
@@ -1502,7 +1529,8 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
               const prevOps = c.ops;
               store.repeatConflict('h_q7m2x9k4ta');
               const afterC = store.snapshot().conflicts.h_q7m2x9k4ta;
-              const nowMissing = new Set(afterC?.missing || []);
+              // What can't be made again stays as it was: gone from the list, or not his line any more.
+              const nowMissing = new Set([...(afterC?.missing || []), ...(afterC?.notHis || [])]);
               if (!afterC?.ambiguous) {
                 for (const op of prevOps) {
                   if ((op.kind === 'tick' || op.kind === 'untick') && !nowMissing.has(op.text)) {
@@ -1547,7 +1575,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
             const boxed = (store.snapshot().inputs.h_q7m2x9k4ta?.items || '').trim();
             const text = boxed || `His_${runIdx}_${++addSeq}`;
             if (boxed) for (const k of [...lastWantedTick.keys()]) if (hisAdds.has(k) && boxed.includes(k)) lastWantedTick.delete(k);
-            if (store.addItem('h_q7m2x9k4ta', 'items', text)) hisAdds.add(text);
+            if (addHis(text)) hisAdds.add(text);
           } else if (action === 10) {
             // Tick inside 250 ms debounce, background fetch brings Novie's new item, then tick her new item!
             const listBefore = store.valuesFor('h_q7m2x9k4ta').items || [];
@@ -1924,3 +1952,274 @@ test('UI: <bdi> isolates RTL thing text inside translated sentences (closed bar,
   });
 });
 
+// ── Whose line it is: his, hers, together ─────────────────────────────────────────────────
+
+const LINES = [
+  { text: 'Measure the floor', done: false },
+  { text: 'Pick the color of the door', done: false, whose: 'him' },
+  { text: 'Look up when the paint is dry', done: false, whose: 'her' },
+  { text: 'Oil the hinges', done: true, whose: 'the-neighbor' },
+];
+const marked = (over = {}) => makeSnap({ values: { items: LINES }, last: { added: [], removed: [], ticked: [], unticked: [] }, ...over });
+const T = 'h_q7m2x9k4ta';
+/** A made-up server with one list. `say(b)` answers a change: a list of lines is saved, a Response goes out as it is, an Error breaks the line. */
+async function withList(d, first, say) {
+  const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+  const clock = fakeClock(), at = { now: first, posts: [] };
+  const store = new NovieThingsStore({
+    ...clock, debounceMs: 250, pollMs: 60_000,
+    fetch: async (url, init) => {
+      if (init?.method !== 'POST') return url.includes('/things') ? jsonRes({ things: [at.now] }) : jsonRes(at.now);
+      const b = JSON.parse(init.body);
+      at.posts.push(b);
+      const said = await say(b, at);
+      if (said instanceof Error) throw said;
+      if (said instanceof Response) return said;
+      at.now = { ...at.now, rev: at.now.rev + 1, by: 'him', back: true, values: { items: said } };
+      return jsonRes(at.now);
+    },
+  });
+  store.openThing(T);
+  await d.settle(20);
+  return { store, clock, at, items: () => store.valuesFor(T).items };
+}
+
+test('whose: every mark stands there in words; hers and an unknown one can not be pressed and say why; a list without marks shows none', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const { store, clock, at, items } = await withList(d, marked(), (b) => b.set.items);
+    await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+    await d.settle(20);
+    const rows = d.qa('[data-novie-thing-item]');
+    assert.deepEqual(rows.map((r) => r.querySelector('[data-novie-thing-whose]')?.textContent ?? null), [null, 'Yours', 'Novie’s', 'Whose line isn’t known'], 'in words, never by color alone');
+    assert.deepEqual(rows.map((r) => r.getAttribute('aria-disabled')), [null, null, 'true', 'true']);
+    const why = (r) => d.w.document.getElementById(r.getAttribute('aria-describedby') ?? '')?.textContent ?? null;
+    assert.deepEqual(rows.map(why), [null, null, 'Only Novie can tick this line.', 'This page doesn’t know whose line this is, so you can’t tick it here.']);
+
+    // Pressed all the same: nothing moves, nothing is sent.
+    const before = JSON.stringify(items());
+    for (const r of [rows[2], rows[3]]) await d.act(async () => { r.click(); });
+    clock.fireDebounce();
+    await d.settle(20);
+    assert.equal(JSON.stringify(items()), before);
+    assert.equal(at.posts.length, 0);
+    assert.equal(store.snapshot().conflicts[T], undefined, 'a press that can do nothing is no change that failed');
+
+    // His own and theirs go, and every mark goes out as it was told.
+    for (const r of [rows[0], rows[1]]) await d.act(async () => { r.click(); });
+    clock.fireDebounce();
+    await d.settle(20);
+    assert.deepEqual(at.posts[0].set.items, [
+      { text: 'Measure the floor', done: true },
+      { text: 'Pick the color of the door', done: true, whose: 'him' },
+      { text: 'Look up when the paint is dry', done: false, whose: 'her' },
+      { text: 'Oil the hinges', done: true, whose: 'unknown' },
+    ]);
+
+    // An old list, or one that says `both`: as it always was.
+    at.now = makeSnap({ rev: 9, last: { added: [], removed: [], ticked: [], unticked: [] }, values: { items: [{ text: 'Four posts', done: false }, { text: 'Screws', done: false, whose: 'both' }] } });
+    await d.act(async () => { await store.fetchOne(T); });
+    assert.equal(d.qa('[data-novie-thing-whose], [data-whose], [aria-disabled], .nt-thing-item-meta, [data-novie-thing-for]').length, 0);
+    assert.deepEqual(items(), [{ text: 'Four posts', done: false }, { text: 'Screws', done: false }]);
+    store.dispose();
+  });
+});
+
+test('whose: "only mine" is offered only where her side keeps it, starts at "for both", and is kept through a conflict and a queue', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    let refuse = false, hold = null;
+    const { store, at, items } = await withList(d, makeSnap(), async (b, now) => {
+      if (hold) await hold;
+      if (refuse) return jsonRes({ event: 'error', code: 'bad_thing' }, 422);
+      return b.base === now.now.rev ? b.set.items : jsonRes({ changed: true, ...now.now }, 409);
+    });
+    await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+    const type = (text) => d.act(async () => { store.setInput(T, 'items', text); });
+    const choice = () => d.qa('[data-novie-thing-for]').map((l) => `${l.textContent}${l.querySelector('[role=radio]').getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+    await type('Birthday card');
+    assert.deepEqual(choice(), [], 'an older door: no choice');
+    await d.act(async () => { store.syncMarks(true); });
+    assert.deepEqual(choice(), ['For both of us*', 'Only mine']);
+    await type('');
+    assert.deepEqual(choice(), [], 'nothing written, nothing to choose');
+
+    // Only her door's own word counts, not a mark that stands in a list.
+    await d.act(async () => { store.syncMarks(false); });
+    at.now = marked();
+    await type('Birthday card');
+    await d.act(async () => { await store.fetchOne(T); });
+    assert.deepEqual([d.qa('[data-novie-thing-whose]').length, choice()], [3, []]);
+    at.now = makeSnap({ rev: 2 });
+    await d.act(async () => { await store.fetchOne(T); store.syncMarks(true); });
+
+    // Somebody was faster: made again, it is still only his.
+    await type('Birthday card');
+    await d.act(async () => { d.q('[data-novie-thing-for="him"] [role=radio]').click(); });
+    assert.deepEqual(choice(), ['For both of us', 'Only mine*']);
+    at.now = makeSnap({ rev: 3 });
+    await d.act(async () => { store.addItem(T, 'items', 'Birthday card'); });
+    await d.settle(30);
+    assert.match(d.q('[data-novie-thing-conflict]').textContent, /added “Birthday card \(Yours\)”/);
+    assert.equal(items().length, 3, 'not saved, so it does not stand there');
+    await d.act(async () => { store.repeatConflict(T); });
+    await d.settle(30);
+    assert.deepEqual(at.now.values.items.at(-1), { text: 'Birthday card', done: false, whose: 'him' });
+
+    // One waits behind another: each keeps its own.
+    let go; hold = new Promise((r) => { go = r; });
+    await d.act(async () => {
+      store.addItem(T, 'items', 'Paint');
+      store.setMine(T, 'items', true);
+      store.addItem(T, 'items', 'Present');
+      go(); hold = null;
+    });
+    await d.settle(40);
+    assert.deepEqual(at.now.values.items.slice(-2), [{ text: 'Paint', done: false }, { text: 'Present', done: false, whose: 'him' }], 'the next one starts at "for both"');
+
+    // Added and ticked in one go: the line is saved first, then his tick.
+    const sent = at.posts.length;
+    hold = new Promise((r) => { go = r; });
+    await d.act(async () => {
+      store.addItem(T, 'items', 'Glue');
+      store.setMine(T, 'items', true);
+      store.addItem(T, 'items', 'Tape');
+      store.toggle(T, 'items', items().length - 1);
+      go(); hold = null;
+    });
+    await d.settle(60);
+    assert.deepEqual(at.posts.slice(sent).map((b) => { const x = b.set.items.at(-1); return `${x.text} ${x.done}`; }), ['Glue false', 'Tape false', 'Tape true']);
+    assert.deepEqual([at.now.values.items.at(-1), store.snapshot().conflicts[T]], [{ text: 'Tape', done: true, whose: 'him' }, undefined]);
+
+    // Refused: his words and his choice are back in the box, and the list shows nothing that wasn't saved.
+    refuse = true;
+    const saved = items().length;
+    await d.act(async () => { store.setMine(T, 'items', true); store.addItem(T, 'items', 'Ribbon'); });
+    await d.settle(30);
+    assert.deepEqual([store.snapshot().inputs[T].items, choice(), items().length], ['Ribbon', ['For both of us', 'Only mine*'], saved]);
+    assert.match(d.q('[data-novie-thing-notice="bad_thing"]').textContent, /didn’t fit/);
+    store.dispose();
+  });
+});
+
+test('whose: a line that becomes hers while his tick waits: the tick never goes out, and he is told', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    for (const whose of ['her', 'somebody']) {
+      const { store, clock, at, items } = await withList(d, makeSnap({ values: { items: [{ text: 'Four posts', done: false }, { text: 'Screws', done: false }] } }), (b, now) => (b.base === now.now.rev ? b.set.items : jsonRes({ changed: true, ...now.now }, 409)));
+      await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+      await d.act(async () => { store.toggle(T, 'items', 0); });
+      at.now = makeSnap({ rev: 2, values: { items: [{ text: 'Four posts', done: false, whose }, { text: 'Screws', done: false }] } });
+      await d.act(async () => { await store.fetchOne(T); });
+      assert.equal(items()[0].done, false);
+      clock.fireDebounce();
+      await d.settle(30);
+      assert.equal(at.posts.length, 0, 'it was sent all the same');
+      assert.equal(d.q('[data-novie-thing-conflict]').querySelector('p').textContent, 'Not your line to tick any more, so your change wasn’t saved: Four posts');
+      assert.equal(d.q('[data-novie-thing-repeat]'), null);
+      await d.act(async () => { store.dismissConflict(T); });
+
+      // The same, found out only by her door.
+      await d.act(async () => { store.toggle(T, 'items', 1); });
+      at.now = makeSnap({ rev: 3, values: { items: [{ text: 'Four posts', done: false, whose }, { text: 'Screws', done: false, whose }] } });
+      clock.fireDebounce();
+      await d.settle(30);
+      assert.deepEqual([at.posts.length, items()[1].done], [1, false]);
+      assert.deepEqual([store.snapshot().conflicts[T].notHis, store.snapshot().conflicts[T].canRepeat], [['Screws'], false]);
+
+      // She gives it back: he may make it again, and it doesn't go by itself.
+      at.now = makeSnap({ rev: 4, values: { items: [{ text: 'Four posts', done: false, whose }, { text: 'Screws', done: false }] } });
+      await d.act(async () => { await store.fetchOne(T); });
+      await d.settle(30);
+      assert.deepEqual([at.posts.length, store.snapshot().conflicts[T].canRepeat], [1, true]);
+      await d.act(async () => { store.repeatConflict(T); });
+      await d.settle(30);
+      assert.deepEqual(at.now.values.items[1], { text: 'Screws', done: true });
+      store.dispose();
+      await d.unmount?.();
+    }
+  });
+});
+
+test('whose: a refused tick is put back and called refused, never that Novie changed something', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const { store, clock, items } = await withList(d, makeSnap(), () => jsonRes({ event: 'error', code: 'bad_thing' }, 422));
+    await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+    await d.act(async () => { store.toggle(T, 'items', 1); });
+    clock.fireDebounce();
+    await d.settle(30);
+    assert.equal(items()[1].done, false, 'the box shows what is saved');
+    assert.equal(d.q('[data-novie-thing-conflict="refused"] p').textContent, 'That wasn’t accepted. Not saved: ticked “Screws, 5 x 60 mm”');
+    store.dispose();
+  });
+});
+
+test('whose: the line broke on "only mine": the same words for both are not his line; one for both counts, also when she took it over since', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    for (const [mine, stands, saved] of [[true, undefined, false], [true, 'him', true], [false, undefined, true], [false, 'her', true]]) {
+      const { store, at } = await withList(d, makeSnap(), (b, now) => {
+        now.now = { ...now.now, rev: 3, by: 'her', values: { items: [...now.now.values.items, { text: 'Card', done: false, ...(stands ? { whose: stands } : {}) }] } };
+        return new Error('line broke');
+      });
+      store.setMine(T, 'items', mine);
+      store.addItem(T, 'items', 'Card');
+      await d.settle(40);
+      assert.equal(at.posts.length, 1);
+      assert.equal(store.snapshot().conflicts[T]?.kind, saved ? undefined : 'uncertain', `only mine: ${mine}, stands as ${stands}`);
+      store.dispose();
+    }
+  });
+});
+
+test('a line he adds is scrolled to at once, as one of hers is; what he can not add moves nothing', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const two = { look: { title: 'Two lists', parts: [{ kind: 'list', name: 'items' }, { kind: 'list', name: 'more' }] }, values: { items: [{ text: 'Four posts', done: false }], more: [{ text: 'Screws', done: false }] } };
+    for (const [part, over] of [['items', {}], ['items', two], ['more', two]]) {
+      const { store, at } = await withList(d, makeSnap(over), () => new Promise(() => {}));
+      const seen = [], proto = d.w.HTMLElement.prototype, was = proto.scrollIntoView;
+      proto.scrollIntoView = function scrolled() { seen.push(this.querySelector('.nt-thing-item-text')?.textContent); };
+      try {
+        await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+        await d.settle(20);
+        const add = async (text) => {
+          await d.act(async () => { store.setInput(T, part, text); });
+          await d.act(async () => { d.q(`[data-novie-thing-add="${part}"]`).closest('form').dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); });
+        };
+        await add('   ');
+        assert.deepEqual(seen, []);
+        await add('Wood glue');
+        assert.equal(at.now.rev, 1, 'nothing is saved yet');
+        assert.deepEqual(seen, ['Wood glue']);
+        await add('Tape');
+        assert.deepEqual(seen, ['Wood glue', 'Tape']);
+      } finally { proto.scrollIntoView = was; store.dispose(); }
+    }
+  });
+});
+
+test('the sheet takes its own height back when the keyboard goes, also after the window has changed its size', async () => {
+  for (const turned of [false, true]) await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const { store } = await withList(d, makeSnap(), (b) => b.set.items);
+    const vv = Object.assign(new d.w.EventTarget(), { height: 852, width: 390, scale: 1, offsetTop: 0 });
+    d.w.visualViewport = vv; d.w.innerHeight = 852;
+    const proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
+    proto.getBoundingClientRect = function box() { return this.matches('[data-novie-thing-pane]') ? { x: 0, y: 300, top: 300, bottom: 852, left: 0, right: 390, width: 390, height: parseFloat(this.style.height) || 552 } : rect.call(this); };
+    try {
+      await d.mount(d.React.createElement(NovieThingHost, { store, side: false }));
+      await d.settle(50);
+      const sheet = d.q('[data-novie-thing-pane="sheet"]');
+      const seen = async (height) => { vv.height = height; await d.act(async () => { vv.dispatchEvent(new d.w.Event('resize')); }); await d.settle(60); return sheet.style.height; };
+      if (turned) for (const wide of [700, 390]) { d.w.innerWidth = wide; await d.act(async () => { d.w.dispatchEvent(new d.w.Event('resize')); }); await d.settle(20); }
+      await d.act(async () => { d.q('[data-novie-thing-add]').focus(); });
+      assert.notEqual(await seen(480), '', 'the drawer makes room for the keyboard');
+      await d.act(async () => { d.w.document.activeElement.blur(); });
+      assert.equal(await seen(852), '', `turned: ${turned}`);
+    } finally { proto.getBoundingClientRect = rect; }
+    await d.act(async () => { store.closeThing(); });
+    await d.settle(50);
+    store.dispose();
+  });
+});
