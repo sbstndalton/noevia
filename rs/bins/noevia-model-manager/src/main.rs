@@ -522,13 +522,17 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(feature = "native-downloads")]
     let downloads = match downloads_roots.as_ref() {
-        Some(roots) => Some(noevia_model_manager::downloads::Downloads::new(
-            noevia_model_manager::downloads::Config::production(
-                roots.models.clone(),
-                &roots.data,
-                roots.concurrent,
-            ),
-        )?),
+        Some(roots) => {
+            let table = noevia_model_manager::downloads::Downloads::new(
+                noevia_model_manager::downloads::Config::production(
+                    roots.models.clone(),
+                    &roots.data,
+                    roots.concurrent,
+                ),
+            )?;
+            table.resume_saved();
+            Some(table)
+        }
         None => None,
     };
     #[cfg(feature = "native-download-plan")]

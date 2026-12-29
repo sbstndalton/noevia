@@ -38,7 +38,7 @@ import { AiSurface } from './Ai';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
-import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, fetchDownloadState, HandTunedError, pauseDownloadJob, resumeDownloadJob, type DownloadJob } from '../data/engine-api';
 import { downloadErrorKey } from '../data/download-errors';
 import { createDownloadWatcher, reconcileDownloads } from '../data/download-setup';
 import { DOWNLOADS_CHANGED, fetchTuneQueue, notifyDownloadsChanged, startQueuedTune } from '../data/model-catalog';
@@ -338,13 +338,18 @@ const HEAT = ['bg-selected', 'bg-brand/25', 'bg-brand/50', 'bg-brand/75', 'bg-br
 
 /* ── The tabs: the server's own numbers, an honest empty state when there is nothing. ── */
 
-const jobStatus = (status: string): string => (status === 'queued' ? t('engine.job.queued') : status === 'done' ? t('engine.job.done') : status === 'canceled' || status === 'cancelled' ? t('engine.job.cancelled') : status);
+const jobStatus = (status: string): string => (status === 'queued' ? t('engine.job.queued') : status === 'paused' ? t('ai.dl.paused') : status === 'done' ? t('engine.job.done') : status === 'canceled' || status === 'cancelled' ? t('engine.job.cancelled') : status);
+const DL_ASK_BYTES = 1e9;
+const dlSize = (bytes: number) => formatSizeGB(bytes / 1e9);
+const dlNumGB = (bytes: number) => formatFixed(bytes / 1e9, 1);
 
 function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished?: () => void; refreshKey?: number; now?: boolean }) {
   const t = useT();
-  const { data: jobs, error, status, reload } = usePolled(fetchDownloadJobs, 3000, (v) => v.some((j) => j.status === 'queued' || j.status === 'downloading'));
+  const { data: dlState, error, status, reload } = usePolled(fetchDownloadState, 3000, (v) => v.jobs.some((j) => j.status === 'queued' || j.status === 'downloading'));
+  const jobs = dlState?.jobs ?? null;
+  const canPause = dlState?.canPause === true;
   const [failure, setFailure] = useState('');
-  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [busy, setBusy] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume' } | null>(null);
   const [asking, setAsking] = useState<DownloadJob | null>(null);
   const [setUp, setSetUp] = useState<Notice | null>(null);
   // A new download was queued or updated elsewhere: read the list again (the page keeps this list mounted, so what it is watching and its messages stay).
@@ -368,40 +373,91 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
   if (error && !jobs) return <p role="alert" className="rounded-lg bg-surface px-3 py-4 text-sm text-fg-muted">{error}</p>;
   if (!jobs) return now ? null : <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
   const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
-  over.current ??= new Set(jobs.filter((j) => !running(j)).map((j) => j.id));
-  const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j) && (!now || !over.current!.has(j.id))).slice(0, 5)];
+  const paused = (j: DownloadJob) => j.status === 'paused';
+  const activeOrPaused = (j: DownloadJob) => running(j) || paused(j);
+  over.current ??= new Set(jobs.filter((j) => !activeOrPaused(j)).map((j) => j.id));
+  const shown = [...jobs.filter(activeOrPaused), ...jobs.filter((j) => !activeOrPaused(j) && (!now || !over.current!.has(j.id))).slice(0, 5)];
   if (now && !shown.length && !setUp && !error) return null;
   const pollStopped = status === 401 || status === 403;
-  const cancel = (id: string) => { if (cancelling) return; setFailure(''); setCancelling(id); void cancelDownloadJob(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('engine.dl.cancelFailed')))).finally(() => { setCancelling(null); setAsking(null); }); };
+  const runAct = (id: string, kind: 'cancel' | 'pause' | 'resume', fn: () => Promise<void>, fallback: string) => {
+    if (busy) return;
+    setFailure(''); setBusy({ id, kind });
+    void fn().then(() => { notifyDownloadsChanged(); reload(); }).catch((e: unknown) => {
+      const code = (e as { code?: string })?.code;
+      setFailure(code === 'no_space' ? t('ai.dl.errDiskFull') : code === 'file_changed' ? t('ai.dl.errChanged') : plainError(e, fallback));
+      reload();
+    }).finally(() => { setBusy(null); setAsking(null); });
+  };
   const jobName = (j: DownloadJob) => j.filename || j.repo;
+  const statusText = (j: DownloadJob) => {
+    if (j.status === 'downloading') return `${Math.round(j.pct)}%${j.etaH ? ` · ${j.etaH}` : ''}`;
+    if (j.status === 'paused') return j.bytes ? t('ai.dl.pausedOf', { done: dlNumGB(j.done ?? 0), total: dlSize(j.bytes) }) : t('ai.dl.pausedSoFar', { done: dlSize(j.done ?? 0) });
+    if (j.status === 'error') {
+      const k = downloadErrorKey(j.error);
+      if (canPause && (j.done ?? 0) > 0) {
+        if (k === 'ai.dl.errChanged' || j.changed) return t('ai.dl.errChangedKept', { done: dlSize(j.done ?? 0) });
+        if (k === 'ai.dl.errRangesIgnored') return t('ai.dl.errRangesIgnoredKept', { done: dlSize(j.done ?? 0) });
+        if (k === 'ai.dl.errNetwork' || k === 'ai.dl.errTimeout') return j.bytes ? t('ai.dl.lostKeptOf', { done: dlNumGB(j.done ?? 0), total: dlSize(j.bytes) }) : t('ai.dl.lostKept', { done: dlSize(j.done ?? 0) });
+      }
+      return t(k);
+    }
+    return jobStatus(j.status);
+  };
   return (
     <div data-engine-downloads="" className={cn('flex flex-col gap-4', now && 'rounded-lg bg-surface p-4')}>
       <h2 className="text-sm font-medium">{t('engine.dl.title')}</h2>
       {shown.length === 0 && <p className="text-sm text-fg-subtle">{t('engine.dl.none')}</p>}
       {error && <p role="alert" data-dl-poll-error className="text-sm text-danger">{t(pollStopped ? 'ai.dl.pollStopped' : 'ai.dl.pollLost')}</p>}
       {setUp && <p role={setUp.ok ? 'status' : 'alert'} className={cn('text-sm', setUp.ok ? 'text-fg-muted' : 'text-danger')}>{setUp.text}</p>}
-      {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
-      {shown.map((j) => (
-        <div key={j.id} className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2 text-sm">
-            <span className="flex-1 truncate" title={j.repo}>{jobName(j)}</span>
-            <span className={cn('text-xs', j.status === 'error' ? 'text-danger' : 'text-fg-subtle')}>
-              {j.status === 'downloading' ? `${Math.round(j.pct)}%${j.etaH ? ` · ${j.etaH}` : ''}` : j.status === 'error' ? t(downloadErrorKey(j.error)) : jobStatus(j.status)}
-            </span>
-            {running(j) && <Button size="icon-sm" variant="ghost" disabled={cancelling !== null} aria-label={t('engine.dl.cancelName', { name: jobName(j) })} onClick={() => { setFailure(''); setAsking(j); }}><X /></Button>}
+      {failure && <p role="alert" data-dl-failure className="text-sm text-danger break-words">{failure}</p>}
+      {shown.map((j) => {
+        const name = jobName(j);
+        const canContinue = canPause && (paused(j) || (j.status === 'error' && (j.done ?? 0) > 0));
+        const restartOnly = canContinue && (j.changed === true || downloadErrorKey(j.error) === 'ai.dl.errChanged' || downloadErrorKey(j.error) === 'ai.dl.errRangesIgnored');
+        const busyHere = busy?.id === j.id;
+        return (
+          <div key={j.id} data-dl-job={j.id} data-job-status={j.status} className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 truncate" title={j.repo}>{name}</span>
+              <span className={cn('text-xs tabular-nums break-words', j.status === 'error' ? 'text-danger' : 'text-fg-subtle')}>
+                {statusText(j)}
+              </span>
+              {(running(j) || canContinue) && (
+                <Button size="icon-sm" variant="ghost" className="min-h-touch min-w-touch sm:min-h-0 sm:min-w-0" disabled={busy !== null} aria-label={t('engine.dl.cancelName', { name })}
+                  onClick={() => { setFailure(''); setAsking(j); }}><X /></Button>
+              )}
+            </div>
+            {(j.status === 'downloading' || j.status === 'paused') && (
+              <Progress value={j.bytes ? Math.min(100, ((j.done ?? 0) / j.bytes) * 100) : j.pct} aria-label={t('engine.dl.progressName', { name: j.filename })} />
+            )}
+            {canPause && (running(j) || canContinue) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {running(j) && (
+                  <Button size="sm" variant="outline" className="min-h-touch sm:min-h-0" data-dl-pause disabled={busy !== null} aria-label={t('ai.dl.pauseName', { name })}
+                    onClick={() => runAct(j.id, 'pause', () => pauseDownloadJob(j.id), t('ai.dl.pauseFailed'))}>
+                    {busyHere && busy.kind === 'pause' ? t('ai.dl.pausing') : t('ai.dl.pause')}
+                  </Button>
+                )}
+                {canContinue && (
+                  <Button size="sm" variant="outline" className="min-h-touch sm:min-h-0" data-dl-resume disabled={busy !== null} aria-label={t(restartOnly ? 'ai.dl.startOverName' : 'ai.dl.resumeName', { name })}
+                    onClick={() => runAct(j.id, 'resume', () => resumeDownloadJob(j.id, restartOnly ? { restart: true } : undefined), t('ai.dl.resumeFailed'))}>
+                    {busyHere && busy.kind === 'resume' ? t('ai.dl.resuming') : t(restartOnly ? 'ai.dl.startOver' : 'ai.dl.resume')}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
-          {j.status === 'downloading' && <Progress value={j.pct} aria-label={t('engine.dl.progressName', { name: j.filename })} />}
-        </div>
-      ))}
-      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !cancelling) setAsking(null); }}>
+        );
+      })}
+      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !busy) setAsking(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="break-words">{t('engine.dl.cancelTitle', { name: asking ? jobName(asking) : '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('engine.dl.cancelBody')}</AlertDialogDescription>
+            <AlertDialogDescription>{asking && (asking.done ?? 0) > DL_ASK_BYTES ? t('ai.dl.deleteKeptBody', { done: dlSize(asking.done ?? 0) }) : t('engine.dl.cancelBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={cancelling !== null}>{t('engine.dl.keepGoing')}</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} disabled={cancelling !== null} onClick={(e) => { e.preventDefault(); if (asking) cancel(asking.id); }}>{cancelling ? t('engine.dl.cancelling') : t('engine.dl.cancelConfirm')}</AlertDialogAction>
+            <AlertDialogCancel className="min-h-touch" disabled={busy !== null}>{t('engine.dl.keepGoing')}</AlertDialogCancel>
+            <AlertDialogAction className={cn(buttonVariants({ variant: 'destructive' }), 'min-h-touch')} disabled={busy !== null} onClick={(e) => { e.preventDefault(); if (asking) runAct(asking.id, 'cancel', () => cancelDownloadJob(asking.id), t('engine.dl.cancelFailed')); }}>{busy?.kind === 'cancel' ? t('engine.dl.cancelling') : t('engine.dl.cancelConfirm')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

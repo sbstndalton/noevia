@@ -81,17 +81,22 @@ impl Ready {
 }
 
 async fn cancel_jobs(state: Arc<StateData>) {
-    // Cancellation takes job mutexes: account for their actual worker lifetime and include any
-    // lock contention in the same deadline, rather than blocking before the grace timer starts.
+    // Cancellation/shutdown takes job mutexes: account for their actual worker lifetime and
+    // include any lock contention in the same deadline, rather than blocking before the grace
+    // timer starts. Downloads use shutdown_all so parts and pause state survive clean restarts.
+    let table = state.downloads.clone();
     let _ = crate::work::spawn_blocking(move || {
         if let Some(runner) = state.bench_runner.as_ref() {
             runner.cancel();
         }
         if let Some(table) = state.downloads.as_ref() {
-            table.cancel_all();
+            table.signal_shutdown_all();
         }
     })
     .await;
+    if let Some(table) = table {
+        table.wait_stopped(Duration::from_secs(3)).await;
+    }
 }
 
 #[cfg(test)]

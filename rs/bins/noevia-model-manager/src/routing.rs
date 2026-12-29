@@ -86,6 +86,9 @@ const ROUTES: &[(&str, &str)] = &[
     // Engine Live (native only).
     ("GET", "/api/v1/devices"),
     ("GET", "/api/v1/engine-slots"),
+    // Download pause and resume (native only).
+    ("POST", "/api/v1/downloads/{job_id}/pause"),
+    ("POST", "/api/v1/downloads/{job_id}/resume"),
 ];
 fn matches(pattern: &str, path: &str) -> Option<String> {
     // Python regex '$' also matches before one final newline. A final dynamic

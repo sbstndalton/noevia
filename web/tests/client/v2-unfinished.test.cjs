@@ -417,7 +417,7 @@ test('a failed poll keeps the last good data and retries; an access error does n
 test('Cancel download is disabled while a cancel is in flight; job errors go through plainError or plain copy; Diary clears its error per month', () => {
   const src = read('surfaces', 'Engine.tsx');
   const tuneSrc = read('surfaces', 'EngineAutoTune.tsx');
-  assert.match(src, /disabled=\{cancelling !== null\}/);
+  assert.match(src, /disabled=\{(?:cancelling|busy) !== null\}/);
   assert.match(src, /plainError\(new Error\(j\.error\)|t\(downloadErrorKey\(j\.error\)\)/);
   assert.match(tuneSrc, /t\('engine\.tune\.problem'\)/);
   assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setMonthError\(''\);/, 'a month change clears only the month error, not the month-list error');

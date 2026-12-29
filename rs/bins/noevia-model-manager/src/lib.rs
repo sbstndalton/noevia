@@ -3305,6 +3305,8 @@ pub enum DownloadRoute {
     List,
     Start,
     Cancel(String),
+    Pause(String),
+    Resume(String),
     Clear,
 }
 
@@ -3347,6 +3349,12 @@ pub fn downloads_route(method: &Method, path: &str) -> Option<DownloadRoute> {
         ("POST", ["", "api", "v1", "downloads", id, "cancel"]) => {
             segment(id).map(DownloadRoute::Cancel)
         }
+        ("POST", ["", "api", "v1", "downloads", id, "pause"]) => {
+            segment(id).map(DownloadRoute::Pause)
+        }
+        ("POST", ["", "api", "v1", "downloads", id, "resume"]) => {
+            segment(id).map(DownloadRoute::Resume)
+        }
         ("POST", ["", "api", "v1", "sections", name, "draft-heads", "download"]) => {
             segment(name).map(|_| DownloadRoute::Start)
         }
@@ -3377,6 +3385,77 @@ async fn native_downloads(
         DownloadRoute::List => json_bytes(StatusCode::OK, table.list()),
         DownloadRoute::Cancel(id) => {
             json_bytes(StatusCode::OK, format!("{{\"ok\":{}}}", table.cancel(&id)))
+        }
+        DownloadRoute::Pause(id) => match table.pause(&id).await {
+            downloads::PauseOutcome::Paused => {
+                json_bytes(StatusCode::OK, r#"{"ok":true,"status":"paused"}"#)
+            }
+            downloads::PauseOutcome::NotFound => json_bytes(
+                StatusCode::NOT_FOUND,
+                r#"{"ok":false,"error":"Download not found."}"#,
+            ),
+            downloads::PauseOutcome::NotPausable => json_bytes(
+                StatusCode::CONFLICT,
+                r#"{"ok":false,"error":"Download is not running."}"#,
+            ),
+        },
+        DownloadRoute::Resume(id) => {
+            let restart = to_bytes(req.into_body(), 16 * 1024)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("restart").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false);
+            match table.resume(&id, restart).await {
+                downloads::ResumeOutcome::Resumed => {
+                    json_bytes(StatusCode::OK, r#"{"ok":true,"status":"queued"}"#)
+                }
+                downloads::ResumeOutcome::NotFound => json_bytes(
+                    StatusCode::NOT_FOUND,
+                    r#"{"ok":false,"error":"Download not found."}"#,
+                ),
+                downloads::ResumeOutcome::NotResumable => json_bytes(
+                    StatusCode::CONFLICT,
+                    r#"{"ok":false,"error":"Download is not paused."}"#,
+                ),
+                downloads::ResumeOutcome::Deleting => {
+                    detail(StatusCode::CONFLICT, downloads::DELETE_IN_PROGRESS)
+                }
+                downloads::ResumeOutcome::FileChanged {
+                    saved_bytes,
+                    new_bytes,
+                } => json_bytes(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "file_changed",
+                        "error": "The file changed at the publisher. Start over to download the new file.",
+                        "savedBytes": saved_bytes,
+                        "newBytes": new_bytes,
+                    })
+                    .to_string(),
+                ),
+                downloads::ResumeOutcome::NoSpace { needed, free } => json_bytes(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "no_space",
+                        "error": "Not enough free space to continue this download.",
+                        "neededBytes": needed.to_string(),
+                        "freeBytes": free.to_string(),
+                    })
+                    .to_string(),
+                ),
+                downloads::ResumeOutcome::Failed(err) => json_bytes(
+                    StatusCode::BAD_GATEWAY,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "check_failed",
+                        "error": err,
+                    })
+                    .to_string(),
+                ),
+            }
         }
         DownloadRoute::Clear => {
             json_bytes(StatusCode::OK, format!("{{\"cleared\":{}}}", table.clear()))
@@ -3523,6 +3602,19 @@ fn download_plan_response_with_setups(
                     "too many downloads are held; clear the finished ones",
                 )
             }
+            downloads::Queued::NoSpace { needed, free } => {
+                return json_bytes(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "no_space",
+                        "error": "Not enough free space on the models disk.",
+                        "neededBytes": needed.to_string(),
+                        "freeBytes": free.to_string(),
+                    })
+                    .to_string(),
+                );
+            }
         }
     }
     json_bytes(code, plan.body)
@@ -3545,6 +3637,19 @@ fn download_plan_response(table: &Arc<downloads::Downloads>, plan: downloads::Pl
                     StatusCode::SERVICE_UNAVAILABLE,
                     "too many downloads are held; clear the finished ones",
                 )
+            }
+            downloads::Queued::NoSpace { needed, free } => {
+                return json_bytes(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "no_space",
+                        "error": "Not enough free space on the models disk.",
+                        "neededBytes": needed.to_string(),
+                        "freeBytes": free.to_string(),
+                    })
+                    .to_string(),
+                );
             }
         }
     }

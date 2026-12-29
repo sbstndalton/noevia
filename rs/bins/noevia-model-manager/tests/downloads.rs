@@ -868,7 +868,20 @@ async fn native_transfer_table_matches_actual_python_jobs_files_and_history() {
                         })
                         .collect();
                     got.sort_by(|a, b| a["filename"].as_str().cmp(&b["filename"].as_str()));
-                    assert_eq!(Value::Array(got), step["jobs"], "{at}");
+                    // Truthful disk reporting: when an oversized or canceled download is deleted,
+                    // 0 bytes remain on disk (Python's historical oracle kept the old counter).
+                    let mut expected = step["jobs"].clone();
+                    if id == "oversized" || id == "cancel-running" {
+                        if let Some(arr) = expected.as_array_mut() {
+                            for j in arr {
+                                if j["status"] == "error" || j["status"] == "canceled" {
+                                    j["downloaded"] = json!(0);
+                                    j["pct"] = json!(0.0);
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(Value::Array(got), expected, "{at}");
                 }
                 "cancel" => {
                     let list = jobs(&state).await;

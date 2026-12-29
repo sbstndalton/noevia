@@ -1,9 +1,10 @@
 //! `DownloadManager._run`, `_stream`, `_stream_parallel`, `_stream_single`, `_verify_size` and
 //! the validator files, with httpx's redirect handling and `_authorize_request` (the token goes
 //! only to the token origin, re-decided for every hop).
-use super::{pyfmt, Chunk, Downloads, Job};
+use super::{pyfmt, Chunk, Control, Downloads, Job};
 use futures_util::StreamExt;
 use rustix::fs::{AtFlags, Mode, OFlags};
+use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::fd::{AsFd, OwnedFd},
@@ -34,7 +35,7 @@ const MAX_DEPTH: usize = 4096;
 pub(super) struct Place {
     dir: OwnedFd,
     dest: String,
-    temp: String,
+    pub(super) temp: String,
     validator: String,
 }
 
@@ -138,7 +139,7 @@ pub(super) fn make_parents(root: &str, dest: &str) -> Result<bool, std::io::Erro
 
 impl Place {
     /// `None` when the directory is not inside `root` (or the names cannot be used).
-    fn open(root: &str, dest: &str) -> Result<Option<Self>, std::io::Error> {
+    pub(super) fn open(root: &str, dest: &str) -> Result<Option<Self>, std::io::Error> {
         let path = std::path::Path::new(dest);
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Ok(None);
@@ -172,18 +173,18 @@ impl Place {
     }
 
     /// The `.download` file's size, without following a link.
-    fn temp_len(&self) -> Result<u64, std::io::Error> {
+    pub(super) fn temp_len(&self) -> Result<u64, std::io::Error> {
         let st = rustix::fs::statat(&self.dir, self.temp.as_str(), AtFlags::SYMLINK_NOFOLLOW)
             .map_err(io)?;
         #[allow(clippy::cast_sign_loss)]
         Ok(st.st_size as u64)
     }
 
-    fn remove(&self, name: &str) {
+    pub(super) fn remove(&self, name: &str) {
         let _ = rustix::fs::unlinkat(&self.dir, name, AtFlags::empty());
     }
 
-    fn drop_validator(&self) {
+    pub(super) fn drop_validator(&self) {
         self.remove(&self.validator);
     }
 
@@ -261,12 +262,71 @@ impl Http {
     }
 }
 
-/// How a transfer ended early: the job's cancel, or Python's `"{type}: {message}"`. `Fatal`
-/// is an exception that is not an `httpx.HTTPError` (the HEAD does not swallow it).
+/// How a transfer ended early: the job's cancel/pause/shutdown, or Python's `"{type}: {message}"`.
+/// `Fatal` is an exception that is not an `httpx.HTTPError` (the HEAD does not swallow it).
 enum Stop {
     Cancelled,
+    Paused,
+    Shutdown,
     Failed(String),
     Fatal(String),
+}
+
+fn control_stop(ctrl: Control) -> Stop {
+    match ctrl {
+        Control::Pause => Stop::Paused,
+        Control::Shutdown => Stop::Shutdown,
+        _ => Stop::Cancelled,
+    }
+}
+
+pub(super) struct HeadInfo {
+    pub(super) total: i64,
+    pub(super) validator: String,
+    pub(super) sha256: Option<String>,
+}
+
+/// Extract a 64-hex SHA-256 from `x-linked-etag` or `etag` if the publisher provides one.
+fn sha256_from_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    for name in ["x-linked-etag", "etag"] {
+        let Some(raw) = header_get(headers, name) else {
+            continue;
+        };
+        let mut s = pyfmt::py_strip(&raw);
+        if let Some(rest) = s.strip_prefix("W/") {
+            s = rest;
+        }
+        let s = s.trim_matches('"');
+        if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(s.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Check whether a publisher's current file matches what was saved before pausing/breaking off.
+pub(super) fn check_same_file(
+    saved_total: i64,
+    saved_validator: &str,
+    saved_sha: Option<&str>,
+    cur_total: i64,
+    cur_validator: &str,
+    cur_sha: Option<&str>,
+) -> Result<(), &'static str> {
+    if saved_total > 0 && cur_total > 0 && saved_total != cur_total {
+        return Err("size changed");
+    }
+    if let (Some(a), Some(b)) = (saved_sha, cur_sha) {
+        if !a.eq_ignore_ascii_case(b) {
+            return Err("sha changed");
+        }
+    }
+    if !saved_validator.is_empty() {
+        if cur_validator.is_empty() || saved_validator != cur_validator {
+            return Err("validator changed");
+        }
+    }
+    Ok(())
 }
 
 fn failed(kind: &str, message: impl std::fmt::Display) -> Stop {
@@ -451,37 +511,80 @@ impl Downloads {
         }
     }
 
-    /// `_run(job)`: one permit of `max_concurrent_downloads`, then the transfer, the size check
-    /// and the rename; any cancel ends it at once, as `task.cancel()` does.
-    pub(super) async fn run(self: Arc<Self>, job: Arc<Job>) {
-        let mut cancel = job.cancel.subscribe();
-        let work = async {
-            let _permit = self
-                .permits
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| failed("RuntimeError", "download slots closed"))?;
-            {
-                let mut s = job.state();
-                s.status = "downloading";
-                s.started_at = Some(self.now());
+    /// Pre-flight `HEAD` used by explicit resume to verify publisher file identity and free space.
+    pub(super) async fn preflight_head(&self, job: &Job) -> Result<HeadInfo, String> {
+        let (head, _resolved) = self
+            .send(&self.http.head, reqwest::Method::HEAD, &job.url, &[])
+            .await
+            .map_err(|s| match s {
+                Stop::Failed(e) | Stop::Fatal(e) => e,
+                _ => "canceled".into(),
+            })?;
+        let status = head.status().as_u16();
+        if status >= 400 {
+            return Err(format!("HTTP {status} from {}", job.url));
+        }
+        let headers = head.headers().clone();
+        Ok(HeadInfo {
+            total: length(&headers),
+            validator: pyfmt::validator(&|name| header_get(&headers, name), self.now()),
+            sha256: sha256_from_headers(&headers),
+        })
+    }
+
+    /// `_run(job)`: one permit of `max_concurrent_downloads`, then the transfer, the size/sha
+    /// checks and the rename; cancel ends it and deletes parts, pause/shutdown stop cleanly and
+    /// keep parts and progress on disk.
+    pub(super) async fn run(self: Arc<Self>, job: Arc<Job>, is_resume: bool) {
+        let mut ctrl = job.control.subscribe();
+        let outcome = {
+            let permit = tokio::select! {
+                biased;
+                ctrl_res = ctrl.wait_for(|c| *c != Control::Run) => Err(control_stop(ctrl_res.map(|c| *c).unwrap_or(Control::Cancel))),
+                p = self.permits.clone().acquire_owned() => p.map_err(|_| failed("RuntimeError", "download slots closed")),
+            };
+            match permit {
+                Err(stop) => Err(stop),
+                Ok(_permit) => {
+                    if *ctrl.borrow() != Control::Run {
+                        Err(control_stop(*ctrl.borrow()))
+                    } else {
+                        {
+                            let mut s = job.state();
+                            s.status = "downloading";
+                            if s.started_at.is_none() {
+                                s.started_at = Some(self.now());
+                            }
+                            s.resume_on_start = true;
+                        }
+                        self.persist();
+                        let res = self.stream(&job, is_resume, &mut ctrl).await;
+                        match res {
+                            Ok(place) => {
+                                if *ctrl.borrow() != Control::Run {
+                                    Err(control_stop(*ctrl.borrow()))
+                                } else {
+                                    // Size and SHA checks before installing (never listed before both pass).
+                                    match self
+                                        .verify_size(&job, &place)
+                                        .and_then(|()| self.verify_sha256(&job, &place))
+                                    {
+                                        Ok(()) => place
+                                            .install()
+                                            .map(|()| place.drop_validator())
+                                            .map_err(|e| os_error(&e, &job.temp, Some(&job.dest))),
+                                        Err(e) => Err(e),
+                                    }
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
             }
-            let place = self.stream(&job).await?;
-            // From here on Python has no await: nothing can interrupt the size check or rename.
-            self.verify_size(&job, &place)?;
-            place
-                .install()
-                .map_err(|e| os_error(&e, &job.temp, Some(&job.dest)))?;
-            place.drop_validator();
-            Ok::<(), Stop>(())
-        };
-        let outcome = tokio::select! {
-            biased;
-            _ = cancel.wait_for(|c| *c) => Err(Stop::Cancelled),
-            r = work => r,
         };
         let now = self.now();
+        let mut record_history = true;
         match outcome {
             Ok(()) => {
                 #[cfg(feature = "native-download-plan")]
@@ -489,6 +592,26 @@ impl Downloads {
                 let mut s = job.state();
                 s.status = "done";
                 s.completed_at = Some(now);
+                s.changed = false;
+                s.resume_on_start = false;
+            }
+            Err(Stop::Paused) => {
+                record_history = false;
+                let disk = self.disk_bytes(&job);
+                let mut s = job.state();
+                s.status = "paused";
+                s.downloaded = disk;
+                s.resume_on_start = false;
+                s.samples.clear();
+            }
+            Err(Stop::Shutdown) => {
+                record_history = false;
+                let disk = self.disk_bytes(&job);
+                let mut s = job.state();
+                s.status = "queued";
+                s.downloaded = disk;
+                s.resume_on_start = true;
+                s.samples.clear();
             }
             Err(Stop::Cancelled) => {
                 #[cfg(feature = "native-download-plan")]
@@ -497,9 +620,13 @@ impl Downloads {
                     let mut s = job.state();
                     s.status = "canceled";
                     s.completed_at = Some(now);
+                    s.downloaded = 0;
+                    s.chunks.clear();
+                    s.validator.clear();
+                    s.expected_sha256 = None;
+                    s.changed = false;
+                    s.resume_on_start = false;
                 }
-                // The handle the transfer opened, else one opened now (a job cancelled while
-                // queued); nothing is removed when the folder is no longer inside.
                 let place = match job.place.get() {
                     Some(place) => Some(place.clone()),
                     None => self.place(&job).ok(),
@@ -512,11 +639,22 @@ impl Downloads {
             Err(Stop::Failed(e) | Stop::Fatal(e)) => {
                 #[cfg(feature = "native-download-plan")]
                 self.finish_pending_setup(&job, false, now).await;
+                let disk = self.disk_bytes(&job);
                 let mut s = job.state();
                 s.status = "error";
+                if e.starts_with("FileChanged:") {
+                    s.changed = true;
+                }
+                s.downloaded = disk;
                 s.error = Some(e);
                 s.completed_at = Some(now);
+                s.resume_on_start = false;
             }
+        }
+        self.persist();
+        job.notify_stopped();
+        if !record_history {
+            return;
         }
         let (status, error, total, started, completed) = {
             let s = job.state();
@@ -604,7 +742,12 @@ impl Downloads {
     }
 
     /// `_stream(job)`.
-    async fn stream(&self, job: &Job) -> Result<Arc<Place>, Stop> {
+    async fn stream(
+        &self,
+        job: &Job,
+        is_resume: bool,
+        ctrl: &mut tokio::sync::watch::Receiver<Control>,
+    ) -> Result<Arc<Place>, Stop> {
         let parent = std::path::Path::new(&job.dest).parent();
         if let Some(parent) = parent {
             // Checked before anything is created, and again on the opened folder below.
@@ -635,11 +778,13 @@ impl Downloads {
         let mut ranges = false;
         let mut resolved = job.url.clone();
         let mut current = String::new();
-        // `except httpx.HTTPError: pass`: only what is not an httpx error ends the job here.
-        let head = match self
-            .send(&self.http.head, reqwest::Method::HEAD, &job.url, &[])
-            .await
-        {
+        let mut head_sha: Option<String> = None;
+        let head = tokio::select! {
+            biased;
+            ctrl_res = ctrl.wait_for(|c| *c != Control::Run) => return Err(control_stop(ctrl_res.map(|c| *c).unwrap_or(Control::Cancel))),
+            res = self.send(&self.http.head, reqwest::Method::HEAD, &job.url, &[]) => res,
+        };
+        let head = match head {
             Ok(head) => Some(head),
             Err(Stop::Fatal(e)) => return Err(Stop::Fatal(e)),
             Err(_) => None,
@@ -652,74 +797,182 @@ impl Downloads {
                 resolved = url;
                 let headers = head.headers().clone();
                 current = pyfmt::validator(&|name| header_get(&headers, name), self.now());
+                head_sha = sha256_from_headers(&headers);
             }
         }
-        if total > 0 {
-            job.state().total = total;
+        let (saved_total, saved_val, saved_sha, had_parallel, has_chunks) = {
+            let s = job.state();
+            (
+                s.total,
+                s.validator.clone(),
+                s.expected_sha256.clone(),
+                s.parallel,
+                !s.chunks.is_empty(),
+            )
+        };
+        if is_resume {
+            if let Err(_why) = check_same_file(
+                saved_total,
+                &saved_val,
+                saved_sha.as_deref(),
+                total,
+                &current,
+                head_sha.as_deref(),
+            ) {
+                return Err(failed(
+                    "FileChanged",
+                    "The file changed at the publisher. Start over to download the new file.",
+                ));
+            }
         }
-        if ranges && total >= self.config.parallel_min && super::PARALLEL_CHUNKS > 1 {
-            self.parallel(job, &place, &resolved, total).await?;
+        let effective_total = if total > 0 { total } else { saved_total };
+        if effective_total > 0 {
+            let disk_have = if is_resume { self.disk_bytes(job) } else { 0 };
+            let needed = u128::try_from((effective_total - disk_have).max(0)).unwrap_or(0);
+            if let Some(free) = self.free_bytes() {
+                if needed > 0 && free < needed {
+                    return Err(failed(
+                        "OSError",
+                        "[Errno 28] No space left on device",
+                    ));
+                }
+            }
+        }
+        {
+            let mut s = job.state();
+            if total > 0 {
+                s.total = total;
+            }
+            if !current.is_empty() && (!is_resume || s.validator.is_empty()) {
+                s.validator = current.clone();
+            }
+            if head_sha.is_some() && (!is_resume || s.expected_sha256.is_none()) {
+                s.expected_sha256 = head_sha.clone();
+            }
+        }
+        let use_parallel = if is_resume && had_parallel && has_chunks {
+            ranges && effective_total > 0
+        } else if is_resume && !had_parallel {
+            false
         } else {
-            self.single(job, &place, &current, 0).await?;
+            ranges && total >= self.config.parallel_min && super::PARALLEL_CHUNKS > 1
+        };
+        if use_parallel {
+            let val = if current.is_empty() {
+                saved_val
+            } else {
+                current
+            };
+            self.parallel(job, &place, &resolved, effective_total, &val, is_resume, ctrl)
+                .await?;
+        } else {
+            self.single(job, &place, &current, 0, is_resume, ctrl)
+                .await?;
         }
         Ok(place)
     }
 
-    /// `_stream_parallel(job, url, headers, total)`.
-    async fn parallel(&self, job: &Job, place: &Place, url: &str, total: i64) -> Result<(), Stop> {
-        place.drop_validator();
-        {
+    /// `_stream_parallel(job, url, headers, total)`: persists each chunk's progress on disk so
+    /// pausing, shutdown, or a broken connection keeps everything already written.
+    #[allow(clippy::too_many_arguments)]
+    async fn parallel(
+        &self,
+        job: &Job,
+        place: &Place,
+        url: &str,
+        total: i64,
+        validator: &str,
+        is_resume: bool,
+        ctrl: &mut tokio::sync::watch::Receiver<Control>,
+    ) -> Result<(), Stop> {
+        let can_resume_chunks = is_resume && {
+            let s = job.state();
+            let temp_ok = place
+                .temp_len()
+                .ok()
+                .is_some_and(|n| i64::try_from(n).unwrap_or(0) >= total);
+            s.parallel && !s.chunks.is_empty() && temp_ok && s.total == total
+        };
+        let now = self.now();
+        if !can_resume_chunks {
+            if !validator.is_empty() {
+                write_validator(job, place, validator, total)?;
+            } else {
+                place.drop_validator();
+            }
             let file = place
                 .file(&place.temp, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC)
                 .map_err(|e| os_error(&e, &job.temp, None))?;
             file.set_len(u64::try_from(total).unwrap_or(0))
                 .map_err(|e| os_error(&e, &job.temp, None))?;
-        }
-        let now = self.now();
-        {
             let mut s = job.state();
             s.downloaded = 0;
             s.samples.push((now, 0));
             s.parallel = true;
-            let n = super::PARALLEL_CHUNKS;
-            let chunk = total.div_euclid(n);
-            s.chunks = (0..n)
-                .map(|i| {
-                    let start = i * chunk;
-                    let end = if i < n - 1 {
-                        start + chunk - 1
-                    } else {
-                        total - 1
-                    };
-                    Chunk {
-                        idx: i,
-                        start,
-                        end,
-                        downloaded: 0,
-                        samples: Vec::new(),
-                    }
+            s.validator = validator.to_owned();
+            s.chunks = super::plan_chunks(total, super::PARALLEL_CHUNKS)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (start, end))| Chunk {
+                    idx: i64::try_from(i).unwrap_or(0),
+                    start,
+                    end,
+                    downloaded: 0,
+                    samples: Vec::new(),
                 })
                 .collect();
+        } else {
+            let mut s = job.state();
+            let total_dl: i64 = s.chunks.iter().map(|c| c.downloaded).sum();
+            s.downloaded = total_dl;
+            s.samples.push((now, total_dl));
         }
+        self.persist();
         let count = job.state().chunks.len();
         let mut workers: futures_util::stream::FuturesUnordered<_> = (0..count)
-            .map(|i| self.worker(job, place, url, i, total))
+            .filter(|&i| {
+                job.state()
+                    .chunks
+                    .get(i)
+                    .is_some_and(|c| c.downloaded < c.size())
+            })
+            .map(|i| self.worker(job, place, url, i, total, validator, is_resume, ctrl.clone()))
             .collect();
         let mut outcome = Ok(());
         while let Some(r) = workers.next().await {
             if let Err(e) = r {
-                outcome = Err(e);
-                break;
+                let pausing = matches!(e, Stop::Paused | Stop::Shutdown);
+                if outcome.is_ok() || matches!(e, Stop::Cancelled) {
+                    outcome = Err(e);
+                }
+                if !pausing {
+                    break;
+                }
             }
         }
         drop(workers);
-        if outcome.is_err() {
+        if let Err(Stop::Cancelled) = outcome {
             place.remove(&place.temp);
+            place.drop_validator();
+        } else if let Err(Stop::Failed(ref msg)) = outcome {
+            // Keep partial file and chunk state on any drop, timeout, incomplete stream, or resume
+            // failure. Only a fresh start where the server rejects the range protocol itself
+            // cleans up the empty/unusable allocation (matches legacy oracle tests).
+            let fresh_protocol_refusal = !is_resume
+                && !job.state().was_resumed
+                && (msg.contains(" for range ")
+                    && (msg.contains("HTTP 200") || msg.contains("unexpected Content-Range")));
+            if fresh_protocol_refusal {
+                place.remove(&place.temp);
+                place.drop_validator();
+            }
         }
+        self.persist();
         outcome
     }
 
-    /// One parallel range (`worker(cs)`).
+    /// One parallel range (`worker(cs)`), resuming from `c.start + c.downloaded`.
+    #[allow(clippy::too_many_arguments)]
     async fn worker(
         &self,
         job: &Job,
@@ -727,42 +980,69 @@ impl Downloads {
         url: &str,
         i: usize,
         total: i64,
+        validator: &str,
+        _is_resume: bool,
+        mut ctrl: tokio::sync::watch::Receiver<Control>,
     ) -> Result<(), Stop> {
-        let (start, end, size) = {
+        let (start, end, size, already) = {
             let s = job.state();
             let c = s
                 .chunks
                 .get(i)
                 .ok_or_else(|| failed("IndexError", "list index out of range"))?;
-            (c.start, c.end, c.size())
+            (c.start, c.end, c.size(), c.downloaded)
         };
-        let range = format!("bytes={start}-{end}");
-        let (response, _) = self
-            .send(
-                &self.http.get,
-                reqwest::Method::GET,
-                url,
-                &[("range", range)],
-            )
-            .await?;
+        let resume_start = start + already;
+        if resume_start > end {
+            return Ok(());
+        }
+        let range = format!("bytes={resume_start}-{end}");
+        let mut extra = vec![("range", range)];
+        if already > 0 && !validator.is_empty() {
+            extra.push(("if-range", validator.to_owned()));
+        }
+        let (response, _) = tokio::select! {
+            biased;
+            ctrl_res = ctrl.wait_for(|c| *c != Control::Run) => return Err(control_stop(ctrl_res.map(|c| *c).unwrap_or(Control::Cancel))),
+            res = self.send(&self.http.get, reqwest::Method::GET, url, &extra) => res?,
+        };
         let status = response.status().as_u16();
         if status != 206 {
             return Err(failed(
                 "RuntimeError",
-                format!("HTTP {status} for range {start}-{end}"),
+                format!("HTTP {status} for range {resume_start}-{end}"),
             ));
         }
         let content_range = header_get(response.headers(), "content-range").unwrap_or_default();
-        if parse_range(&content_range, false) != Some((start, end, Some(total))) {
+        if parse_range(&content_range, false) != Some((resume_start, end, Some(total))) {
             return Err(failed(
                 "RuntimeError",
-                format!("unexpected Content-Range for range {start}-{end}"),
+                format!("unexpected Content-Range for range {resume_start}-{end}"),
             ));
+        }
+        if !validator.is_empty() {
+            let resp_val = pyfmt::validator(&|name| header_get(response.headers(), name), self.now());
+            if !resp_val.is_empty() && resp_val != validator {
+                return Err(failed(
+                    "FileChanged",
+                    "The file changed at the publisher. Start over to download the new file.",
+                ));
+            }
+        }
+        if let Some(saved_sha) = job.state().expected_sha256.clone() {
+            if let Some(resp_sha) = sha256_from_headers(response.headers()) {
+                if !saved_sha.eq_ignore_ascii_case(&resp_sha) {
+                    return Err(failed(
+                        "FileChanged",
+                        "The file changed at the publisher. Start over to download the new file.",
+                    ));
+                }
+            }
         }
         let mut file = place
             .file(&place.temp, OFlags::RDWR)
             .map_err(|e| os_error(&e, &job.temp, None))?;
-        file.seek(SeekFrom::Start(u64::try_from(start).unwrap_or(0)))
+        file.seek(SeekFrom::Start(u64::try_from(resume_start).unwrap_or(0)))
             .map_err(|e| os_error(&e, &job.temp, None))?;
         let declared = length(response.headers());
         let mut received: i64 = 0;
@@ -770,9 +1050,31 @@ impl Downloads {
         let mut body = response.bytes_stream();
         let mut done = false;
         while !done {
-            let pieces = match body.next().await {
+            let next = tokio::select! {
+                biased;
+                ctrl_res = ctrl.wait_for(|c| *c != Control::Run) => {
+                    let c = ctrl_res.map(|v| *v).unwrap_or(Control::Cancel);
+                    if matches!(c, Control::Pause | Control::Shutdown) {
+                        if let Some(tail) = chunker.flush() {
+                            self.write_range(job, i, &mut file, &tail, (start, end, size))?;
+                        }
+                        let _ = file.sync_data();
+                        self.persist();
+                    }
+                    return Err(control_stop(c));
+                }
+                item = body.next() => item,
+            };
+            let pieces = match next {
                 Some(piece) => {
-                    let piece = piece.map_err(|e| body_error(&e, received, declared))?;
+                    let piece = match piece {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = file.sync_data();
+                            self.persist();
+                            return Err(body_error(&e, received, declared));
+                        }
+                    };
                     received += i64::try_from(piece.len()).unwrap_or(i64::MAX);
                     chunker.push(&piece)
                 }
@@ -784,12 +1086,17 @@ impl Downloads {
             for piece in pieces {
                 self.write_range(job, i, &mut file, &piece, (start, end, size))?;
             }
+            if !done {
+                self.persist();
+            }
         }
+        let _ = file.sync_data();
+        self.persist();
         let downloaded = job.state().chunks.get(i).map_or(0, |c| c.downloaded);
         if downloaded != size {
             return Err(failed(
                 "RuntimeError",
-                format!("incomplete range {start}-{end}: received {downloaded} of {size} bytes"),
+                format!("incomplete range {resume_start}-{end}: received {downloaded} of {size} bytes"),
             ));
         }
         Ok(())
@@ -855,14 +1162,50 @@ impl Downloads {
         ))
     }
 
+    /// Verify the finished `.download` file's SHA-256 when the publisher provided one.
+    fn verify_sha256(&self, job: &Job, place: &Place) -> Result<(), Stop> {
+        let Some(expected) = job.state().expected_sha256.clone() else {
+            return Ok(());
+        };
+        let mut file = place
+            .file(&place.temp, OFlags::RDONLY)
+            .map_err(|e| os_error(&e, &job.temp, None))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| os_error(&e, &job.temp, None))?;
+            if n == 0 {
+                break;
+            }
+            if let Some(slice) = buf.get(..n) {
+                hasher.update(slice);
+            }
+        }
+        let actual = format!("{:x}", hasher.finalize());
+        if actual.eq_ignore_ascii_case(&expected) {
+            return Ok(());
+        }
+        place.remove(&place.temp);
+        place.drop_validator();
+        Err(failed(
+            "RuntimeError",
+            format!("sha256 mismatch: expected {expected}, got {actual}; discarded it, nothing was installed"),
+        ))
+    }
+
     /// `_stream_single(job, url, headers, current)`; `depth` bounds the one restart Python can
-    /// make (a 416, or a 206 for another upload).
+    /// make (a 416, or a 206 for another upload) on a fresh start. On explicit resume, mismatches
+    /// and ignored ranges fail safely and keep the part on disk.
     async fn single(
         &self,
         job: &Job,
         place: &Place,
         current: &str,
         depth: usize,
+        is_resume: bool,
+        ctrl: &mut tokio::sync::watch::Receiver<Control>,
     ) -> Result<(), Stop> {
         let mut start = place
             .temp_len()
@@ -875,6 +1218,12 @@ impl Downloads {
                 || (stored_total != 0 && total != 0 && stored_total != total)
                 || (total != 0 && start >= total))
         {
+            if is_resume {
+                return Err(failed(
+                    "FileChanged",
+                    "The file changed at the publisher. Start over to download the new file.",
+                ));
+            }
             start = 0;
         }
         let mut extra = Vec::new();
@@ -889,9 +1238,11 @@ impl Downloads {
             let d = s.downloaded;
             s.samples.push((now, d));
         }
-        let (response, _) = self
-            .send(&self.http.get, reqwest::Method::GET, &job.url, &extra)
-            .await?;
+        let (response, _) = tokio::select! {
+            biased;
+            ctrl_res = ctrl.wait_for(|c| *c != Control::Run) => return Err(control_stop(ctrl_res.map(|c| *c).unwrap_or(Control::Cancel))),
+            res = self.send(&self.http.get, reqwest::Method::GET, &job.url, &extra) => res?,
+        };
         let status = response.status().as_u16();
         let restart = |job: &Job| {
             place.remove(&place.temp);
@@ -899,10 +1250,18 @@ impl Downloads {
             let now = self.now();
             job.state().restart(now);
         };
-        if status == 416 && start > 0 && depth == 0 {
-            restart(job);
-            drop(response);
-            return Box::pin(self.single(job, place, current, depth + 1)).await;
+        if status == 416 && start > 0 {
+            if is_resume {
+                return Err(failed(
+                    "FileChanged",
+                    "The file changed at the publisher. Start over to download the new file.",
+                ));
+            }
+            if depth == 0 {
+                restart(job);
+                drop(response);
+                return Box::pin(self.single(job, place, current, depth + 1, false, ctrl)).await;
+            }
         }
         if status != 200 && status != 206 {
             let text = error_text(response).await;
@@ -918,6 +1277,26 @@ impl Downloads {
                     "RuntimeError",
                     format!("HTTP 206 from {} for a request without a Range", job.url),
                 ));
+            }
+            if is_resume {
+                let resp_val = pyfmt::validator(&|name| header_get(&headers, name), self.now());
+                if !stored.is_empty() && !resp_val.is_empty() && resp_val != stored {
+                    return Err(failed(
+                        "FileChanged",
+                        "The file changed at the publisher. Start over to download the new file.",
+                    ));
+                }
+                if let (Some(saved_sha), Some(resp_sha)) = (
+                    job.state().expected_sha256.clone(),
+                    sha256_from_headers(&headers),
+                ) {
+                    if !saved_sha.eq_ignore_ascii_case(&resp_sha) {
+                        return Err(failed(
+                            "FileChanged",
+                            "The file changed at the publisher. Start over to download the new file.",
+                        ));
+                    }
+                }
             }
             let raw = header_get(&headers, "content-range").unwrap_or_default();
             let parsed = parse_range(pyfmt::py_strip(&raw), true);
@@ -938,10 +1317,21 @@ impl Downloads {
                         .into_iter()
                         .filter(|t| *t != 0)
                         .collect();
-                    if !expected.is_empty() && expected.iter().any(|t| *t != remote) && depth == 0 {
-                        restart(job);
-                        drop(response);
-                        return Box::pin(self.single(job, place, current, depth + 1)).await;
+                    if !expected.is_empty() && expected.iter().any(|t| *t != remote) {
+                        if is_resume {
+                            return Err(failed(
+                                "FileChanged",
+                                "The file changed at the publisher. Start over to download the new file.",
+                            ));
+                        }
+                        if depth == 0 {
+                            restart(job);
+                            drop(response);
+                            return Box::pin(
+                                self.single(job, place, current, depth + 1, false, ctrl),
+                            )
+                            .await;
+                        }
                     }
                     job.state().total = remote;
                 }
@@ -956,15 +1346,43 @@ impl Downloads {
             }
             true
         } else {
+            if is_resume && start > 0 {
+                let resp_val = pyfmt::validator(&|name| header_get(&headers, name), self.now());
+                let resp_total = length(&headers);
+                let resp_sha = sha256_from_headers(&headers);
+                if check_same_file(
+                    stored_total,
+                    &stored,
+                    job.state().expected_sha256.as_deref(),
+                    resp_total,
+                    &resp_val,
+                    resp_sha.as_deref(),
+                )
+                .is_err()
+                {
+                    return Err(failed(
+                        "FileChanged",
+                        "The file changed at the publisher. Start over to download the new file.",
+                    ));
+                }
+                return Err(failed(
+                    "RangesIgnored",
+                    "The publisher does not allow continuing from where it stopped.",
+                ));
+            }
             if start != 0 {
                 let now = self.now();
                 job.state().restart(now);
             }
             let declared = length(&headers);
+            let get_sha = sha256_from_headers(&headers);
             {
                 let mut s = job.state();
                 if s.total == 0 && declared != 0 {
                     s.total = declared;
+                }
+                if s.expected_sha256.is_none() && get_sha.is_some() {
+                    s.expected_sha256 = get_sha;
                 }
             }
             place.drop_validator();
@@ -982,7 +1400,9 @@ impl Downloads {
             let value = pyfmt::validator(&|name| header_get(&headers, name), self.now());
             let total = job.state().total;
             write_validator(job, place, &value, total)?;
+            job.state().validator = value;
         }
+        self.persist();
         // noevia#1960: the body is bounded. Past a declared size nothing more is written and
         // the transfer ends as `_verify_size` would end it; without one, past `unknown_cap`.
         let total = job.state().total;
@@ -993,9 +1413,45 @@ impl Downloads {
         let mut body = response.bytes_stream();
         let mut done = false;
         while !done {
-            let pieces = match body.next().await {
+            let next = tokio::select! {
+                biased;
+                ctrl_res = ctrl.wait_for(|c| *c != Control::Run) => {
+                    let c = ctrl_res.map(|v| *v).unwrap_or(Control::Cancel);
+                    if matches!(c, Control::Pause | Control::Shutdown) {
+                        if let Some(tail) = chunker.flush() {
+                            let n = i64::try_from(tail.len()).unwrap_or(i64::MAX);
+                            let allow = if total > 0 {
+                                (total - size).max(0)
+                            } else {
+                                n
+                            };
+                            let take = usize::try_from(allow.min(n)).unwrap_or(0);
+                            if take > 0 {
+                                if let Some(slice) = tail.get(..take) {
+                                    file.write_all(slice)
+                                        .map_err(|e| os_error(&e, &job.temp, None))?;
+                                    let now = self.now();
+                                    job.state().progress(i64::try_from(take).unwrap_or(0), now);
+                                }
+                            }
+                        }
+                        let _ = file.sync_data();
+                        self.persist();
+                    }
+                    return Err(control_stop(c));
+                }
+                item = body.next() => item,
+            };
+            let pieces = match next {
                 Some(piece) => {
-                    let piece = piece.map_err(|e| body_error(&e, received, declared))?;
+                    let piece = match piece {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = file.sync_data();
+                            self.persist();
+                            return Err(body_error(&e, received, declared));
+                        }
+                    };
                     received += i64::try_from(piece.len()).unwrap_or(i64::MAX);
                     chunker.push(&piece)
                 }
@@ -1030,7 +1486,11 @@ impl Downloads {
                     return Err(oversized(place, size, total, true));
                 }
             }
+            if !done {
+                self.persist();
+            }
         }
+        let _ = file.sync_data();
         if total > 0 && size > total {
             return Err(oversized(place, size, total, false));
         }

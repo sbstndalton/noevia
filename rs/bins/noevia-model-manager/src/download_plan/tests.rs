@@ -391,7 +391,10 @@ async fn native_start_validates_auth_then_downloads_synthetic_bytes_without_a_ch
             .await
             .unwrap();
         assert_eq!(response.status(), 500);
-        assert_eq!(table.list(), "{\"jobs\":[]}");
+        assert_eq!(
+            serde_json::from_str::<V>(&table.list()).unwrap()["jobs"],
+            serde_json::json!([])
+        );
         assert!(!dir.path().join("qa").exists());
         assert!(!dir.path().join("x").exists());
         assert_eq!(hits.load(Ordering::SeqCst), 0);

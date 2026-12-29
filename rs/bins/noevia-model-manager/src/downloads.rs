@@ -146,6 +146,64 @@ impl Chunk {
     }
 }
 
+/// What a caller injects to read free bytes on the models folder (defaults to `statvfs`).
+pub type FreeSpace = Arc<dyn Fn(&std::path::Path) -> Option<u128> + Send + Sync>;
+
+/// Production `statvfs` free-space lookup (`f_bavail * f_frsize`).
+pub fn statvfs_free_space() -> FreeSpace {
+    Arc::new(|path: &std::path::Path| {
+        let stats = rustix::fs::statvfs(path).ok()?;
+        Some(u128::from(stats.f_bavail) * u128::from(stats.f_frsize))
+    })
+}
+
+/// Split `total` bytes into `n` contiguous inclusive ranges (`i64`, safe well past 32 GiB).
+pub fn plan_chunks(total: i64, n: i64) -> Vec<(i64, i64)> {
+    if total <= 0 || n <= 0 {
+        return Vec::new();
+    }
+    let count = n.min(total);
+    let chunk = total.div_euclid(count);
+    (0..count)
+        .map(|i| {
+            let start = i * chunk;
+            let end = if i < count - 1 {
+                start + chunk - 1
+            } else {
+                total - 1
+            };
+            (start, end)
+        })
+        .collect()
+}
+
+/// Control signal sent from the job table to a running transfer worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Control {
+    Run,
+    Pause,
+    Cancel,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseOutcome {
+    Paused,
+    NotFound,
+    NotPausable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeOutcome {
+    Resumed,
+    NotFound,
+    NotResumable,
+    Deleting,
+    FileChanged { saved_bytes: i64, new_bytes: i64 },
+    NoSpace { needed: u128, free: u128 },
+    Failed(String),
+}
+
 /// The mutable part of `DownloadJob`.
 #[derive(Debug, Clone)]
 struct State {
@@ -158,6 +216,32 @@ struct State {
     chunks: Vec<Chunk>,
     parallel: bool,
     samples: Vec<(f64, i64)>,
+    validator: String,
+    expected_sha256: Option<String>,
+    changed: bool,
+    resume_on_start: bool,
+    was_resumed: bool,
+}
+
+impl State {
+    fn plain(status: &'static str, total: i64) -> Self {
+        Self {
+            status,
+            error: None,
+            total,
+            downloaded: 0,
+            started_at: None,
+            completed_at: None,
+            chunks: Vec::new(),
+            parallel: false,
+            samples: Vec::new(),
+            validator: String::new(),
+            expected_sha256: None,
+            changed: false,
+            resume_on_start: false,
+            was_resumed: false,
+        }
+    }
 }
 
 /// Setup record deferred until all shards of a queued model finish downloading.
@@ -182,7 +266,8 @@ pub struct Job {
     dest: String,
     temp: String,
     state: Mutex<State>,
-    cancel: tokio::sync::watch::Sender<bool>,
+    control: tokio::sync::watch::Sender<Control>,
+    stopped: tokio::sync::watch::Sender<u64>,
     /// noevia#1959: the directory handle the transfer opened (set once it starts).
     place: std::sync::OnceLock<Arc<engine::Place>>,
     /// Deferred placement setup record saved only once all shards for the section finish.
@@ -309,8 +394,9 @@ impl Job {
                 )
             })
             .collect();
+        let extra_changed = if s.changed { ",\"changed\":true" } else { "" };
         format!(
-            "{{\"id\":{},\"repo\":{},\"filename\":{},\"status\":{},\"error\":{},\"bytes\":{},\"downloaded\":{},\"pct\":{},\"speed\":{},\"speedH\":{},\"eta\":{},\"etaH\":{},\"startedAt\":{},\"completedAt\":{},\"parallel\":{},\"history\":[{}],\"chunks\":[{}]}}",
+            "{{\"id\":{},\"repo\":{},\"filename\":{},\"status\":{},\"error\":{},\"bytes\":{},\"downloaded\":{},\"pct\":{},\"speed\":{},\"speedH\":{},\"eta\":{},\"etaH\":{},\"startedAt\":{},\"completedAt\":{},\"parallel\":{},\"history\":[{}],\"chunks\":[{}]{extra_changed}}}",
             pyfmt::string(&self.id),
             pyfmt::string(&self.repo_id),
             pyfmt::string(&self.filename),
@@ -329,6 +415,51 @@ impl Job {
             history.join(","),
             chunks.join(",")
         )
+    }
+
+    fn notify_stopped(&self) {
+        let cur = *self.stopped.borrow();
+        let _ = self.stopped.send(cur.wrapping_add(1));
+    }
+
+    fn to_persisted(&self) -> Option<store::PersistedJob> {
+        let s = self.state();
+        let keep = matches!(s.status, "queued" | "downloading" | "paused")
+            || (s.status == "error"
+                && (s.downloaded > 0 || s.changed || s.parallel || !s.chunks.is_empty()));
+        if !keep {
+            return None;
+        }
+        Some(store::PersistedJob {
+            id: self.id.clone(),
+            repo_id: self.repo_id.clone(),
+            filename: self.filename.clone(),
+            url: self.url.clone(),
+            dest: self.dest.clone(),
+            temp: self.temp.clone(),
+            status: s.status.to_owned(),
+            error: s.error.clone(),
+            total: s.total,
+            downloaded: s.downloaded,
+            started_at: s.started_at,
+            completed_at: s.completed_at,
+            parallel: s.parallel,
+            chunks: s
+                .chunks
+                .iter()
+                .map(|c| store::PersistedChunk {
+                    idx: c.idx,
+                    start: c.start,
+                    end: c.end,
+                    downloaded: c.downloaded,
+                })
+                .collect(),
+            validator: s.validator.clone(),
+            expected_sha256: s.expected_sha256.clone(),
+            changed: s.changed,
+            resume_on_start: s.resume_on_start || matches!(s.status, "queued" | "downloading"),
+            was_resumed: s.was_resumed,
+        })
     }
 }
 
@@ -388,6 +519,8 @@ pub enum Queued {
     Full,
     /// noevia#1972: a running delete may remove one of the destinations (409, nothing queued).
     Deleting,
+    /// Not enough free space on the models folder before starting (507, nothing queued).
+    NoSpace { needed: u128, free: u128 },
 }
 
 /// The 409 detail for [`Queued::Deleting`] (Python's `downloader.DELETE_IN_PROGRESS`).
@@ -456,6 +589,7 @@ pub struct Downloads {
     http: engine::Http,
     ids: std::collections::hash_map::RandomState,
     serial: std::sync::atomic::AtomicU64,
+    free_space: Mutex<FreeSpace>,
     #[cfg(feature = "native-download-plan")]
     planner: std::sync::OnceLock<crate::download_plan::Planner>,
     #[cfg(feature = "native-download-plan")]
@@ -467,19 +601,138 @@ impl Downloads {
         if config.max_concurrent == 0 {
             return Err("max concurrent downloads must be at least 1");
         }
+        let persisted = store::load_jobs(&config.database);
+        let mut restored = Vec::with_capacity(persisted.len());
+        for p in persisted {
+            if !matches!(
+                pyfmt::safe_dest(&config.models_dir, &p.filename),
+                pyfmt::Dest::Inside(ref d) if *d == p.dest
+            ) {
+                continue;
+            }
+            let status: &'static str = match p.status.as_str() {
+                "paused" => "paused",
+                "error" => "error",
+                "queued" | "downloading" => "queued",
+                _ => continue,
+            };
+            let disk_len = engine::Place::open(&config.models_dir, &p.dest)
+                .ok()
+                .flatten()
+                .and_then(|place| place.temp_len().ok())
+                .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            let mut chunks: Vec<Chunk> = p
+                .chunks
+                .into_iter()
+                .map(|c| {
+                    let size = (c.end - c.start + 1).max(0);
+                    let dl = if disk_len <= 0 || c.start >= disk_len {
+                        0
+                    } else {
+                        c.downloaded.min(size).min(disk_len - c.start).max(0)
+                    };
+                    Chunk {
+                        idx: c.idx,
+                        start: c.start,
+                        end: c.end,
+                        downloaded: dl,
+                        samples: Vec::new(),
+                    }
+                })
+                .collect();
+            let downloaded = if p.parallel && !chunks.is_empty() {
+                if disk_len <= 0 {
+                    for c in &mut chunks {
+                        c.downloaded = 0;
+                    }
+                    0
+                } else {
+                    chunks.iter().map(|c| c.downloaded).sum()
+                }
+            } else {
+                p.downloaded.min(disk_len).max(0)
+            };
+            let resume_on_start = status == "queued" && p.resume_on_start;
+            restored.push(Arc::new(Job {
+                id: p.id,
+                repo_id: p.repo_id,
+                filename: p.filename,
+                url: p.url,
+                dest: p.dest,
+                temp: p.temp,
+                state: Mutex::new(State {
+                    status,
+                    error: p.error,
+                    total: p.total,
+                    downloaded,
+                    started_at: p.started_at,
+                    completed_at: p.completed_at,
+                    chunks,
+                    parallel: p.parallel,
+                    samples: Vec::new(),
+                    validator: p.validator,
+                    expected_sha256: p.expected_sha256,
+                    changed: p.changed,
+                    resume_on_start,
+                    was_resumed: p.was_resumed || downloaded > 0,
+                }),
+                control: tokio::sync::watch::channel(Control::Run).0,
+                stopped: tokio::sync::watch::channel(0).0,
+                place: std::sync::OnceLock::new(),
+                #[cfg(feature = "native-download-plan")]
+                pending_setup: None,
+            }));
+        }
         Ok(Arc::new(Self {
             permits: Arc::new(tokio::sync::Semaphore::new(config.max_concurrent)),
             http: engine::Http::new()?,
             config,
-            jobs: Mutex::new(Vec::new()),
+            jobs: Mutex::new(restored),
             reserved: Mutex::new(Reserved::default()),
             ids: std::collections::hash_map::RandomState::new(),
             serial: std::sync::atomic::AtomicU64::new(0),
+            free_space: Mutex::new(statvfs_free_space()),
             #[cfg(feature = "native-download-plan")]
             planner: std::sync::OnceLock::new(),
             #[cfg(feature = "native-download-plan")]
             cards: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Override the free-space reader (used by tests without filling a real disk).
+    pub fn set_free_space(&self, reader: FreeSpace) {
+        *lock(&self.free_space) = reader;
+    }
+
+    pub(crate) fn free_bytes(&self) -> Option<u128> {
+        let reader = lock(&self.free_space).clone();
+        reader(std::path::Path::new(&self.config.models_dir))
+    }
+
+    pub(crate) fn persist(&self) {
+        let snapshot: Vec<store::PersistedJob> = lock(&self.jobs)
+            .iter()
+            .filter_map(|j| j.to_persisted())
+            .collect();
+        store::save_jobs(&self.config.database, &snapshot);
+    }
+
+    /// Resume jobs that were running when the manager last shut down cleanly.
+    /// Paused jobs stay paused and errored jobs stay errored.
+    pub fn resume_saved(self: &Arc<Self>) {
+        let to_resume: Vec<Arc<Job>> = lock(&self.jobs)
+            .iter()
+            .filter(|j| {
+                let s = j.state();
+                s.status == "queued" && s.resume_on_start
+            })
+            .cloned()
+            .collect();
+        for job in to_resume {
+            let me = self.clone();
+            crate::work::spawn(async move { me.run(job, true).await });
+        }
     }
 
     #[cfg(feature = "native-download-plan")]
@@ -535,7 +788,8 @@ impl Downloads {
             let rank = match s.status {
                 "downloading" => 0,
                 "queued" => 1,
-                _ => 2,
+                "paused" => 2,
+                _ => 3,
             };
             let when = s
                 .completed_at
@@ -553,11 +807,14 @@ impl Downloads {
         jobs
     }
 
-    /// `GET /api/v1/downloads`: `{"jobs": [_job(j) for j in manager.snapshot()]}`.
+    /// `GET /api/v1/downloads`: `{"jobs": [...], "capabilities": {"pause": true}}`.
     pub fn list(&self) -> String {
         let now = self.now();
         let jobs: Vec<String> = self.snapshot().iter().map(|j| j.render(now)).collect();
-        format!("{{\"jobs\":[{}]}}", jobs.join(","))
+        format!(
+            "{{\"jobs\":[{}],\"capabilities\":{{\"pause\":true}}}}",
+            jobs.join(",")
+        )
     }
 
     /// The `activeDownloads` count `GET /api/v1/overview` reports.
@@ -641,19 +898,241 @@ impl Downloads {
         lock(&self.reserved).whole
     }
 
-    /// Stop admission-independent transfer workers during native service shutdown.
+    /// Stop admission-independent transfer workers during cancellation (deletes parts).
     pub fn cancel_all(&self) {
-        for job in self.jobs.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            job.cancel.send_replace(true);
+        for job in lock(&self.jobs).iter() {
+            job.control.send_replace(Control::Cancel);
         }
     }
 
-    /// `manager.cancel(job_id)`.
+    /// Signal active transfers to stop cleanly without deleting partial files or paused state.
+    pub fn signal_shutdown_all(&self) {
+        for job in lock(&self.jobs).iter() {
+            if job.active() {
+                job.control.send_replace(Control::Shutdown);
+            }
+        }
+    }
+
+    /// Wait until active workers have flushed to disk and persisted state (up to `timeout`).
+    pub async fn wait_stopped(&self, timeout: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while self.active() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.persist();
+    }
+
+    /// Cleanly stop all running downloads, keeping parts and chunk state for the next restart.
+    pub async fn shutdown_all(&self) {
+        self.signal_shutdown_all();
+        self.wait_stopped(std::time::Duration::from_secs(5)).await;
+    }
+
+    /// Pause an active download, wait until its worker has stopped and flushed to disk, and
+    /// keep its partial file and chunk progress.
+    pub async fn pause(&self, id: &str) -> PauseOutcome {
+        let (job, mut stopped_rx) = {
+            let job = lock(&self.jobs).iter().find(|j| j.id == id).cloned();
+            let Some(job) = job else {
+                return PauseOutcome::NotFound;
+            };
+            let status = job.state().status;
+            if status == "paused" {
+                return PauseOutcome::Paused;
+            }
+            if !matches!(status, "queued" | "downloading") {
+                return PauseOutcome::NotPausable;
+            }
+            let rx = job.stopped.subscribe();
+            job.control.send_replace(Control::Pause);
+            (job, rx)
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), stopped_rx.changed()).await;
+        if job.state().status == "paused" {
+            PauseOutcome::Paused
+        } else {
+            PauseOutcome::NotPausable
+        }
+    }
+
+    /// Continue a paused or errored download after verifying the publisher file is unchanged
+    /// (unless `restart == true`) and that enough free space is available.
+    pub async fn resume(self: &Arc<Self>, id: &str, restart: bool) -> ResumeOutcome {
+        let Some(job) = lock(&self.jobs).iter().find(|j| j.id == id).cloned() else {
+            return ResumeOutcome::NotFound;
+        };
+        let (status, saved_total, saved_val, saved_sha, have) = {
+            let s = job.state();
+            if !matches!(s.status, "paused" | "error") {
+                return ResumeOutcome::NotResumable;
+            }
+            (
+                s.status,
+                s.total,
+                s.validator.clone(),
+                s.expected_sha256.clone(),
+                s.downloaded,
+            )
+        };
+        let _ = status;
+        let head = self.preflight_head(&job).await;
+        let mut cur_total = saved_total;
+        match head {
+            Ok(info) => {
+                if !restart {
+                    if let Err(_reason) = engine::check_same_file(
+                        saved_total,
+                        &saved_val,
+                        saved_sha.as_deref(),
+                        info.total,
+                        &info.validator,
+                        info.sha256.as_deref(),
+                    ) {
+                        {
+                            let mut s = job.state();
+                            s.changed = true;
+                            s.error = Some(
+                                "FileChanged: The file changed at the publisher. Start over to download the new file.".into(),
+                            );
+                        }
+                        self.persist();
+                        return ResumeOutcome::FileChanged {
+                            saved_bytes: saved_total,
+                            new_bytes: info.total,
+                        };
+                    }
+                }
+                if info.total > 0 {
+                    cur_total = info.total;
+                }
+            }
+            Err(msg) => {
+                if !restart {
+                    return ResumeOutcome::Failed(msg);
+                }
+            }
+        }
+        // Check free space against the bytes still needed on disk.
+        let disk_have = if restart {
+            0
+        } else {
+            self.disk_bytes(&job).min(have.max(0))
+        };
+        let needed = if cur_total > 0 {
+            u128::try_from((cur_total - disk_have).max(0)).unwrap_or(0)
+        } else {
+            0
+        };
+        if let Some(free) = self.free_bytes() {
+            if (needed > 0 && free < needed) || (cur_total <= 0 && free == 0) {
+                return ResumeOutcome::NoSpace { needed, free };
+            }
+        }
+        {
+            let _jobs = lock(&self.jobs);
+            let reserved = lock(&self.reserved);
+            if self.reserved_for(&reserved, &job.dest) {
+                return ResumeOutcome::Deleting;
+            }
+            let mut s = job.state();
+            if !matches!(s.status, "paused" | "error") {
+                return ResumeOutcome::NotResumable;
+            }
+            if restart {
+                if let Ok(Some(place)) = engine::Place::open(&self.config.models_dir, &job.dest) {
+                    place.remove(&place.temp);
+                    place.drop_validator();
+                }
+                s.downloaded = 0;
+                s.chunks.clear();
+                s.parallel = false;
+                s.validator.clear();
+                s.expected_sha256 = None;
+                s.was_resumed = false;
+            } else {
+                s.was_resumed = true;
+            }
+            if cur_total > 0 && (restart || s.total <= 0) {
+                s.total = cur_total;
+            }
+            s.status = "queued";
+            s.error = None;
+            s.changed = false;
+            s.completed_at = None;
+            s.resume_on_start = true;
+            s.samples.clear();
+            job.control.send_replace(Control::Run);
+        }
+        self.persist();
+        let me = self.clone();
+        let is_resume = !restart;
+        crate::work::spawn(async move { me.run(job, is_resume).await });
+        ResumeOutcome::Resumed
+    }
+
+    /// Truthful bytes currently backed by the `.download` file on disk.
+    fn disk_bytes(&self, job: &Job) -> i64 {
+        let len = engine::Place::open(&self.config.models_dir, &job.dest)
+            .ok()
+            .flatten()
+            .and_then(|place| place.temp_len().ok())
+            .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let s = job.state();
+        if s.parallel && !s.chunks.is_empty() {
+            if len <= 0 {
+                0
+            } else {
+                s.chunks
+                    .iter()
+                    .map(|c| {
+                        let size = (c.end - c.start + 1).max(0);
+                        if c.start >= len {
+                            0
+                        } else {
+                            c.downloaded.min(size).min(len - c.start).max(0)
+                        }
+                    })
+                    .sum()
+            }
+        } else {
+            s.downloaded.min(len).max(0)
+        }
+    }
+
+    /// `manager.cancel(job_id)` also cancels paused and errored jobs and deletes their parts.
     pub fn cancel(&self, id: &str) -> bool {
         let job = lock(&self.jobs).iter().find(|j| j.id == id).cloned();
         match job {
             Some(job) if job.active() => {
-                job.cancel.send_replace(true);
+                job.control.send_replace(Control::Cancel);
+                true
+            }
+            Some(job) if matches!(job.state().status, "paused" | "error") => {
+                {
+                    let mut s = job.state();
+                    s.status = "canceled";
+                    s.completed_at = Some(self.now());
+                    s.downloaded = 0;
+                    s.chunks.clear();
+                    s.validator.clear();
+                    s.expected_sha256 = None;
+                    s.changed = false;
+                    s.resume_on_start = false;
+                }
+                let place = match job.place.get() {
+                    Some(place) => Some(place.clone()),
+                    None => engine::Place::open(&self.config.models_dir, &job.dest)
+                        .ok()
+                        .flatten()
+                        .map(Arc::new),
+                };
+                if let Some(place) = place {
+                    place.remove(&place.temp);
+                    place.drop_validator();
+                }
+                self.persist();
                 true
             }
             _ => false,
@@ -665,7 +1144,12 @@ impl Downloads {
         let mut jobs = lock(&self.jobs);
         let before = jobs.len();
         jobs.retain(|j| !matches!(j.state().status, "done" | "error" | "canceled"));
-        before - jobs.len()
+        let removed = before - jobs.len();
+        drop(jobs);
+        if removed > 0 {
+            self.persist();
+        }
+        removed
     }
 
     /// `_make_job` for every planned file, in order. A file whose destination already has a
@@ -705,7 +1189,18 @@ impl Downloads {
                 if jobs.len().saturating_add(fresh.len()) > JOB_CAP {
                     return Queued::Full;
                 }
+                let needed: u128 = fresh
+                    .iter()
+                    .map(|(p, _)| u128::try_from(p.total_bytes.max(0)).unwrap_or(0))
+                    .sum();
+                if let Some(free) = self.free_bytes() {
+                    if needed > 0 && free < needed {
+                        return Queued::NoSpace { needed, free };
+                    }
+                }
                 for (p, dest) in fresh {
+                    let mut st = State::plain("queued", p.total_bytes);
+                    st.resume_on_start = true;
                     let job = Arc::new(Job {
                         id: self.new_id(&jobs),
                         repo_id: p.repo_id,
@@ -713,18 +1208,9 @@ impl Downloads {
                         url: p.url,
                         temp: pyfmt::temp_path(&dest),
                         dest,
-                        state: Mutex::new(State {
-                            status: "queued",
-                            error: None,
-                            total: p.total_bytes,
-                            downloaded: 0,
-                            started_at: None,
-                            completed_at: None,
-                            chunks: Vec::new(),
-                            parallel: false,
-                            samples: Vec::new(),
-                        }),
-                        cancel: tokio::sync::watch::channel(false).0,
+                        state: Mutex::new(st),
+                        control: tokio::sync::watch::channel(Control::Run).0,
+                        stopped: tokio::sync::watch::channel(0).0,
                         place: std::sync::OnceLock::new(),
                     });
                     jobs.push(job.clone());
@@ -732,9 +1218,10 @@ impl Downloads {
                 }
                 drop(reserved);
             }
+            self.persist();
             for job in started {
                 let me = self.clone();
-                crate::work::spawn(async move { me.run(job).await });
+                crate::work::spawn(async move { me.run(job, false).await });
             }
             Queued::Done
         }
@@ -772,6 +1259,15 @@ impl Downloads {
             if jobs.len().saturating_add(fresh.len()) > JOB_CAP {
                 return Queued::Full;
             }
+            let needed: u128 = fresh
+                .iter()
+                .map(|(p, _)| u128::try_from(p.total_bytes.max(0)).unwrap_or(0))
+                .sum();
+            if let Some(free) = self.free_bytes() {
+                if needed > 0 && free < needed {
+                    return Queued::NoSpace { needed, free };
+                }
+            }
             let mut pending_by_section: HashMap<String, Arc<PendingSetup>> = HashMap::new();
             for setup in setups {
                 if pending_by_section.contains_key(&setup.section) {
@@ -808,6 +1304,8 @@ impl Downloads {
             for (p, dest) in fresh {
                 let pending_setup = crate::setup::section_group_for(&p.filename)
                     .and_then(|sec| pending_by_section.get(&sec).cloned());
+                let mut st = State::plain("queued", p.total_bytes);
+                st.resume_on_start = true;
                 let job = Arc::new(Job {
                     id: self.new_id(&jobs),
                     repo_id: p.repo_id,
@@ -815,18 +1313,9 @@ impl Downloads {
                     url: p.url,
                     temp: pyfmt::temp_path(&dest),
                     dest,
-                    state: Mutex::new(State {
-                        status: "queued",
-                        error: None,
-                        total: p.total_bytes,
-                        downloaded: 0,
-                        started_at: None,
-                        completed_at: None,
-                        chunks: Vec::new(),
-                        parallel: false,
-                        samples: Vec::new(),
-                    }),
-                    cancel: tokio::sync::watch::channel(false).0,
+                    state: Mutex::new(st),
+                    control: tokio::sync::watch::channel(Control::Run).0,
+                    stopped: tokio::sync::watch::channel(0).0,
                     place: std::sync::OnceLock::new(),
                     pending_setup,
                 });
@@ -835,9 +1324,10 @@ impl Downloads {
             }
             drop(reserved);
         }
+        self.persist();
         for job in started {
             let me = self.clone();
-            crate::work::spawn(async move { me.run(job).await });
+            crate::work::spawn(async move { me.run(job, false).await });
         }
         Queued::Done
     }
@@ -944,8 +1434,14 @@ mod tests {
                     chunks,
                     parallel: spec["parallel"].as_bool().unwrap_or(false),
                     samples: samples(&spec["samples"]),
+                    validator: String::new(),
+                    expected_sha256: None,
+                    changed: false,
+                    resume_on_start: false,
+                    was_resumed: false,
                 }),
-                cancel: tokio::sync::watch::channel(false).0,
+                control: tokio::sync::watch::channel(Control::Run).0,
+                stopped: tokio::sync::watch::channel(0).0,
                 place: std::sync::OnceLock::new(),
                 #[cfg(feature = "native-download-plan")]
                 pending_setup: None,
@@ -1036,9 +1532,10 @@ mod tests {
     // ------------------------------------------------ review of slice 10 (#1958 #1959 #1960)
 
     fn table(models: &std::path::Path, unknown_cap: i64, max_concurrent: usize) -> Arc<Downloads> {
+        let db_dir = models.parent().unwrap_or(models);
         Downloads::new(Config {
             models_dir: models.to_str().unwrap().to_owned(),
-            database: models.join("absent.db"),
+            database: db_dir.join("absent.db"),
             max_concurrent,
             token_origin: TokenOrigin::hub(),
             parallel_min: PARALLEL_MIN_SIZE,
@@ -1075,8 +1572,14 @@ mod tests {
                 chunks: Vec::new(),
                 parallel: false,
                 samples: Vec::new(),
+                validator: String::new(),
+                expected_sha256: None,
+                changed: false,
+                resume_on_start: false,
+                was_resumed: false,
             }),
-            cancel: tokio::sync::watch::channel(false).0,
+            control: tokio::sync::watch::channel(Control::Run).0,
+            stopped: tokio::sync::watch::channel(0).0,
             place: std::sync::OnceLock::new(),
             #[cfg(feature = "native-download-plan")]
             pending_setup: None,

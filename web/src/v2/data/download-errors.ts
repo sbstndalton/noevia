@@ -6,6 +6,8 @@ import type { V2Key } from '../i18n';
 export function downloadErrorKey(raw: string | null | undefined): V2Key {
   const s = (raw ?? '').trim();
   if (!s) return 'ai.dl.failed';
+  if (/^filechanged:|file changed at the publisher/i.test(s)) return 'ai.dl.errChanged';
+  if (/^rangesignored:|cannot continue from where it stopped|does not allow continuing/i.test(s)) return 'ai.dl.errRangesIgnored';
   if (/errno\s*28|no space left|enospc|disk full/i.test(s)) return 'ai.dl.errDiskFull';
   if (/\b404\b|not.?found|no such file/i.test(s)) return 'ai.dl.errNotFound';
   if (/\b429\b|rate.?limit|too many requests/i.test(s)) return 'ai.dl.errRateLimit';
