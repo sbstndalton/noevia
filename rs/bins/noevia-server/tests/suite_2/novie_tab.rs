@@ -1157,8 +1157,6 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
     let mut form = but("x-csrf-token", None);
     form.push(("sec-fetch-mode", "navigate"));
     form.push(("content-type", "application/x-www-form-urlencoded"));
-    // Without `Origin` the browser's own word "same-origin" is enough, with the token, as for every other write of the app;
-    // without both nobody knows where it comes from.
     let mut silent = but("origin", None);
     silent.retain(|(k, _)| *k != "sec-fetch-site");
     let mut navigation = as_he.clone();
@@ -1171,7 +1169,11 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
         ("a sister site", but("sec-fetch-site", Some("same-site"))),
         ("a typed address", but("sec-fetch-site", Some("none"))),
         ("another origin", but("origin", Some("https://evil.test"))),
-        ("a page that doesn't say where it is", silent),
+        ("no origin", but("origin", None)),
+        ("an empty origin", but("origin", Some(""))),
+        ("an origin that is hidden", but("origin", Some("null"))),
+        ("our address with another port", but("origin", Some("http://127.0.0.1:18022"))),
+        ("neither origin nor site", silent),
         ("no token", but("x-csrf-token", None)),
         ("a form", form),
         ("a navigation that has everything else", navigation),
@@ -1187,6 +1189,13 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
         let said = call(him.at, method, path, &as_he, &once.to_string()).await;
         assert!(said.status >= 400, "{method}: {}", said.status);
     }
+    // With a touch, and for "Deny", the rule is the one of every other write: the browser's "same-origin" is enough.
+    let mut begin = once.clone();
+    begin["step"] = json!("begin");
+    let shared = but("origin", None);
+    let said = call(him.at, "POST", path, &shared, &begin.to_string()).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(answers(), 1, "that was the question for a touch");
     // Nothing that lasts.
     for wide in ["always", "session", "approve_all", "Once", ""] {
         let mut ask = once.clone();
@@ -1197,7 +1206,7 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
             "{wide}"
         );
     }
-    assert_eq!(answers(), 0, "none of them got as far as the door");
+    assert_eq!(answers(), 1, "none of them got as far as the door");
     let mut elsewhere = once.clone();
     elsewhere["run"] = json!(format!("r_{}", "x".repeat(22)));
     assert!(him.post("/approval", elsewhere).await.status >= 400);

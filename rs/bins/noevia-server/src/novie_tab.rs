@@ -542,7 +542,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             key::Told::Quiet(res) => return res,
             key::Told::Said(answer) => ("key", answer),
         },
-        ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
+        ("POST", "/approval") => (
+            "approval",
+            approval(app, &settings, &creds, pass, body).await,
+        ),
         ("POST", "/hear") if settings.hears() => {
             let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
             match answer {
@@ -1123,6 +1126,13 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
     }
 }
 
+/// Whether the browser names the app's own address as where this comes from. Anything unclear is a no.
+async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
+    let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
+    let asked = tokio::task::spawn_blocking(move || layer.says_own_origin_blocking(&creds)).await;
+    matches!(asked, Ok(Ok(true)))
+}
+
 /// Whether her door says now that "once" needs no touch of its own. Asked anew for each such answer: what the page
 /// says about it counts for nothing. The door decides once more when the answer comes.
 async fn once_by_a_tap(settings: &Settings, pass: &Pass) -> Result<bool, Refusal> {
@@ -1141,7 +1151,13 @@ async fn once_by_a_tap(settings: &Settings, pass: &Pass) -> Result<bool, Refusal
 
 /// "Deny" in one step and without an unlock; "once" in two, with a touch of its own, or in one when her door says that
 /// it needs none.
-async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+async fn approval(
+    app: &Arc<App>,
+    settings: &Settings,
+    creds: &Creds,
+    pass: Option<Pass>,
+    body: Body,
+) -> Reply {
     let Approval {
         step,
         run,
@@ -1169,6 +1185,10 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
             &settings.shorts
         }
         (Step::Answer, Choice::Once, None, None) => {
+            // No touch vouches for this one, so the browser must say that it comes from the app's own page.
+            if !says_own_origin(app, creds).await {
+                return Err(bad_request());
+            }
             let pass = need(pass)?;
             if !once_by_a_tap(settings, &pass).await? {
                 return Err(Refusal::code(Code::NeedPasskey));
