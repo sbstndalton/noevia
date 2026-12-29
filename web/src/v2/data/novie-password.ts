@@ -48,6 +48,8 @@ export interface PasswordState {
   openings: Opening[] | null;
   /** Older ones that nobody had answered for and that her door had no room for, since he last read that here. */
   dropped: number;
+  /** All that her door has ever had no room for. It stands where what is open stands, always: there is a gap in what he can know. */
+  droppedInAll: number;
   /** He has just taken the password away on a page that it had opened. */
   removed: boolean;
   /** New devices that have opened her with the password, that he hasn't answered for in this browser, and that don't stand in the list as new: her door only counts them. */
@@ -80,7 +82,7 @@ const EVERY = 60_000;
 /** So many her door takes at once. */
 const AT_ONCE = 50;
 const A_DAY = 86_400_000;
-const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, openings: null, dropped: 0, removed: false, gone: 0, unsure: null, closing: null };
+const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, openings: null, dropped: 0, droppedInAll: 0, removed: false, gone: 0, unsure: null, closing: null };
 
 /** So that her door knows a new device from one it has seen. It opens nothing and says nothing about him. */
 export function deviceId(): string {
@@ -360,7 +362,7 @@ export class NoviePassword {
     this.heard = n;
     this.last = list.filter((s) => s.new && !s.here);
     this.droppedThere = openings && Number.isInteger(got.openings_dropped) ? got.openings_dropped as number : 0;
-    this.set({ openings: openings ?? null, dropped: Math.max(0, this.droppedThere - this.hidden().dropped) });
+    this.set({ openings: openings ?? null, dropped: Math.max(0, this.droppedThere - this.hidden().dropped), droppedInAll: this.droppedThere });
     this.set({ list, listWhy: OF_A_PRESS.has(this.state.listWhy) ? this.state.listWhy : null });
     // This very device is new to her door, and no news to him.
     if (!openings) this.answeredFor(list.filter((s) => s.here && s.new).map((s) => s.session));

@@ -440,6 +440,15 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
     door.set(json!({"falsely": {"sessions": {"openings": [{"session": "s_1"}]}}}));
     let said = him.post("/sessions", list.clone()).await;
     assert_eq!(code(&said), (503, "door_failed".into()));
+    // What had no room is a number of its own, also when no opening is left to show; and one that is no number hides nothing.
+    for (dropped, want) in [(json!(12), Some(12)), (json!("12"), None), (json!(-1), None)] {
+        door.set(json!({"falsely": {"sessions": {"openings": [], "openings_dropped": dropped}}}));
+        let said = him.post("/sessions", list.clone()).await;
+        match want {
+            Some(n) => assert_eq!(said.json()["openings_dropped"], n),
+            None => assert_eq!(code(&said), (503, "door_failed".into())),
+        }
+    }
     // Today's door has none of it.
     door.set(json!({"falsely": null, "seenNames": false}));
     let all = him.post("/sessions", list).await.json();

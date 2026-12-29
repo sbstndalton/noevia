@@ -382,7 +382,7 @@ function NewPassword({ password, state, left }: { password: NoviePassword; state
 
 function Open({ password, state }: { password: NoviePassword; state: PasswordState }) {
   const t = useT();
-  const { list, listWhy, closing, with: how } = state, title = useId();
+  const { list, listWhy, closing, with: how, droppedInAll } = state, title = useId();
   const others = list?.filter((s) => !s.here && mayClose(state, s)) ?? [], only = !!list && list.some((s) => !mayClose(state, s));
   const line = (s: Session) => {
     const since = t('password.open.since', { time: when(s.opened) }), name = s.here ? t('password.open.here') : s.name ? null : t('password.open.noName');
@@ -404,6 +404,7 @@ function Open({ password, state }: { password: NoviePassword; state: PasswordSta
       {!list && listWhy && <p>{t('password.open.away')}</p>}
       <p role="alert" className="nt-why">{listWhy && (list || listWhy === 'through' || listWhy === 'some') ? notDone(listWhy, t) : ''}</p>
       {!list && listWhy && <div className="np-acts"><Button type="button" variant="secondary" className={TOUCH} onClick={() => void password.again()}>{t('common.tryAgain')}</Button></div>}
+      {droppedInAll > 0 && <p className="nt-left" data-novie-dropped-in-all={droppedInAll}>{t.plural('password.past.dropped', droppedInAll)}</p>}
       {only && <p className="nt-left">{t('password.open.onlyPassword')}</p>}
       <div className="np-acts">
         {others.length > 0 && <Button type="button" variant="secondary" className={TOUCH} data-novie-close-others="" disabled={closing !== null} onClick={() => void password.shutOthers()}>{t(closing === 'others' ? 'password.open.closing' : 'password.open.others')}</Button>}

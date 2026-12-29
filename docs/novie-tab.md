@@ -144,7 +144,8 @@ three at first, all of them at a press. An answer goes by name, 50 at a time, an
 asks again. "That wasn't me" also counts for one that is over. The list is fetched once a minute beside the looks at her, because of a device the
 door knows already `status` says nothing. A page the password has opened can't answer; there "OK, I know" only ends the telling in that browser. Its own
 openings are no news in a browser (`noevia.v2.novieTab.openings.`: their ids, those he has read there, and how many had to go). When older ones
-weren't kept, the page says how many. The count above is then left with what was there before the door kept any of this.
+weren't kept (`openings_dropped`), the notice says how many until he has read it, also when there is no opening to show, and "What opens Novie" says
+it always. The count above is then left with what was there before the door kept any of this.
 
 Such a door also lets a page that the password has opened remove it, never set it. That closes everything the password had opened, this page too,
 and the lock screen says so.

@@ -722,6 +722,27 @@ test('more than fifty go to her door in parts, and what she had no room for is s
   assert.equal(tab.password.waiting().length, 50);
 }));
 
+test('openings that weren’t kept are said beside the others, also when there is none to show, and always where what is open stands', () => withDom(server, {}, async (d) => {
+  for (const how of ['passkey', 'password']) {
+    d.w.localStorage.clear();
+    const m = keeps([], { dropped: 12, how, list: [{ ...MINE, with: how }] }), tab = await page(d, m);
+    const notice = await d.waitFor(() => d.q('[data-novie-openings="0"]'), { what: 'the notice without an opening' });
+    assert.match(notice.textContent, /12 older openings weren’t kept\./);
+    await d.click(d.q('[data-novie-openings-read]'));
+    assert.equal(!!d.q('[data-novie-openings]'), false);
+    await d.act(async () => { tab.keys.show(); });
+    await d.waitFor(() => d.q('[data-novie-dropped-in-all="12"]'), { what: 'the same where what is open stands' });
+    assert.match(d.q('[data-novie-sessions]').textContent, /12 older openings weren’t kept\./);
+    m.she.dropped = 1; m.she.openings = [opening('s_o', { new: true })]; d.w.localStorage.clear();
+    await d.act(() => tab.password.list());
+    assert.match(d.q('[data-novie-openings="1"]').textContent, /A new device opened Novie.*1 older opening wasn’t kept\./);
+    m.she.dropped = 0;
+    await d.act(() => tab.password.list());
+    assert.doesNotMatch(d.w.document.body.textContent, /weren’t kept|wasn’t kept/);
+    await d.act(async () => { tab.keys.show(false); });
+  }
+}));
+
 test('with the password he sees them and can’t answer; “OK, I know” is for that browser, and a passkey still asks', () => withDom(server, {}, async (d) => {
   const mine = opening('s_me'), m = keeps([opening('s_o', { new: true }), over('s_old', 'time'), mine], { how: 'password', list: [session('s_o'), { ...MINE, with: 'password' }] }), tab = await page(d, m);
   await d.waitFor(() => told(d).length === 2, { what: 'the two others' });
