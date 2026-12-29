@@ -97,7 +97,9 @@ export type Line =
   | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** Those of them that can be fetched, by the ids her door gave them. */ shown?: Shown[]; /** Live things attached to her message (at most 4). */ things?: ThingRef[]; /** Files she made and gave him. */ made?: Made[]; /** The names of what went with it, pictures left out. */ files?: string[]; /** His own pictures, small, until the history has them. */ previews?: string[]; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
-export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
+/** One thing she does, from her line. `kind` is her door's word for it, `since` its start by the door's clock. */
+export interface Step { id: string; kind: string; since: number }
+export interface Live { run: string | null; text: string; aside: string; /** What she is at now, the newest last. Empty between two steps and with an older door. */ steps: Step[]; /** When his message left, by the server's clock. */ left: number | null; /** Since when she answers, as her door says it, or since it took his message. null: nobody has said. */ since: number | null; /** When the last sign of her came: words, or a step that ended. */ quiet: number; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
 /** A message of his that she hasn't begun on. `run` is there once she has it; from then on it can be taken back. */
 export interface Waiting { id: string; text: string; run: string | null; taking: boolean; files: string[]; previews: string[]; /** Her door gave only its beginning, so it can't come back into the box whole. */ cut: boolean }
@@ -235,7 +237,7 @@ const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
-const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
+const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', steps: [], left: null, since: null, quiet: 0, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
 
 /** The events of a stream as the ordinary chat's are framed: `data: {...}` and an empty line. */
 export function* framesOf(buffer: { text: string }): Generator<Record<string, unknown>> {
@@ -543,7 +545,7 @@ export class NovieTab {
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
       const same = live?.run === run ? live : null;
       const began = status.waiting ? !status.waiting.some((w) => w.run === run) : same?.began || same?.asleepUntil ? same.began : null;
-      this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, tool: null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
+      this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, steps: [], since: (status.doing?.kind === 'here' ? status.doing.since : null) ?? same?.since ?? null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
       // Her last words can take a moment to reach the history.
       const end = this.state.lines.filter((l) => l.kind !== 'said' || !l.began).at(-1), missing = followed && end?.kind === 'said' && end.who === 'him' && !end.next;
       if (missing) this.gap = true;
@@ -1105,7 +1107,7 @@ export class NovieTab {
   private begin(talk: Talk): void {
     this.now = talk;
     this.had = [];
-    this.set({ live: newLive({ run: talk.run }), card: null, lines: [...this.state.lines, talk.line], ...(talk.run ? { mood: 'answering' as const } : {}) });
+    this.set({ live: newLive({ run: talk.run, left: talk.since, since: talk.run ? this.clock() : null, quiet: this.clock() }), card: null, lines: [...this.state.lines, talk.line], ...(talk.run ? { mood: 'answering' as const } : {}) });
   }
 
   /** Takes one message to her and reads its line to the end. */
@@ -1325,13 +1327,22 @@ export class NovieTab {
 
   private hear(e: Record<string, unknown>): void {
     const live = this.state.live ?? newLive();
-    if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || (e.event === 'tool' && e.state === 'started')) this.goesOn();
+    if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || ((e.event === 'tool' || e.event === 'step') && e.state === 'started')) this.goesOn();
     switch (e.event) {
-      case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
-      case 'asleep': this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, asleepUntil: validIso(e.until) } }); return;
-      case 'text': this.set({ mood: 'answering', live: { ...live, began: true, text: live.text + String(e.add), tool: null, asleepUntil: null } }); return;
-      case 'aside': this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), asleepUntil: null } }); return;
-      case 'tool': this.set({ mood: 'answering', live: { ...live, began: true, tool: e.state === 'started' ? String(e.name) : null, asleepUntil: null } }); return;
+      case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run), since: live.since ?? this.clock(), quiet: this.clock() } }); return;
+      case 'asleep': this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, steps: [], asleepUntil: validIso(e.until) } }); return;
+      case 'text': this.set({ mood: 'answering', live: { ...live, began: true, text: live.text + String(e.add), quiet: this.clock(), asleepUntil: null } }); return;
+      case 'aside': this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), quiet: this.clock(), asleepUntil: null } }); return;
+      // The older form of `step`. A tool's own name can tell what is private, so it is not shown.
+      case 'tool': this.set({ mood: 'answering', live: { ...live, began: true, asleepUntil: null } }); return;
+      case 'step': {
+        const { step: id, kind, since, state } = e;
+        if (typeof id !== 'string' || typeof kind !== 'string') return;
+        const goes = state === 'started' || state === 'update', step: Step = { id, kind, since: typeof since === 'number' ? since : this.clock() }, there = live.steps.some((s) => s.id === id);
+        const steps = !goes ? live.steps.filter((s) => s.id !== id) : there ? live.steps.map((s) => (s.id === id ? step : s)) : [...live.steps, step];
+        this.set({ mood: 'answering', live: { ...live, began: true, steps, quiet: this.clock(), asleepUntil: null } });
+        return;
+      }
       case 'approval': this.set({ live: { ...live, began: true } }); this.show(e as unknown as Card); return;
       case 'approval_over': if (this.state.card?.request === e.request) this.decided(this.state.card!, e.result as Outcome); return; // only of the one he sees
       case 'reply': {

@@ -464,7 +464,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
             <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
               {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
-              <Doing state={state} />
+              <Doing state={state} tab={tab} />
             </article>
           )}
           {told.map((h) => (
@@ -473,6 +473,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
               <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
+          <DoingSaid state={state} tab={tab} />
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
           {card && !covered && <Ask key={card.request} card={card} state={state} tab={tab} />}
@@ -514,18 +515,53 @@ function Hello({ name }: { name: string }) {
   );
 }
 
-/** What she is doing while there are no new words. */
-function Doing({ state }: { state: NovieState }) {
+/** For so long nothing new has to come before the page says that she is still at it. */
+const STILL_MS = 5_000;
+/** 0:40, 12:05, 1:02:05. */
+const running = (ms: number): string => {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = (n: number) => String(n).padStart(2, '0');
+  return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+};
+/** What she is doing while there are no new words, and since when. Only what her door says: a step it names, that she answers, or that no sign of her has come.
+ *  A step the page has no word for, like one in his Diary, is not named. */
+function doingNow(state: NovieState, now: number, t: ReturnType<typeof useT>): { words: string; since?: number | null; /** The step as her door tells a page that has not read her line. How long that one runs it does not say, so the time stays with the answer. */ at?: string; still?: boolean } | null {
+  const live = state.live;
+  if (!live) return null;
+  if (live.stopping) return { words: t('novie.stopping') };
+  if (live.lost) return { words: t('novie.lostAnswer'), still: true };
+  if (live.asleepUntil) return { words: t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) }), still: true };
+  if (state.card) return { words: t('novie.waitsForYou'), still: true };
+  if (!live.run) return live.left !== null && now - live.left >= STILL_MS ? { words: t('novie.doing.noSign'), since: live.left } : { words: t('novie.sending') };
+  const step = live.steps.at(-1);
+  if (step && STEPS.has(step.kind)) return { words: upper(t(`novie.doing.${step.kind as NonNullable<Doing['step']>}`)), since: step.since };
+  if (!live.attached && live.since === null) return { words: t('novie.stillAnswering') };
+  if (live.attached && !step && now - live.quiet < STILL_MS && (live.text || !live.began)) return live.text ? null : { words: t('novie.thinking') };
+  const told = !live.attached && state.doing?.kind === 'here' && state.doing.step;
+  return { words: t('novie.doing.answering'), since: live.since, at: told && STEPS.has(told) ? t(`novie.doing.${told}`) : undefined };
+}
+const upper = (words: string): string => words.charAt(0).toLocaleUpperCase() + words.slice(1);
+/** The same by the clock, every second as long as there is something to count. */
+function useDoingNow(state: NovieState, tab: NovieTab) {
   const t = useT();
-  const live = state.live!;
-  const words = live.stopping ? t('novie.stopping')
-    : live.lost ? t('novie.lostAnswer')
-    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) })
-    : state.card ? t('novie.waitsForYou')
-    : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
-    : live.run && !live.attached ? t('novie.stillAnswering')
-    : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
-  return words ? <p className="nt-doing">{!live.asleepUntil && !live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
+  const [, tick] = useState(0);
+  const counts = !!state.live && !state.live.stopping && !state.live.lost && !state.live.asleepUntil && !state.card;
+  useEffect(() => {
+    if (!counts) return undefined;
+    const every = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(every);
+  }, [counts]);
+  const now = tab.clock();
+  return { now, what: doingNow(state, now, t) };
+}
+function Doing({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const { now, what } = useDoingNow(state, tab);
+  if (!what) return null;
+  return <p className="nt-doing" data-novie-now="">{!what.still && <i aria-hidden />}<span>{what.words}{typeof what.since === 'number' && <span aria-hidden className="nt-clock"> · {running(now - what.since)}</span>}{what.at && ` · ${what.at}`}</span></p>;
+}
+/** The same for a screen reader: each step once, and never the seconds. Outside the answer, which is busy and so not read out. */
+function DoingSaid({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const { what } = useDoingNow(state, tab);
+  return <p role="status" className="sr-only" data-novie-now-said="">{what && !what.still ? [what.words, what.at].filter(Boolean).join(', ') : ''}</p>;
 }
 
 /** "2 messages wait"; on a narrow phone "2 wait", so that his words keep their room. */

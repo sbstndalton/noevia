@@ -141,7 +141,7 @@ async function walk(browser, size, scheme) {
     await answered(1);
     check(/All good here\./.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: small talk gets an answer`);
     await say('#tool What is my lemon tree called?');
-    await page.getByText('Using: memory').waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-now]', { hasText: 'Looking into her memory' }).waitFor({ timeout: 8000 });
     await shot('3-uses');
     await answered(2);
     await say('#foreign show me');
