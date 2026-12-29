@@ -54,16 +54,16 @@ const lines = (d) => d.qa('.nt-steps-line');
 
 test('nothing is asked before he taps; then every step with its word, its line and how it ended, and a piece only behind a tap of its own', () => withDom(server, {}, async (d) => {
   const m = madeUp({ did: { m_2: { private: false, list: [
-    step('terminal', { detail: 'ls made-up', output: 'lemon.txt\nbasil.txt', more: true }), step('memory'), step('browsing', { detail: 'elsewhere.invalid', output: '404', failed: true }), step('juggling', { title: 'Juggling' }), step('diary'),
+    step('terminal', { detail: 'ls made-up', output: 'lemon.txt\nbasil.txt', more: true }), step('memory'), step('browsing', { detail: 'elsewhere.invalid', output: '404', failed: true }), step('tool', { title: 'Juggling' }), step('diary'), step('tool', { title: 'Using a tool', detail: 'juggle' }),
   ] } } });
   await page(d, m);
   assert.deepEqual([lines(d).map((b) => b.textContent.trim()), m.steps()], [['5 steps'], []]);
   const [line] = lines(d);
   assert.equal(line.getAttribute('aria-expanded'), 'false');
   await press(d, line);
-  assert.deepEqual([m.steps(), line.textContent.trim(), line.getAttribute('aria-expanded')], [['/steps?message=m_2'], '5 steps', 'true']);
-  assert.deepEqual(d.qa('.nt-step-line').map((x) => x.textContent), ['running a command ls made-up', 'looking into her memory', 'reading a web page elsewhere.invalid didn’t work', 'Juggling', 'reading the Diary']);
-  assert.deepEqual(d.qa('.nt-step').map((x) => !!x.querySelector('button')), [true, false, true, false, false], 'where nothing is shown there is nothing to open');
+  assert.deepEqual([m.steps(), line.textContent.trim(), line.getAttribute('aria-expanded')], [['/steps?message=m_2'], '6 steps', 'true']);
+  assert.deepEqual(d.qa('.nt-step-line').map((x) => x.textContent), ['running a command · ls made-up', 'looking into her memory', 'reading a web page · elsewhere.invalid · didn’t work', 'Juggling', 'reading the Diary', 'using a tool · juggle']);
+  assert.deepEqual(d.qa('.nt-step').map((x) => !!x.querySelector('button')), [true, false, true, false, false, false], 'where nothing is shown there is nothing to open');
   const out = d.q('.nt-step-out');
   assert.equal(out.hidden, true, 'the piece waits for his tap');
   await press(d, d.q('.nt-step button'));

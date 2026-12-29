@@ -75,6 +75,8 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     page.on('pageerror', (e) => errors.push(e.message));
     await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); if (!l) localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: true })); } catch { /* no storage */ } }, light);
     await addPasskey(ctx, page, base);
+    // A talk he can scroll: in a short one everything stands at the bottom and grows upwards anyway.
+    await doorApi(base, { history: Array.from({ length: 24 }, (_, i) => ({ message: `m_old${i}`, at: '2026-12-27T14:00:00Z', who: i % 2 ? 'novie' : 'him', text: i % 2 ? 'The basil is fine, and the lemon tree has a new leaf.' : 'How are the plants?', cut: false, pictures: 0 })) });
     await page.goto(`${base}/#/agents`);
     // It may open by itself; where the browser wants a press first, the button is there.
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
@@ -104,16 +106,25 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await shot('1-line');
 
     const at = async () => Math.round((await line.boundingBox()).y);
+    const long = await page.evaluate(() => { const e = document.querySelector('.nt-scroll'); return e.scrollHeight - e.clientHeight; });
+    check(long > 200, `${name}: the talk is longer than the view`, String(long));
     const was = await at();
     if (phone) await line.click(); else { await line.focus(); await page.keyboard.press('Enter'); }
     const rows = page.locator('.nt-step');
     await rows.first().waitFor({ timeout: 8000 });
-    await page.waitForTimeout(1300);
+    await page.waitForTimeout(200);
     check(await rows.count() === 5 && await asked() === 1, `${name}: a tap lists them, asked once`, String(await rows.count()));
-    check(Math.abs(await at() - was) <= 2, `${name}: the line stays where he tapped it`, `${was} to ${await at()}`);
+    const stood = await at(), view = await page.evaluate(() => {
+      const talk = document.querySelector('.nt-scroll'), t = talk.getBoundingClientRect(), all = document.querySelector('.nt-steps').getBoundingClientRect();
+      return { above: Math.round(all.top - t.top), below: Math.round(t.bottom - (parseFloat(getComputedStyle(talk).paddingBottom) || 0) - all.bottom), box: Math.round(document.querySelector('[data-novie-box]').getBoundingClientRect().top - all.bottom) };
+    });
+    check(view.above >= 0 && (view.below >= -1 || view.above <= 25), `${name}: what he opened is in view, and so is the line he tapped`, JSON.stringify({ was, stood, ...view }));
+    await page.waitForTimeout(1300);
+    check(Math.abs(await at() - stood) <= 1, `${name}: and then it stays where it is`, `${stood} to ${await at()}`);
     check(await rows.nth(3).locator('.nt-step-failed').innerText() === (de ? 'hat nicht geklappt' : 'didn’t work') && await page.locator('.nt-step-failed').count() === 1, `${name}: the one that failed says so in words`);
     check(await rows.nth(2).locator('button').count() === 0, `${name}: her memory has nothing to open`);
     check((await rows.locator('button').evaluateAll((all) => all.map((e) => e.getBoundingClientRect().height))).every((h) => h >= 44), `${name}: every step that opens meets the 44px tap target`);
+    check((await rows.nth(4).innerText()).startsWith(de ? 'Benutzt ein Werkzeug' : 'Using a tool') || (await rows.nth(4).innerText()).toLowerCase().startsWith(de ? 'benutzt ein werkzeug' : 'using a tool'), `${name}: a tool without a kind of its own is said in his language`, await rows.nth(4).innerText());
     await noOverflow('the list');
     await shot('2-list');
 

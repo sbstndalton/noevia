@@ -2,7 +2,7 @@
 // said (server: rs/bins/noevia-server/src/novie_tab/past.rs). Nothing is asked before that, and nothing is kept: with the talk it is gone.
 //
 // EVERY string of a step is foreign and only ever text: no Markdown, no link, no picture, and signs that turn the line are shown as what they are.
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { Button } from '../components/ui/button';
@@ -18,7 +18,17 @@ const WORDS = {
   searching: 'novie.doing.searching', browsing: 'novie.doing.browsing', writing: 'novie.doing.writing', drawing: 'novie.doing.drawing', terminal: 'novie.doing.terminal',
   screen: 'novie.doing.screen', helping: 'novie.doing.helping', asking: 'novie.doing.asking', thinking: 'novie.doing.thinking', diary: 'novie.steps.diary', shortening: 'novie.steps.shortening',
 } as const;
-const wordOf = (kind: string) => (Object.hasOwn(WORDS, kind) ? WORDS[kind as keyof typeof WORDS] : null);
+/** `tool` is also what our server makes of a kind it doesn't know: then her door's own title says more. */
+const wordOf = ({ kind, title }: Step) => (Object.hasOwn(WORDS, kind) ? WORDS[kind as keyof typeof WORDS] : kind === 'tool' && title === 'Using a tool' ? 'novie.doing.tool' as const : null);
+
+/** What he has opened stands below the edge, at the end of the talk above all: the talk moves up just so far that it is in view, and never so far that the line he pressed is not. */
+function showWhole(all: HTMLElement | null) {
+  const talk = all?.closest<HTMLElement>('.nt-scroll');
+  if (!all || !talk) return;
+  const view = talk.getBoundingClientRect(), box = all.getBoundingClientRect(), edge = view.bottom - (parseFloat(getComputedStyle(talk).paddingBottom) || 0);
+  const by = Math.min(box.bottom - edge, box.top - view.top - 24);
+  if (by > 0) talk.scrollTop += by;
+}
 
 export function NovieSteps({ line, did, tab, reading }: { line: string; /** How many. */ did: number; tab: NovieTab; /** He opens it to read: the talk stays where it is. */ reading: () => void }) {
   const t = useT();
@@ -33,12 +43,21 @@ export function NovieSteps({ line, did, tab, reading }: { line: string; /** How 
     if (here.current) setGot(said);
   };
   const press = () => {
+    pressed.current = !open;
     if (!open) { reading(); if (got === null || got === 'lost') void ask(); }
     setOpen(!open);
   };
+  const all = useRef<HTMLDivElement>(null);
+  // Once for each press: when the answer is there, or at once when it has been there before.
+  const pressed = useRef(false);
+  useLayoutEffect(() => {
+    if (!open || !pressed.current || got === 'asking' || got === null) return;
+    pressed.current = false;
+    showWhole(all.current);
+  }, [open, got]);
   const steps = typeof got === 'object' ? got : null;
   return (
-    <div className="nt-steps" data-novie-steps={open ? 'open' : 'shut'}>
+    <div ref={all} className="nt-steps" data-novie-steps={open ? 'open' : 'shut'}>
       <button type="button" className="nt-steps-line" aria-expanded={open} aria-controls={id} onClick={press}>
         <ChevronRight aria-hidden className="size-4" /> {t.plural('novie.steps.count', steps?.list.length || did)}
       </button>
@@ -57,12 +76,12 @@ function One({ step }: { step: Step }) {
   const t = useT();
   const id = useId();
   const [open, setOpen] = useState(false);
-  const word = wordOf(step.kind);
+  const word = wordOf(step);
   const line = (
     <span className="nt-step-line">
       <span className="nt-step-what">{word ? t(word) : <bdi>{showDirectionControls(step.title)}</bdi>}</span>
-      {step.detail && <> <bdi className="nt-step-detail">{showDirectionControls(step.detail)}</bdi></>}
-      {step.failed && <> <span className="nt-step-failed">{t('novie.steps.failed')}</span></>}
+      {step.detail && <> · <bdi className="nt-step-detail">{showDirectionControls(step.detail)}</bdi></>}
+      {step.failed && <> · <span className="nt-step-failed">{t('novie.steps.failed')}</span></>}
     </span>
   );
   // Nothing is shown of it, so there is nothing to open.
