@@ -793,9 +793,7 @@ async fn chats(settings: &Settings, pass: Option<Pass>) -> Reply {
     let _place = place(&settings.shorts).await?;
     let ask = Ask::new("chats", json!({"pass": pass.secret()}));
     match only(door::once(settings, ask).await?)? {
-        Event::Chats { now, list, more } => {
-            ok(json!({"now": now, "list": list, "more": more}))
-        }
+        Event::Chats { now, list, more } => ok(json!({"now": now, "list": list, "more": more})),
         _ => Err(Refusal::Odd),
     }
 }
