@@ -467,6 +467,8 @@ pub fn wire_slot_failure(
 /// Enforces `AffinityLane::Wire` body invariants fail-closed at the gate:
 /// - rejects non-object JSON bodies,
 /// - unconditionally forces `cache_prompt: false`,
+/// - forces single-completion execution (`n = 1`, `n_cmpl = 1`, removes `best_of`) so a wire
+///   request can never spawn child tasks onto other slots,
 /// - caps `max_tokens` (setting it to `max_tokens_cap` if missing/invalid/larger) and caps
 ///   aliases (`max_completion_tokens`, `n_predict`) if present.
 pub fn enforce_wire_body_caps(body_val: &mut serde_json::Value, max_tokens_cap: u64) -> bool {
@@ -474,6 +476,9 @@ pub fn enforce_wire_body_caps(body_val: &mut serde_json::Value, max_tokens_cap: 
         return false;
     };
     obj.insert("cache_prompt".to_owned(), serde_json::Value::Bool(false));
+    obj.insert("n".to_owned(), serde_json::Value::from(1u64));
+    obj.insert("n_cmpl".to_owned(), serde_json::Value::from(1u64));
+    obj.remove("best_of");
     let mut effective_cap = max_tokens_cap;
     for key in ["max_tokens", "max_completion_tokens", "n_predict"] {
         if let Some(n) = obj
@@ -1531,6 +1536,22 @@ mod tests {
             body.get("n_predict").and_then(serde_json::Value::as_u64),
             Some(WIRE_MAX_TOKENS)
         );
+
+        // Multi-choice n / n_cmpl must be forced to 1 so Wire can never spawn child tasks on slots 0/1
+        let mut multi = serde_json::json!({
+            "model": "noevia-active",
+            "n": 3,
+            "n_cmpl": 3,
+            "best_of": 3,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert!(enforce_wire_body_caps(&mut multi, WIRE_MAX_TOKENS));
+        assert_eq!(multi.get("n").and_then(serde_json::Value::as_u64), Some(1));
+        assert_eq!(
+            multi.get("n_cmpl").and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert!(multi.get("best_of").is_none());
 
         // Non-object JSON must fail closed
         let mut bad = serde_json::json!([1, 2, 3]);
