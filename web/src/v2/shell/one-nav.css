@@ -1,37 +1,29 @@
-/* The one navigation (OneNav.tsx, HeaderEnd.tsx), only where it is switched on. No outlines: the pill lies one step above the page; the chosen place, Code and Settings are told apart
-   by tone. All values are in look.css. */
-@media not all and (max-width: 767px) and (max-height: 30rem) { :root:root:has([data-nav="one"][data-shell="phone"]) { --tabbar-h: var(--look-bar-height) } }
-.one-bar { display: flex; gap: var(--look-bar-gap); padding: var(--look-bar-pad-top) var(--look-bar-pad-side) calc(var(--look-bar-pad-foot) + env(safe-area-inset-bottom, 0px)); container: one-bar / inline-size }
-.one-pill { display: flex; flex: 1; min-width: 0; padding: var(--look-pill-pad); border-radius: var(--radius-look-bar); background: var(--look-pill) }
-.tabbar.one-bar button { flex: 1 1 0; min-width: max-content; min-height: var(--tap); padding: 0 var(--look-place-pad); border-radius: var(--radius-look-bar); color: var(--text-muted); font-size: var(--look-bar-letters); line-height: var(--look-bar-line); white-space: nowrap }
-.tabbar.one-bar .one-pill > .cur { background: var(--look-place-on); color: var(--text) }
-.tabbar.one-bar button.cur::after { content: none }
+/* The one navigation (OneNav.tsx, HeaderEnd.tsx), only where it is switched on. Its shapes are today's: the flat bar with the short line at the chosen word (.tabbar, tokens.css), bare signs,
+   the app's menu. No outlines. All values of its own are in look.css. */
+/* The places share the width by the length of their names; Code stands a little apart, because it is another mode. */
+.one-bar { grid-auto-columns: minmax(max-content, 1fr); container: one-bar / inline-size }
+.tabbar.one-bar button { min-width: 0; white-space: nowrap }
 .tabbar.one-bar button:focus-visible { outline: var(--look-focus) solid var(--accent); outline-offset: calc(-1 * var(--look-focus)) }
-.tabbar.one-bar .one-round { flex: none; width: var(--look-round-width); background: var(--look-round); color: var(--text) }
-.one-bar .i { width: var(--look-bar-sign); height: var(--look-bar-sign) }
+.one-bar .one-round { margin-inline-start: var(--look-bar-apart) }
 .one-bar .novie-sign { width: var(--look-bar-her-sign); height: var(--look-bar-her-sign); margin-block: var(--look-bar-her-sign-room) }
-.one-bar .novie-sign + span { font-size: var(--look-bar-her-name); line-height: var(--look-bar-line) }
-.one-badge { position: absolute; top: var(--look-count-top); left: calc(50% + var(--look-count-beside)); display: grid; place-items: center; min-width: var(--look-count-size); height: var(--look-count-size); padding-inline: var(--look-count-pad); border-radius: var(--radius-look-bar); background: var(--look-count); color: var(--look-count-fg); font-size: var(--look-count-letters); font-weight: var(--look-count-weight); line-height: 1; font-variant-numeric: tabular-nums }
+.one-bar .novie-sign + span { font-size: var(--look-bar-her-name); line-height: var(--look-bar-her-line) }
+.one-badge { position: absolute; top: var(--look-count-top); left: calc(50% + var(--look-count-beside)); display: grid; place-items: center; min-width: var(--look-count-size); height: var(--look-count-size); padding-inline: var(--look-count-pad); border-radius: var(--radius-look-count); background: var(--look-count); color: var(--look-count-fg); font-size: var(--look-count-letters); font-weight: var(--look-count-weight); line-height: 1; font-variant-numeric: tabular-nums }
 /* Large letters on a small phone: the signs stay, the words are for a screen reader. */
-@container one-bar (max-width: 16rem) { .one-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } .tabbar.one-bar button { min-width: var(--tap) } }
-@media (max-width: 767px) and (max-height: 30rem) { .one-bar { padding-block: 1px calc(1px + env(safe-area-inset-bottom, 0px)) } .one-pill { padding: 0 } }
-/* Lines only for a device that asks for them. */
-@media (prefers-contrast: more) { .one-pill, .tabbar.one-bar .one-round { box-shadow: inset 0 0 0 1px var(--text-muted) } .tabbar.one-bar .one-pill > .cur { box-shadow: inset 0 0 0 2px var(--text) } }
-@media (forced-colors: active) { .one-pill, .tabbar.one-bar .one-round { border: 1px solid ButtonBorder } .tabbar.one-bar .one-pill > .cur { outline: 2px solid Highlight; outline-offset: -2px } .one-badge { border: 1px solid CanvasText; color: CanvasText } }
+@container one-bar (max-width: 16rem) { .one-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+@media (forced-colors: active) { .one-badge { border: 1px solid CanvasText; color: CanvasText } }
 /* A page without the bar ends above the phone's home line. */
 .phone-page[data-no-bar] { padding-bottom: env(safe-area-inset-bottom, 0px) }
 
-/* The end of every header. */
-.one-s { position: relative; color: var(--text); font-size: var(--look-initial-letters); font-weight: var(--look-initial-weight); line-height: 1 }
-.one-down { position: absolute; top: var(--look-mark-top); inset-inline-end: var(--look-mark-side); width: var(--look-mark); height: var(--look-mark); border-radius: 50%; background: var(--dot-bad) }
-[data-nav="one"] .phone-page .top[data-mobile] { gap: var(--look-ends-gap); padding-inline: var(--look-ends-pad) }
+/* The end of every header: his initial as everywhere in the app (.avatar), and a mark when the models' engine is down. */
+.one-s { position: relative }
+.one-down { position: absolute; top: var(--look-mark-off); inset-inline-end: var(--look-mark-off); width: var(--look-mark); height: var(--look-mark); border-radius: 50%; background: var(--dot-bad) }
 /* A wide page with a heading of its own has no header: Settings stands at the corner by itself. */
 .one-corner { position: absolute; top: var(--look-corner-top); inset-inline-end: var(--look-corner-side) }
 /* Her name stays in the middle: what stands at both ends is equally wide. */
 [data-nav="one"] .phone-page .top[data-mobile] > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: 0 }
 
-/* The menus. The wide one stands free on the page: its own ground, and that of the headings that stick in it, is the page's. */
-.one-side { --menu: var(--look-menu); width: var(--look-menu-width); border: 0 }
+/* The menus. */
+.one-side { width: var(--rail-w); border: 0 }
 [data-nav="one"] :is(.top, .side-stop, .side-foot, .phone-menu > [data-agent-stop]) { border-color: transparent }
 /* The page beside the open menu is told from it by its shadow alone. */
 .phone-shell[data-nav="one"][data-menu-out] > .phone-page { box-shadow: var(--look-page-lifted) }

@@ -1,5 +1,4 @@
 // The one navigation: the phone's bar, the wide screen's menu, and the rows both menus end with. What stands in them is decided in nav-list.ts.
-// The pill with the round button beside it is adapted from OpenBot's OpenDuet skin (CopilotKit/OpenBot, MIT licence, (c) CopilotKit): `tab-bar.tsx`.
 import type { MouseEvent, ReactNode } from 'react';
 import { ArrowLeft, BookOpen, Bot, Code2, LayoutGrid, ListChecks, MessageCircle, Monitor, Settings, type LucideIcon } from 'lucide-react';
 import { NovieSays, NovieSign } from '../components/NovieSign';
@@ -42,12 +41,12 @@ function Says({ id, count }: { id: PlaceId; count?: number }) {
   return <>{hers && <NovieSays />}{!!count && <span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span>}</>;
 }
 
-/** The phone's bar: the places in one pill, the current one on a capsule, and Code beside it. Empty while nobody knows yet whose bar it is. */
+/** The phone's bar, flat as today's: the places, the short line at the current one, and Code a little apart. Empty while nobody knows yet whose bar it is. */
 export function OneBar({ nav, codeWaits, onPick, inert }: { nav: Nav; codeWaits: number; onPick: Pick; inert: boolean }) {
   const t = useT();
   const nameOf = usePlaceName();
   if (!nav.bar) return null;
-  if (nav.bar.length === 0) return <div className="tabbar one-bar" data-one-bar="kept" aria-hidden="true" />;
+  if (nav.bar.length === 0) return <div className="tabbar h-tabbar one-bar" data-one-bar="kept" aria-hidden="true" />;
   const button = (place: NavPlace, count: number | undefined, className?: string) => (
     <button key={place.id} type="button" data-row="" data-phone-tab={place.id} aria-current={place.lit ? 'page' : undefined} className={cn(className, place.lit && 'cur')} onClick={() => onPick(place)}>
       <Sign id={place.id} />
@@ -57,8 +56,8 @@ export function OneBar({ nav, codeWaits, onPick, inert }: { nav: Nav; codeWaits:
     </button>
   );
   return (
-    <nav data-phone-tabs="" data-one-bar="" aria-label={t('shell.nav.main')} className="tabbar one-bar" inert={inert}>
-      <div className="one-pill">{nav.bar.map((place) => button(place, place.count))}</div>
+    <nav data-phone-tabs="" data-one-bar="" aria-label={t('shell.nav.main')} className="tabbar h-tabbar one-bar" inert={inert}>
+      {nav.bar.map((place) => button(place, place.count))}
       {nav.round && button(nav.round, codeWaits, 'one-round')}
     </nav>
   );

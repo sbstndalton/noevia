@@ -1,5 +1,6 @@
 /* Every value of the new look, and the only place for one: tones, sizes, corners, spaces, speeds (UI lead, 29 Dec 2026). The look grows in a loop of its own; taking a portion of it over
    means changing values here. No page and no part of the new look holds a value itself (tests/client/v2-her-button.test.cjs). Sizes are in rem, colours come from the theme.
+   Shapes are today's (his words, 29 Dec 2026, 5:30 PM: "the ui on the current build is much sleeker still"): the app's corners, bare signs, solid grounds.
    Each part has its own section; a value two parts share stands at the top. */
 :root {
   /* Tones. There are no outlines: things are told apart by tone. Parts of the letters' colour in the page's, so they are steps on every theme, true black included.
@@ -14,6 +15,8 @@
 
   /* The five buttons (components/HerButton.tsx) */
   --look-button: var(--tone-2);
+  --look-button-round: transparent;
+  --look-button-round-fg: var(--text-muted);
   --look-button-over: var(--tone-3);
   --look-button-go: var(--accent);
   --look-button-go-fg: var(--accent-fg);
@@ -23,50 +26,32 @@
   --look-button-weight: 600;
   --look-button-line: 1.25;
   --look-button-gap: .5rem;
-  --look-button-pad: .375rem 1.125rem;
+  --look-button-pad: .375rem 1rem;
   --look-button-off: .5;
   --look-button-over-go: .9;
   --look-button-under: .25rem;
-  --radius-look-button: var(--radius-full);
+  --radius-look-button: var(--radius-lg);
+  --radius-look-button-alone: var(--radius-full);
 
-  /* The frame: the phone's bar with the round button beside it, the header's two ends, the menus (shell/OneNav.tsx, shell/HeaderEnd.tsx) */
-  --look-bar-height: 4.5rem;
-  --look-bar-pad-top: .125rem;
-  --look-bar-pad-side: .625rem;
-  --look-bar-pad-foot: .5rem;
-  --look-bar-gap: .5rem;
-  --look-bar-letters: .71875rem;
-  --look-bar-line: 1rem;
+  /* The frame: the phone's bar, the header's two ends, the menus (shell/OneNav.tsx, shell/HeaderEnd.tsx). The bar itself is today's (.tabbar in tokens.css): flat, with the short line. */
+  --look-bar-apart: .5rem;
   --look-bar-her-name: .8125rem;
-  --look-bar-sign: 1.3125rem;
+  --look-bar-her-line: 1rem;
   --look-bar-her-sign: 1.5rem;
-  --look-bar-her-sign-room: -.09375rem;
-  --look-pill: var(--tone-1);
-  --look-pill-pad: .1875rem;
-  --look-place-pad: .125rem;
-  --look-place-on: var(--tone-3);
-  --look-round: var(--tone-2);
-  --look-round-width: 3.75rem;
-  --radius-look-bar: var(--radius-full);
+  --look-bar-her-sign-room: -.125rem;
   --look-count: var(--accent);
   --look-count-fg: var(--accent-fg);
-  --look-count-size: 1.0625rem;
+  --look-count-size: 1rem;
   --look-count-pad: .25rem;
   --look-count-letters: .6875rem;
-  --look-count-weight: 700;
-  --look-count-top: .1875rem;
-  --look-count-beside: .375rem;
-  --look-ends-gap: .25rem;
-  --look-ends-pad: .5rem;
+  --look-count-weight: 600;
+  --look-count-top: -.125rem;
+  --look-count-beside: .5rem;
+  --radius-look-count: var(--radius-full);
   --look-corner-top: .5rem;
   --look-corner-side: .75rem;
-  --look-initial-letters: .9375rem;
-  --look-initial-weight: 600;
   --look-mark: .5rem;
-  --look-mark-top: -.625rem;
-  --look-mark-side: -1rem;
-  --look-menu: var(--bg);
-  --look-menu-width: var(--rail-w);
+  --look-mark-off: -.125rem;
   --look-menu-pad: .75rem;
   --look-menu-row-gap: .125rem;
   --look-menu-part-gap: 1.25rem;

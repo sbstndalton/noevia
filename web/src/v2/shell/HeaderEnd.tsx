@@ -36,6 +36,6 @@ function ToSettings({ onPress }: { onPress: () => void }) {
   const down = useEngineStats()?.up === false;
   return (
     <HerButton kind="round" data-one-settings="" label={down ? `${t('common.settings')}, ${t('rail.engineDown')}` : t('common.settings')} onClick={onPress}
-      icon={<span className="one-s">{name.slice(0, 1).toUpperCase()}{down && <i className="one-down" data-one-down="" />}</span>} />
+      icon={<span className="avatar one-s">{name.slice(0, 1).toUpperCase()}{down && <i className="one-down" data-one-down="" />}</span>} />
   );
 }

@@ -69,7 +69,7 @@ const look = (page) => page.evaluate(() => {
     bar: bar && { ids: [...bar.querySelectorAll('[data-phone-tab]')].map((b) => b.dataset.phoneTab), lit: [...bar.querySelectorAll('[aria-current]')].map((b) => b.dataset.phoneTab), box: box(bar), text: [...bar.querySelectorAll('.one-word')].map((e) => e.textContent) },
     end: end.map(box), under,
     // No outlines: a border with a width and a colour, or a shadow that is a ring, on anything that is the navigation's.
-    lines: [...document.querySelectorAll('[data-one-bar], .one-pill, [data-one-bar] button, .hb, .one-side, .one-side > *, [data-one-place], [data-one-places], [data-one-line], [data-phone-menu], .phone-page, main .top')].filter(seen).filter((e) => {
+    lines: [...document.querySelectorAll('[data-one-bar], [data-one-bar] button, .hb, .one-side, .one-side > *, [data-one-place], [data-one-places], [data-one-line], [data-phone-menu], .phone-page, main .top')].filter(seen).filter((e) => {
       const c = getComputedStyle(e), clear = (x) => x === 'transparent' || /,\s*0\)$|\/\s*0\)$/.test(x);
       return ['Top', 'Right', 'Bottom', 'Left'].some((s) => parseFloat(c[`border${s}Width`]) > 0 && c[`border${s}Style`] !== 'none' && !clear(c[`border${s}Color`])) || c.boxShadow.split(/,(?![^(]*\))/).some((x) => { const n = x.replace(/[\w-]+\([^)]*\)/g, '').match(/-?[\d.]+px/g) ?? []; return n.length === 4 && parseFloat(n[2]) === 0 && parseFloat(n[3]) > 0; });
     }).map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`),
@@ -89,6 +89,7 @@ async function walk(browser, size) {
     check(l.lines.length === 0, `${at}: ${what}: no outlines`, l.lines);
     if (touch) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
     check(l.under.length === 0, `${at}: ${what}: nothing lies under the header's end`, l.under);
+    if (l.bar) check(l.bar.box.h === (size.height <= 480 ? 48 : 56), `${at}: ${what}: the bar is as high as today's`, l.bar.box);
     check(l.old === 0, `${at}: ${what}: nothing of the old navigation`, l.old);
     if (l.end.length) ends.push({ what, ...l.end[0] });
     return l;
@@ -134,7 +135,7 @@ async function walk(browser, size) {
     await shot(page, '4-talk');
     // The narrowest bar there will be: with her tasks and what she made beside the others. Made up here for the measure only.
     if (size.phone) {
-      await page.evaluate((d) => { const pill = document.querySelector('.one-pill'), screen = pill.querySelector('[data-phone-tab="screen"]'); for (const w of d ? ['Aufgaben', 'Gemachtes'] : ['Tasks', 'Made']) { const b = screen.cloneNode(true); b.removeAttribute('data-phone-tab'); b.dataset.madeUp = ''; b.querySelector('.one-word').textContent = w; pill.insertBefore(b, screen); if (w === 'Aufgaben' || w === 'Tasks') b.insertAdjacentHTML('beforeend', '<span class="one-badge">3</span>'); } }, de);
+      await page.evaluate((d) => { const pill = document.querySelector('[data-one-bar]'), screen = pill.querySelector('[data-phone-tab="screen"]'); for (const w of d ? ['Aufgaben', 'Gemachtes'] : ['Tasks', 'Made']) { const b = screen.cloneNode(true); b.removeAttribute('data-phone-tab'); b.dataset.madeUp = ''; b.querySelector('.one-word').textContent = w; pill.insertBefore(b, screen); if (w === 'Aufgaben' || w === 'Tasks') b.insertAdjacentHTML('beforeend', '<span class="one-badge">3</span>'); } }, de);
       const four = await look(page), gaps = await page.evaluate(() => [...document.querySelectorAll('[data-one-bar] button')].map((b) => { const w = b.querySelector('.one-word'); const r = document.createRange(); r.selectNodeContents(w); return `${w.textContent} ${Math.round(b.getBoundingClientRect().width)}/${Math.round(r.getBoundingClientRect().width)}`; }));
       check(four.over <= 0 && four.out.length === 0 && !four.overlap && four.small.length === 0, `${at}: four places and Code beside them`, { over: four.over, out: four.out, overlap: four.overlap, small: four.small, gaps });
       const covered = await page.evaluate(() => [...document.querySelectorAll('.one-badge')].filter((b) => { const w = b.parentElement.querySelector('.one-word'), x = b.getBoundingClientRect(), y = w.getBoundingClientRect(); return getComputedStyle(w).position !== 'absolute' && Math.min(x.right, y.right) - Math.max(x.left, y.left) > 0.5 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 0.5; }).length);

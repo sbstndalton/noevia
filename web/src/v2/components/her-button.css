@@ -1,8 +1,9 @@
-/* The five buttons of Novie's pages (HerButton.tsx). No outline: they are told from the page by tone. All values are in look.css. */
+/* The five buttons of Novie's pages (HerButton.tsx). No outline: they are told from the page by tone, and a sign alone stands bare, as today's do. All values are in look.css. */
 .hb { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--look-button-gap); min-width: var(--look-press); min-height: var(--look-press); padding: var(--look-button-pad); border-radius: var(--radius-look-button); background: var(--look-button); color: var(--text); font-size: var(--look-button-letters); font-weight: var(--look-button-weight); line-height: var(--look-button-line); text-align: center; text-decoration: none; overflow-wrap: anywhere; -webkit-tap-highlight-color: transparent }
-.hb-alone { width: var(--look-press); height: var(--look-press); padding: 0 }
+.hb-alone { width: var(--look-press); height: var(--look-press); padding: 0; border-radius: var(--radius-look-button-alone) }
 .hb-sign { display: grid; flex: none; place-items: center }
 .hb-sign > svg { width: var(--look-sign); height: var(--look-sign) }
+.hb[data-kind="round"] { background: var(--look-button-round); color: var(--look-button-round-fg) }
 .hb[data-kind="go"] { background: var(--look-button-go); color: var(--look-button-go-fg) }
 .hb[data-kind="text"] { padding-inline: 0; background: none; color: var(--look-button-text); text-align: start }
 .hb[data-kind="end"] { background: var(--look-button-end) }

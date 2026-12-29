@@ -5,8 +5,8 @@ import './her-button.css';
 
 /**
  * Every button on Novie's pages in the new look is one of these five (drawing of 29 Dec 2026, concept/full.html). Nobody styles one of their own: it takes no class and no style.
- *  - `round`  a sign: the header's two ends, a file, the microphone.
- *  - `go`     filled: the ONE thing that moves on. With words a pill, with a sign alone round. Never two in one card, and never beside Allow and Deny.
+ *  - `round`  a bare sign: the header's two ends, a file, the microphone.
+ *  - `go`     filled: the ONE thing that moves on. With words, or round with a sign alone. Never two in one card, and never beside Allow and Deny.
  *  - `pill`   every other choice. Two equal answers are both this.
  *  - `text`   folds something out, or leads on.
  *  - `end`    red and round: ends something or throws it away.
