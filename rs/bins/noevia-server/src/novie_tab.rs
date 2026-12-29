@@ -706,6 +706,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         began,
         chat,
         things,
+        whose,
         files,
         approval,
         keys,
@@ -739,6 +740,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         state.insert("with".into(), json!(with));
         state.insert("session".into(), json!(session));
         state.insert("signins".into(), json!(signins));
+    }
+    if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
+        state.insert("whose".into(), json!(true));
     }
     ok(state)
 }

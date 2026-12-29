@@ -43,7 +43,7 @@ export const DE_DE_PASSWORD: Record<PasswordKey, string> = {
   "password.weak.common": "Das ist leicht zu erraten. Nimm ein anderes.",
   "password.weak.noevia": "Das ist dein Noevia-Passwort. Nimm ein anderes, nur für Novie.",
   "password.weak.any": "Novies Tür nimmt dieses Passwort nicht. Nimm ein anderes.",
-  "password.need.all": "Du hast Novie mit dem Passwort geöffnet. Das Tagebuch, „Einmal erlauben“, neue Schlüssel und ein anderes Passwort brauchen einen Passkey.",
+  "password.need.all": "Du hast Novie mit dem Passwort geöffnet. Das Tagebuch, neue Schlüssel und ein anderes Passwort brauchen einen Passkey.",
   "password.need.diary": "Du hast Novie mit dem Passwort geöffnet. Das Tagebuch mit ihr hat ein eigenes Schloss und geht nur mit einem Passkey auf.",
   "password.need.allow": "Du hast Novie mit dem Passwort geöffnet, also kannst du hier nur Nein sagen. Zum Erlauben öffne sie mit einem Passkey.",
   "password.need.device": "Ein neues Gerät möchte Novie öffnen. Zum Antworten öffne sie mit einem Passkey.",

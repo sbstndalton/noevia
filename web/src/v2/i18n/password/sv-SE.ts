@@ -43,7 +43,7 @@ export const SV_SE_PASSWORD: Record<PasswordKey, string> = {
   "password.weak.common": "Det här är lätt att gissa. Välj ett annat.",
   "password.weak.noevia": "Det är ditt Noevia-lösenord. Välj ett annat, bara för Novie.",
   "password.weak.any": "Novies dörr tar inte det här lösenordet. Välj ett annat.",
-  "password.need.all": "Du öppnade Novie med lösenordet. Dagboken, ”Tillåt en gång”, nya nycklar och ett annat lösenord kräver en passnyckel.",
+  "password.need.all": "Du öppnade Novie med lösenordet. Dagboken, nya nycklar och ett annat lösenord kräver en passnyckel.",
   "password.need.diary": "Du öppnade Novie med lösenordet. Dagboken med henne har ett eget lås och öppnas bara med en passnyckel.",
   "password.need.allow": "Du öppnade Novie med lösenordet, så här kan du bara säga nej. För att tillåta det öppnar du henne med en passnyckel.",
   "password.need.device": "En ny enhet vill öppna Novie. Öppna henne med en passnyckel för att svara.",

@@ -43,7 +43,7 @@ export const PT_BR_PASSWORD: Record<PasswordKey, string> = {
   "password.weak.common": "Esta é fácil de adivinhar. Escolha outra.",
   "password.weak.noevia": "Essa é a sua senha do Noevia. Escolha outra, só para a Novie.",
   "password.weak.any": "A porta da Novie não aceita esta senha. Escolha outra.",
-  "password.need.all": "Você abriu a Novie com a senha. O Diário, “Permitir uma vez”, chaves novas e trocar a senha precisam de uma chave de acesso.",
+  "password.need.all": "Você abriu a Novie com a senha. O Diário, chaves novas e trocar a senha precisam de uma chave de acesso.",
   "password.need.diary": "Você abriu a Novie com a senha. O Diário com ela tem uma fechadura própria e só abre com uma chave de acesso.",
   "password.need.allow": "Você abriu a Novie com a senha, então aqui só pode dizer não. Para permitir, abra-a com uma chave de acesso.",
   "password.need.device": "Um aparelho novo quer abrir a Novie. Para responder, abra-a com uma chave de acesso.",

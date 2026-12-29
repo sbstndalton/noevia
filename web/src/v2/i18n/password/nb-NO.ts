@@ -43,7 +43,7 @@ export const NB_NO_PASSWORD: Record<PasswordKey, string> = {
   "password.weak.common": "Dette er lett å gjette. Velg et annet.",
   "password.weak.noevia": "Det er Noevia-passordet ditt. Velg et annet, bare for Novie.",
   "password.weak.any": "Døren til Novie tar ikke dette passordet. Velg et annet.",
-  "password.need.all": "Du åpnet Novie med passordet. Dagboken, «Tillat én gang», nye nøkler og et annet passord krever en tilgangsnøkkel.",
+  "password.need.all": "Du åpnet Novie med passordet. Dagboken, nye nøkler og et annet passord krever en tilgangsnøkkel.",
   "password.need.diary": "Du åpnet Novie med passordet. Dagboken med henne har sin egen lås og åpnes bare med en tilgangsnøkkel.",
   "password.need.allow": "Du åpnet Novie med passordet, så her kan du bare si nei. For å tillate det må du åpne henne med en tilgangsnøkkel.",
   "password.need.device": "En ny enhet vil åpne Novie. For å svare må du åpne henne med en tilgangsnøkkel.",

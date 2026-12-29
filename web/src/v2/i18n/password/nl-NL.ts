@@ -43,7 +43,7 @@ export const NL_NL_PASSWORD: Record<PasswordKey, string> = {
   "password.weak.common": "Dit is makkelijk te raden. Kies een ander.",
   "password.weak.noevia": "Dat is je Noevia-wachtwoord. Kies een ander, alleen voor Novie.",
   "password.weak.any": "Novies deur neemt dit wachtwoord niet aan. Kies een ander.",
-  "password.need.all": "Je hebt Novie met het wachtwoord geopend. Het Dagboek, ‘Eén keer toestaan’, nieuwe sleutels en een ander wachtwoord vragen een toegangssleutel.",
+  "password.need.all": "Je hebt Novie met het wachtwoord geopend. Het Dagboek, nieuwe sleutels en een ander wachtwoord vragen een toegangssleutel.",
   "password.need.diary": "Je hebt Novie met het wachtwoord geopend. Het Dagboek met haar heeft een eigen slot en gaat alleen open met een toegangssleutel.",
   "password.need.allow": "Je hebt Novie met het wachtwoord geopend, dus hier kun je alleen nee zeggen. Om het toe te staan open je haar met een toegangssleutel.",
   "password.need.device": "Een nieuw apparaat wil Novie openen. Open haar met een toegangssleutel om te antwoorden.",

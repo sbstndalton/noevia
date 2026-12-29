@@ -38,7 +38,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
       if (she.down) throw new TypeError('Failed to fetch');
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (says[step]) return ok(await says[step](body));
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set }, with: she.how, session: she.session, signins: she.signins }) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_0', options: {} }); she.unlocked = true; she.how = 'passkey'; return ok({ until: soon() }); }
       if (step === '/key can') return ok({ can: true });
@@ -264,7 +264,7 @@ test('opened with the password he sets nothing, allows nothing, adds nothing, an
   m.she.keys = { most: 8, asking: { ask: 'k_1', name: 'PC', since: soon(0), until: soon(300000) }, list: [HAND] };
   const tab = await panel(d, m), { NeedsPasskey } = await d.ssr('/src/v2/surfaces/NoviePassword.tsx');
   assert.equal(!!d.q('[data-novie-password-change]') || !!d.q('[data-novie-password-remove]'), false);
-  assert.match(d.q('[data-novie-needs="all"]').textContent, /The Diary, “Allow once”, new keys and changing the password need a passkey/);
+  assert.match(d.q('[data-novie-needs="all"]').textContent, /The Diary, new keys and changing the password need a passkey/);
   await d.act(async () => { tab.password.change(); await tab.password.save(); await tab.password.remove(); });
   assert.equal(!!d.q('[data-novie-password-new]') || m.steps('/password').length > 0, false);
   assert.equal(tab.password.mayDiary(), false);
@@ -283,7 +283,15 @@ test('opened with the password he sets nothing, allows nothing, adds nothing, an
   m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon(300000) };
   await d.act(() => tab.open());
   await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
-  assert.deepEqual([!!d.q('[data-novie-allow]'), !!d.q('[data-novie-deny]'), !!d.q('[data-novie-ask-less]')], [false, true, true]);
+  const answers = () => [!!d.q('[data-novie-allow]'), !!d.q('[data-novie-deny]'), !!d.q('[data-novie-ask-less]')];
+  assert.deepEqual(answers(), [false, true, true]);
+  // Her door says that a tap is enough, and only `false` says so: then it is enough here as well. The Diary stays shut.
+  for (const [said, want] of [[true, [false, true, true]], [null, [false, true, true]], [false, [true, true, false]]]) {
+    m.she.tap = said;
+    await d.act(() => tab.password.deps.look());
+    assert.deepEqual(answers(), want, String(said));
+    assert.equal(tab.password.mayDiary(), false);
+  }
   await d.mount(d.React.createElement(NeedsPasskey, { tab, what: 'diary' }));
   assert.match(d.q('[data-novie-needs="diary"]').textContent, /has a lock of its own and opens only with a passkey/);
   // One touch, and the session before that is closed, because nobody has it any more.

@@ -123,7 +123,7 @@ export function NeedsPasskey({ tab, what, children }: { tab: NovieTab; what: 'al
   const t = useT();
   const { unlocking, unlockWhy } = useSyncExternalStore(tab.subscribe, tab.snapshot, tab.snapshot);
   return (
-    <div className="np-need" data-novie-needs={what}>
+    <div className="np-need" tabIndex={-1} data-novie-needs={what}>
       <p>{t(`password.need.${what}`)}</p>
       {children}
       {canPasskey()

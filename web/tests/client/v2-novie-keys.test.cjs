@@ -460,3 +460,69 @@ test('a sign-out ends all of it: no number, no key and nobody who still looks', 
   his.close();
   assert.deepEqual([his.keys.snapshot().keys, his.keys.snapshot().asking], [null, null]);
 }));
+
+test('a window he has opened over the page says who asks behind it, stays, and leads there with one press', () => withDom(server, {}, async (d) => {
+  const m = madeUp(), tab = await page(d, m), line = () => d.q('[data-novie-keys] [data-novie-behind]');
+  await d.act(async () => { tab.keys.show(); });
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'the window' });
+  assert.equal(!!line(), false, 'nobody asks');
+  // A new device, and then a question of hers: hers is said first.
+  m.she.keys = { most: 8, asking: PC, list: [HAND] };
+  await d.act(() => tab.open());
+  assert.match(line().textContent, /A new device wants to open Novie/);
+  m.she.runs = ['r_1'];
+  m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
+  await d.act(() => tab.open());
+  assert.match(line().textContent, /Novie has a question for you/);
+  assert.equal(line().closest('[role="alert"]') !== null, true, 'a screen reader hears it');
+  await d.click(line());
+  await d.waitFor(() => !d.q('[data-novie-keys]'), { what: 'the page' });
+  await d.waitFor(() => d.w.document.activeElement?.hasAttribute('data-novie-ask'), { what: 'her question, with the focus' });
+  // Closed without the line, the focus goes back as ever.
+  await d.act(async () => { tab.keys.show(); });
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'the window again' });
+  await d.act(async () => { tab.keys.show(false); });
+  await d.waitFor(() => !d.q('[data-novie-keys]'), { what: 'the page again' });
+  await d.settle(80); // the window hands the focus back a moment later
+}));
+
+test('the line brings her question into view; when it is gone meanwhile the focus goes back; when its time is over the line goes by itself', () => withDom(server, {}, async (d) => {
+  const m = madeUp(), tab = await page(d, m), line = () => d.q('[data-novie-behind]'), asks = (ms) => { m.she.runs = ['r_1']; m.she.approval = { run: 'r_1', request: `a_${ms}`, generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon(ms) }; };
+  const open = async () => { d.q('[data-novie-box]').focus(); await d.act(async () => { tab.keys.show(); }); await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'the window' }); }, shut = () => d.waitFor(() => !d.q('[data-novie-keys]'), { what: 'the page' });
+  const talk = d.q('.nt-scroll'), top = d.w.HTMLElement.prototype; Object.defineProperty(top, 'offsetTop', { configurable: true, get() { return this.hasAttribute('data-novie-ask') ? 900 : 0; } });
+  await open(); asks(300000); await d.act(() => tab.open()); talk.scrollTop = 0;
+  await d.click(line()); await shut(); await d.waitFor(() => d.w.document.activeElement?.hasAttribute('data-novie-ask'), { what: 'the focus' });
+  assert.equal(talk.scrollTop, 876);
+  delete top.offsetTop;
+  // It goes in the moment of the press.
+  await open(); const ask = d.q('[data-novie-ask]'); ask.removeAttribute('data-novie-ask');
+  await d.click(line()); await shut(); await d.settle(80);
+  assert.equal(d.w.document.activeElement === d.q('[data-novie-box]'), true, 'back where the window was opened from');
+  ask.setAttribute('data-novie-ask', 'a');
+  await open(); asks(700); await d.act(() => tab.open()); assert.equal(!!line(), true);
+  await d.waitFor(() => !line(), { what: 'the end of its time' });
+  assert.equal(!!d.q('[data-novie-keys]'), true, 'the window stays');
+  await d.act(async () => { tab.keys.show(false); }); await shut(); await d.settle(80);
+}));
+
+test('a double tap on the line allows nothing: behind a window "Allow once" is off, and its half second begins when the window is gone', () => withDom(server, {}, async (d) => {
+  const { useArmed } = await d.ssr('/src/v2/components/use-armed.ts'), { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'), h = d.React.createElement, got = [];
+  const One = ({ kind }) => h('button', { type: 'button', 'data-kind': kind, ...useArmed(kind, 'q', () => got.push(kind)) });
+  ARM.ms = 300;
+  try {
+    await d.mount(h('div', { id: 'page' }, h(One, { kind: 'once' }), h(One, { kind: 'decline' })));
+    const wait = (ms) => d.act(() => new Promise((r) => { setTimeout(r, ms); })), press = (k) => d.click(d.q(`[data-kind=${k}]`)), behind = d.q('#page');
+    await wait(400); await press('once'); assert.deepEqual(got, ['once'], 'it has stood there for long');
+    behind.setAttribute('aria-hidden', 'true'); await wait(400); await press('once'); assert.deepEqual(got, ['once'], 'behind the window');
+    behind.removeAttribute('aria-hidden'); behind.setAttribute('inert', ''); await wait(400); await press('once'); assert.deepEqual(got, ['once'], 'nor where the page can’t be reached'); behind.removeAttribute('inert');
+    await press('once'); assert.deepEqual(got, ['once'], 'the second tap');
+    await press('decline'); assert.deepEqual(got, ['once', 'decline'], '"Deny" works at once');
+    await wait(400); await press('once'); assert.deepEqual(got, ['once', 'decline', 'once']);
+  } finally { ARM.ms = 0; }
+}));
+
+test('no window opens over Novie’s page without that line', () => {
+  const dir = require('node:path').join(__dirname, '..', '..', 'src', 'v2', 'surfaces'), fs = require('node:fs');
+  const own = fs.readdirSync(dir).filter((f) => /^Novie.*\.tsx$/.test(f) && /<DialogContent\b/.test(fs.readFileSync(`${dir}/${f}`, 'utf8')));
+  assert.deepEqual(own, ['NovieView.tsx']);
+});

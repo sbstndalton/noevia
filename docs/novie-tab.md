@@ -124,8 +124,9 @@ with the password closes only what the password has opened.
 says so, until he has said "That was me". "That wasn't me" ends that session, removes the password and leads to setting a new one. The
 browser's id for this is random, kept in `noevia.v2.novieTab.device`, and opens nothing.
 
-**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys, "Allow once" and the password itself. The page
-doesn't offer them then, and says why, with the button for the passkey. Whoever adds the Diary to her page asks `password.mayDiary()` and
+**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
+doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says
+`"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
 shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
 
 A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),

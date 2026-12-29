@@ -42,7 +42,7 @@ export const EN_GB_PASSWORD = {
   "password.weak.common": "This one is easy to guess. Take another.",
   "password.weak.noevia": "That is your Noevia password. Take another one, only for Novie.",
   "password.weak.any": "Novie’s door doesn’t take this password. Take another.",
-  "password.need.all": "You opened Novie with the password. The Diary, “Allow once”, new keys and changing the password need a passkey.",
+  "password.need.all": "You opened Novie with the password. The Diary, new keys and changing the password need a passkey.",
   "password.need.diary": "You opened Novie with the password. The Diary with her has a lock of its own and opens only with a passkey.",
   "password.need.allow": "You opened Novie with the password, so here you can only say no. To allow it, open her with a passkey.",
   "password.need.device": "A new device wants to open Novie. To answer, open her with a passkey.",
