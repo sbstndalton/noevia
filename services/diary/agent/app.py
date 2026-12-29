@@ -2106,17 +2106,28 @@ async def api_entries_answer(request: Request):
     return exchange_stream(work, on_closed=left.set)
 
 
+def _all_said(st: AppState, body: dict, newest: mail.Message) -> str:
+    """The words one answer was for, for its note: those of several messages with their times, as they stand in the Diary
+    now. One that is gone is left out; what cannot be told is taken as it was sent."""
+    waited, now = _talk_waited(body), {}
+    for its in dict.fromkeys(day for _, day in waited):
+        now.update(st.store.words_now([m.xid for m, day in waited if day == its], its))
+    told = [m._replace(text=now.get(m.xid, m.text)) for m, _ in waited if now.get(m.xid, m.text)]
+    return mail.letter([*told, newest]) if told else newest.text
+
+
 @app.post("/api/entries/summary")
 def api_entries_summary(body: dict, request: Request) -> JSONResponse:
     """A short note of the companion's answer under the saved words. It fills an empty place only: what the
     person wrote or changed there stays. A summary that fails leaves the entry as it is. `later`: one that is made up
-    for, which nobody waits for."""
+    for, which nobody waits for. `waiting`: the earlier messages the answer was for as well, as in /api/entries/answer.
+    `none` in the reply: there is nothing worth a note. Nothing was written, and it need not be asked for again."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     fields = _talk_fields(body, "answer")
     if isinstance(fields, JSONResponse):
         return fields
-    xid, answer, _, day = fields
+    xid, answer, sent, day = fields
     base_hash = body.get("hash") if isinstance(body.get("hash"), str) else None
     month = f"{day.year:04d}-{day.month:02d}"
     try:
@@ -2127,7 +2138,9 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
         if not place["assistant"]:
             if st.llm_aux.away():
                 return _talk_refusal(502, "summaryFailed", "The model engine is not there.")
-            note = st.pipeline.talk_summary(place["me"], answer, waited_for=body.get("later") is not True)
+            note = st.pipeline.talk_summary(_all_said(st, body, mail.Message(xid, fmt.unescape_entry_text(place["me"]), sent)), answer, waited_for=body.get("later") is not True)
+            if not note:
+                return JSONResponse({"ok": True, "xid": xid, "day": day.isoformat(), "text": "", "hash": place["hash"], "edited": False, "none": True})
             place = st.store.add_summary(xid, note, month, base_hash)
             if place is None:
                 return _talk_missing(st, xid)

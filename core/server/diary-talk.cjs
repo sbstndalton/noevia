@@ -313,13 +313,19 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     emit(job, { type: 'answered', by: 'companion', shortened: row.answer.shortened });
   }
 
+  /** The other messages this answer was for, as the service takes them. One whose record is gone, or whose entry he deleted, is left out. */
+  const alsoFor = (dir, row) => (Array.isArray(row.with) ? row.with : []).map((rel) => { try { return readRow(recordAt(dir, rel)); } catch { return null; } })
+    .filter((r) => r && r.words?.code !== 'entryGone').map((r) => ({ id: r.id, text: r.message, entryDay: r.day, entryTime: r.entryTime }));
+
   async function note(job, late = false) {
     const { row } = job;
+    const also = alsoFor(job.dir, row);
     const tries = (row.summary.tries || 0) + 1;
     row.summary = { ...row.summary, state: 'running', at: now() }; save(job);
-    const { status, body } = await post(job, '/api/entries/summary', { id: row.id, answer: row.content, entryDay: row.day, entryTime: row.entryTime, ...(row.words.hash ? { hash: row.words.hash } : {}), ...(late ? { later: true } : {}) }, 256 * 1024);
+    const { status, body } = await post(job, '/api/entries/summary', { id: row.id, answer: row.content, entryDay: row.day, entryTime: row.entryTime, ...(also.length ? { waiting: also } : {}), ...(row.words.hash ? { hash: row.words.hash } : {}), ...(late ? { later: true } : {}) }, 256 * 1024);
     if (status === 200 && body?.ok === true && typeof body.text === 'string') {
-      row.summary = { state: 'saved', text: body.text, edited: body.edited === true };
+      // `none`: there is nothing worth a note. As finished as one that was written: it is never asked for again, and nothing is shown.
+      row.summary = { state: 'saved', text: body.text, edited: body.edited === true, ...(body.none === true ? { none: true } : {}) };
       if (row.words.state !== 'saved') row.words = { ...row.words, state: 'saved' };
       save(job);
       emit(job, { type: 'saved', part: 'summary', xid: row.id, text: body.text, edited: row.summary.edited });
