@@ -127,6 +127,8 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
   const [question, setQuestion] = useState<{ day: string; turn: Turn | null } | null>(null);
   const [gone, setGone] = useState<'message' | 'day' | null>(null);
   useEffect(() => { setGone(null); setQuestion(null); }, [day]);
+  /** "Deleted" is said of the last one only: with the next question it goes. */
+  const ask = (q: { day: string; turn: Turn | null }) => { setGone(null); setQuestion(q); };
   const deleted = (what: 'message' | 'day') => {
     const asked = document.querySelector('[data-delete-question]');
     setQuestion(null); setGone(what); onDeleted();
@@ -145,7 +147,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
   const more = deletes && canDeleteDay(state.turns) && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild><button type="button" className="icon-btn" data-day-menu="" aria-label={t('diary.del.dayMore')} title={t('diary.del.dayMore')}><MoreHorizontal className="i" strokeWidth={1.6} /></button></DropdownMenuTrigger>
-      <DropdownMenuContent align="end"><DropdownMenuItem data-delete-day="" className="text-danger" onSelect={() => setQuestion({ day, turn: null })}>{t('diary.del.dayMenu')}</DropdownMenuItem></DropdownMenuContent>
+      <DropdownMenuContent align="end"><DropdownMenuItem data-delete-day="" className="text-danger" onSelect={() => ask({ day, turn: null })}>{t('diary.del.dayMenu')}</DropdownMenuItem></DropdownMenuContent>
     </DropdownMenu>
   );
   const empty = !evening && state.ready && state.turns.length === 0;
@@ -171,8 +173,8 @@ export function DiaryTalk({ userId, day, today, evening, offers, storage, onDay,
               {empty && (isToday
                 ? <div className="dt-hello"><h2 className="display">{t('diary.talk.hello')}</h2><p>{t('diary.talk.helloMore')}</p></div>
                 : <p className="dt-quiet">{t('diary.talk.nothing')}</p>)}
-              {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (turn) => setQuestion({ day: evening, turn }) : undefined} onGone={deleted} />}
-              {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (x) => setQuestion({ day, turn: x }) : undefined} onGone={deleted} />)}
+              {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (turn) => ask({ day: evening, turn }) : undefined} onGone={deleted} />}
+              {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (x) => ask({ day, turn: x }) : undefined} onGone={deleted} />)}
               <DayLeft talk={talk} state={state} onGone={deleted} />
               {gone && <p className="dt-quiet" data-deleted={gone}>{t(gone === 'day' ? 'diary.del.goneDay' : 'diary.del.gone')}</p>}
               {state.deleted && <p role="status" className="dt-quiet" data-entry-gone="">{t('diary.talk.entryGone')}</p>}

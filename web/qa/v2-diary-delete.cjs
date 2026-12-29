@@ -84,9 +84,9 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     await next([{ code: 'storageAway', changed: false }, { code: 'companionAway', changed: true }]);
     item = await pick(menuOf(2), '[data-delete-message]'); await item.click(); await yes.click(); await p.locator('[data-delete-failed=storageAway]').waitFor(); await p.waitForTimeout(150); await shot('7-not-deleted'); await looks('not deleted');
     await yes.click(); await p.locator('[data-delete-failed=companionAway]').waitFor(); await p.keyboard.press('Escape'); await win.waitFor({ state: 'detached' });
-    await p.locator('[data-deleting=left]').waitFor(); check(await p.locator('[data-deleting=left] button').count() === 1, `${at}: half finished is said on the page`); await p.locator('[data-deleting=left]').scrollIntoViewIfNeeded(); await p.waitForTimeout(150); await shot('8-half'); await page('half finished');
+    await p.locator('[data-deleting=left]').waitFor(); check(await p.locator('[data-deleting=left] button').count() === 1 && await p.locator('[data-deleted]').count() === 0, `${at}: half finished is said on the page, and nothing is called deleted beside it`); await p.locator('[data-deleting=left]').scrollIntoViewIfNeeded(); await p.waitForTimeout(150); await shot('8-half'); await page('half finished');
     await p.locator('[data-deleting=left] button').click(); await p.locator('[data-deleting]').waitFor({ state: 'detached' });
-    check(await p.locator('[data-no-answer=answerDeleted]').count() === 1, `${at}: the other message of that answer says what became of it`); await shot('9-answer-gone');
+    check(await p.locator('[data-no-answer=answerDeleted]').waitFor({ timeout: 5000 }).then(() => true, () => false), `${at}: the other message of that answer says what became of it`); await shot('9-answer-gone');
 
     // The day, from its own menu.
     item = await pick(p.locator('[data-day-menu]'), '[data-delete-day]'); await shot('10-day-menu'); await item.click(); await win.waitFor(); await p.waitForTimeout(250); await shot('11-question-day'); await looks('the question about the day');

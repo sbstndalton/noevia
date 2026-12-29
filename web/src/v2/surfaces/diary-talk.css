@@ -32,4 +32,4 @@
 .dt-aside > p { color: var(--text-muted) }
 .dt-who { margin-bottom: var(--sp-2); color: var(--text-subtle); font-size: 12px; line-height: 16px; text-align: center; text-wrap: balance }
 .dt-go-on { display: flex; width: 100%; min-height: 48px; border-radius: var(--radius-full) }
-@media (pointer: coarse) { .dt-fold { min-height: var(--tap) } :is([data-diary-talk], .top:has(.dt-day)) button { min-width: var(--tap); min-height: var(--tap) } }
+@media (pointer: coarse) { .dt-fold, [data-delete-message], [data-delete-day] { min-height: var(--tap) } :is([data-diary-talk], .top:has(.dt-day)) button { min-width: var(--tap); min-height: var(--tap) } }

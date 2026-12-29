@@ -47,6 +47,15 @@ test('a message: one question that says what goes, then it is gone, and only the
   });
 });
 
+test('"deleted" is said of the last one only: not beside one that is half deleted', async () => {
+  const p = two(); p.st.deletes.push({}, { code: 'companionAway', changed: true });
+  await diary(p, async (t) => {
+    await opened(t, 2); await askMessage(t, 1); await yes(t); await t.waitFor(() => t.q('[data-deleted=message]'));
+    await askMessage(t, 2); await yes(t); await t.waitFor(() => win(t).querySelector('[data-delete-failed]')); await t.click([...win(t).querySelectorAll('button')][0]); await t.waitFor(() => !win(t));
+    assert.deepEqual([!!t.q('[data-deleting=left]'), t.q('[data-deleted]'), say(t).includes('The message is deleted')], [true, null, false]);
+  });
+});
+
 test('Keep it: nothing is asked of the server', async () => {
   await diary(two(), async (t) => { await opened(t, 2); await askMessage(t, 1); await t.click([...win(t).querySelectorAll('button')].find((b) => b.textContent === 'Keep it')); await t.waitFor(() => !win(t)); assert.deepEqual([asked(t), t.bubbles().length], [[], 2]); });
 });
