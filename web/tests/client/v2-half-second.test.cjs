@@ -131,6 +131,25 @@ for (const [name, [element, once, no, more]] of Object.entries(PLACES)) {
     });
   });
 }
+for (const [name, [element, ...buttons]] of Object.entries(PLACES)) {
+  test(`${name}: a press leaves the focus where he is writing, and only there; the touch itself is never held back`, async () => {
+    await withDom(server, { role: 'admin' }, async (d) => {
+      await stage(d, element);
+      const doc = d.w.document, field = (html) => { const h = doc.createElement('div'); h.innerHTML = html; doc.body.append(h); h.firstChild.focus(); return h; };
+      const held = (at, type) => { const e = new d.w.MouseEvent(type, { bubbles: true, cancelable: true }); at.dispatchEvent(e); return e.defaultPrevented; };
+      for (const re of buttons.slice(0, 3)) {
+        const b = d.qa('button').find((x) => re.test(x.textContent));
+        for (const [html, keeps] of [['<textarea></textarea>', true], ['<input inputmode="numeric">', true], ['<input type="checkbox">', false], ['<button>x</button>', false]]) {
+          const h = field(html);
+          assert.equal(doc.activeElement, h.firstChild, html);
+          assert.equal(held(b, 'mousedown'), keeps, `${re} ${html}`);
+          for (const type of ['pointerdown', 'touchstart', 'touchmove', 'touchend', 'mouseup']) assert.equal(held(b, type), false, `${re} ${type}`);
+          h.remove();
+        }
+      }
+    });
+  });
+}
 test('the time of a press: counted from the opening of the page, or from 1970; what makes no sense is taken as just now', async () => {
   const { pressedAgo } = await server.ssrLoadModule('/src/v2/lib/answer-guard.ts');
   const now = 5000, wall = 1798530000000;

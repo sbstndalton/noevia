@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ShieldAlert } from 'lucide-react';
 import type { AnswerKind } from '../lib/answer-guard';
-import { useArmed } from './use-armed';
+import { keepWriting, useArmed } from './use-armed';
 import '../i18n/common';
 import { useT } from '../i18n';
 import './question.css';
@@ -16,7 +16,7 @@ type Said = 'moved' | 'unread' | null;
 function AnswerButton({ kind, name, question, answer, off, why, unread = false, tell }: { kind: AnswerKind; name: string; question: string; answer: Answer; off: boolean; why?: string; /** Off because it wasn't read to its end: a press on it says so. */ unread?: boolean; tell: (said: Said) => void }) {
   const armed = useArmed(kind, question, () => { tell(null); answer.onAnswer(); }, () => tell('moved'));
   // A button that is off hears no press; what lies around it does, and can only speak.
-  return <span data-answer-around={name} onClick={unread ? () => tell('unread') : undefined}><button type="button" data-answer={name} disabled={off} aria-describedby={why} {...armed}>{answer.label}</button></span>;
+  return <span data-answer-around={name} onMouseDown={keepWriting} onClick={unread ? () => tell('unread') : undefined}><button type="button" data-answer={name} disabled={off} aria-describedby={why} {...armed}>{answer.label}</button></span>;
 }
 
 export function Question({ id, title, detail, approve, decline, more, again, busy, warn = false, unread }: {

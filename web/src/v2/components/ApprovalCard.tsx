@@ -5,7 +5,7 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import { useT } from '../i18n';
 import { Button } from './ui/button';
-import { useArmed } from './use-armed';
+import { keepWriting, useArmed } from './use-armed';
 import { showEnd, showStart, useSeen } from './use-seen';
 
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
@@ -118,7 +118,7 @@ function Around({ unread, children }: { unread: boolean; children: ReactNode }) 
   const tell = useContext(Tell), last = useRef(tell);
   last.current = tell;
   useEffect(() => { if (!unread) last.current('read'); }, [unread]);
-  return <span data-allow-around="" className="inline-flex min-w-0 max-w-full" onClick={unread ? () => tell('unread') : undefined}>{children}</span>;
+  return <span data-allow-around="" className="inline-flex min-w-0 max-w-full" onMouseDown={keepWriting} onClick={unread ? () => tell('unread') : undefined}>{children}</span>;
 }
 /** An answer that counted takes back what a press before it said. */
 function useCounted(onClick: Press['onClick']): Press['onClick'] {
