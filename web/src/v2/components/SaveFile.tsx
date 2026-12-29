@@ -91,7 +91,7 @@ export function SaveSays({ saving: { how, again, from }, url = how.url, classNam
     focused.current = false;
     if (!document.activeElement || document.activeElement === document.body) from.current?.focus();
   }, [more, from]);
-  const words = at === 'fetching' ? t('common.file.fetching') : at === 'other' ? t('common.file.other') : at === 'ready' ? t('common.file.ready') : at === 'lost' ? t('common.file.lost')
+  const words = at === 'fetching' ? t('common.file.fetching') : at === 'other' ? t('common.file.another') : at === 'ready' ? t('common.file.ready') : at === 'lost' ? t('common.file.lost')
     : at === 'large' ? t('common.file.large', { size: how.size ? formatSize(how.size) : `> ${formatSize(LARGEST)}` }) : '';
   return (
     <div data-save-says={at} className={at === 'idle' ? 'sr-only' : cn('flex min-w-0 flex-wrap items-center gap-x-2', className)}>

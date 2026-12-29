@@ -40,5 +40,5 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.file.lost": "Het bestand is niet aangekomen, dus er is niets opgeslagen.",
   "common.file.large": "Dit bestand is te groot om hier op te slaan ({size}). Haal het op waar het bewaard wordt.",
   "common.file.ready": "Het bestand is er. Druk op Opslaan als het niet is opgeslagen.",
-  "common.file.other": "Er wordt nog een ander bestand opgehaald. Druk daarna opnieuw.",
+  "common.file.another": "Er wordt nog een ander bestand opgehaald. Druk daarna opnieuw.",
 };

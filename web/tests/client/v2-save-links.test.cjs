@@ -138,7 +138,7 @@ test('the name and the type are the server\'s; what could open as a page is only
     assert.equal(nameIn("attachment; filename=\"plain.txt\"; filename*=UTF-8''%E0%A4%A"), 'plain.txt', 'a broken one is not used');
     assert.equal(nameIn("attachment; filename*=UTF-8''..%2F..%2Fa%E2%80%AEfdp.exe"), 'afdp.exe', 'no folders, and nothing that turns the letters around');
     assert.deepEqual([nameIn(null), nameIn('attachment'), nameIn("attachment; filename*=UTF-8''%2F")], [null, null, null]);
-    const got = async (headers) => { global.fetch = async () => file('x', headers); return fetchFile('/api/x', 'mine.bin'); };
+    const got = async (headers) => { global.fetch = async () => file(new Uint8Array([120]), headers); return fetchFile('/api/x', 'mine.bin'); };
     assert.deepEqual([(await got({ 'content-type': 'image/webp' })).blob.type, (await got({})).name], ['image/webp', 'mine.bin']);
     for (const type of ['text/html', 'image/svg+xml', 'text/javascript', 'application/xhtml+xml', '', 'image/pngx']) assert.equal((await got(type ? { 'content-type': type } : {})).blob.type, 'application/octet-stream', type);
     assert.equal((await got({ 'content-type': 'text/plain; charset=utf-8' })).blob.type, 'text/plain; charset=utf-8');
