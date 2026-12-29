@@ -161,7 +161,18 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             await to(now * 6); await grow(`${larger}px`); await stands(); check(await off(), `${at} long: with still larger letters "Allow" is off again`);
             await to(-now * 0.5); await stands(); check(await off(), `${at} long: the end alone is not enough`);
             await p.evaluate(() => { const begin = document.querySelector('[data-novie-ask] [data-request-start]'); let q = begin.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; q.scrollTop += begin.getBoundingClientRect().top - q.getBoundingClientRect().top - 48; }); await stands();
-            await to(-now * 0.5); await stands(); check(!await off(), `${at} long: read once more from its beginning to its end, it is on`);
+            const after = () => p.evaluate(() => { const card = document.querySelector('[data-novie-ask]'), at = (q) => { const e = card.querySelector(q); return e && [Math.round(e.getBoundingClientRect().top), Math.round(e.getBoundingClientRect().bottom)].join(' to '); }; let q = card.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; const o = q.getBoundingClientRect(); return `says ${card.querySelector('[data-novie-more]')?.dataset.novieMore ?? 'nothing'}; talk ${Math.round(o.top)} to ${Math.round(o.bottom)}, beginning ${at('[data-request-start]')}, end ${at('[data-novie-end]')}, answers ${at('.nt-foot')}, "Deny" ${at('[data-novie-deny]')}`; });
+            const begun = await after(); await to(-now * 0.5); await stands(); const on = !await off();
+            check(on, `${at} long: read once more from its beginning to its end, it is on${on ? '' : ` (at the beginning: ${begun}; at the end: ${await after()})`}`);
+            // However that came out, he must never be stuck. The page's own line leads to what he hasn't had before him; and going away and coming back starts anew.
+            await grow(''); await stands(); await to(line * 6); await grow(`${larger}px`); await stands();
+            let presses = 0; for (; presses < 6 && await off(); presses += 1) { const way = p.locator('[data-novie-more]'); if (!await way.count()) break; await way.evaluate((b) => b.scrollIntoView({ block: 'nearest' })); await way.click({ timeout: 5000 }).catch(() => {}); await stands(); }
+            const byLine = !await off(); check(byLine, `${at} long: the page's own line brings him on (${presses} presses${byLine ? '' : `; ${await after()}`})`);
+            await p.evaluate(() => { location.hash = '#/chat'; }); await stands(); await p.evaluate(() => { location.hash = '#/agents'; }); await until('[data-novie-ask]'); await stands();
+            if (await p.locator('[data-novie-unlock]').count()) { await p.locator('[data-novie-unlock]').click().catch(() => {}); await stands(); }
+            await grow(`${larger}px`); await stands(); if (await lead.count()) { await lead.click({ timeout: 5000 }).catch(() => {}); await stands(); }
+            await p.evaluate(() => { const begin = document.querySelector('[data-novie-ask] [data-request-start]'); let q = begin.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; q.scrollTop += begin.getBoundingClientRect().top - q.getBoundingClientRect().top - 48; }); await stands();
+            await to(-now * 0.5); await stands(); const back = !await off(); check(back, `${at} long: gone and come back, read from its beginning to its end: on${back ? '' : ` (${await after()})`}`);
             await grow(''); await stands();
           }
           if (name === 'opens') {
