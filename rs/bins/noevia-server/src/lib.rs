@@ -1573,7 +1573,7 @@ async fn handle_request_inner(
             identity::Pre::Deny => return identity::forbidden(),
             identity::Pre::Check(creds, path, method) => {
                 if let Some(refused) =
-                    identity::service_scope_check(&app, creds, path, method).await
+                    identity::service_scope_check(&app, *creds, path, method).await
                 {
                     return refused;
                 }
@@ -2647,7 +2647,7 @@ mod uses_model_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod api_origin_answer_tests {
     use super::*;
     use axum::http::header;
@@ -2657,6 +2657,17 @@ mod api_origin_answer_tests {
         db_origin: &str,
         env_origin: Option<&str>,
         old_cookie_names: bool,
+    ) -> (tempfile::TempDir, Arc<App>) {
+        let switch = Some(if old_cookie_names { "1" } else { "0" });
+        app_with_switch(db_origin, env_origin, switch, None)
+    }
+
+    /// `switch` is NOEVIA_OLD_COOKIE_NAMES (`None` = unset); `previous` the stored earlier addresses.
+    fn app_with_switch(
+        db_origin: &str,
+        env_origin: Option<&str>,
+        switch: Option<&str>,
+        previous: Option<&str>,
     ) -> (tempfile::TempDir, Arc<App>) {
         let dir = tempfile::tempdir().unwrap();
         let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
@@ -2689,12 +2700,19 @@ mod api_origin_answer_tests {
             [db_origin],
         )
         .unwrap();
+        if let Some(previous) = previous {
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES('previous_origins',?1)",
+                [previous],
+            )
+            .unwrap();
+        }
         let cfg = config::Config::from_lookup(|k| match k {
             "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
             "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
             "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
             "PUBLIC_ORIGIN" => env_origin.map(str::to_owned),
-            "NOEVIA_OLD_COOKIE_NAMES" => Some(if old_cookie_names { "1" } else { "0" }.into()),
+            "NOEVIA_OLD_COOKIE_NAMES" => switch.map(str::to_owned),
             _ => None,
         })
         .unwrap();
@@ -2722,6 +2740,193 @@ mod api_origin_answer_tests {
             local: Some("127.0.0.1:8021".parse::<SocketAddr>().unwrap()),
         };
         handle_request(State(app), ConnectInfo(conn), req).await
+    }
+
+    fn set_cookies(res: &Response<Body>) -> Vec<String> {
+        res.headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn old_names_flag(res: Response<Body>) -> Option<bool> {
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        json.get("oldCookieNames")
+            .and_then(serde_json::Value::as_bool)
+    }
+
+    const HTTPS: &str = "https://noevia.example.test";
+    const OLD_PAIR: (&str, &str) = (
+        "cookie",
+        "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+    );
+    const NEW_PAIR: (&str, &str) = (
+        "cookie",
+        "__Host-noevia_session=legacy-sess; __Host-noevia_csrf=legacy-csrf",
+    );
+    const SAME: (&str, &str) = ("sec-fetch-site", "same-origin");
+    const FROM: (&str, &str) = ("origin", HTTPS);
+    const TOKEN: (&str, &str) = ("x-csrf-token", "legacy-csrf");
+
+    /// NOEVIA_OLD_COOKIE_NAMES unset, https install: an old name is nobody, the new names work, and
+    /// sign-out clears both. With no address in the environment the stored one decides.
+    #[tokio::test]
+    async fn https_install_with_the_switch_unset_refuses_old_names_and_keeps_new_ones() {
+        for env_origin in [Some(HTTPS), None] {
+            let (_d, app) = app_with_switch(HTTPS, env_origin, None, None);
+            let get = |headers: Vec<(&'static str, &'static str)>| {
+                let app = Arc::clone(&app);
+                async move { send(app, "GET", "/api/auth/session", &headers).await }
+            };
+            let logout = |headers: Vec<(&'static str, &'static str)>| {
+                let app = Arc::clone(&app);
+                async move { send(app, "POST", "/api/auth/logout", &headers).await }
+            };
+            // Every refusal that doesn't happen is listed, not only the first.
+            let mut wrong: Vec<String> = Vec::new();
+            let mut expect = |what: &str, got: StatusCode, want: StatusCode| {
+                if got != want {
+                    wrong.push(format!("{what}: {got}, want {want}"));
+                }
+            };
+            let no = StatusCode::FORBIDDEN;
+            let nobody = StatusCode::UNAUTHORIZED;
+
+            let old = get(vec![OLD_PAIR, SAME]).await;
+            expect("old session name alone", old.status(), nobody);
+            let old_cleared = set_cookies(&old);
+            // The new session name does not make the old CSRF name count.
+            let mixed = (
+                "cookie",
+                "__Host-noevia_session=legacy-sess; cowork_csrf=legacy-csrf",
+            );
+            let old_csrf = logout(vec![mixed, TOKEN, FROM]).await;
+            expect("old CSRF name", old_csrf.status(), no);
+            // A session request that says nothing about where it comes from, or that nothing sent.
+            let silent = get(vec![NEW_PAIR]).await;
+            expect("no Origin and no Sec-Fetch-Site", silent.status(), no);
+            let none = get(vec![NEW_PAIR, ("sec-fetch-site", "none")]).await;
+            expect("Sec-Fetch-Site: none", none.status(), no);
+            let old_write = logout(vec![OLD_PAIR, TOKEN, FROM]).await;
+            expect("old-name sign-out", old_write.status(), nobody);
+            assert_eq!(wrong, Vec::<String>::new(), "{env_origin:?}");
+
+            for name in ["cowork_session=;", "cowork_csrf=;"] {
+                assert!(
+                    old_cleared.iter().any(|c| c.starts_with(name)
+                        && c.contains("Max-Age=0")
+                        && c.contains("; Secure")),
+                    "{old_cleared:?}"
+                );
+            }
+            assert!(
+                old_cleared.iter().all(|c| !c.starts_with("__Host-")),
+                "{old_cleared:?}"
+            );
+
+            // None of the refused writes ended the session; the new names work.
+            let new = get(vec![NEW_PAIR, SAME]).await;
+            assert_eq!(new.status(), StatusCode::OK);
+            assert!(set_cookies(&new).is_empty());
+            assert_eq!(old_names_flag(new).await, Some(false));
+
+            let out = logout(vec![NEW_PAIR, TOKEN, FROM]).await;
+            assert_eq!(out.status(), StatusCode::OK);
+            let cleared = set_cookies(&out);
+            for name in [
+                "__Host-noevia_session=;",
+                "__Host-noevia_csrf=;",
+                "cowork_session=;",
+                "cowork_csrf=;",
+            ] {
+                assert!(
+                    cleared
+                        .iter()
+                        .any(|c| c.starts_with(name) && c.contains("Max-Age=0")),
+                    "{name}: {cleared:?}"
+                );
+            }
+            assert_eq!(
+                get(vec![NEW_PAIR, SAME]).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    /// NOEVIA_OLD_COOKIE_NAMES unset on an https install: first-run set-up takes no plain-http
+    /// address, because nobody could sign in there.
+    #[tokio::test]
+    async fn https_setup_with_the_switch_unset_refuses_a_plain_http_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('setup_code_hash',?1)",
+            [server_auth::js::digest("qa-setup-code")],
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("first-run-setup-code"), "qa-setup-code\n").unwrap();
+        let cfg = config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some(HTTPS.into()),
+            _ => None,
+        })
+        .unwrap();
+        let body = r#"{"setupCode":"qa-setup-code","publicOrigin":"http://127.0.0.1:8021","username":"qa-owner","password":"qa synthetic passphrase 42","diaryEnabled":false}"#;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/setup/complete")
+            .header("origin", HTTPS)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let conn = serve::Conn {
+            peer: "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
+            local: Some("127.0.0.1:8021".parse::<SocketAddr>().unwrap()),
+        };
+        let res = handle_request(State(App::new(cfg)), ConnectInfo(conn), req).await;
+        let status = res.status();
+        let text = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("NOEVIA_OLD_COOKIE_NAMES=1"), "{text}");
+    }
+
+    /// NOEVIA_OLD_COOKIE_NAMES unset with a plain-http address: the old names are the only ones a
+    /// browser takes there, so they stay, and an earlier http address doesn't stop the start.
+    #[tokio::test]
+    async fn plain_http_with_the_switch_unset_keeps_the_old_names() {
+        let (_d, app) = app_with_switch(
+            "http://127.0.0.1:8021",
+            Some("http://127.0.0.1:8021"),
+            None,
+            None,
+        );
+        let res = send(app, "GET", "/api/auth/session", &[OLD_PAIR]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(old_names_flag(res).await, Some(true));
+
+        let (_d2, moved) = app_with_switch(
+            HTTPS,
+            Some(HTTPS),
+            None,
+            Some("[\"http://192.0.2.11:8021\"]"),
+        );
+        assert!(!matches!(
+            moved.identity.status(),
+            identity::Status::Refused(_)
+        ));
+        let res = send(moved, "GET", "/api/auth/session", &[OLD_PAIR, SAME]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(old_names_flag(res).await, Some(true));
     }
 
     #[tokio::test]

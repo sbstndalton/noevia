@@ -530,7 +530,7 @@ mod tests {
                 request = request
                     .header(
                         "cookie",
-                        "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                        "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
                     )
                     .header("x-csrf-token", "synthetic-csrf");
             }
@@ -689,7 +689,7 @@ mod tests {
                 request = request
                     .header(
                         "cookie",
-                        "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                        "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
                     )
                     .header("x-csrf-token", "synthetic-csrf");
             }
@@ -890,7 +890,7 @@ mod tests {
                 .header("origin", "https://noevia.example.test")
                 .header(
                     "cookie",
-                    "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                    "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
                 )
                 .body(Body::empty())?;
             let res = serve(app, connection()?, req, "/api/features".into()).await;
@@ -1037,7 +1037,7 @@ mod tests {
             .header("origin", "https://noevia.example.test")
             .header(
                 "cookie",
-                "cowork_session=admin-cookie-session; cowork_csrf=admin-cookie-csrf",
+                "__Host-noevia_session=admin-cookie-session; __Host-noevia_csrf=admin-cookie-csrf",
             )
             .body(Body::empty())?;
         let cookie_res = serve(&app, connection()?, cookie_req, "/api/features".into()).await;

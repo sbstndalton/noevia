@@ -928,7 +928,11 @@ async fn what_he_signs_here_is_good_for_nothing_else() {
     *hand.challenge.lock().unwrap() = bytes;
     // He presses "Take over" and touches his phone, which signs what the page was told.
     let ours = [
-        ("cookie", ADMIN),
+        // This install is https://: the sign-in goes under the host-locked names.
+        (
+            "cookie",
+            "__Host-noevia_session=admin-token; __Host-noevia_csrf=csrf; n8n-auth=wk",
+        ),
         ("origin", "https://app.example.test"),
         SITE,
     ];

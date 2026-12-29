@@ -52,6 +52,15 @@ fn seed(dir: &std::path::Path) -> Connection {
 }
 
 fn app(dir: &std::path::Path) -> Arc<App> {
+    app_with(dir, None)
+}
+
+/// An https install that may still take a plain-http address (NOEVIA_OLD_COOKIE_NAMES=1).
+fn app_taking_http(dir: &std::path::Path) -> Arc<App> {
+    app_with(dir, Some("1"))
+}
+
+fn app_with(dir: &std::path::Path, old_cookie_names: Option<&str>) -> Arc<App> {
     let mut vars = HashMap::<String, String>::new();
     vars.insert("NOEVIA_LEGACY_UPSTREAM".into(), "http://127.0.0.1:9".into());
     vars.insert("UI_DATA_DIR".into(), dir.display().to_string());
@@ -59,6 +68,9 @@ fn app(dir: &std::path::Path) -> Arc<App> {
     vars.insert("WEBAUTHN_RP_ID".into(), "example.test".into());
     vars.insert("TRUST_PROXY".into(), "true".into());
     vars.insert("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".into(), "true".into());
+    if let Some(value) = old_cookie_names {
+        vars.insert("NOEVIA_OLD_COOKIE_NAMES".into(), value.into());
+    }
     App::new(Config::from_lookup(|key| vars.get(key).cloned()).unwrap())
 }
 
@@ -105,7 +117,7 @@ async fn public_gets_and_admin_view_follow_live_node_writes() {
             r#"{"origins":["https://env.example.test","https://old.example.test"]}"#.into()
         )
     );
-    let cookie = format!("cowork_session={SESSION}");
+    let cookie = format!("__Host-noevia_session={SESSION}");
     assert_eq!(get(&app,"/api/admin/web-address",Some(("cookie",&cookie))).await,
         (StatusCode::OK,r#"{"origin":"https://env.example.test","source":"environment","previous":["https://old.example.test","https://env.example.test","https://old.example.test"],"rpId":"example.test"}"#.into()));
 
@@ -170,7 +182,7 @@ async fn every_web_address_route_answers_a_trailing_slash_as_its_canonical_path(
     let db = seed(dir.path());
     let app = app(dir.path());
     put(&db, "instance_id", "synthetic-instance");
-    let cookie = format!("cowork_session={SESSION}");
+    let cookie = format!("__Host-noevia_session={SESSION}");
     for (path, auth) in [
         ("/api/admin/web-address", None),
         ("/api/admin/web-address", Some(("cookie", cookie.as_str()))),
@@ -219,7 +231,7 @@ async fn admin_gate_and_missing_instance_fail_closed_without_a_write() {
         (StatusCode::FORBIDDEN,r#"{"error":"This needs a signed-in browser session.","code":"browser_session_required"}"#.into()));
     db.execute("UPDATE users SET role='member' WHERE id='u-1'", [])
         .unwrap();
-    let cookie = format!("cowork_session={SESSION}");
+    let cookie = format!("__Host-noevia_session={SESSION}");
     assert_eq!(
         get(&app, "/api/admin/web-address", Some(("cookie", &cookie))).await,
         (
@@ -261,7 +273,7 @@ async fn setup_and_no_origin_views_match_node_precedence() {
     vars.insert("UI_DATA_DIR".into(), dir.path().display().to_string());
     vars.insert("WEBAUTHN_RP_ID".into(), "example.test".into());
     let app = App::new(Config::from_lookup(|key| vars.get(key).cloned()).unwrap());
-    let cookie = format!("cowork_session={SESSION}");
+    let cookie = format!("__Host-noevia_session={SESSION}");
     put(&db, "public_origin", "https://setup.example.test");
     assert_eq!(get(&app, "/api/admin/web-address", Some(("cookie", &cookie))).await,
         (StatusCode::OK, r#"{"origin":"https://setup.example.test","source":"setup","previous":[],"rpId":"example.test"}"#.into()));
@@ -289,7 +301,7 @@ async fn post(
     json: &str,
     origin: &str,
 ) -> (StatusCode, serde_json::Value) {
-    let cookie = format!("cowork_session={SESSION}; cowork_csrf={CSRF}");
+    let cookie = format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}");
     let request = Request::builder()
         .method("POST")
         .uri(path)
@@ -346,7 +358,7 @@ async fn forced_rename_and_remove_write_settings_passkey_and_audit_atomically() 
         get(
             &app,
             "/api/admin/web-address",
-            Some(("cookie", &format!("cowork_session={SESSION}")))
+            Some(("cookie", &format!("__Host-noevia_session={SESSION}")))
         )
         .await
         .0,
@@ -428,7 +440,7 @@ async fn force_uses_node_truthiness_and_false_values_require_probe() {
         let db = seed(dir.path());
         put(&db, "instance_id", "synthetic-instance");
         let app = app(dir.path());
-        let json = format!(r#"{{"origin":"http://127.0.0.1:9","force":{force}}}"#);
+        let json = format!(r#"{{"origin":"https://127.0.0.1:9","force":{force}}}"#);
         let (status, _) = post(
             &app,
             "/api/admin/web-address",
@@ -438,6 +450,31 @@ async fn force_uses_node_truthiness_and_false_values_require_probe() {
         .await;
         assert_eq!(status, expected, "force={force}");
     }
+}
+
+/// NOEVIA_OLD_COOKIE_NAMES unset on an https install: a plain-http main address is refused, because
+/// nobody could sign in there.
+#[tokio::test]
+async fn https_install_refuses_a_plain_http_web_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    put(&db, "instance_id", "synthetic-instance");
+    let app = app(dir.path());
+    let cookie = format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}");
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/admin/web-address")
+        .header("cookie", cookie)
+        .header("x-csrf-token", CSRF)
+        .header("origin", "https://env.example.test")
+        .body(Body::from(
+            r#"{"origin":"http://127.0.0.1:9","force":true}"#,
+        ))
+        .unwrap();
+    let res = web_address_routes::serve(&app, request, "/api/admin/web-address".into()).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&bytes).contains("NOEVIA_OLD_COOKIE_NAMES=1"));
 }
 
 #[tokio::test]
@@ -481,7 +518,7 @@ async fn real_loopback_probe_is_credential_free_and_redirects_are_not_followed()
         let dir = tempfile::tempdir().unwrap();
         let db = seed(dir.path());
         put(&db, "instance_id", "synthetic-instance");
-        let app = app(dir.path());
+        let app = app_taking_http(dir.path());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let reply = response.to_owned();
@@ -509,7 +546,7 @@ async fn changed_origin_during_probe_refuses_stale_approval_without_mutation() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());
     put(&db, "instance_id", "synthetic-instance");
-    let app = app(dir.path());
+    let app = app_taking_http(dir.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
@@ -571,7 +608,7 @@ async fn changed_instance_id_during_probe_refuses_stale_approval_without_mutatio
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());
     put(&db, "instance_id", "synthetic-instance");
-    let app = app(dir.path());
+    let app = app_taking_http(dir.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
@@ -629,7 +666,7 @@ async fn revoked_session_during_probe_is_regated_before_the_write() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());
     put(&db, "instance_id", "synthetic-instance");
-    let app = app(dir.path());
+    let app = app_taking_http(dir.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
