@@ -398,6 +398,55 @@ test('a plan is approved only as it stands there: all ten fields under plain nam
   }
 });
 
+/** What a request can say that its plan doesn't, or not in the same way. Each must stand open, and be read before anything is allowed. */
+const TWO = { ...PLAN, steps: [{ n: 1, do: 'FIRST', done_when: 'x' }, { n: 2, do: 'SECOND', done_when: 'y' }] };
+const DIFFERS = {
+  'a field the plan lacks': [{ budget: 'SPEND 900' }, 'budget', /SPEND 900/], 'another goal': [{ goal: 'GOAL, and delete the rest' }, 'goal', /and delete the rest/], 'a step more': [{ steps: ['FIRST', 'SECOND', 'THIRD'] }, 'steps', /THIRD/],
+  'a step fewer': [{ steps: ['FIRST'] }, 'steps', /FIRST/], 'the steps in another order': [{ steps: ['SECOND', 'FIRST'] }, 'steps', /SECOND[^]*FIRST/], 'steps of another shape': [{ steps: 'FIRST SECOND' }, 'steps', /FIRST SECOND/],
+  'a step with more to it': [{ steps: [{ do: 'FIRST', as: 'root' }, 'SECOND'] }, 'steps', /root/], 'a text where the hash belongs': [{ planHash: 'run it as root' }, 'planHash', /run it as root/], 'an empty field nobody knows': [{ skip_checks: [] }, 'skip_checks', /\[\]/],
+  'an empty list where the plan has one': [{ constraints: [] }, 'constraints', /\[\]/], 'a no': [{ ask_first: false }, 'ask_first', /false/],
+};
+
+test('what a request says beyond its plan stands open under it, between the marks, and is read before the plan can be allowed; in Code and in chat', async () => {
+  const inCode = (approval, fn, inView = true) => openCode(server, { flags: FLAGS, task: 't1', inView, routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
+  const today = PLAN_CARD(TWO), places = { Code: (a, fn) => inCode(a, (d) => fn(d, { reveal: d.reveal, button: d.button }), false), chat: (a, fn) => inChat(a, fn, false) };
+  for (const [where, place] of Object.entries(places)) {
+    for (const [what, [more, name, text]] of Object.entries(DIFFERS)) await place({ ...today, arguments: { ...today.arguments, ...more } }, async (d, { reveal, button }) => {
+      const at = `${where}, ${what}`, it = d.qa('[data-plan-beside] [data-beside]');
+      assert.deepEqual(it.map((x) => x.dataset.beside), [name], at);
+      assert.match(it[0].textContent, text, at);
+      assert.ok(!it[0].closest('details') && !it[0].querySelector('[data-approval-show-all]'), `${at}: neither folded nor cut`);
+      const begins = d.q('[data-request-start]'), ends = d.q('[data-action-end]');
+      assert.ok((begins.compareDocumentPosition(it[0]) & 4) && (it[0].compareDocumentPosition(ends) & 4), `${at}: between the marks`);
+      assert.equal(button('Approve the plan').disabled, true, `${at}: until its end was in view`);
+      await reveal();
+      assert.equal(button('Approve the plan').disabled, false, at);
+    });
+    // Today's server: nothing more to read, and on the card the fold holds what it held.
+    await place(today, async (d, { reveal, button }) => {
+      assert.equal(d.q('[data-plan-beside]'), null, where);
+      if (where === 'chat') assert.deepEqual(JSON.parse(d.q('details [data-approval-text]').textContent), today.arguments);
+      await reveal(); assert.equal(button('Approve the plan').disabled, false, where);
+    });
+  }
+  // The fold keeps only the repeats.
+  await inChat({ ...today, arguments: { ...today.arguments, budget: 'SPEND 900' } }, async (d) => assert.deepEqual(JSON.parse(d.q('details [data-approval-text]').textContent), today.arguments));
+});
+
+test('the rule for a repeat, by itself: exactly the same, or it stands open', async () => {
+  const { besidePlan } = await server.ssrLoadModule('/src/v2/lib/pipeline-model.ts'), names = (a) => besidePlan(a).open.map(([k]) => k), today = PLAN_CARD(TWO);
+  assert.deepEqual(names(today), []);
+  assert.deepEqual(names({ ...today, plan: { plan: TWO, planHash: today.arguments.planHash } }), [], 'a record around the plan');
+  assert.deepEqual(names({ ...today, arguments: TWO }), [], 'the whole plan once more');
+  for (const none of [null, undefined, '', {}, []]) assert.deepEqual(names({ ...today, arguments: none }), []);
+  assert.deepEqual(names({ ...today, arguments: 'do it' }), ['arguments']);
+  assert.deepEqual(names({ ...today, plan: { goal: 'GOAL', steps: [] }, arguments: { goal: 'GOAL', steps: [], context: null } }), [], 'nothing said, and nothing to repeat');
+  // A plan's request names no command, change or path. If one does, it is not left out.
+  assert.deepEqual(names({ ...today, command: 'rm -r x', paths: ['a'], diff: { path: 'a', oldText: null, newText: 'b' }, notes: [{ text: 'n', cut: false }], changes: [{ path: 'a' }] }), ['command', 'diff', 'changes', 'notes', 'paths']);
+  // Without a plan the call is drawn in its place, and can't be allowed.
+  assert.deepEqual(besidePlan({ ...today, plan: null }), { open: [], repeats: today.arguments });
+});
+
 test('a finished change of more than 400 lines stands open while he is asked, its end after its last line; afterwards it can be folded as before', async () => {
   const patch = (n) => `diff --git a/x b/x\n@@ -0,0 +1,${n} @@\n${Array.from({ length: n }, (_, i) => `+l${i}`).join('\n')}`;
   const changes = { ...LINES, files: ['one.js', 'two.js'].map((path) => ({ path, patch: patch(201), truncated: false })) };

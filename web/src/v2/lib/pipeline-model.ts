@@ -111,12 +111,15 @@ const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringi
 const stepOf = (v: unknown, i: number): { text: string; doneWhen: string } => (isObject(v) && typeof v.do === 'string' && (v.done_when === undefined || typeof v.done_when === 'string') && (v.n === undefined || v.n === i + 1) && Object.keys(v).every((k) => ['n', 'do', 'done_when'].includes(k))
   ? { text: v.do, doneWhen: v.done_when ?? '' } : { text: asText(v), doneWhen: '' });
 
-/** A plan, field by field. Every field that is not empty is here, also an unknown one or one of another shape: he approves nothing that he cannot read. */
-export function planParts(plan: unknown): PlanPart[] {
+function fieldsOf(plan: unknown): [string, unknown][] {
   if (!isObject(plan)) return [];
   // A record around the plan (`{ plan, planHash }`): the plan's own fields first, then what else it says.
   const { plan: inner, ...around } = plan;
-  const fields: [string, unknown][] = isObject(inner) ? [...Object.entries(inner), ...Object.entries(around)] : Object.entries(plan);
+  return isObject(inner) ? [...Object.entries(inner), ...Object.entries(around)] : Object.entries(plan);
+}
+/** A plan, field by field. Every field that is not empty is here, also an unknown one or one of another shape: he approves nothing that he cannot read. */
+export function planParts(plan: unknown): PlanPart[] {
+  const fields = fieldsOf(plan);
   const known = (k: string) => { const at = (PLAN_FIELDS as readonly string[]).indexOf(k); return at < 0 ? PLAN_FIELDS.length : at; };
   return fields.filter(([, v]) => !isEmpty(v)).sort(([a], [b]) => known(a) - known(b)).map(([k, v]) => ({
     field: known(k) < PLAN_FIELDS.length ? (k as PlanField) : null, name: k, list: Array.isArray(v),
@@ -125,3 +128,29 @@ export function planParts(plan: unknown): PlanPart[] {
 }
 /** What makes it a plan at all: something it is for, or something to do. */
 export const isPlan = (plan: unknown): boolean => planParts(plan).some((p) => p.field === 'goal' || p.field === 'steps');
+
+/** `planHashOf` (code-pipeline brief.rs): a sha256. */
+const HASH = /^[0-9a-f]{64}$/;
+/** What else the request for a plan carries. `open`: what the plan above it doesn't say, each under its name, to be read like the plan itself. `repeats`: what may stay folded. */
+export interface BesidePlan { open: [string, string][]; repeats: unknown }
+/** The rule of the task card and of the Code tab (Security, Dec 29, 2026): what he allows is never folded away. Only what is exactly in the plan that he reads counts as a repeat: a field
+ *  with the same value, the titles of the steps as the server lists them (all of them, in their order), and the plan's own hash. In any doubt it stands open: another order, another shape, a
+ *  name the plan doesn't have. */
+export function besidePlan(a: CodeApproval): BesidePlan {
+  // Without a plan the call itself is drawn in its place, and nothing can be allowed.
+  if (!isPlan(a.plan)) return { open: [], repeats: a.arguments };
+  const drawn = fieldsOf(a.plan), same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  const says = (name: string, v: unknown): boolean => {
+    if (name === 'planHash') return typeof v === 'string' && HASH.test(v);
+    const own = drawn.filter(([k]) => k === name).map(([, x]) => x);
+    if (own.some((x) => same(x, v))) return true;
+    if (isEmpty(v)) return (PLAN_FIELDS as readonly string[]).includes(name) && own.every(isEmpty);
+    return name === 'steps' && Array.isArray(v) && own.some((x) => Array.isArray(x) && x.length === v.length && x.every((s, i) => isObject(s) && typeof s.do === 'string' && s.do === v[i]));
+  };
+  // A plan runs nothing and changes no file: if its request names a command, a change or a path all the same, it is said.
+  const open: [string, string][] = ([['command', a.command], ['diff', a.diff], ['changes', a.changes], ['notes', a.notes], ['paths', a.paths]] as [string, unknown][]).filter(([, v]) => !isEmpty(v)).map(([k, v]) => [k, asText(v)]);
+  const call = a.arguments;
+  if (!isObject(call)) return { open: isEmpty(call) ? open : [...open, ['arguments', asText(call)]], repeats: null };
+  const all = Object.entries(call), rest = all.filter(([k, v]) => !says(k, v));
+  return { open: [...open, ...rest.map(([k, v]): [string, string] => [k, isEmpty(v) ? JSON.stringify(v) ?? String(v) : asText(v)])], repeats: rest.length ? Object.fromEntries(all.filter(([k, v]) => says(k, v))) : call };
+}

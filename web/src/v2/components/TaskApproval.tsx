@@ -7,10 +7,12 @@ import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../li
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
-import { isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
+import { besidePlan, isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
+import { plainRows } from '../lib/code-diff';
 import { actionLines, isToolName, isWhole, whyNotAllowed } from '../lib/question-model';
 import { titleIsPath } from '../lib/question-path';
 import { ActionCode } from './ActionCode';
+import { CodeHead, CodeLines } from './CodeLines';
 import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
 import { showEnd, showStart, useSeen } from './use-seen';
 import { CanAllow } from './CanAllow';
@@ -39,13 +41,25 @@ export function AnswerScope({ standing }: { standing: boolean }) {
   );
 }
 
-/** The plan a planner proposes, to read before anything runs. */
+/** The plan a planner proposes, to read before anything runs, and under it whatever the request says beyond it: whole, as with any other action (ActionCode), and never folded. Both stand
+ *  between the marks of the question, on the task card and in Code. */
 export function PlanApproval({ approval }: { approval: CodeApproval }) {
   const t = useT();
   // Without the plan itself the call names a part of it: shown, but not to be approved (`isWhole`).
   const parts = isPlan(approval.plan) ? planParts(approval.plan) : planParts(approval.arguments);
+  const { open } = besidePlan(approval);
   if (!parts.length) return null;
-  return <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>;
+  return (
+    <>
+      <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>
+      {open.length > 0 && (
+        <div data-plan-beside="" className="code-parts">
+          <p className="text-sm font-medium text-warning">{t('projects.approval.besidePlan')}</p>
+          {open.map(([name, text], i) => <section key={`${i} ${name}`} data-beside={name}><CodeHead name={name} /><CodeLines plain label={name} rows={plainRows(text)} /></section>)}
+        </div>
+      )}
+    </>
+  );
 }
 
 /** What the task asks permission for, with the answers classic offers: Allow once, Decline and (where it applies) Allow for this task. A finished,
@@ -62,6 +76,8 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const noChange = review && isNoChange(approval);
   const pipeline = review && isPipelineCard(approval);
   const permission = !review && !plan;
+  // Of a plan's request only what repeats the plan is folded; the rest stands under the plan.
+  const call = plan ? besidePlan(approval).repeats : approval.arguments;
   // A finished change is named here by its commits; its lines stand only in Code, so only there it is accepted (Security, #4628). A plan stands here whole.
   const allow = isWhole(approval) && !review;
   const end = useRef<HTMLSpanElement>(null);
@@ -96,11 +112,11 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
       {/* The way to the end goes away once it was seen: the focus stays with the card, not nowhere. */}
       {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
       {permission ? <ActionCode approval={approval} explain /> : <>
-        {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
-        {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
-        {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
-          ? <details className="text-xs" open={firstPart(JSON.stringify(approval.arguments, null, 2)) !== null || undefined}><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
-          : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
+        {!plan && approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
+        {!plan && approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
+        {hasDetails(call) && !noChange && (pipeline || plan || Boolean(approval.command)
+          ? <details className="text-xs" open={firstPart(JSON.stringify(call, null, 2)) !== null || undefined}><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(call, null, 2)} /></details>
+          : <WholeText label={t('projects.approval.details')} text={JSON.stringify(call, null, 2)} />)}
       </>}
       {noChange && <p className="text-fg-muted">{t(empty ? 'projects.code.neverBegan' : 'projects.approval.noChange')}</p>}
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
