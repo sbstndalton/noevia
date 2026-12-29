@@ -669,7 +669,7 @@ async function turned(browser) {
       await page.setViewportSize({ width: w, height: h });
       await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
     }
-    // Seen is what stands there now. Read to the end, then something changes: the end has to be in view again.
+    // Seen is this text as it runs now. Read to the end, then it runs another way: the end has to be in view again. A page that is only lower takes nothing back.
     const row = () => page.evaluate(() => { const e = document.querySelector('[data-novie-end]').getBoundingClientRect(), f = document.querySelector('.nt-foot').getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return { on: !document.querySelector('[data-novie-allow]').disabled, more: !!document.querySelector('[data-novie-more]'), inView: e.bottom <= f.top + 2 && e.top >= v.top - 1 && e.bottom <= v.bottom + 1 && (document.querySelector('[data-request-start]')?.getBoundingClientRect().top ?? v.top) >= v.top - 1 }; });
     const settled = async (what, want) => { await page.waitForTimeout(1300); const now = await row(); check(now.on === now.inView && now.more === !now.inView && (want === undefined || now.on === want), `seen, then ${what}: as it stands there`, now); };
     const read = async () => { await all(); check(await allow.isEnabled(), 'seen: all of it read, it can be allowed'); };
@@ -692,7 +692,7 @@ async function turned(browser) {
     await read(); await up();
     await letters('22px'); await settled('larger letters', false);
     await read();
-    await page.setViewportSize({ width: 844, height: 300 }); await settled('the keyboard');
+    await page.setViewportSize({ width: 844, height: 300 }); await page.waitForTimeout(1300); { const now = await row(); check(now.on && !now.more, 'seen, then the keyboard: that takes nothing back', now); }
     await page.setViewportSize({ width: 390, height: 844 }); await letters('');
     await page.locator('[data-novie-deny]').tap(); n += 1;
     await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
@@ -705,9 +705,17 @@ async function turned(browser) {
       await page.evaluate(() => { window.qaSeen.length = 0; });
       await change(); await settled(`${what}, and it fits`, true);
       const was = await page.evaluate(() => window.qaSeen);
+      if (/keyboard/.test(what)) { check(was.length === 0, `seen, then ${what}: on all the time`, was); continue; }
       check(was.every(([x]) => x !== 'more') && was.at(-1)?.[0] === 'on' && was.at(-1)[1] - was.at(-2)[1] >= 140, `seen, then ${what}, and it fits: off until it has stood still, no flicker`, was);
     }
-    await page.locator('[data-novie-deny]').tap();
+    // He has read it, and then writes to her: the keyboard comes and his box grows. What he has read stays read, and one press allows it, once.
+    await letters(''); await settled('smaller letters again', true); await page.setViewportSize({ width: 393, height: 852 }); await settled('another width, and it fits', true);
+    await page.evaluate(() => { window.qaSeen.length = 0; }); await box.focus();
+    for (const [what, change] of [['the keyboard comes', () => openKeyboard(page, 369)], ['his box grows', () => box.fill('one\ntwo\nthree\nfour')], ['his box is empty', () => box.fill('')], ['the keyboard goes', () => openKeyboard(page, 0)]]) {
+      await change(); await page.waitForTimeout(700); const now = await row(), was = await page.evaluate(() => window.qaSeen);
+      check(now.on && !now.more && was.length === 0, `he has read it, then ${what}: it can still be allowed, all the time`, { now, was });
+    }
+    await page.waitForTimeout(700); await allow.tap(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 10000 }).then(() => check(true, 'and one press allows it'), () => check(false, 'and one press allows it'));
     // The keyboard is open when her long question comes. As on an iPhone it only takes room from what he sees, and the page hears of it through the visual viewport: a smaller
     // window would switch the low view on as well, and with the height alone the tab bar would stay. "It goes on below" is the page's own way to the answers, so they have to be
     // there afterwards. Looked at where they stand: a press by the script scrolls to them first.
