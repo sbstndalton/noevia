@@ -26,6 +26,12 @@ async function one(browser, touch) {
     const page = await ctx.newPage(), cdp = CHROME ? await ctx.newCDPSession(page) : null; page.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
     // The made-up passkey, signed here: WebKit has no virtual one.
     const { key } = await door(), own = crypto.createPrivateKey({ key: Buffer.from(key.privateKey, 'base64'), format: 'der', type: 'pkcs8' }), sha = (x) => crypto.createHash('sha256').update(x).digest();
+    if (!CHROME) { // WebKit keeps no `Secure` cookie from plain http, not from localhost either: her unlock is put there by hand. The real address is https.
+    await page.route(/\/api\/novie-tab\/unlock$/, async (route) => {
+      const r = await route.fetch(); for (const h of r.headersArray()) if (h.name.toLowerCase() === 'set-cookie') { const [pair, ...rest] = h.value.split(';').map((x) => x.trim()), at = pair.indexOf('='), p = rest.find((x) => /^path=/i.test(x)); if (pair.slice(at + 1)) await ctx.addCookies([{ name: pair.slice(0, at), value: pair.slice(at + 1), domain: 'localhost', path: p ? p.slice(5) : '/', httpOnly: true, secure: false, sameSite: 'Strict' }]); }
+      await route.fulfill({ response: r });
+    });
+    }
     await page.exposeFunction('qaSign', (challenge) => {
       const said = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: base, crossOrigin: false })), n = Buffer.alloc(4); n.writeUInt32BE(Math.floor(Date.now() / 1000));
       const data = Buffer.concat([sha('localhost'), Buffer.from([5]), n]);
