@@ -108,7 +108,13 @@ async function one(browser, view) {
     await door({ byTap: true }); await page.reload(); await unlocked();
     ({ id, was } = await asks('#long')); const begins = async () => (await door()).heard.filter((h) => h.do === 'approval' && h.step === 'begin').length, begun = await begins();
     check(await allow.isDisabled(), `${at}: by a tap: still off until it was read`);
-    await page.evaluate(() => { window.qaAsked.length = 0; }); await page.locator('[data-novie-more]').click(); await on(); await press(allow); await allowed(id, was, 'by a tap: read, then one tap allows it, once');
+    await page.evaluate(() => { window.qaAsked.length = 0; }); await page.locator('[data-novie-more]').click(); await on(); await wait(700);
+    // The press is guarded as ever: not in the moment it has moved, and nothing wider than this once is offered.
+    await allow.evaluate((el) => { const row = el.closest('.nt-acts'); row.style.position = 'relative'; row.style.top = '10px'; el.click(); }); await wait(300);
+    check(await none(was) && (await text(why)).includes(say.moved), `${at}: by a tap: a button that has just moved allows nothing, and says so`, { why: await text(why), answers: await answers() });
+    check(await card.locator('button[data-armed]').count() === 2, `${at}: by a tap: "Allow once" and "Deny", nothing that lasts`, await card.innerText());
+    await allow.evaluate((el) => { const row = el.closest('.nt-acts'); row.style.position = ''; row.style.top = ''; });
+    await press(allow); await allowed(id, was, 'by a tap: read, then one tap allows it, once');
     check(await begins() === begun && await page.evaluate(() => window.qaAsked.length) === 0, `${at}: by a tap: no passkey was asked for`);
     // It says so, and wants the passkey for this one all the same: the same press goes on to it.
     await door({ needKey: true }); ({ id, was } = await asks('#command')); await on(); await press(allow);
