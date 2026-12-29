@@ -2134,7 +2134,8 @@ async fn his_words_go_into_the_talk_he_saw_or_nowhere() {
         let now = him.get("/history").await.json();
         assert_eq!(now["messages"], json!([]), "nothing went into it");
         assert_eq!(him.get("/choices").await.json()["thinking"]["now"], "low");
-        let run = json!({"message_id": uuid(), "text": "x", "while": "steer", "run": "r_1", "chat": saw});
+        let run =
+            json!({"message_id": uuid(), "text": "x", "while": "steer", "run": "r_1", "chat": saw});
         assert!(him.post("/send", run).await.text.contains("other_chat"));
 
         // The same words, once more, in the talk they were meant for.
@@ -2145,7 +2146,10 @@ async fn his_words_go_into_the_talk_he_saw_or_nowhere() {
         // Only a door that can do it hears of `chat`, and without it all is as before.
         let heard = door.heard();
         let sends = heard.iter().filter(|h| h["do"] == "send");
-        assert_eq!(sends.filter(|h| h.get("chat").is_some()).count() > 0, checks);
+        assert_eq!(
+            sends.filter(|h| h.get("chat").is_some()).count() > 0,
+            checks
+        );
         assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
         let bad = him.post("/send", send(uuid(), &json!("no id!"))).await;
         assert_eq!(code(&bad), (400, "bad_request".into()));
