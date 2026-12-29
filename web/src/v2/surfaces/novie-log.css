@@ -65,4 +65,6 @@ header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inl
   .nt-log { overflow-y: auto; overscroll-behavior: contain }
   .nt-log > * { flex: none }
   .nt-log > .nt-log-list { overflow: visible }
+  /* The way to what is new stands in the head: that stays. */
+  :root:not([data-short-viewport]) .nt-log > .nt-log-head { position: sticky; top: 0; background: var(--bg) }
 }
