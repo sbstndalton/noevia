@@ -1108,7 +1108,8 @@ async fn unlock(
                 "unlock",
                 json!({"step": "answer", "challenge_id": challenge_id, "credential": credential.0}),
             );
-            let Event::Unlocked { pass, until, .. } = only(door::once(settings, ask).await?)? else {
+            let Event::Unlocked { pass, until, .. } = only(door::once(settings, ask).await?)?
+            else {
                 return Err(Refusal::Odd);
             };
             let age = until

@@ -1133,7 +1133,14 @@ impl Refusal {
         if let (Some(left), Some(o)) = (left, v.as_object_mut()) {
             o.insert("left".into(), json!(left));
         }
-        if let (Refusal::Door { code: Code::WeakBy(why), .. }, Some(o)) = (self, v.as_object_mut()) {
+        if let (
+            Refusal::Door {
+                code: Code::WeakBy(why),
+                ..
+            },
+            Some(o),
+        ) = (self, v.as_object_mut())
+        {
             o.insert("why".into(), json!(why));
         }
         v

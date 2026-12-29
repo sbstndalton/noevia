@@ -95,7 +95,10 @@ async fn set_with_a_passkey_it_opens_her_elsewhere_for_four_hours() {
             .json(),
         json!({"set": false})
     );
-    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    assert_eq!(
+        there.get("/status").await.json(),
+        json!({"unlocked": false})
+    );
 }
 
 /// A wrong one and none at all look the same, and a pause is told as the door tells it.
@@ -147,7 +150,10 @@ async fn only_a_passkey_sets_it_and_a_password_does_less() {
     let mut forged = stranger(him.at);
     let real = there.cookie.split("noevia_novie_pass=").nth(1).unwrap();
     let seal = real.split('.').next().unwrap();
-    forged.cookie = format!("{}; noevia_novie_pass={seal}.p_madeUpMadeUpMadeUp", forged.cookie);
+    forged.cookie = format!(
+        "{}; noevia_novie_pass={seal}.p_madeUpMadeUpMadeUp",
+        forged.cookie
+    );
     let said = forged.post("/password", set(NOEVIAS)).await;
     assert_eq!(code(&said), (423, "locked".into()));
     assert!(heard(&door, "set").is_empty());
@@ -160,7 +166,10 @@ async fn only_a_passkey_sets_it_and_a_password_does_less() {
     for step in ["seen", "not_me"] {
         let mut body = json!({"step": step});
         if step == "not_me" {
-            let list = there.post("/sessions", json!({"step": "list"})).await.json();
+            let list = there
+                .post("/sessions", json!({"step": "list"}))
+                .await
+                .json();
             body["session"] = list["list"][0]["session"].clone();
         }
         let said = there.post("/sessions", body).await;
@@ -198,7 +207,9 @@ async fn allow_by_a_tap_is_the_same_with_the_password() {
     let again = there.post("/approval", once).await;
     assert_eq!(code(&again), (409, "approval_over".into()));
     // The rest needs a passkey as before.
-    let said = there.post("/password", set("another one, long enough")).await;
+    let said = there
+        .post("/password", set("another one, long enough"))
+        .await;
     assert_eq!(code(&said), (403, "need_passkey".into()));
 }
 
@@ -234,7 +245,9 @@ async fn his_noevia_password_is_refused_and_nobody_can_guess_it_here() {
     assert_eq!(heard(&door, "set").len(), 3);
     // The other half of the door isn't slowed by it.
     assert_eq!(
-        him.post("/password", json!({"step": "remove"})).await.status,
+        him.post("/password", json!({"step": "remove"}))
+            .await
+            .status,
         200
     );
 }
@@ -243,7 +256,7 @@ async fn his_noevia_password_is_refused_and_nobody_can_guess_it_here() {
 async fn too_weak_is_said_by_the_door_with_its_reason() {
     let (_data, _door, him) = tab().await;
     for (word, why) in [
-        ("short", "short"),
+        ("kurz", "short"),
         (&"long ".repeat(50), "long"),
         ("novienovienovie", "common"),
     ] {
@@ -263,8 +276,18 @@ async fn he_sees_what_is_open_and_closes_it_at_the_door() {
     let list = list["list"].as_array().unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(
-        (&list[0]["with"], &list[0]["here"], &list[0]["new"], &list[0]["name"]),
-        (&json!("password"), &json!(false), &json!(true), &json!("Firefox, Windows"))
+        (
+            &list[0]["with"],
+            &list[0]["here"],
+            &list[0]["new"],
+            &list[0]["name"]
+        ),
+        (
+            &json!("password"),
+            &json!(false),
+            &json!(true),
+            &json!("Firefox, Windows")
+        )
     );
     assert_eq!(list[1]["here"], true);
     let theirs = list[0]["session"].clone();
@@ -282,7 +305,10 @@ async fn he_sees_what_is_open_and_closes_it_at_the_door() {
         .await
         .json();
     assert_eq!(left["list"].as_array().unwrap().len(), 1);
-    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    assert_eq!(
+        there.get("/status").await.json(),
+        json!({"unlocked": false})
+    );
     let again = json!({"step": "close", "session": theirs});
     assert_eq!(
         code(&him.post("/sessions", again).await),
@@ -295,7 +321,10 @@ async fn he_sees_what_is_open_and_closes_it_at_the_door() {
     let body = json!({"step": "not_me", "session": list["list"][0]["session"]});
     let left = him.post("/sessions", body).await.json();
     assert_eq!(left["list"].as_array().unwrap().len(), 1);
-    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    assert_eq!(
+        there.get("/status").await.json(),
+        json!({"unlocked": false})
+    );
     assert_eq!(
         him.get("/status").await.json()["password"],
         json!({"set": false})
@@ -312,21 +341,53 @@ async fn nothing_else_gets_through() {
     let before = door.heard().len();
     let long = "x".repeat(5000);
     for (path, body, want) in [
-        ("/password", json!({"step": "open", "password": WORD, "device": "d_madeUpDevice0000000001", "name": "x", "from": "at home"}), 400),
-        ("/password", json!({"step": "open", "password": WORD, "name": "x"}), 400),
-        ("/password", json!({"step": "open", "password": WORD, "device": "short", "name": "x"}), 400),
-        ("/password", json!({"step": "open", "password": "", "device": "d_madeUpDevice0000000001", "name": "x"}), 400),
-        ("/password", json!({"step": "open", "password": 7, "device": "d_madeUpDevice0000000001", "name": "x"}), 400),
+        (
+            "/password",
+            json!({"step": "open", "password": WORD, "device": "d_madeUpDevice0000000001", "name": "x", "from": "at home"}),
+            400,
+        ),
+        (
+            "/password",
+            json!({"step": "open", "password": WORD, "name": "x"}),
+            400,
+        ),
+        (
+            "/password",
+            json!({"step": "open", "password": WORD, "device": "short", "name": "x"}),
+            400,
+        ),
+        (
+            "/password",
+            json!({"step": "open", "password": "", "device": "d_madeUpDevice0000000001", "name": "x"}),
+            400,
+        ),
+        (
+            "/password",
+            json!({"step": "open", "password": 7, "device": "d_madeUpDevice0000000001", "name": "x"}),
+            400,
+        ),
         ("/password", json!({"step": "set"}), 400),
-        ("/password", json!({"step": "set", "password": WORD, "device": "d_madeUpDevice0000000001"}), 400),
-        ("/password", json!({"step": "remove", "password": WORD}), 400),
+        (
+            "/password",
+            json!({"step": "set", "password": WORD, "device": "d_madeUpDevice0000000001"}),
+            400,
+        ),
+        (
+            "/password",
+            json!({"step": "remove", "password": WORD}),
+            400,
+        ),
         ("/password", json!({"step": "can", "password": WORD}), 400),
         ("/password", json!({"password": WORD}), 400),
         ("/password", json!({"step": "set", "password": long}), 413),
         ("/sessions", json!({}), 400),
         ("/sessions", json!({"step": "close"}), 400),
         ("/sessions", json!({"step": "list", "session": "s_1"}), 400),
-        ("/sessions", json!({"step": "close", "session": "no id!"}), 400),
+        (
+            "/sessions",
+            json!({"step": "close", "session": "no id!"}),
+            400,
+        ),
     ] {
         let said = him.post(path, body.clone()).await;
         assert_eq!(said.status, want, "{path} {}", body["step"]);
@@ -338,9 +399,18 @@ async fn nothing_else_gets_through() {
     assert_eq!(said.status, 404);
     assert!(!said.text.contains(MARKER));
     for headers in [
-        vec![("cookie", him.cookie.as_str()), ("origin", "https://elsewhere.example"), ("x-csrf-token", "csrf")],
+        vec![
+            ("cookie", him.cookie.as_str()),
+            ("origin", "https://elsewhere.example"),
+            ("x-csrf-token", "csrf"),
+        ],
         vec![("cookie", him.cookie.as_str()), ("origin", OURS)],
-        vec![("cookie", OTHER_ADMIN), ("origin", OURS), ("x-csrf-token", "csrf"), ("sec-fetch-site", "same-origin")],
+        vec![
+            ("cookie", OTHER_ADMIN),
+            ("origin", OURS),
+            ("x-csrf-token", "csrf"),
+            ("sec-fetch-site", "same-origin"),
+        ],
     ] {
         let body = open(WORD).to_string();
         let said = call(him.at, "POST", "/api/novie-tab/password", &headers, &body).await;
@@ -405,8 +475,16 @@ async fn the_password_is_in_no_log_no_error_no_file_and_no_argument() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(out.status.success(), "{all}");
-        for word in ["password ok", "password wrong", "password weak", "sessions ok"] {
-            assert!(all.contains(&format!("[novie-tab] {word} ms=")), "{word}: {all}");
+        for word in [
+            "password ok",
+            "password wrong",
+            "password weak",
+            "sessions ok",
+        ] {
+            assert!(
+                all.contains(&format!("[novie-tab] {word} ms=")),
+                "{word}: {all}"
+            );
         }
         assert!(!all.contains(MARKER) && !all.contains("Firefox"), "{all}");
         return;
@@ -416,11 +494,21 @@ async fn the_password_is_in_no_log_no_error_no_file_and_no_argument() {
     let word = format!("{MARKER} and more words");
     let wrong = new.post("/password", open(&word)).await;
     let done = him.post("/password", set(&word)).await;
-    let weak = him.post("/password", set(&format!("{MARKER} ").repeat(40))).await;
-    let odd = him.post_text("/password", &format!("{{\"step\":\"set\",\"password\":\"{word}")).await;
+    let weak = him
+        .post("/password", set(&format!("{MARKER} ").repeat(40)))
+        .await;
+    let odd = him
+        .post_text(
+            "/password",
+            &format!("{{\"step\":\"set\",\"password\":\"{word}"),
+        )
+        .await;
     let good = new.post("/password", open(&word)).await;
     him.post("/sessions", json!({"step": "list"})).await;
-    assert_eq!((done.status, weak.status, good.status, odd.status), (200, 422, 200, 400));
+    assert_eq!(
+        (done.status, weak.status, good.status, odd.status),
+        (200, 422, 200, 400)
+    );
     for said in [&wrong, &done, &weak, &odd, &good] {
         assert!(!said.text.contains(MARKER), "{}", said.text);
         assert!(!said.headers.iter().any(|(_, v)| v.contains(MARKER)));
