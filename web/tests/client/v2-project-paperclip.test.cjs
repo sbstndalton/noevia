@@ -12,9 +12,9 @@ async function late(fn) {
   let open; const held = new Promise((r) => { open = r; }); let asked = 0;
   const server = await createServer({ configFile: false, root: path.join(__dirname, '..', '..'), server: { middlewareMode: true }, appType: 'custom',
     plugins: [(await import('@vitejs/plugin-react')).default(), { name: 'the-later-part', async load(id) { if (id.replace(/\\/g, '/').endsWith('/surfaces/ProjectFiles.tsx')) { asked += 1; await held; } return null; } }] });
-  const uploads = [], xhr = global.XMLHttpRequest, gate = { wait: null }; // `wait`: until then no upload comes to its end
+  const uploads = [], xhr = global.XMLHttpRequest, gate = { wait: null, bad: new Set() }; // `wait`: until then no upload comes to its end; `bad`: these fail
   global.XMLHttpRequest = class { upload = {}; open(_method, url) { this.url = url; } setRequestHeader() {} getResponseHeader() { return null; }
-    send(text) { uploads.push([/projects\/([^/]+)\/upload/.exec(this.url)[1], JSON.parse(text).name]); void Promise.resolve(gate.wait).then(() => setTimeout(() => { this.status = 200; this.responseText = '{"poll":"/api/jobs/j1"}'; this.onload(); }, 5)); } };
+    send(text) { uploads.push([/projects\/([^/]+)\/upload/.exec(this.url)[1], JSON.parse(text).name]); void Promise.resolve(gate.wait).then(() => setTimeout(() => { const no = gate.bad.has(JSON.parse(text).name); this.status = no ? 400 : 200; this.responseText = no ? '{"error":"Made-up trouble."}' : '{"poll":"/api/jobs/j1"}'; this.onload(); }, 5)); } };
   try {
     await withDom(server, { hash: '#/projects/p1', handler: (rel) => {
       if (rel === '/api/workspace') return { projects: [project('p1'), project('p2')], freeChats: [] };
@@ -61,5 +61,22 @@ test('chosen while another upload runs: it waits its turn and is taken once, als
     hold(); await d.choose('fourth.txt'); await d.waitFor(() => d.uploads.length === 4); await d.choose('fifth.txt'); await d.show('p2'); await d.choose('nails.txt'); await d.settle(100); assert.equal(d.uploads.length, 4); go();
     await d.waitFor(() => d.uploads.length === 5); await d.settle(200); assert.deepEqual(names().slice(4), ['p2/nails.txt'], 'A FILE GOES INTO ANOTHER PROJECT');
     await d.show('p1'); await d.waitFor(() => d.uploads.length === 6); await d.settle(200); assert.deepEqual(names().slice(5), ['p1/fifth.txt'], 'and the one for the first is still there');
+  });
+});
+
+test('an upload failed and the next one starts: what went wrong stays to be read, once, until he tries that file again, dismisses it, or uploads into another project', async () => {
+  await late(async (d) => {
+    await d.comes(); await d.settle(300);
+    const failed = () => d.qa('.composer [role=group] [role=alert]').map((e) => `${e.parentElement.querySelector('.truncate').textContent}: ${e.textContent}`);
+    const rows = () => d.qa('.composer [role=group] .truncate').map((e) => e.textContent), up = (n) => d.waitFor(() => d.uploads.length === n && d.byText('button', 'Dismiss'), { what: `${n} uploads at their end` });
+    let go; d.gate.bad.add('bad.txt').add('worse.txt'); d.gate.wait = new Promise((r) => { go = () => { d.gate.wait = null; r(); }; });
+    await d.choose('bad.txt'); await d.waitFor(() => d.uploads.length === 1); await d.choose('second.txt'); await d.settle(50); go(); await up(2); await d.settle(100);
+    assert.deepEqual(rows(), ['bad.txt', 'second.txt'], 'THE MESSAGE OF A FAILED UPLOAD IS WIPED BY THE NEXT ONE'); const [said] = failed(); assert.match(said, /^bad\.txt: ./); assert.equal(failed().length, 1);
+    await d.choose('bad.txt'); await up(3); await d.settle(100); assert.deepEqual([rows(), failed()], [['bad.txt'], [said]], 'failed again: said once, and what went well is gone');
+    await d.choose('worse.txt'); await up(4); await d.settle(100); assert.deepEqual(rows(), ['bad.txt', 'worse.txt']);
+    d.gate.bad.delete('bad.txt'); await d.choose('bad.txt'); await up(5); await d.settle(100); assert.deepEqual([rows(), failed().length], [['worse.txt', 'bad.txt'], 1], 'tried again, and it went well');
+    await d.click(d.byText('button', 'Dismiss')); assert.deepEqual(rows(), []); await d.choose('third.txt'); await up(6); await d.settle(100); assert.deepEqual(rows(), ['third.txt'], 'dismissed is dismissed');
+    await d.choose('worse.txt'); await up(7); await d.settle(100); assert.equal(failed().length, 1);
+    await d.show('p2'); await d.choose('nails.txt'); await up(8); await d.settle(100); assert.deepEqual(rows(), ['nails.txt'], 'A FAILURE OF ANOTHER PROJECT STANDS HERE');
   });
 });
