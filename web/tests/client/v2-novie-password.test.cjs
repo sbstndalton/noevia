@@ -3,7 +3,11 @@
 // wrong one and for how long; where the typed words are and when they are gone; that only a passkey sets it; and that what is open is what her door says. Made-up server and words.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { startServer, withDom: plainDom } = require('./v2-dom-harness.cjs');
+
+/** jsdom tells the time of a press in whole milliseconds, so one made right after its button was drawn can seem older than the button, and then it doesn't count (lib/answer-guard.ts).
+ *  Nobody presses that fast: so a button that has to stand still first gets a moment. */
+const withDom = (served, opts, body) => plainDom(served, opts, (d) => body({ ...d, click: async (el) => { if (el?.hasAttribute('data-armed')) await d.settle(10); await d.click(el); } }));
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -336,6 +340,8 @@ test('what is open is what her door says, never an older list', () => withDom(se
   await d.settle(20);
   assert.ok(row('s_1'));
   assert.match(d.q('[data-novie-sessions]').textContent, /It is still open/);
+  await d.act(() => tab.password.list());
+  assert.match(d.q('[data-novie-sessions]').textContent, /It is still open/, 'a newer list doesn’t take away what became of his press');
   // The line broke, and it was closed all the same.
   m.says['/sessions close'] = () => { m.she.list = m.she.list.filter((s) => s.session !== 's_1'); throw new TypeError('Failed to fetch'); };
   await d.click(row('s_1').querySelector('button'));
@@ -452,7 +458,7 @@ for (const b of BUTTONS) {
   const isDone = (d) => (b.done ? !!d.q(b.done) : !d.q(b.there));
   /** What became of a press on the page can open the list, and a button behind a window can't be pressed: he closes it first. */
   const pressAgain = async (d, tab) => {
-    if (!b.panel) { await d.act(async () => { tab.keys.show(false); }); await d.waitFor(() => !d.q('[data-novie-keys]') && !d.q(b.press).closest('[aria-hidden="true"]'), { what: 'the page without a window' }); }
+    if (!b.panel) { await d.act(async () => { tab.keys.show(false); }); await d.waitFor(() => !d.q('[data-novie-keys]') && !d.q(b.press).closest('[aria-hidden="true"]'), { what: 'the page without a window' }); await d.settle(150); } // its time begins when the window is gone, and it looks every 100 ms
     await d.click(d.q(b.press));
   };
 
