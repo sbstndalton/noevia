@@ -35,8 +35,10 @@ header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inl
 .nt-log-row p { min-width: 0; overflow-wrap: anywhere }
 .nt-log-row b { font-weight: 600 }
 /* How long and how it ended stay together: they go to the next line as one. */
-.nt-log-row small { display: inline-block; max-width: 100%; margin-inline-start: var(--sp-2); color: var(--text-muted); font-size: 13px }
+.nt-log-row small { display: inline-block; max-width: 100%; color: var(--text-muted); font-size: 13px }
 .nt-log-row small:empty { display: none }
+/* The gap belongs to the words before it, so that on a line of its own it begins where they do. */
+.nt-log-row :is(b, bdi):has(+ small:not(:empty)) { margin-inline-end: var(--sp-2) }
 .nt-log-row i { display: inline-block; width: 7px; height: 7px; margin-inline-end: var(--sp-2); border-radius: 50%; background: var(--accent); vertical-align: 2px }
 @media (forced-colors: active) { .nt-log-row i { background: Highlight; forced-color-adjust: none } }
 .nt-log-row [data-novie-log-end="failed"] { color: var(--danger); font-weight: 600 }
