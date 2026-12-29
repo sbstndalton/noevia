@@ -83,6 +83,8 @@ const PLAN_NAME = {
   goal: 'projects.pipe.goal', context: 'projects.plan.context', constraints: 'projects.pipe.rules', investigation: 'projects.plan.investigation', steps: 'projects.plan.steps', capabilities: 'projects.plan.capabilities',
   approval_boundaries: 'projects.plan.boundaries', verification: 'projects.plan.verification', completion: 'projects.plan.completion', non_goals: 'projects.plan.nonGoals',
 } as const satisfies Record<PlanField, string>;
+/** The plain name of a plan's field, or null for one this page doesn't know. */
+export const planFieldName = (name: string): (typeof PLAN_NAME)[PlanField] | null => (Object.hasOwn(PLAN_NAME, name) ? PLAN_NAME[name as PlanField] : null);
 /** A plan, every field of it, in full and as plain text. */
 export function PlanBody({ parts }: { parts: readonly PlanPart[] }) {
   const t = useT();

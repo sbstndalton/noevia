@@ -90,7 +90,9 @@ CASES.planMore = { ...CASES.plan, arguments: { ...CASES.plan.arguments, goal: 'F
       check(JSON.stringify(await beside.evaluateAll((all) => all.map((x) => x.dataset.beside))) === '["goal","steps","budget"]' && (await card.locator('[data-beside="budget"] [data-line]').count()) === 120 && (await card.locator('details [data-beside]').count()) === 0, `${at} more than the plan: it stands open under it, every line`);
       await card.locator('[data-request-start]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(700);
       check(await allows.first().isDisabled(), `${at} more than the plan: from its start it cannot be approved`);
-      await card.locator('[data-plan-beside]').evaluate((e) => e.scrollIntoView({ block: 'start' })); await p.waitForTimeout(500); await shot('plan-more-beside'); check(await allows.first().isDisabled(), `${at} more than the plan: nor where the rest begins`);
+      await card.locator('[data-plan-beside]').evaluate((e) => e.scrollIntoView({ block: 'start' })); await p.waitForTimeout(500); await shot('plan-more-beside');
+      check(await card.evaluate((e) => { const one = (x) => getComputedStyle(x).color, warns = document.createElement('i'); warns.className = 'text-warning'; e.append(warns); const is = one(warns); warns.remove(); return one(e.querySelector('[data-beside-says]')) === is && one(e.querySelector('[data-beside] .code-head')) !== is; }) && !/^(goal|steps)$/m.test(await card.locator('[data-plan-beside]').innerText()), `${at} more than the plan: that is said in the warning colour, and a field that is known by its plain name`);
+      check(await allows.first().isDisabled(), `${at} more than the plan: nor where the rest begins`);
       await end(); await shot('plan-more-end'); check(await allows.first().isEnabled(), `${at} more than the plan: after its end was in view it can`);
 
       await open('pi'); await end(); await shot('pi');

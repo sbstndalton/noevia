@@ -13,7 +13,7 @@ import { actionLines, isToolName, isWhole, whyNotAllowed } from '../lib/question
 import { titleIsPath } from '../lib/question-path';
 import { ActionCode } from './ActionCode';
 import { CodeHead, CodeLines } from './CodeLines';
-import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
+import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict, planFieldName } from './PipelineCards';
 import { showEnd, showStart, useSeen } from './use-seen';
 import { CanAllow } from './CanAllow';
 import { mayTakeFocus } from './use-armed';
@@ -53,9 +53,14 @@ export function PlanApproval({ approval }: { approval: CodeApproval }) {
     <>
       <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>
       {open.length > 0 && (
-        <div data-plan-beside="" className="code-parts">
-          <p className="text-sm font-medium text-warning">{t('projects.approval.besidePlan')}</p>
-          {open.map(([name, text], i) => <section key={`${i} ${name}`} data-beside={name}><CodeHead name={name} /><CodeLines plain label={name} rows={plainRows(text)} /></section>)}
+        <div data-plan-beside="" className="flex min-w-0 flex-col gap-2">
+          <p data-beside-says="" className="text-sm font-medium text-warning">{t('projects.approval.besidePlan')}</p>
+          <div className="code-parts">
+            {open.map(([field, text], i) => {
+              const known = planFieldName(field), name = known ? t(known) : field;
+              return <section key={`${i} ${field}`} data-beside={field}><CodeHead name={name} /><CodeLines plain label={name} rows={plainRows(text)} /></section>;
+            })}
+          </div>
         </div>
       )}
     </>

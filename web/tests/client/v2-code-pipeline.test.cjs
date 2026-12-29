@@ -415,6 +415,8 @@ test('what a request says beyond its plan stands open under it, between the mark
       const at = `${where}, ${what}`, it = d.qa('[data-plan-beside] [data-beside]');
       assert.deepEqual(it.map((x) => x.dataset.beside), [name], at);
       assert.match(it[0].textContent, text, at);
+      const plain = { goal: 'Goal', steps: 'Steps', constraints: 'Rules to keep to' }[name] ?? name;
+      assert.ok(it[0].textContent.startsWith(plain), `${at}: under its plain name, as in the plan (${it[0].textContent.slice(0, 30)})`);
       assert.ok(!it[0].closest('details') && !it[0].querySelector('[data-approval-show-all]'), `${at}: neither folded nor cut`);
       const begins = d.q('[data-request-start]'), ends = d.q('[data-action-end]');
       assert.ok((begins.compareDocumentPosition(it[0]) & 4) && (it[0].compareDocumentPosition(ends) & 4), `${at}: between the marks`);
