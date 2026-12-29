@@ -1069,7 +1069,9 @@ fn a_choice_that_cannot_be_read_is_not_shown() {
     let mut more = good.clone();
     more["why"] = json!("MARKER");
     assert_eq!(
-        read(json!({"event": "choices", "model": model, "thinking": more, "permissions": {"now": "MARKER"}})),
+        read(
+            json!({"event": "choices", "model": model, "thinking": more, "permissions": {"now": "MARKER"}})
+        ),
         good
     );
     for (field, bad) in [
