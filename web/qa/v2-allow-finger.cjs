@@ -94,13 +94,16 @@ async function novie(browser, base, view) {
       if (inList) { await page.locator('[data-novie-thing-card]').first().click(); await page.locator('[data-novie-thing-pane]').waitFor({ timeout: 8000 }); }
       const allow = page.locator(inList ? '[data-novie-thing-pane] [data-novie-allow], .nt-over-list [data-novie-allow]' : '[data-novie-allow]').first(), card = page.locator('[data-novie-ask]').first();
       await ready(page, allow); const request = await card.getAttribute('data-novie-ask'), from = (await door()).heard.length;
+      // What the page made of it, if it made nothing of it.
+      await page.evaluate(() => { const w = window.qaTold = []; for (const type of ['pointerdown', 'pointercancel', 'click', 'scroll']) document.addEventListener(type, (e) => { if (window.qaTold === w && w.length < 30) w.push(`${type} ${e.target?.closest?.('button')?.textContent ?? e.target?.className ?? ''}`.trim().slice(0, 60)); }, true); });
+      const stood = await allow.boundingBox();
       await slip(h, allow, finger);
       const gone = await card.waitFor({ state: 'detached', timeout: 6000 }).then(() => true, () => false), got = (await door()).heard.slice(from).filter((x) => x.do === 'approval').map((x) => `${x.step} ${x.choice} ${x.request}`);
-      check(gone && got.join() === `begin once ${request},answer once ${request}`, `${at}: ${finger[0]} ms, slipped by ${Math.abs(finger[1])} and ${finger[2]} px: "once" at the door, once`, { gone, got });
+      check(gone && got.join() === `begin once ${request},answer once ${request}`, `${at}: ${finger[0]} ms, slipped by ${Math.abs(finger[1])} and ${finger[2]} px: "once" at the door, once`, { gone, got, stood, stands: gone ? null : await allow.boundingBox(), says: gone ? null : await card.locator('.nt-why').textContent(), told: await page.evaluate(() => window.qaTold) });
       if (!gone) { await page.locator('[data-novie-deny]').first().click(); await card.waitFor({ state: 'detached', timeout: 6000 }); }
       if (inList) { await page.keyboard.press('Escape'); await page.locator('[data-novie-thing-pane]').waitFor({ state: 'detached', timeout: 6000 }); }
     }
-  } catch (e) { check(false, `${view.at}, Novie: ${String(e.message).split('\n')[0]}`); } finally { await h.ctx.close(); }
+  } catch (e) { check(false, `${view.at}, Novie: ${String(e.message).split('\n').slice(0, 4).join(' ')}`); } finally { await h.ctx.close(); }
 }
 
 (async () => {

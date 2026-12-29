@@ -1863,15 +1863,16 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.click(d.q('[data-novie-more]'));
     d.w.HTMLElement.prototype.scrollIntoView = into;
     assert.deepEqual(went, [true], 'one press leads to its end');
-    const why = () => ask.querySelector('.nt-why').textContent;
-    await d.click(allow);
-    assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
-    // A browser gives a press on a button that is off to what lies around it: that says why, leads to the end, and can allow nothing.
+    const why = () => ask.querySelector('.nt-why').textContent, asked = () => m.asked.some((x) => x.p === '/approval');
     assert.equal(why(), '');
+    // A press on it while it is off says why, leads to the end, and can allow nothing; a browser gives that press to what lies around the button.
     d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-novie-end')); };
-    await d.click(allow.closest('[data-allow-around]'));
+    for (const what of [allow, allow.closest('[data-allow-around]')]) {
+      went.length = 0;
+      await d.click(what);
+      assert.deepEqual([why(), went, asked()], ['Read it to the end first', [true], false]);
+    }
     d.w.HTMLElement.prototype.scrollIntoView = into;
-    assert.deepEqual([why(), went, m.asked.some((a) => a.p === '/approval')], ['Read it to the end first', [true, true], false]);
     const [end] = ends();
     // The mark sits after the last word.
     assert.ok(ask.querySelector('pre').compareDocumentPosition(end.el) & 4);

@@ -77,12 +77,12 @@ const ALLOW = '[data-novie-allow]', DENY = '[data-novie-deny]';
 
 const CASES = [];
 for (const [name, how] of Object.entries(SIZES)) {
-  CASES.push((b) => one(b, `${name}-allow`, how, async ({ page, asks, asked, shot }) => {
+  CASES.push((b) => one(b, `${name}-allow`, how, async ({ page, asks, asked, shot, cdp }) => {
     await asks('#command'); await page.locator('[data-novie-thing-add]').first().fill('Half a thought');
     await asked(); await shot('asks');
     const no = await inReach(page, DENY); check(!no, `${name}: her question is before him, and "Deny" one press away`, no);
     const yes = await inReach(page, ALLOW); check(!yes, `${name}: "Allow once" is in reach too`, yes);
-    await pressed(page.locator(ALLOW), { touch: !!how.phone }); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 8000 });
+    await pressed(page.locator(ALLOW), { touch: !!how.phone, cdp }); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 8000 });
     check(await page.locator('[data-novie-thing-pane]').isVisible() && await page.locator('[data-novie-thing-add]').first().inputValue() === 'Half a thought', `${name}: answered, and the list is as he left it`);
     await shot('answered');
   }));

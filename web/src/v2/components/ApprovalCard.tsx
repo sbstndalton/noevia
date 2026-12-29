@@ -68,12 +68,17 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
   const [said, setSaid] = useState<{ which: string; why: Missed } | null>(null);
   const tell = (why: Missed) => {
     setSaid((was) => (why === 'read' ? (was?.why === 'unread' ? null : was) : { which, why }));
-    if (why !== 'unread') return;
+    if (why === 'unread') setLeads((n) => n + 1);
+  };
+  // Once the line that says so is drawn: it takes room.
+  const [leads, setLeads] = useState(0);
+  useLayoutEffect(() => {
+    if (!leads) return;
     if (folded > 0) card.current?.querySelector('[data-approval-show-all]')?.scrollIntoView({ block: 'center' });
     else if (lead) lead();
     else if (seen === 'above') showStart(own.current, end.current);
     else showEnd(end.current, own.current);
-  };
+  }, [leads]);
   const says = open && said?.which === which ? said.why : null;
   return (
     <Tell.Provider value={onMissed ?? tell}><Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>

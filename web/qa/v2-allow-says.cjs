@@ -35,12 +35,14 @@ async function one(browser, view) {
     ctx = await browser.newContext({ viewport: { width: view.w, height: view.h }, isMobile: touch, hasTouch: touch, colorScheme: 'dark', locale: view.locale, deviceScaleFactor: 2 });
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: view.locale } });
-    // What the browser's passkey window does: `qaKey` = no (closed), broken; else the real one. What it was asked is kept.
+    // What the browser's passkey window does: `qaKey` = open (it waits), no (closed), broken; else the real one. What it was asked is kept.
     await ctx.addInitScript(() => {
       const real = navigator.credentials.get.bind(navigator.credentials); window.qaAsked = [];
       navigator.credentials.get = (o) => {
         window.qaAsked.push(o?.publicKey?.hints ?? []);
         const how = sessionStorage.getItem('qaKey');
+        // The window stands open until he is let on.
+        if (how === 'open') return new Promise((go) => { window.qaGo = go; }).then(() => real(o));
         return how ? Promise.reject(new DOMException('made up', how === 'no' ? 'NotAllowedError' : 'NotSupportedError')) : real(o);
       };
     });
@@ -57,7 +59,7 @@ async function one(browser, view) {
     };
     await page.goto(`${base}/#/agents`); await unlocked();
     const card = page.locator('[data-novie-ask]'), allow = page.locator('[data-novie-allow]'), deny = page.locator('[data-novie-deny]'), why = card.locator('[role="alert"].nt-why'), waits = page.locator('[data-novie-ask-waits]');
-    const press = (button) => pressed(button, { touch });
+    const press = (button) => pressed(button, { touch, cdp });
     const answers = async () => (await door()).heard.filter((x) => x.do === 'approval' && x.step === 'answer').map((x) => `${x.choice} ${x.request}`);
     const on = async () => { await page.waitForFunction(() => { const b = document.querySelector('[data-novie-allow]'); return b && !b.disabled; }, null, { timeout: 8000 }); };
     const asks = async (word) => {
@@ -90,10 +92,9 @@ async function one(browser, view) {
     await shot('moved'); await allow.evaluate((el) => { const row = el.closest('.nt-acts'); row.style.position = ''; row.style.top = ''; });
 
     // The passkey window is open.
-    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false });
-    await press(allow); await wait(500);
+    await passkey('open'); await press(allow); await wait(500);
     check(await text(waits) === say.waits && !(await text(why)) && await none(was), `${at}: while his passkey is asked for, it says so`, { waits: await text(waits), why: await text(why) });
-    await shot('waits'); await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true });
+    await shot('waits'); await passkey(null); await page.evaluate(() => window.qaGo());
     await allowed(id, was, 'with the passkey it is allowed, once');
 
     // He closes the passkey window; then with his phone.
