@@ -19,8 +19,8 @@ const VIEWS = [
   { at: '1280 mouse', w: 1280, h: 800 },
   { at: '1280 touch', w: 1280, h: 800, touch: true },
   { at: '393 mouse', w: 393, h: 852 },
-  { at: '393 touch, the system asks for less motion', w: 393, h: 852, touch: true, held: [150], reduced: true },
-  { at: '393 touch, the app is set to less motion', w: 393, h: 852, touch: true, held: [150], app: 'reduce' },
+  { at: '1280 mouse, the system asks for less motion', w: 1280, h: 800, held: [150], reduced: true },
+  { at: '1280 mouse, the app is set to less motion', w: 1280, h: 800, held: [150], app: 'reduce' },
 ];
 
 /** Down, held, up, in the middle of the button. `during`: what happens to the page while the finger is down. Says whether the browser made a click of it, and how far the button changed. */
