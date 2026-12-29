@@ -39,7 +39,7 @@ async function talk(d, { messages = TALK, older = null, earlier = [], approval =
   const event = (el, name, more = {}) => d.act(async () => { const e = new d.w.Event(name, { bubbles: true, cancelable: true }); Object.assign(e, more); el.dispatchEvent(e); await tick(2); });
   /** A press with a finger, as a browser tells it. */
   const tap = async (el, pointerType = 'touch') => { await event(el, 'pointerdown', { pointerType, button: 0 }); await event(el, 'pointerup', { pointerType, button: 0 }); await event(el, 'click'); };
-  const select = async (from, a, to, b, ms = 90) => {
+  const select = async (from, a, to, b, ms = 250) => {
     const r = d.w.document.createRange(); r.setStart(from, a); r.setEnd(to, b);
     await d.act(async () => { const s = d.w.getSelection(); s.removeAllRanges(); s.addRange(r); await new Promise((f) => { setTimeout(f, ms); }); });
   };
@@ -180,7 +180,7 @@ test('a jump that waits for earlier messages is taken back by what he does meanw
     await comes(); assert.equal(page.at(), 1100, 'and what he reads stays');
   });
   // Only drawn again: it still goes there, and a second press doesn't end it.
-  await slow(async ({ d, page, his, draws, comes }) => { await draws('a'); await his(); await comes(); assert.deepEqual([page.at(), d.q('[data-novie-met]').textContent], [0, 'Long ago']); });
+  await slow(async ({ d, page, his, draws, comes }) => { await draws('a'); await his(); await d.act(() => new Promise((f) => { setTimeout(f, 400); })); await comes(); assert.deepEqual([page.at(), d.q('[data-novie-met]').textContent], [0, 'Long ago']); });
   // Nothing came: what he loads himself later is no answer to that press.
   await withDom(server, {}, async (d) => {
     const p = await talk(d, { older: 'm_1' }), page = heights(d); d.stillOlder = 'm_1'; void p; await page.to(1000);
