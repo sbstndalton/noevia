@@ -136,6 +136,25 @@ test('what it holds is read again as far down as he has loaded, by the marks her
   m.she.special = null; await p.five(); assert.deepEqual([p.log().lost, p.ids().length], [false, 259]);
 }));
 
+test('new lines come one at a time while it is open: no old ones come with them, and "Show older" goes on where he stood', () => withDom(server, {}, async (d) => {
+  let rows = Array.from({ length: 900 }, (_, i) => e(i + 1000, 'job', i + 10, over())); const m = madeUp(rows), p = await bare(d, m), hers = (n) => rows.slice(0, n).map((x) => x.entry);
+  for (let n = 1; n <= 6; n += 1) {
+    const from = m.logs().length; rows = [e(n, 'heartbeat', 9 - n, over()), ...rows]; m.change(rows); await p.five();
+    assert.deepEqual([p.ids().length, m.logs().length - from, p.log().full, p.log().older !== null], [100 + n, 2, false, true], `new line ${n}`); assert.deepEqual(p.ids(), hers(100 + n));
+  }
+  await p.older(); assert.deepEqual(p.ids(), hers(p.ids().length)); assert.ok(p.ids().length > 150, String(p.ids().length));
+  await p.older(); assert.deepEqual([p.ids(), new Set(p.ids()).size], [hers(p.ids().length), p.ids().length]);
+}));
+
+test('one change is read once more at most, however often she is asked meanwhile; the same page again and again is no log', async () => {
+  const { NovieLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts'), all = Array.from({ length: 300 }, (_, i) => e(1000 - i, 'job', i, over())); let asked = 0, meanwhile = () => {}, same = false;
+  const log = new NovieLog({ page: async (before) => { asked += 1; if (asked > 60) throw new Error('without end'); meanwhile(); await tick(1); const from = before && !same ? all.findIndex((r) => r.entry === before) + 1 : 0; return { running: NONE, entries: all.slice(from, from + 100), older: from + 100 < all.length ? all[from + 99].entry : null }; }, status: async () => ({ unlocked: true, log: 1 }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false });
+  log.told(1); await tick(30); log.show(); await log.loadOlder(); await log.loadOlder(); assert.equal(log.snapshot().rows.length, 300);
+  asked = 0; meanwhile = () => { log.told(3); }; log.told(2); await tick(120); assert.deepEqual([asked, log.snapshot().rows.length], [6, 300]);
+  asked = 0; meanwhile = () => {}; same = true; log.told(4); await tick(120); assert.deepEqual([asked < 5, log.snapshot().lost], [true, true]);
+  same = false; log.told(4); await tick(60); assert.deepEqual([log.snapshot().lost, log.snapshot().rows.length], [false, 300]);
+});
+
 test('an empty answer to a mark means that the line it names is gone, not that nothing is older: read again from the top', () => withDom(server, {}, async (d) => {
   const rows = Array.from({ length: 230 }, (_, i) => e(i + 10, 'chat', i + 1, over(5, 'done', i === 99 ? 'DIARYword' : `line ${i}`))), m = madeUp(rows), p = await bare(d, m);
   // Her door as it is: a mark it no longer keeps gives an empty page.
@@ -220,8 +239,8 @@ test('joined by id: what ended ends, older lines stay, what is gone goes, and at
   const held = () => log.snapshot().rows.map((r) => r.entry);
   log.told(1); await tick(); log.show(); await log.loadOlder(); assert.equal(held().length, 200);
   all = [e(1002, 'chat', 0), e(1001, 'chat', 0), ...all]; log.told(2); await tick();
-  assert.deepEqual([held().length, held().slice(0, 3), new Set(held()).size], [300, [id(1002), id(1001), id(1000)], 300], 'as far down as before, in whole pages');
-  await log.loadOlder(); assert.equal(held()[300], all[300].entry, 'the way back goes on where it was');
+  assert.deepEqual([held().length, held().slice(0, 3), new Set(held()).size], [202, [id(1002), id(1001), id(1000)], 202], 'as far down as before, and no further');
+  await log.loadOlder(); assert.deepEqual(held(), all.slice(0, 300).map((x) => x.entry), 'the way back goes on where it was');
   for (let i = 0; i < 6; i += 1) await log.loadOlder();
   assert.deepEqual([held().length, log.snapshot().full, log.snapshot().older], [500, true, null]);
   all = Array.from({ length: 300 }, (_, i) => e(5000 - i, 'job', i, over())); log.told(3); await tick();

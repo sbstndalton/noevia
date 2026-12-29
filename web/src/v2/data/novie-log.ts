@@ -98,7 +98,7 @@ export class NovieLog {
   clear(): void {
     this.round += 1;
     this.timer?.(); this.timer = null;
-    this.line = Promise.resolve(); this.waits = false; this.have = null; this.want = null; this.toldAt = -Infinity;
+    this.line = Promise.resolve(); this.have = null; this.want = null; this.toldAt = -Infinity;
     this.privates.clear();
     if (this.state !== START) this.set(START);
   }
@@ -133,16 +133,14 @@ export class NovieLog {
 
   /** One asking after the other, so that no answer overtakes a newer one. A lock begins a new line: nobody waits for what was asked before it. */
   private line: Promise<void> = Promise.resolve();
-  private waits = false;
   private run(job: (over: () => boolean) => Promise<void>): Promise<void> {
     const { round } = this, over = () => round !== this.round;
     this.line = this.line.then(() => (over() ? undefined : job(over))).catch((e: unknown) => { if (over()) return; if (this.deps.isLocked(e)) this.deps.locked(); else this.unknown(); });
     return this.line;
   }
   private ask(): Promise<void> {
-    if (this.waits) return this.line;
-    this.waits = true;
-    return this.run((over) => { this.waits = false; return this.readAgain(over); });
+    // What was asked for meanwhile may have been read already.
+    return this.run((over) => (this.want === this.have && !this.state.lost ? Promise.resolve() : this.readAgain(over)));
   }
   private async get(before: string | null): Promise<LogPage> {
     const page = readLog(await this.deps.page(before));
@@ -155,7 +153,7 @@ export class NovieLog {
     // Something may change while the answers are on their way: then once more, but not for ever.
     for (let n = 0; n < 3; n += 1) {
       const number = this.want, held = this.state.rows, last = this.state.open ? held[held.length - 1] : undefined, most = Math.min(MOST_ROWS, held.length + 100);
-      let read: LogEntry[] = [], page = await this.get(null);
+      let read: LogEntry[] = [], page = await this.get(null), mark: string | null = null;
       const { running } = page;
       for (;;) {
         if (over()) return;
@@ -163,13 +161,20 @@ export class NovieLog {
         read = [...read, ...page.entries.filter((e) => !ids.has(e.entry)).map(this.quiet)];
         // As far as the last line that was held, or past where it stood.
         const done = page.older === null || last === undefined || read.length >= most || read.some((e) => e.entry === last.entry) || Date.parse(read[read.length - 1]?.at ?? '') < Date.parse(last.at);
-        if (done) { this.hold(read, page.older); break; }
+        if (done) {
+          // No further down than he had it: of the last page only what was held, or every new line would bring another hundred. The way on begins at the mark this page was asked with.
+          const end = last === undefined || mark === null ? read.length : read.map((e) => e.entry === last.entry || Date.parse(e.at) > Date.parse(last.at)).lastIndexOf(true) + 1;
+          this.hold(read.slice(0, end), end < read.length ? mark : page.older);
+          break;
+        }
+        // A page that brings nothing new would be asked for without end.
+        if (page.entries.length && page.entries.every((e) => ids.has(e.entry))) throw new Error('the same page twice');
         // What this answer reaches is as it says, at once. What lies further down waits for the next one.
         this.set({ rows: [...read, ...this.below(read)] });
         const more = await this.get(page.older);
         // Nothing behind a mark that was given a moment ago: the line it names has been taken back meanwhile. From the top again.
         if (!more.entries.length) { read = []; break; }
-        page = more;
+        mark = page.older; page = more;
       }
       if (over()) return;
       if (!read.length && page.entries.length) { if (n === 2) throw new Error('it changes all the time'); continue; }
