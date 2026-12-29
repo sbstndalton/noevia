@@ -40,6 +40,7 @@ async function page({ set = thinking('low'), choice = 0, runs = [], user } = {},
       await d.waitFor(() => d.q('[data-novie-box]'), { what: 'her box' });
       await d.settle(50);
       await fn(d, w, tab);
+      await d.settle(50); // what is still being drawn, before the page goes
     } finally { clearChatStreams(); }
   });
 }
