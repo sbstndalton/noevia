@@ -265,6 +265,8 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_ONE_NAV_ACCOUNTS`: who may try the one navigation (one_nav.rs). Default nobody.
+    pub one_nav: crate::one_nav::Accounts,
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
@@ -1418,6 +1420,8 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let one_nav =
+            crate::one_nav::Accounts::parse(get(crate::one_nav::ACCOUNTS_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
@@ -1482,6 +1486,7 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            one_nav,
             novie_door,
             mail_connect,
             live_status,

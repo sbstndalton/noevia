@@ -163,6 +163,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_may_watch_novie = false;
     // Whose Agents tab is Novie: the same.
     let mut viewer_talks_to_novie = false;
+    // Who may try the one navigation: the accounts named in the server's settings.
+    let mut viewer_may_try_nav = false;
     // Who may connect Gmail: the same account when NOEVIA_MAIL_SOCKET is set.
     let mut viewer_may_connect_mail = false;
     if framing || features {
@@ -182,6 +184,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 viewer_talks_to_novie = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.novie_tab.as_ref()).is_some_and(|s| s.is_for(&identity.user.id));
+                viewer_may_try_nav =
+                    matches!(identity.credential, server_auth::Credential::Session { .. })
+                        && app.config.one_nav.has(&identity.user.id);
                 viewer_may_connect_mail = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.mail_connect.as_ref())
@@ -360,6 +365,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 &request.method,
                 &request.path,
                 crate::novie_tab::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_try_nav,
+                &request.method,
+                &request.path,
+                crate::one_nav::FLAG,
                 r,
             );
             let r = crate::chat_model::with_flag_named(

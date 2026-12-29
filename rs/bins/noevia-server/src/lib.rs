@@ -291,6 +291,7 @@ pub mod mail_connect;
 pub mod novie_screen;
 pub mod novie_tab;
 pub mod novies_place_routes;
+pub mod one_nav;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
