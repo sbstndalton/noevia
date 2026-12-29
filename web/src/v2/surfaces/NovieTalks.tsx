@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { MessagesSquare, SquarePen, X } from 'lucide-react';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
 import { useActiveTalks, useTalks, type NovieTalks, type StayWhy, type TalkRow, type TalksState } from '../data/novie-talks';
+import { BehindLine } from './NovieView';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatTime } from '../i18n/format';
 import '../i18n/common';
@@ -71,6 +72,7 @@ export function TalksButton({ talks }: { talks: NovieTalks }) {
           <DrawerTitle className="p-0">{t('novie.talks.title')}</DrawerTitle>
           <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={() => change(false)}><X aria-hidden className="i" /></button>
         </div>
+        <BehindLine close={() => change(false)} />
         <button type="button" className="nt-talks-begin" data-novie-talk-begin="" aria-describedby="nt-talks-keeps" aria-busy={going === 'new' || undefined} onClick={() => void go(null)}>
           <SquarePen aria-hidden className="size-5" strokeWidth={1.75} /> {t('novie.talks.begin')}
         </button>

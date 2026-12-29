@@ -117,6 +117,16 @@ async function walk(browser, size, scheme) {
     await page.locator('[data-novie-stop]').click();
     await page.waitForFunction(() => !document.querySelector('[data-novie-stop]') && !document.querySelector('[data-novie-waits="there"]'), undefined, { timeout: 15000 });
 
+    if (size.phone) {
+      // She asks something while the list lies over the page.
+      await show();
+      await page.evaluate((id) => fetch('/api/novie-tab/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message_id: id, text: '#command' }) }).then((r) => r.text()).catch(() => {}) && undefined, require('node:crypto').randomUUID());
+      await page.waitForTimeout(900); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await sheet.locator('[data-novie-behind="question"]').waitFor({ timeout: 8000 });
+      await shot('4b-she-asks'); await sheet.locator('[data-novie-behind]').click(); await sheet.waitFor({ state: 'detached', timeout: 5000 });
+      check(await page.waitForFunction(() => document.activeElement?.matches('[data-novie-ask]'), undefined, { timeout: 4000 }).then(() => true, () => false), `${at}: her question behind the list: it says so, and one press leads there`);
+      await page.waitForTimeout(700); await page.locator('[data-novie-deny]').click(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]') && !document.querySelector('[data-novie-stop]'), undefined, { timeout: 15000 });
+    }
     // A new one.
     await show(); await list.locator('[data-novie-talk-begin]').click();
     await page.locator('[data-novie-fresh]').waitFor({ timeout: 8000 });

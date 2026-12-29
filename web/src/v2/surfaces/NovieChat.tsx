@@ -93,8 +93,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
+    <BehindContext.Provider value={at !== 'open' ? null : state.card ? 'question' : asking ? 'device' : null}>
     <SurfaceLayout bare runs ownHeading calm actions={isMobile && at === 'open' ? <TalksButton talks={tab.chats} /> : undefined} title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
-      <BehindContext.Provider value={at !== 'open' ? null : state.card ? 'question' : asking ? 'device' : null}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
@@ -110,8 +110,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         </section>
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
       </div>
-      </BehindContext.Provider>
     </SurfaceLayout>
+    </BehindContext.Provider>
   );
 }
 
