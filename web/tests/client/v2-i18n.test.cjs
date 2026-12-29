@@ -600,7 +600,7 @@ const CONVERTED = [
   { file: 'shell/settings-values.ts' }, { file: 'shell/AddProviderWizard.tsx' }, { file: 'shell/ChatGptSection.tsx' },
   { file: 'shell/ConnectorsSection.tsx', allow: ['Google Drive'] },
   { file: 'lib/connections-model.ts' }, { file: 'lib/devices-model.ts' }, { file: 'data/account-data.ts' }, { file: 'components/RouteBadge.tsx' }, { file: 'components/RouteFallbackNote.tsx' }, { file: 'lib/route-fallback-note.ts' },{ file: 'shell/ErrorBoundary.tsx' }, { file: 'data/backup-api.ts' }, { file: 'data/use-source-sync.ts' }, { file: 'data/connections-api.ts' },
-  { file: 'shell/SetupWizard.tsx' }, { file: 'shell/SetupSteps.tsx' }, { file: 'shell/DeviceApprovalPage.tsx' }, { file: 'lib/setup-model.ts' }, { file: 'lib/device-model.ts' },
+  { file: 'shell/SetupWizard.tsx' }, { file: 'shell/SetupSteps.tsx' }, { file: 'shell/DeviceApprovalPage.tsx' }, { file: 'shell/ContinuePage.tsx' }, { file: 'lib/setup-model.ts' }, { file: 'lib/device-model.ts' },
   // Phase B, Projects: the list and page, the cards, files, skills and the Code, Research and Browser tabs, the task and pipeline cards and their rule files.
   // The Vault (sample notes behind "Show unfinished features") stays English.
   { file: 'surfaces/Projects.tsx' },
