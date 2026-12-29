@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '../components/ui/button';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import type { DiaryTalk as Talk, TalkState } from '../data/diary-talk';
+import { talkSwitch } from '../data/diary-talk-switch';
 import type { StorageHealth } from './DiaryStorage';
 import type { Turn } from '../lib/diary-talk';
 import { formatLongDay } from '../i18n/format';
@@ -18,7 +19,7 @@ export const canDelete = (turn: Turn): boolean => turn.kind === 'talk' && !turn.
 export const canDeleteDay = (turns: readonly Turn[]): boolean => turns.some((x) => x.recorded && !x.old && !x.deleting);
 
 /** What goes, and what doesn't: no sentence promises more than happens (services/diary/agent/deletion.py, core/server/diary-delete.cjs). */
-function said(turn: Turn | null, state: TalkState, storage: StorageHealth): { goes: (V2Key | number)[]; stays: V2Key[] } {
+function said(turn: Turn | null, state: TalkState, storage: StorageHealth, older: string | undefined): { goes: (V2Key | number)[]; stays: V2Key[] } {
   const { turns } = state, lead = (x: Turn) => (x.answerState === 'with' ? turns.find((y) => y.id === x.lead) ?? null : x.answerState === 'complete' ? x : undefined);
   /** A number: the answer was for that many messages. */
   const goes: (V2Key | number)[] = [], stays: V2Key[] = [];
@@ -36,6 +37,7 @@ function said(turn: Turn | null, state: TalkState, storage: StorageHealth): { go
   }
   const h = storage.health, status = h.state === 'ok' || h.state === 'slow' ? h.status : null;
   stays.push('diary.del.mention', 'diary.del.remembers', 'diary.del.copies');
+  if (older) stays.push('diary.del.older');
   if (status?.mode === 'managed' ? status.backup !== 'not_configured' : storage.kind !== 'local') stays.push(status?.mode === 'managed' ? 'diary.del.backup' : 'diary.del.versions');
   return { goes, stays };
 }
@@ -46,7 +48,7 @@ export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGon
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<{ code: string; changed: boolean } | null>(null);
   // What he was asked doesn't change under his eyes while it is being deleted.
-  const [{ goes, stays, asked }] = useState(() => ({ ...said(turn, state, storage), asked: state.turns.map((x) => x.id) }));
+  const [{ goes, stays, asked, older }] = useState(() => { const until = talkSwitch().older; return { ...said(turn, state, storage, until), older: until, asked: state.turns.map((x) => x.id) }; });
   const run = async () => {
     if (busy) return;
     setBusy(true); setWhy(null);
@@ -54,7 +56,7 @@ export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGon
     setBusy(false);
     if (end.gone) onGone(end.left); else setWhy(end);
   };
-  const name = formatLongDay(new Date(`${day}T12:00:00`), true, t.locale);
+  const named = (on: string) => formatLongDay(new Date(`${on}T12:00:00`), true, t.locale), name = named(day);
   return (
     <AlertDialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <AlertDialogContent data-delete-question={turn ? 'message' : 'day'}>
@@ -63,7 +65,7 @@ export function DeleteQuestion({ turn, day, talk, state, storage, onClose, onGon
           <AlertDialogDescription asChild>
             <div className="flex flex-col gap-3">
               <p className="text-fg">{goes.map((x) => (typeof x === 'number' ? t.plural('diary.del.shared', x) : t(x, { day: name }))).join(' ')} {t('diary.del.noUndo')}</p>
-              <p>{stays.map((x) => t(x)).join(' ')}</p>
+              <p>{stays.map((x) => (x === 'diary.del.older' ? t(x, { until: named(older!) }) : t(x))).join(' ')}</p>
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>

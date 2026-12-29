@@ -413,6 +413,13 @@ test('try again after he corrected his words: the record is known by what was se
   assert.deepEqual(shape(await a.ask({ exchangeId: ID(3), message: 'deleted again' })).slice(-2), ['answer_failed:entryGone', 'done']);
 });
 
+test('an older copy the service knows of is told on as a day and nothing else', async (t) => {
+  const a = app(t); const probe = async (said) => { a.svc.known = () => json({ words_first: 1, delete: 1, ...said }); return (await a.ask({ probe: true })).refused.body; };
+  const can = { wordsFirst: true, wordsRoute: false, canDelete: true };
+  assert.deepEqual(await probe({ older_until: '2030-10-15' }), { ...can, olderUntil: '2030-10-15' });
+  for (const older_until of [undefined, null, 1, true, '', '/a/path', 'words of his', '2030-10-15 and more']) assert.deepEqual(await probe({ older_until }), can);
+});
+
 test('whether the service can do it: yes, too old, or not known, and never the one for the other', async (t) => {
   const a = app(t); const probe = async () => { const r = (await a.ask({ probe: true })).refused; return [r.status, r.body.wordsFirst, r.body.why, r.body.code]; };
   assert.deepEqual(await probe(), [200, true, undefined, undefined]);

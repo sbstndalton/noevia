@@ -235,6 +235,13 @@ test('where the Diary lies in a storage of his own, its earlier versions are nam
   });
 });
 
+test('an older copy that a deletion does not reach is named with its last day, and only when there is one', async () => {
+  for (const ask of [(t) => askMessage(t, 1), askDay]) {
+    await diary(two({ olderUntil: '2020-10-15' }), async (t) => { await opened(t, 2); await ask(t); assert.match(words(t), /An older copy of your Diary still has what was written up to Thursday,? 15 October 2020\./); });
+    for (const olderUntil of [undefined, 'yesterday']) await diary(two({ olderUntil }), async (t) => { await opened(t, 2); await ask(t); assert.doesNotMatch(words(t), /older copy/); });
+  }
+});
+
 test('no sentence of it has a dash, and every language has its own', async () => {
   await diary(two(), async (t) => {
     const all = {}; for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) all[loc] = Object.values(await t.ssr(`/src/v2/i18n/diary/${loc}.ts`)).find((v) => v && typeof v === 'object');

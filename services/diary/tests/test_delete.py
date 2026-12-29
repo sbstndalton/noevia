@@ -1,6 +1,7 @@
 """He deletes a message or a day of the talk (/api/entries/delete): gone from the file, from the search, from the journal and
 from between the pages of the databases, and nothing brings it back. Each test twice: the Diary in the app's own storage,
 and on a WebDAV server. Made-up words, accounts and days only."""
+import os
 import re
 import sqlite3
 import threading
@@ -723,3 +724,68 @@ def test_lines_of_another_day_that_mention_the_deleted_one_stay_there():
 def test_open_questions_at_the_end_of_a_month_belong_to_no_day():
     whole = month((D1, [entry("one", A)])) + "\n## Open questions\n\nwhat about the garden?\n"
     assert deletion.without_day(whole, D1, None) == "## Open questions\n\nwhat about the garden?\n"
+
+
+# ---------------- what a deletion does not reach ----------------
+
+def older(talk, **headers):
+    return talk.client.get("/api/entries/words", headers=headers).json().get("older_until")
+
+
+def test_an_older_index_from_before_a_move_is_told_and_keeps_what_it_has(diary, server, monkeypatch):  # noqa: F811
+    """A made-up account that was moved into the app's storage as he does it: preview, then the verified copy."""
+    talk = diary
+    if appmod._base_cfg.get("corpus.backend") != "webdav":
+        assert older(talk) is None
+        return
+    xid = say(talk, SECRET)
+    settled(talk)
+    assert older(talk) is None, "the index in use is no older copy"
+    preview = talk.client.post("/api/storage-import", json={}).json()
+    assert talk.client.post("/api/storage-import", json={"fingerprint": preview["fingerprint"]}).json()["imported"]
+    assert talk.client.get("/api/storage-status").json()["mode"] == "managed"
+    root = Path(appmod._base_cfg.get("retrieval.db_path")).parent / "users" / os.environ["DIARY_LEGACY_USER_ID"]
+    os.utime(root / "index.db", (1_900_000_000, 1_900_000_000))
+    managed = next(s for s in appmod._tenant_states.values() if Path(s.journal.db_path).name == "managed-index.db")
+    assert (root / "managed-index.db").is_file() and older(talk) == date.fromtimestamp(1_900_000_000).isoformat()
+    assert (root / "index.db").stat().st_mtime == 1_900_000_000, "looked at, not written"
+    r = gone(talk, xid)
+    assert r.status_code == 200, r.text
+    assert SECRET not in (managed.store.backend.get_text(managed.store.document_path(DAY))[0] or "")
+    assert SECRET.encode() in (root / "index.db").read_bytes(), "which is why it has to be said"
+
+
+def test_the_index_from_before_there_were_accounts_is_told_to_its_owner_only(diary):  # noqa: F811
+    shared, owner = Path(appmod._base_cfg.get("retrieval.db_path")), os.environ["DIARY_LEGACY_USER_ID"]
+    assert shared.is_file() and older(diary, **{"X-Cowork-User-ID": owner}) is None, "it is there and empty"
+    with sqlite3.connect(str(shared)) as db:
+        db.execute("INSERT INTO chunks (day, file, header, body, content_hash) VALUES ('2030-01-01', 'a.md', 'x', 'made up', 'h')")
+    db.close()
+    os.utime(shared, (1_900_000_000, 1_900_000_000))
+    day = date.fromtimestamp(1_900_000_000).isoformat()
+    assert older(diary, **{"X-Cowork-User-ID": owner}) == day
+    assert older(diary, **{"X-Cowork-User-ID": BEN}) is None
+    assert older(diary, **{"X-Cowork-User-ID": BEN, "X-Cowork-Legacy-Owner": "1"}) == day
+
+
+def test_of_several_older_ones_the_last_day_counts_and_one_that_cannot_be_read_counts_too(tmp_path):
+    def made(name, at, body=None):
+        path = tmp_path / name
+        db = sqlite3.connect(str(path))
+        db.executescript("CREATE TABLE chunks(body); CREATE TABLE journal(payload);")
+        if body:
+            db.execute("INSERT INTO journal VALUES (?)", (body,))
+        db.commit()
+        db.close()
+        os.utime(path, (at, at))
+        return path
+    day = 86_400
+    old, newer, empty = made("a.db", 1000 * day, "x"), made("b.db", 2000 * day, "x"), made("c.db", 3000 * day)
+    broken = tmp_path / "d.db"
+    broken.write_bytes(b"no database at all" * 100)
+    os.utime(broken, (4000 * day, 4000 * day))
+
+    def on(n):
+        return date.fromtimestamp(n * day).isoformat()
+    assert deletion.written_until([]) is None and deletion.written_until([empty, tmp_path / "none.db"]) is None
+    assert deletion.written_until([newer, old, empty]) == on(2000) and deletion.written_until([old, broken]) == on(4000)

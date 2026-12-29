@@ -22,8 +22,8 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
  * What is sent while an answer is being written waits, as on the server (core/server/diary-mailbox.cjs): saved, its line ends, and once it has been quiet for `quiet` ms
  * the newest of them is answered for all. A step with {again:true} beside `fail`: the server says that it tries again by itself.
  */
-function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0, quiet = 60, canDelete = true } = {}) {
-  const st = { typing: 0, canDelete, deletes: [], deleted: [], first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
+function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0, quiet = 60, canDelete = true, olderUntil } = {}) {
+  const st = { typing: 0, canDelete, olderUntil, deletes: [], deleted: [], first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
   const runs = new Map();
   const entry = (id) => { for (const day of Object.keys(st.days)) { const e = st.days[day].find((x) => x.xid === id); if (e) return e; } return null; };
   const fileOf = (day) => {
@@ -171,7 +171,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
   /** `{status, json}` or `{events}`; null: not a request of the conversation. */
   function handle(url, method, b) {
     if (url === '/api/chat' && b?.spaceId === 'diary' && b.save === 'words-first') {
-      if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.first && st.wordsRoute, ...(st.first && st.canDelete ? { canDelete: true } : {}), ...(st.first ? {} : { why: st.why }) } };
+      if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.first && st.wordsRoute, ...(st.first && st.canDelete ? { canDelete: true, ...(st.olderUntil ? { olderUntil: st.olderUntil } : {}) } : {}), ...(st.first ? {} : { why: st.why }) } };
       if (b.read && st.refuseWhole) return { status: st.refuseWhole, json: { error: 'x' } };
       if (b.read) return st.refuseReads || st.refuseRecords ? { status: st.refuseReads || st.refuseRecords, json: { error: 'x' } } : { status: 200, json: { exchanges: rows(b.entryDay) } };
       if (b.stop) { const run = runs.get(b.exchangeId); const on = !!run && !run.done; if (on) run.end(); return { status: 200, json: { stopped: on } }; }

@@ -535,6 +535,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.del.mention": "Andere Antworten können es noch erwähnen.",
   "diary.del.remembers": "Was Novie oder das Modell davon noch im Gedächtnis hat, wird dadurch nicht entfernt.",
   "diary.del.copies": "Die nächtlichen Kopien zu Hause vergessen es normalerweise innerhalb von 7 Tagen. Ältere Sicherheitskopien dort können es länger behalten.",
+  "diary.del.older": "Eine ältere Kopie deines Tagebuchs enthält noch, was bis {until} geschrieben wurde.",
   "diary.del.versions": "Falls dein Speicher frühere Versionen seiner Dateien aufhebt, bleiben sie dort.",
   "diary.del.backup": "Die Sicherung in deinem verbundenen Speicher behält, was sie hat.",
   "diary.del.running": "Wird gelöscht…",

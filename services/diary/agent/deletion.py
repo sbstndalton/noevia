@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import logging
 import re
-from contextlib import nullcontext
+import sqlite3
+from contextlib import closing, nullcontext
 from datetime import date
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from . import corpus as fmt
@@ -116,6 +118,28 @@ def without_note(text: str, xid: str, note: str) -> str:
     lines, start, end = fmt._exchange_bounds(text, xid)
     at = next(i for i in range(start + 1, end) if fmt.ASSISTANT_RE.match(lines[i]))
     return "\n".join([*lines[:at], "**Assistant:** ", "", *lines[end:]])
+
+
+# ---------------- what it does not reach ----------------
+
+
+def written_until(databases: Iterable[Path]) -> Optional[str]:
+    """The last day on which one of these index databases was written, of those with any text in them; None: there is none.
+    One that cannot be looked into counts: too much said is better than too little."""
+    days = []
+    for path in databases:
+        try:
+            day = date.fromtimestamp(path.stat().st_mtime)
+        except OSError:
+            continue
+        try:
+            with closing(tenant_writer.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                if not db.execute("SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM journal)").fetchone()[0]:
+                    continue
+        except sqlite3.Error:
+            pass
+        days.append(day)
+    return max(days).isoformat() if days else None
 
 
 # ---------------- the deletion ----------------

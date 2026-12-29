@@ -535,6 +535,7 @@ export const EN_GB_DIARY = {
   "diary.del.mention": "Other answers may still mention it.",
   "diary.del.remembers": "What Novie or the model still remembers of it isn’t removed by this.",
   "diary.del.copies": "The nightly copies at home normally forget it within 7 days. Older safety copies there may keep it longer.",
+  "diary.del.older": "An older copy of your Diary still has what was written up to {until}.",
   "diary.del.versions": "If your storage keeps earlier versions of its files, they stay there.",
   "diary.del.backup": "The backup in your connected storage keeps what it has.",
   "diary.del.running": "Deleting…",

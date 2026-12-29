@@ -18,7 +18,7 @@ export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime
 
 export interface TalkApi {
   /** Whether this server saves his words before a model is asked, and whether it takes them alone. Null: not known, whatever the reason. */
-  able(): Promise<{ first: boolean; alone: boolean; off: boolean; deletes?: boolean } | null>;
+  able(): Promise<{ first: boolean; alone: boolean; off: boolean; deletes?: boolean; /** An older copy of the Diary, written until this day, which a deletion doesn't reach. */ older?: string } | null>;
   words(m: { id: string; text: string; entryDay: string; entryTime: string }): Promise<WordsAnswer>;
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
   answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
@@ -50,10 +50,10 @@ export const talkApi: TalkApi = {
       // A locked account or a server in trouble says nothing about what it can do.
       if (!r.ok) return null;
       // A page of somebody else's (a public Wi-Fi wants a sign-in) is no answer.
-      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; canDelete?: unknown; why?: unknown } | null;
+      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; canDelete?: unknown; olderUntil?: unknown; why?: unknown } | null;
       if (v === undefined) return null;
       if (typeof v?.wordsFirst !== 'boolean') return { first: false, alone: false, off: true };
-      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off', deletes: v.wordsFirst && v.canDelete === true };
+      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off', deletes: v.wordsFirst && v.canDelete === true, ...(typeof v.olderUntil === 'string' && /^\d{4}-\d\d-\d\d$/.test(v.olderUntil) ? { older: v.olderUntil } : {}) };
     } catch { return null; }
   },
   async words({ id, text, entryDay, entryTime }) {
