@@ -129,10 +129,45 @@ async function walk(browser, size, scheme) {
   } catch (e) { check(false, `${at}: ${String(e).split('\n').slice(0, 2).join(' ')}`); await shot('broken').catch(() => {}); } finally { await ctx.close().catch(() => {}); child.kill(); }
 }
 
+/** His browser's text size at 200 %: twice as large, nothing cut, and every button can be brought into view and lies free. */
+async function large(browser, size) {
+  const at = `${size.name}/200 %`, { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: 'dark', isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
+  const page = await ctx.newPage(), shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-200-${name}.png`) });
+  const free = async (what, sels) => {
+    const bad = [];
+    for (const s of sels) {
+      const el = page.locator(s).first(); await el.scrollIntoViewIfNeeded(); await page.waitForTimeout(150);
+      const l = await el.evaluate((e) => { const r = e.getBoundingClientRect(); return { cut: e.scrollWidth > e.clientWidth + 1, out: r.left < -0.5 || r.right > innerWidth + 0.5, free: [[0.1, 0.5], [0.9, 0.5], [0.5, 0.5]].every(([x, y]) => e.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y))) }; });
+      if (l.cut || l.out || !l.free) bad.push([s, l]);
+    }
+    check(!bad.length && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: ${what}: nothing is cut, and each button can be reached`, bad);
+  };
+  try {
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.theme', '"dark"'); } catch { /* none */ } Document.prototype.hasFocus = () => true; });
+    if (size.locale) await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: size.locale } });
+    await passkey(ctx, page, base); await door(base, { history: TALK, redo: true });
+    await page.goto(`${base}/#/agents`); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.locator('[data-novie-again]').waitFor({ state: 'attached', timeout: 8000 });
+    const mine = page.locator('[data-novie-him]').last(); await mine.scrollIntoViewIfNeeded();
+    if (size.phone) await mine.tap({ position: { x: 10, y: 10 } }); else await mine.hover();
+    await page.waitForTimeout(300); await free('the row of his last message', ['[data-novie-again]', '[data-novie-change-last]']); await shot('1-row');
+    await page.locator('[data-novie-change-last]').click(); await page.locator('[data-novie-edit-box]').waitFor(); await page.waitForTimeout(300); await shot('2-change');
+    check(await page.locator('[data-novie-edit-box]').evaluate((e) => { const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 12)); }), `${at}: his words are in view at once`);
+    await free('changing it', ['[data-novie-edit-drop]', '[data-novie-edit-send]']); await shot('3-buttons');
+    await page.locator('[data-novie-edit-drop]').click();
+    if (size.phone) { await page.locator('[data-novie-talks-open]').click(); await page.locator('[data-novie-talks]').waitFor(); await page.waitForTimeout(500); }
+    const open = page.locator('[data-novie-shorten]'); await open.waitFor({ timeout: 8000 });
+    const letters = await open.evaluate((e) => parseFloat(getComputedStyle(e).fontSize)); check(!size.phone || letters === 28, `${at}: twice as large`, letters);
+    await open.click(); await page.locator('[data-novie-short="asks"]').waitFor(); await page.waitForTimeout(200); await shot('4-asks');
+    await free('the question', ['[data-novie-short-no]', '[data-novie-short-yes]']);
+  } catch (e) { check(false, `${at}: ${String(e).split('\n').slice(0, 2).join(' ')}`); await shot('broken').catch(() => {}); } finally { await ctx.close().catch(() => {}); child.kill(); }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
-  try { await Promise.all(SIZES.flatMap((size) => size.schemes.map((scheme) => walk(browser, size, scheme)))); } finally { await browser.close(); }
+  const executablePath = process.env.QA_CHROME_PATH || undefined, browser = await chromium.launch({ executablePath }), big = await chromium.launch({ executablePath, args: ['--blink-settings=defaultFontSize=32'] });
+  try { await Promise.all([...SIZES.flatMap((size) => size.schemes.map((scheme) => walk(browser, size, scheme))), ...SIZES.map((size) => large(big, size))]); } finally { await browser.close(); await big.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
