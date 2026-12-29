@@ -6,7 +6,7 @@ import re
 import sqlite3
 import threading
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -728,6 +728,14 @@ def test_open_questions_at_the_end_of_a_month_belong_to_no_day():
 
 # ---------------- what a deletion does not reach ----------------
 
+LATE = 1_900_000_000  # 2030-03-17 17:46 UTC
+
+
+def furthest(seconds):
+    """That moment's day where it is latest on earth."""
+    return (datetime.fromtimestamp(seconds, timezone.utc) + timedelta(hours=14)).date().isoformat()
+
+
 def older(talk, **headers):
     return talk.client.get("/api/entries/words", headers=headers).json().get("older_until")
 
@@ -745,10 +753,10 @@ def test_an_older_index_from_before_a_move_is_told_and_keeps_what_it_has(diary, 
     assert talk.client.post("/api/storage-import", json={"fingerprint": preview["fingerprint"]}).json()["imported"]
     assert talk.client.get("/api/storage-status").json()["mode"] == "managed"
     root = Path(appmod._base_cfg.get("retrieval.db_path")).parent / "users" / os.environ["DIARY_LEGACY_USER_ID"]
-    os.utime(root / "index.db", (1_900_000_000, 1_900_000_000))
+    os.utime(root / "index.db", (LATE, LATE))
     managed = next(s for s in appmod._tenant_states.values() if Path(s.journal.db_path).name == "managed-index.db")
-    assert (root / "managed-index.db").is_file() and older(talk) == date.fromtimestamp(1_900_000_000).isoformat()
-    assert (root / "index.db").stat().st_mtime == 1_900_000_000, "looked at, not written"
+    assert (root / "managed-index.db").is_file() and older(talk) == furthest(LATE)
+    assert (root / "index.db").stat().st_mtime == LATE, "looked at, not written"
     r = gone(talk, xid)
     assert r.status_code == 200, r.text
     assert SECRET not in (managed.store.backend.get_text(managed.store.document_path(DAY))[0] or "")
@@ -761,40 +769,86 @@ def test_the_index_from_before_there_were_accounts_is_told_to_its_owner_only(dia
     with sqlite3.connect(str(shared)) as db:
         db.execute("INSERT INTO chunks (day, file, header, body, content_hash) VALUES ('2030-01-01', 'a.md', 'x', 'made up', 'h')")
     db.close()
-    os.utime(shared, (1_900_000_000, 1_900_000_000))
-    day = date.fromtimestamp(1_900_000_000).isoformat()
+    os.utime(shared, (LATE, LATE))
+    day = furthest(LATE)
     assert older(diary, **{"X-Cowork-User-ID": owner}) == day
     assert older(diary, **{"X-Cowork-User-ID": BEN}) is None
     assert older(diary, **{"X-Cowork-User-ID": BEN, "X-Cowork-Legacy-Owner": "1"}) == day
 
 
-def test_of_several_older_ones_the_last_day_counts_and_one_that_cannot_be_read_counts_too(tmp_path):
-    def made(name, at, body=None):
+DAY_S = 86_400
+
+
+@pytest.fixture
+def made(tmp_path):
+    """An older index: when its file was written, and when its rows say they were."""
+    def make(name, at, body=None, updated="1970-01-01 00:00:00", created="1970-01-01T00:00:00", applied=None):
         path = tmp_path / name
         db = sqlite3.connect(str(path))
-        db.executescript("CREATE TABLE chunks(body); CREATE TABLE journal(payload);")
+        db.executescript("CREATE TABLE chunks(body, updated_at); CREATE TABLE journal(payload, created_at, applied_at);")
         if body:
-            db.execute("INSERT INTO journal VALUES (?)", (body,))
+            db.execute("INSERT INTO chunks VALUES (?, ?)", (body, updated))
+            db.execute("INSERT INTO journal VALUES (?, ?, ?)", (body, created, applied))
         db.commit()
         db.close()
         os.utime(path, (at, at))
         return path
-    day = 86_400
-    old, newer, empty = made("a.db", 1000 * day, "x"), made("b.db", 2000 * day, "x"), made("c.db", 3000 * day)
+    return make
+
+
+def test_of_several_older_ones_the_last_day_counts_and_an_empty_one_does_not(made, tmp_path):
+    old, newer, empty = made("a.db", 1000 * DAY_S, "x" * 20_000), made("b.db", 2000 * DAY_S, "x"), made("c.db", 3000 * DAY_S)
+    assert deletion.written_until([]) is None and deletion.written_until([empty, tmp_path / "none.db"]) is None
+    assert deletion.written_until([newer, old, empty]) == furthest(2000 * DAY_S)
+    with sqlite3.connect(str(old)) as db:
+        db.executescript("DELETE FROM chunks; DELETE FROM journal;")
+    db.close()
+    os.utime(old, (5000 * DAY_S, 5000 * DAY_S))
+    assert deletion.written_until([old]) == furthest(5000 * DAY_S), "no row any more, and pages that were let go of"
+
+
+def test_an_older_one_that_cannot_be_read_gets_no_day(made, tmp_path):
     broken = tmp_path / "d.db"
     broken.write_bytes(b"no database at all" * 100)
-    os.utime(broken, (4000 * day, 4000 * day))
+    assert deletion.written_until([made("a.db", DAY_S, "x"), broken]) == "unknown"
+    assert deletion.written_until([made("b.db", DAY_S, "x", updated="some day")]) == "unknown"
 
-    def on(n):
-        return date.fromtimestamp(n * day).isoformat()
-    assert deletion.written_until([]) is None and deletion.written_until([empty, tmp_path / "none.db"]) is None
-    assert deletion.written_until([newer, old, empty]) == on(2000) and deletion.written_until([old, broken]) == on(4000)
-    emptied = made("e.db", 1, "x" * 20_000)
-    with sqlite3.connect(str(emptied)) as db:
-        db.execute("DELETE FROM journal")
-    db.close()
-    os.utime(emptied, (5000 * day, 5000 * day))
-    assert deletion.written_until([emptied]) == on(5000), "no row any more, and pages that were let go of"
+
+@pytest.mark.parametrize("beside", ["-wal", "-journal"])
+def test_what_sqlite_still_has_beside_an_older_one_is_newer_than_its_file(made, beside, monkeypatch):
+    for body in ("x", None):
+        path = made(f"{beside}{body}.db", 1000 * DAY_S, body)
+        extra = Path(f"{path}{beside}")
+        extra.write_bytes(b"made up")
+        os.utime(extra, (2000 * DAY_S, 2000 * DAY_S))
+        assert deletion.written_until([path]) == furthest(2000 * DAY_S)
+        assert sorted(p.name for p in path.parent.glob(f"{path.name}*")) == sorted([path.name, extra.name]), "nothing is made beside it"
+        assert extra.read_bytes() == b"made up" and path.stat().st_mtime == 1000 * DAY_S
+    real = Path.stat
+
+    def stat(self, **kw):
+        if self == extra:
+            raise PermissionError(13, "made up")
+        return real(self, **kw)
+    monkeypatch.setattr(Path, "stat", stat)
+    assert deletion.written_until([path]) == "unknown"
+
+
+def test_the_day_of_an_older_one_is_too_early_for_nobody_on_earth(made):
+    from zoneinfo import ZoneInfo
+    for hour in range(24):
+        at = 1000 * DAY_S + hour * 3600
+        said = date.fromisoformat(deletion.written_until([made(f"h{hour}.db", at, "x")]))
+        there = [datetime.fromtimestamp(at, ZoneInfo(z)).date() for z in ("Pacific/Kiritimati", "Asia/Tokyo", "Europe/Oslo", "America/New_York", "Pacific/Pago_Pago")]
+        assert max(there) <= said <= datetime.fromtimestamp(at, timezone.utc).date() + timedelta(days=1)
+
+
+@pytest.mark.parametrize("which", ["updated", "created", "applied"])
+def test_a_copy_that_kept_an_older_time_is_dated_by_what_is_in_it(made, which):
+    """`cp -p` of a file whose time was wrong already, a restore: the file says 1972, its row 2030."""
+    when = datetime(2030, 3, 17, 12, tzinfo=timezone.utc)
+    text = when.strftime("%Y-%m-%d %H:%M:%S") if which == "updated" else when.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+    assert deletion.written_until([made(f"{which}.db", 1000 * DAY_S, "x", **{which: text})]) == furthest(when.timestamp())
 
 
 @pytest.mark.parametrize("error", [PermissionError, OSError])

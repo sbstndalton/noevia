@@ -12,7 +12,7 @@ import logging
 import re
 import sqlite3
 from contextlib import closing, nullcontext
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
@@ -126,25 +126,49 @@ def without_note(text: str, xid: str, note: str) -> str:
 UNKNOWN = "unknown"
 
 
+def _last_day(moment: datetime) -> date:
+    """The day it was then where the day is furthest ahead (UTC+14): nobody's calendar had a later one."""
+    return (moment.astimezone(timezone.utc) + timedelta(hours=14)).date()
+
+
 def written_until(databases: Iterable[Path]) -> Optional[str]:
-    """The last day on which one of these index databases was written, of those that are not certainly empty. None: there
-    is none. UNKNOWN: it cannot be told whether there is one, or of when. Nothing is written to them."""
+    """A day after which nothing was written to any of these index databases, of those that are not certainly empty: never
+    too early, at most a day too late. None: there is none. UNKNOWN: it cannot be told whether there is one, or of when.
+
+    The time of the file alone could be too early: SQLite may still have the newest beside it, and a copy can carry an
+    older time than what is in it. So the files beside it count, and what the database itself says about when it was
+    written. It is opened as if it could not change (`immutable`): nothing is written, locked or made beside it."""
     days = []
     for path in databases:
         try:
-            day = date.fromtimestamp(path.stat().st_mtime)
+            times = [path.stat().st_mtime]
         except (FileNotFoundError, NotADirectoryError):
             continue
-        except (OSError, OverflowError, ValueError):
+        except OSError:
             return UNKNOWN
         try:
-            with closing(tenant_writer.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-                rows = db.execute("SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM journal)").fetchone()[0]
-                if not rows and not db.execute("PRAGMA freelist_count").fetchone()[0]:  # nor a page that was let go of
+            beside = False
+            for tail in ("-wal", "-journal"):
+                try:
+                    there = Path(f"{path}{tail}").stat()
+                except FileNotFoundError:
                     continue
-        except sqlite3.Error:
-            pass  # there, and of that day
-        days.append(day)
+                times.append(there.st_mtime)
+                beside = beside or there.st_size > 0
+            moments = [datetime.fromtimestamp(t, timezone.utc) for t in times]
+            with closing(tenant_writer.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1)) as db:
+                chunk, entry = db.execute("SELECT (SELECT max(updated_at) FROM chunks), "
+                                          "(SELECT max(max(created_at, coalesce(applied_at, ''))) FROM journal)").fetchone()
+                let_go = db.execute("PRAGMA freelist_count").fetchone()[0]
+            if chunk is None and entry is None and not let_go and not beside:
+                continue
+            if chunk is not None:
+                moments.append(datetime.fromisoformat(chunk).replace(tzinfo=timezone.utc))  # SQLite's datetime('now')
+            if entry is not None:
+                moments.append(datetime.fromisoformat(entry).astimezone())  # the service's own clock (journal.py)
+            days.append(max(map(_last_day, moments)))
+        except (OSError, OverflowError, ValueError, TypeError, sqlite3.Error):
+            return UNKNOWN
     return max(days).isoformat() if days else None
 
 
