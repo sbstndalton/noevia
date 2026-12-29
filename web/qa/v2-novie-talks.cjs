@@ -183,10 +183,66 @@ async function walk(browser, size, scheme) {
   } catch (e) { check(false, `${at}: ${String(e).split('\n').slice(0, 2).join(' ')}`); await shot('broken').catch(() => {}); } finally { await ctx.close().catch(() => {}); child.kill(); }
 }
 
+/** His browser's text size at 200 %: every letter is twice as large, nothing runs off or lies on something else, and each talk can be reached and opened. */
+async function large(browser, size) {
+  const at = `${size.name}/200 %`, { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: 'dark', isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
+  const page = await ctx.newPage(), shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-200-${name}.png`) }), at200 = size.phone ? '[data-novie-talks]' : '[data-novie-talks-rail]';
+  try {
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.theme', '"dark"'); } catch { /* none */ } Document.prototype.hasFocus = () => true; });
+    if (size.locale) await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: size.locale } });
+    await passkey(ctx, page, base);
+    await door(base, { chat: 't_now', history: LONG, talks: TALKS });
+    await page.goto(`${base}/#/agents`); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(500); await shot('1-page');
+    const show = async () => { if (size.phone) { await page.locator('[data-novie-talks-open]').click(); } await page.locator(at200).waitFor({ timeout: 8000 }); await page.waitForTimeout(500); };
+    await show(); await shot('2-list');
+    const seen = await page.evaluate((s) => {
+      const list = document.querySelector(s), els = [...list.querySelectorAll('button, .nt-talks-keeps, .nt-talks-label')].filter((e) => e.getClientRects().length), r = els.map((e) => e.getBoundingClientRect());
+      return { letters: ['.nt-talk-name', '.nt-talk-day', '.nt-talks-label'].map((q) => parseFloat(getComputedStyle(list.querySelector(q)).fontSize)), over: document.documentElement.scrollWidth - innerWidth, out: r.some((b) => b.left < -0.5 || b.right > innerWidth + 0.5),
+        meet: r.some((a, i) => r.some((b, k) => k > i && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1)), cut: [...list.querySelectorAll('.nt-talk-day, .nt-talks-keeps, .nt-talks-begin, .nt-talks-label')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className) };
+    }, at200);
+    check(JSON.stringify(seen.letters) === JSON.stringify([size.phone ? 30 : 28, 26, 26]) && seen.over <= 0 && !seen.out && !seen.meet && !seen.cut.length, `${at}: the letters are twice as large, and nothing is cut or lies on something else`, seen);
+    const last = page.locator(`${at200} [data-novie-talk]`).last();
+    await last.scrollIntoViewIfNeeded(); await page.waitForTimeout(200); await shot('3-last');
+    check(await last.evaluate((e) => { const r = e.getBoundingClientRect(); return r.bottom <= innerHeight + 1 && r.top >= 0 && e.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); }), `${at}: the last talk can be brought whole into view`);
+    await last.click(); await page.waitForFunction(() => document.querySelector('.nt-col')?.innerText.includes('One bag, two pairs'), undefined, { timeout: 8000 });
+    await page.locator('[data-novie-box]').fill('not sent yet'); await door(base, { goTo: 't_garden' }); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('[data-novie-talk-moved="moved"]').waitFor({ timeout: 8000 }); await page.waitForTimeout(200); await shot('4-moved');
+    check(await page.evaluate(() => { const r = [...document.querySelectorAll('[data-novie-talk-moved] p, [data-novie-talk-moved] button, .nt-box .composer button, .nt-box .composer textarea')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return r.every((b) => b.left >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5) && !r.some((a, i) => r.some((b, k) => k > i && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1)); }), `${at}: the line about another device and her box stand clear of each other`);
+  } catch (e) { check(false, `${at}: ${String(e).split('\n').slice(0, 2).join(' ')}`); await shot('broken').catch(() => {}); } finally { await ctx.close().catch(() => {}); child.kill(); }
+}
+
+/** A page the password has opened may do less (docs/novie-tab.md, "What needs a passkey"), but his talks and how much she thinks are not among that. */
+async function byPassword(browser) {
+  const at = 'with the password', { child, base } = await stub(), WORD = 'made-up words that are long';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-US' }), page = await ctx.newPage(), rail = page.locator('[data-novie-talks-rail]');
+  try {
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    await ctx.addInitScript(() => { delete window.PublicKeyCredential; try { Object.defineProperty(navigator, 'credentials', { value: undefined }); } catch { /* as it is */ } Document.prototype.hasFocus = () => true; });
+    await door(base, { password: WORD, chat: 't_now', history: LONG, talks: TALKS });
+    await page.goto(`${base}/#/agents`); await page.locator('[data-novie-word="open"]').waitFor({ timeout: 20000 });
+    check(await rail.count() === 0, `${at}: before it is open nothing of his talks is there`);
+    await page.locator('[data-novie-word="open"]').fill(WORD); await page.locator('[data-novie-password-open]').click();
+    await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 }); await rail.waitFor({ timeout: 8000 });
+    await rail.locator('[data-novie-talk="t_garden"]').click(); await page.waitForFunction(() => document.querySelector('.nt-col')?.innerText.includes('Bertha, of course.'), undefined, { timeout: 8000 });
+    check(true, `${at}: an older talk opens`);
+    await page.locator('[data-novie-level] button').click(); await page.locator('[data-step-slider]').focus(); await page.keyboard.press('End');
+    check(await page.waitForFunction(() => document.querySelector('.nt-box [data-novie-level] button')?.textContent === 'High', undefined, { timeout: 6000 }).then(() => true, () => false) && await page.locator('[data-novie-level-why]').count() === 0, `${at}: another level is set`);
+    await page.keyboard.press('Escape');
+    await rail.locator('[data-novie-talk-begin]').click(); await page.locator('[data-novie-fresh]').waitFor({ timeout: 8000 });
+    check(await rail.locator('[data-novie-talks-why]').count() === 0, `${at}: a new talk begins`);
+    await page.locator('[data-novie-box]').fill('Hello'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-said]').length > 0, undefined, { timeout: 10000 });
+    const { heard } = await door(base);
+    check(['open_chat', 'choose', 'new_chat', 'send'].every((what) => heard.some((h) => h.do === what)) && !(await page.content()).includes('DIARYWORD'), `${at}: her door did all of it, and nothing of his Diary is there`);
+  } catch (e) { check(false, `${at}: ${String(e).split('\n').slice(0, 2).join(' ')}`); await page.screenshot({ path: path.join(OUT, 'password-broken.png') }).catch(() => {}); } finally { await ctx.close().catch(() => {}); child.kill(); }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
-  try { await Promise.all(SIZES.flatMap((size) => size.schemes.map((scheme) => walk(browser, size, scheme)))); } finally { await browser.close(); }
+  const executablePath = process.env.QA_CHROME_PATH || undefined, browser = await chromium.launch({ executablePath }), big = await chromium.launch({ executablePath, args: ['--blink-settings=defaultFontSize=32'] });
+  try { await Promise.all([...SIZES.flatMap((size) => size.schemes.map((scheme) => walk(browser, size, scheme))), byPassword(browser), ...SIZES.map((size) => large(big, size))]); } finally { await browser.close(); await big.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
