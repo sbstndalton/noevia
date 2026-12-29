@@ -2928,7 +2928,13 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
 
     // Nothing else can be asked, and nobody without his pass.
     let heard = door.heard().len();
-    for bad in ["/log?limit=5", "/log?before=e_1&before=e_2", "/log?before=../x", "/log?before=", "/log?before=e_1&x=1"] {
+    for bad in [
+        "/log?limit=5",
+        "/log?before=e_1&before=e_2",
+        "/log?before=../x",
+        "/log?before=",
+        "/log?before=e_1&x=1",
+    ] {
         assert_eq!(
             code(&him.get(bad).await),
             (400, "bad_request".into()),
@@ -2947,7 +2953,8 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
         .contains_key("log"));
 
     // A door that says more than the format allows: nothing of it is passed on.
-    let running = json!({"event": "running", "heartbeat": 0, "chat": 0, "helper": 0, "job": 0, "private": 1});
+    let running =
+        json!({"event": "running", "heartbeat": 0, "chat": 0, "helper": 0, "job": 0, "private": 1});
     let last = json!({"event": "page", "older": null});
     for told in [
         json!({"event": "entry", "entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "line": MARKER}),

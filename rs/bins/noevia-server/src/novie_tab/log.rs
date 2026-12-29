@@ -27,7 +27,9 @@ pub struct Change(u64);
 impl TryFrom<u64> for Change {
     type Error = &'static str;
     fn try_from(v: u64) -> Result<Self, Self::Error> {
-        (v < EXACT).then_some(Change(v)).ok_or("not a change number")
+        (v < EXACT)
+            .then_some(Change(v))
+            .ok_or("not a change number")
     }
 }
 
@@ -255,21 +257,30 @@ mod tests {
             all.push(last());
             told(all)
         };
-        assert_eq!(
-            many(100).unwrap()["entries"].as_array().unwrap().len(),
-            100
-        );
+        assert_eq!(many(100).unwrap()["entries"].as_array().unwrap().len(), 100);
         assert!(many(101).is_none());
         for (why, lines) in [
             ("nothing", vec![]),
             ("no running", vec![entry(1, json!({})), last()]),
             ("two running", vec![running(), running(), last()]),
-            ("running later", vec![entry(1, json!({})), running(), last()]),
+            (
+                "running later",
+                vec![entry(1, json!({})), running(), last()],
+            ),
             ("no page", vec![running(), entry(1, json!({}))]),
             ("two pages", vec![running(), last(), last()]),
-            ("a line after the page", vec![running(), last(), entry(1, json!({}))]),
-            ("the same line twice", vec![running(), entry(1, json!({})), entry(1, json!({})), last()]),
-            ("another event", vec![running(), json!({"event": "read"}), last()]),
+            (
+                "a line after the page",
+                vec![running(), last(), entry(1, json!({}))],
+            ),
+            (
+                "the same line twice",
+                vec![running(), entry(1, json!({})), entry(1, json!({})), last()],
+            ),
+            (
+                "another event",
+                vec![running(), json!({"event": "read"}), last()],
+            ),
         ] {
             assert!(told(lines).is_none(), "{why}");
         }
