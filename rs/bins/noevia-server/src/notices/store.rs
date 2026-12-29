@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS push_subscriptions(
   last_test_at INTEGER,
   UNIQUE(user_id, endpoint)
 );
+CREATE TABLE IF NOT EXISTS notice_counts(
+  user_id TEXT PRIMARY KEY,
+  counts TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions(user_id);
 CREATE INDEX IF NOT EXISTS push_subscriptions_session_idx ON push_subscriptions(session_hash);
 ";
@@ -334,6 +338,49 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool, StoreErr> {
         Ok(!self.active_for_kind(user_id, kind, now_ms)?.is_empty())
+    }
+
+    /// Whether a live device wants any notice at all.
+    pub fn has_any(&self, user_id: &str, now_ms: i64) -> Result<bool, StoreErr> {
+        Ok(self
+            .list_devices(user_id, now_ms)?
+            .iter()
+            .any(|d| !d.kinds.is_empty()))
+    }
+
+    /// Keep the bare counts her door said last, and give back the ones before. `None`: nothing was kept.
+    pub fn swap_counts(
+        &self,
+        user_id: &str,
+        counts: [u32; 3],
+    ) -> Result<Option<[u32; 3]>, StoreErr> {
+        let mut conn = self.open()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before: Option<String> = tx
+            .query_row(
+                "SELECT counts FROM notice_counts WHERE user_id = ?1",
+                [user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let before = before.and_then(|t| serde_json::from_str::<[u32; 3]>(&t).ok());
+        if before != Some(counts) {
+            let text = serde_json::to_string(&counts).map_err(|_| StoreErr::Unavailable)?;
+            tx.execute(
+                "INSERT INTO notice_counts (user_id, counts) VALUES (?1, ?2)
+                 ON CONFLICT(user_id) DO UPDATE SET counts = excluded.counts",
+                params![user_id, text],
+            )?;
+        }
+        tx.commit()?;
+        Ok(before)
+    }
+
+    /// Nobody is told any more: what happens until somebody is again isn't news then.
+    pub fn forget_counts(&self, user_id: &str) -> Result<(), StoreErr> {
+        self.open()?
+            .execute("DELETE FROM notice_counts WHERE user_id = ?1", [user_id])?;
+        Ok(())
     }
 
     pub fn mark_ok(&self, device_id: &str) -> Result<(), StoreErr> {

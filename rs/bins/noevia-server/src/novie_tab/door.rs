@@ -984,6 +984,14 @@ pub enum Event {
         mark: Option<Id>,
         #[serde(default, deserialize_with = "if_good")]
         at: Option<Time>,
+        /// Bare numbers that only rise, each left out while it is 0: how often a new device has opened her with the password (FORMAT 18),
+        /// how often the password was changed or removed, and how often too many wrong ones have shut it. No door says the last two yet.
+        #[serde(default, deserialize_with = "if_good")]
+        signins: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        changed: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        shut: Option<u32>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
     Seen {
@@ -1401,6 +1409,8 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
 pub struct News {
     pub mark: Option<Id>,
     pub at: Option<Time>,
+    /// In the order of `notices::ALARMS`; what the door doesn't say is 0.
+    pub counts: [u32; 3],
 }
 
 /// Ask her door for `news`. Without `after`, the door answers at once with the present state; with
@@ -1420,8 +1430,15 @@ pub async fn news(
         let mut got: Option<News> = None;
         loop {
             match answer.next(wait).await? {
-                Event::News { mark, at } if got.is_none() => {
-                    got = Some(News { mark, at });
+                Event::News {
+                    mark,
+                    at,
+                    signins,
+                    changed,
+                    shut,
+                } if got.is_none() => {
+                    let counts = [signins, changed, shut].map(Option::unwrap_or_default);
+                    got = Some(News { mark, at, counts });
                 }
                 Event::End => return got.ok_or(Refusal::Odd),
                 Event::Error {

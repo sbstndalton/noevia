@@ -194,6 +194,28 @@ test('sw.js shows localized copy for valid {v:1, kind} with one shared tag and n
   }
 });
 
+const ALARM_WORDS = {
+  'en-GB': ['A new device opened Novie.', 'The password for Novie was changed or removed.', 'Too many wrong passwords for Novie.'],
+  'en-US': ['A new device opened Novie.', 'The password for Novie was changed or removed.', 'Too many wrong passwords for Novie.'],
+  'de-DE': ['Ein neues Gerät hat Novie geöffnet.', 'Das Passwort für Novie wurde geändert oder entfernt.', 'Zu viele falsche Passwörter für Novie.'],
+  'es-ES': ['Un dispositivo nuevo abrió Novie.', 'La contraseña de Novie se cambió o se quitó.', 'Demasiadas contraseñas incorrectas para Novie.'],
+  'fr-FR': ['Un nouvel appareil a ouvert Novie.', 'Le mot de passe de Novie a été modifié ou supprimé.', 'Trop de mots de passe incorrects pour Novie.'],
+  'it-IT': ['Un nuovo dispositivo ha aperto Novie.', 'La password di Novie è stata cambiata o rimossa.', 'Troppe password errate per Novie.'],
+  'nb-NO': ['En ny enhet åpnet Novie.', 'Passordet for Novie ble endret eller fjernet.', 'For mange feil passord for Novie.'],
+  'nl-NL': ['Een nieuw apparaat heeft Novie geopend.', 'Het wachtwoord voor Novie is gewijzigd of verwijderd.', 'Te veel verkeerde wachtwoorden voor Novie.'],
+  'pt-BR': ['Um novo dispositivo abriu a Novie.', 'A senha da Novie foi alterada ou removida.', 'Muitas senhas erradas para a Novie.'],
+  'sv-SE': ['En ny enhet öppnade Novie.', 'Lösenordet för Novie ändrades eller togs bort.', 'För många fel lösenord för Novie.'],
+};
+test('the three alarms: fixed words in every language, a tag of their own that nothing else replaces, and nothing out of the push', async () => {
+  for (const [lang, words] of Object.entries(ALARM_WORDS)) {
+    const sw = loadSw({ href: `https://app.example/sw.js?lang=${lang}` });
+    for (const kind of ['new-device', 'password-changed', 'wrong-tries', 'novie-wrote']) await sw.fire('push', { data: { text: () => JSON.stringify({ v: 1, kind, device: 'SECRET', from: 'SECRET' }) } });
+    assert.deepEqual(sw.shown.slice(0, 3).map((n) => n.options.body), words, lang);
+    assert.deepEqual(sw.shown.map((n) => n.options.tag), ['noevia-notice-new-device', 'noevia-notice-password-changed', 'noevia-notice-wrong-tries', 'noevia-notice']);
+    assert.equal(JSON.stringify(sw.shown).includes('SECRET'), false);
+  }
+});
+
 test('sw.js shows neutral notice for malformed, unknown or oversized payloads and falls back on bad lang', async () => {
   const sw = loadSw({ href: 'https://app.example/sw.js?lang=xx-YY' });
   const bad = [
@@ -302,7 +324,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 /** One browser with one server. `tab()` is a page in it: closing one is leaving it; `at(step)` holds, breaks or cuts a step. */
 function world() {
-  const w = { storage: fakeStorage(), calls: [], reg: null, perm: 'default', cookie: 'a', offered: { a: true, b: true }, status: 200, devices: [], hold: {}, fail: {} };
+  const w = { storage: fakeStorage(), calls: [], reg: null, perm: 'default', cookie: 'a', offered: { a: true, b: true }, status: 200, kinds: ['novie-wrote'], devices: [], hold: {}, fail: {} };
   const step = async (name) => { w.calls.push(name); if (w.hold[name]) await w.hold[name].promise; if (w.fail[name]) throw new Error(`${name} fails`); };
   const newReg = (url) => {
     const reg = { active: { scriptURL: `https://app.example${url}` }, sub: null };
@@ -338,8 +360,8 @@ function world() {
         if (!w.offered[who]) return new Response('', { status: 404 });
         if (w.status !== 200) return new Response(w.status === 'damaged' ? '{"key":1}' : '{}', { status: w.status === 'damaged' ? 200 : w.status });
         const mine = w.devices.filter((d) => d.who === who);
-        if (name === 'list') return Response.json({ key: VALID_KEY, kinds: ['novie-wrote'], devices: mine.map((d) => ({ id: d.id, name: 'Android', added: '2026-12-26T00:00:00.000Z', this: d.browser, kinds: ['novie-wrote'], state: 'ok' })) });
-        if (name === 'save') { if (w.save) return Response.json({ code: w.save }, { status: w.save === 'too_many' ? 409 : 400 }); const b = JSON.parse(init.body); const id = `nd_${w.calls.length}`; w.devices = w.devices.filter((d) => d.endpoint !== b.endpoint); w.devices.push({ id, who, endpoint: b.endpoint, browser: true }); return Response.json({ id }, { status: 201 }); }
+        if (name === 'list') return Response.json({ key: VALID_KEY, kinds: w.kinds, devices: mine.map((d) => ({ id: d.id, name: 'Android', added: '2026-12-26T00:00:00.000Z', this: d.browser, kinds: d.kinds, state: 'ok' })) });
+        if (name === 'save') { if (w.save) return Response.json({ code: w.save }, { status: w.save === 'too_many' ? 409 : 400 }); const b = JSON.parse(init.body); const id = `nd_${w.calls.length}`; w.devices = w.devices.filter((d) => d.endpoint !== b.endpoint); w.devices.push({ id, who, endpoint: b.endpoint, browser: true, kinds: b.kinds }); return Response.json({ id }, { status: 201 }); }
         const id = url.split('/')[4];
         if (!mine.some((d) => d.id === id)) return new Response('', { status: 404 });
         if (name === 'test') return new Response(null, { status: 202 });
@@ -516,6 +538,17 @@ test('switching on that fails at a step leaves nothing, and says so', async () =
   w = world(); t = w.tab('a'); await t.c.look(); w.answer = 'denied'; await t.c.turnOn(); assert.equal(t.view, 'denied'); assert.equal(w.mark(), null); assert.ok(!w.calls.includes('register'));
 });
 
+test('one switch for all that is offered; a device that was switched on for less is not "on", and nothing goes on arriving there', async () => {
+  const ALL = ['novie-wrote', 'new-device', 'password-changed', 'wrong-tries'];
+  const w = world(); w.kinds = [...ALL, 'something-later']; const t = w.tab('a');
+  await t.c.look(); await t.c.turnOn();
+  assert.equal(t.view, 'on'); assert.deepEqual(w.devices.map((d) => d.kinds), [ALL], 'and nothing this page has no words for');
+  const less = await switchedOn(); assert.deepEqual(less.w.devices.map((d) => d.kinds), [['novie-wrote']], 'an older server');
+  less.w.kinds = ALL; await less.t.c.look();
+  assert.equal(less.t.view, 'off'); nothingLeft(less.w, 'switched on for less');
+  await less.t.c.turnOn(); assert.equal(less.t.view, 'on'); assert.deepEqual(less.w.devices.at(-1).kinds, ALL);
+});
+
 test('404 or the kind missing ends it without a word; an answer that failed or came damaged changes nothing', async () => {
   let s = await switchedOn(); s.w.offered.a = false; await s.t.c.look(); assert.equal(s.t.view, 'hidden'); nothingLeft(s.w);
   for (const status of [500, 'damaged']) {
@@ -634,6 +667,6 @@ test('all 9 locales carry every settings.phoneNotice.* key with no leftover phon
   const pt = loadLocale('pt-BR.ts');
   assert.equal(/\ba Noevia\b|\bda Noevia\b/.test(pt['settings.phoneNotice.iosTab']), false);
   assert.equal(/\ba Noevia\b|\bda Noevia\b/.test(pt['settings.phoneNotice.unsupported']), false);
-  assert.equal(en['settings.phoneNotice.toggle'], 'Tell this device when Novie writes');
+  assert.equal(en['settings.phoneNotice.toggle'], 'Tell this device when Novie writes, and when something happens with her password');
   assert.equal(en['settings.phoneNotice.testSent'].toLowerCase().includes('arrived'), false);
 });

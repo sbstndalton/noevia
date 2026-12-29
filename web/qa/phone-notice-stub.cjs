@@ -8,6 +8,8 @@ const crypto = require('node:crypto');
 const DEFAULT_KEY = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x42)]).toString('base64url');
 const ALLOWED_HOSTS = new Set(['web.push.apple.com', 'fcm.googleapis.com']);
 
+/** What the server offers (notices.rs, SUBSCRIBABLE). */
+const KINDS = ['novie-wrote', 'new-device', 'password-changed', 'wrong-tries'];
 module.exports = (initialMode) => {
   if (!initialMode) return { serve: () => false };
 
@@ -21,7 +23,7 @@ module.exports = (initialMode) => {
       name: 'Tablet',
       added: '2026-12-20T14:30:00.000Z',
       this: false,
-      kinds: ['novie-wrote'],
+      kinds: [...KINDS],
       state: 'ok',
     },
   ];
@@ -35,7 +37,7 @@ module.exports = (initialMode) => {
           name: 'iPhone',
           added: '2026-12-18T09:15:00.000Z',
           this: true,
-          kinds: ['novie-wrote'],
+          kinds: [...KINDS],
           state: 'failing',
           since: '2026-12-24T18:00:00.000Z',
         },
@@ -44,7 +46,7 @@ module.exports = (initialMode) => {
           name: 'Tablet',
           added: '2026-12-20T14:30:00.000Z',
           this: false,
-          kinds: ['novie-wrote'],
+          kinds: [...KINDS],
           state: 'ok',
         },
       ];
@@ -54,7 +56,7 @@ module.exports = (initialMode) => {
         name: `Phone ${i + 1}`,
         added: '2026-12-15T10:00:00.000Z',
         this: false,
-        kinds: ['novie-wrote'],
+        kinds: [...KINDS],
         state: 'ok',
       }));
     }
@@ -97,7 +99,7 @@ module.exports = (initialMode) => {
       if (mode === 'off') { sendJson(res, 404, { error: 'Not found' }); return true; }
       if (p === '/api/notices' && req.method === 'GET') {
         if (mode === 'error') { sendJson(res, 500, { error: 'Unavailable' }); return true; }
-        const kinds = mode === 'nokind' ? [] : ['novie-wrote'];
+        const kinds = mode === 'nokind' ? [] : [...KINDS];
         sendJson(res, 200, { key, kinds, devices });
         return true;
       }
@@ -110,7 +112,7 @@ module.exports = (initialMode) => {
         const existing = devices.find((d) => d.this);
         if (existing) {
           existing.name = typeof b.name === 'string' && b.name ? b.name : existing.name;
-          existing.kinds = Array.isArray(b.kinds) ? b.kinds : ['novie-wrote'];
+          existing.kinds = Array.isArray(b.kinds) ? b.kinds : [...KINDS];
           existing.state = 'ok';
           delete existing.since;
           sendJson(res, 201, { id: existing.id });
@@ -122,7 +124,7 @@ module.exports = (initialMode) => {
           name: typeof b.name === 'string' && b.name ? b.name : 'Phone',
           added: new Date().toISOString(),
           this: true,
-          kinds: Array.isArray(b.kinds) ? b.kinds : ['novie-wrote'],
+          kinds: Array.isArray(b.kinds) ? b.kinds : [...KINDS],
           state: 'ok',
         });
         sendJson(res, 201, { id });

@@ -148,6 +148,12 @@ fn all_notice_kinds_encrypt_to_exact_same_length_and_fixed_text() {
     let mut lengths = Vec::new();
     for (kind, expected_text) in [
         (Kind::NovieWrote, r#"{"kind":"novie-wrote","v":1}"#),
+        (Kind::NewDevice, r#"{"kind":"new-device","v":1}"#),
+        (
+            Kind::PasswordChanged,
+            r#"{"kind":"password-changed","v":1}"#,
+        ),
+        (Kind::WrongTries, r#"{"kind":"wrong-tries","v":1}"#),
         (Kind::Test, r#"{"kind":"test","v":1}"#),
     ] {
         let payload = kind.payload_json();
@@ -161,7 +167,7 @@ fn all_notice_kinds_encrypt_to_exact_same_length_and_fixed_text() {
         assert_eq!(parsed["v"], 1);
         assert_eq!(parsed["kind"], kind.as_str());
     }
-    assert_eq!(lengths[0], lengths[1]);
+    assert!(lengths.iter().all(|l| *l == lengths[0]));
 }
 
 #[test]
@@ -720,6 +726,10 @@ async fn fake_push_delivers_encrypted_headers_handles_410_retry_and_no_redirect(
             reqs[0].headers.get("topic").map(String::as_str),
             Some("novie")
         );
+        assert_eq!(
+            reqs[0].headers.get("urgency").map(String::as_str),
+            Some("high")
+        );
         assert!(reqs[0]
             .headers
             .get("authorization")
@@ -969,6 +979,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                     0 => Ok((
                         Some(Id::try_from("1".to_owned()).unwrap()),
                         Some(identity::now_ms()),
+                        [0; 3],
                     )),
                     // Same mark heartbeat: MUST NOT send notice (and step 0 must not have sent).
                     1 => {
@@ -981,6 +992,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                         Ok((
                             Some(Id::try_from("1".to_owned()).unwrap()),
                             Some(identity::now_ms()),
+                            [0; 3],
                         ))
                     }
                     // Door error: triggers backoff, must not panic or spam.
@@ -989,6 +1001,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                     3 => Ok((
                         Some(Id::try_from("2".to_owned()).unwrap()),
                         Some(identity::now_ms()),
+                        [0; 3],
                     )),
                     _ => {
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -1022,7 +1035,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
 async fn door_news_event_deserializes_and_never_reaches_page() {
     use crate::novie_tab::door::{Event, Lines};
     let line =
-        br#"{"v":1,"id":"req-1","n":0,"event":"news","mark":"42","at":"2026-12-25T18:00:00Z"}
+        br#"{"v":1,"id":"req-1","n":0,"event":"news","mark":"42","at":"2026-12-25T18:00:00Z","signins":2,"changed":"x"}
 "#;
     let mut lines = Lines::new(&line[..], "req-1".into());
     let ev = match lines.next(Duration::from_secs(1)).await {
@@ -1034,7 +1047,14 @@ async fn door_news_event_deserializes_and_never_reaches_page() {
         "news must never be forwarded to a browser"
     );
     match ev {
-        Event::News { mark, at } => {
+        Event::News {
+            mark,
+            at,
+            signins,
+            changed,
+            shut,
+        } => {
+            assert_eq!((signins, changed, shut), (Some(2), None, None));
             assert_eq!(mark.map(String::from).as_deref(), Some("42"));
             assert!(at.and_then(|t| t.timestamp_ms()).is_some());
         }
@@ -1340,7 +1360,15 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         assert_eq!(res.status(), StatusCode::OK);
         let j: serde_json::Value =
             serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(j["kinds"], serde_json::json!(["novie-wrote"]));
+        assert_eq!(
+            j["kinds"],
+            serde_json::json!([
+                "novie-wrote",
+                "new-device",
+                "password-changed",
+                "wrong-tries"
+            ])
+        );
         assert_eq!(j["devices"][0]["id"], dev_id);
         assert_eq!(j["devices"][0]["this"], expect_this);
     }
@@ -1450,13 +1478,14 @@ async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
                 let i = step_c.fetch_add(1, Ordering::SeqCst);
                 match i {
                     // Initial answer is mark: null -> NoneYet (no push, sleep none_recheck).
-                    0 => Ok((None, None)),
+                    0 => Ok((None, None, [0; 3])),
                     // Still none -> still NoneYet (no push, sleep none_recheck).
-                    1 => Ok((None, None)),
+                    1 => Ok((None, None, [0; 3])),
                     // First proactive message appears after NoneYet -> MUST notify!
                     2 => Ok((
                         Some(Id::try_from("1".to_owned()).unwrap()),
                         Some(identity::now_ms()),
+                        [0; 3],
                     )),
                     // Same mark heartbeat -> remove all devices so next wake begins anew.
                     3 => {
@@ -1464,12 +1493,14 @@ async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
                         Ok((
                             Some(Id::try_from("1".to_owned()).unwrap()),
                             Some(identity::now_ms()),
+                            [0; 3],
                         ))
                     }
                     // After re-subscribing, must start Unasked again (after == None) and NOT push.
                     4 => Ok((
                         Some(Id::try_from("9".to_owned()).unwrap()),
                         Some(identity::now_ms()),
+                        [0; 3],
                     )),
                     _ => {
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -2399,4 +2430,167 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         .unwrap()
         .iter()
         .any(|d| d.id == d_s1));
+}
+
+// ---------------------------------------------------------------------------
+// Alarms: a new device, a changed password, too many wrong tries
+// ---------------------------------------------------------------------------
+
+/// One device of `u1` that wants every kind, on a push service that takes everything.
+async fn alarmed(dir: &Path, now: i64) -> (Arc<Service>, Arc<Mutex<Vec<CapturedReq>>>) {
+    let s1 = server_auth::js::digest("s1");
+    let (_, _, _, p256dh, auth) = make_ua();
+    let svc = Service::new_with_policy(
+        Settings::for_test(VapidKey::generate(), "https://app.example"),
+        dir,
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    let (addr, seen) = spawn_fake_push(vec![(201, None)]).await;
+    let kinds = SUBSCRIBABLE.map(|k| k.as_str().to_owned());
+    let ep = format!("http://{addr}/push");
+    svc.store
+        .upsert_device("u1", &s1, &ep, &p256dh, &auth, "Phone", &kinds, now)
+        .unwrap();
+    (svc, seen)
+}
+
+fn topics(seen: &Mutex<Vec<CapturedReq>>) -> Vec<String> {
+    let seen = seen.lock().unwrap();
+    seen.iter().map(|r| r.headers["topic"].clone()).collect()
+}
+
+/// Asks a made-up door that gives these counts one after the other, then nothing more, and sends what it was told to.
+async fn listen(svc: &Arc<Service>, answers: Vec<Option<[u32; 3]>>) {
+    let step = Arc::new(AtomicUsize::new(0));
+    let (step_c, last) = (Arc::clone(&step), answers.len());
+    let brief = Duration::from_millis(2);
+    let listener = crate::egress::spawn_in_context(run_door_listener(
+        Arc::clone(svc),
+        "u1".into(),
+        DoorTiming {
+            wait: Duration::from_millis(100),
+            backoff_initial: brief,
+            backoff_max: brief,
+            min_loop_gap: brief,
+            none_recheck: brief,
+            idle_recheck: brief,
+        },
+        move |_| {
+            let answer = answers
+                .get(step_c.fetch_add(1, Ordering::SeqCst))
+                .copied()
+                .flatten();
+            let over = step_c.load(Ordering::SeqCst) > answers.len();
+            async move {
+                if over {
+                    std::future::pending::<()>().await;
+                }
+                answer
+                    .map(|counts| (None, None, counts))
+                    .ok_or(crate::novie_tab::door::Refusal::Lost)
+            }
+        },
+    ));
+    for _ in 0..500 {
+        if step.load(Ordering::SeqCst) > last {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(step.load(Ordering::SeqCst) > last, "the door was asked");
+    listener.abort();
+    let _ = listener.await;
+    // Everything it has asked for goes out before this one, on the same queue.
+    let mut rest = svc.queue_rx.lock().unwrap().take().unwrap();
+    while let Ok(job) = rest.try_recv() {
+        svc.process_job(job, identity::now_ms()).await;
+    }
+    *svc.queue_rx.lock().unwrap() = Some(rest);
+}
+
+#[tokio::test]
+async fn a_count_that_rises_is_one_alarm_and_nothing_else_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, seen) = alarmed(dir.path(), now).await;
+    // The first answer is no news, however large. The same again isn't either; nor is a line that breaks.
+    listen(
+        &svc,
+        vec![Some([4, 2, 1]), Some([4, 2, 1]), None, Some([4, 2, 1])],
+    )
+    .await;
+    assert_eq!(topics(&seen), Vec::<String>::new());
+    listen(&svc, vec![Some([5, 2, 1]), Some([5, 2, 1])]).await;
+    assert_eq!(topics(&seen), ["novie-2"]);
+    listen(&svc, vec![Some([5, 3, 2])]).await;
+    assert_eq!(topics(&seen), ["novie-2", "novie-3", "novie-4"]);
+    // Her door counts anew: no news. The first one after that is.
+    listen(&svc, vec![Some([0, 0, 0]), Some([1, 0, 0])]).await;
+    assert_eq!(topics(&seen).len(), 4);
+    assert_eq!(topics(&seen)[3], "novie-2");
+}
+
+#[tokio::test]
+async fn what_happened_while_the_server_was_down_is_told_but_not_what_happened_while_nobody_listened() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, seen) = alarmed(dir.path(), now).await;
+    listen(&svc, vec![Some([1, 0, 0])]).await;
+    // A new server on the same store.
+    let again = Service::new_with_policy(
+        svc.settings.clone(),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    listen(&again, vec![Some([2, 0, 0])]).await;
+    assert_eq!(topics(&seen), ["novie-2"]);
+    // Switched off everywhere: the counts go with the last device.
+    again.store.delete_by_user("u1").unwrap();
+    let idle = crate::egress::spawn_in_context(run_door_listener(
+        Arc::clone(&again),
+        "u1".into(),
+        DoorTiming {
+            idle_recheck: Duration::from_millis(2),
+            ..DoorTiming::default()
+        },
+        |_| async { Err(crate::novie_tab::door::Refusal::Lost) },
+    ));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    idle.abort();
+    let _ = idle.await;
+    assert_eq!(again.store.swap_counts("u1", [7, 0, 0]).unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_alarm_comes_also_while_he_is_here_right_after_another_and_to_a_device_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, seen) = alarmed(dir.path(), now).await;
+    let id = svc.store.list_devices("u1", now).unwrap()[0].id.clone();
+    svc.mark_here("u1", Kind::NovieWrote, now);
+    svc.record_device_failure(&id, now);
+    for kind in [Kind::NovieWrote, Kind::NewDevice, Kind::NewDevice] {
+        let job = Job {
+            account: "u1".into(),
+            kind,
+            at_ms: now,
+        };
+        svc.process_job(job, now).await;
+    }
+    assert_eq!(topics(&seen), ["novie-2", "novie-2"]);
+    // And it doesn't use up the notice for what she writes.
+    let job = Job {
+        account: "u1".into(),
+        kind: Kind::NovieWrote,
+        at_ms: now,
+    };
+    svc.process_job(job, now + QUIET_AFTER_HERE_MS + 1).await;
+    assert_eq!(topics(&seen).len(), 3);
 }

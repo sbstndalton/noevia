@@ -356,6 +356,10 @@ async function verifyRealServiceWorker(browser, base) {
     check(shown[1]?.options?.body === 'Test notice from Noevia.' && shown[1]?.options?.tag === 'noevia-notice', 'real-sw: test shows fixed test words', shown[1]);
     check(shown[2]?.title === 'Noevia: something new' && shown[2]?.options?.tag === 'noevia-notice', 'real-sw: damaged push shows neutral notice', shown[2]);
     check(shown[3]?.title === 'Noevia: something new' && shown[3]?.options?.tag === 'noevia-notice', 'real-sw: unknown v:2 shows neutral notice', shown[3]);
+    // An alarm has a place of its own on the phone: what she writes after it doesn't take that.
+    await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: enVersion.registrationId, data: JSON.stringify({ v: 1, kind: 'new-device', name: 'SECRET' }) });
+    const alarm = (await waitForShown(enTarget.sessionId, 5, 5000))[4];
+    check(alarm?.options?.body === 'A new device opened Novie.' && alarm?.options?.tag === 'noevia-notice-new-device' && !JSON.stringify(alarm).includes('SECRET'), 'real-sw: a new device is an alarm in fixed words', alarm);
 
     // Trigger real notificationclick handler -> opens Novie's page (/#/agents).
     const clickRes = await sendToTarget(enTarget.sessionId, 'Runtime.evaluate', {

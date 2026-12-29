@@ -12,6 +12,7 @@ something to that device and when. It cannot read the content, which is encrypte
 The content is only a version and a kind:
 
 - `{"v":1,"kind":"novie-wrote"}`
+- `{"v":1,"kind":"new-device"}`, `{"v":1,"kind":"password-changed"}`, `{"v":1,"kind":"wrong-tries"}`: the alarms
 - `{"v":1,"kind":"test"}`
 
 Never words, names, titles, endpoints, or keys in a notice or in a log line. Logs record only the
@@ -40,13 +41,13 @@ Browser session only (no device tokens, service tokens, or legacy bearer). Reads
 
 | Call | Body | Answer |
 |---|---|---|
-| `GET /api/notices` | | `{"key":"<base64url>","kinds":["novie-wrote"],"devices":[...]}` |
+| `GET /api/notices` | | `{"key":"<base64url>","kinds":["novie-wrote","new-device","password-changed","wrong-tries"],"devices":[...]}` |
 | `POST /api/notices/devices` | `{"endpoint","p256dh","auth","name","kinds"}` | `201 {"id":"nd_…"}` (same endpoint renews), `400 not_a_push_service`, `409 too_many` (10 per account) |
 | `DELETE /api/notices/devices/<id>` | | `204` (own device only, else `404`) |
 | `POST /api/notices/devices/<id>/test` | | `202` (once per 30 s per device; else `429`) |
 | `POST /api/notices/here` | `{"kind":"novie-wrote"}` | `204` (quiet for 60 s and resets the 10-minute cooldown) |
 
-`novie-wrote` is offered only to the configured administrator account of the Novie tab.
+All kinds are offered only to the configured administrator account of the Novie tab.
 
 ## Keys and storage
 
@@ -72,10 +73,27 @@ changes, and on `404`/`410` from the push service.
 
 `notices::tell(account, Kind, at_ms)` returns immediately using a bounded queue. It suppresses
 notices for 60 s after `POST /api/notices/here` and sends no second notice until the page reports
-`here` or 10 minutes pass. `novie-wrote` uses `Topic: novie` and `TTL: 86400`, with at most two
-tries per device before marking it `failing`.
+`here` or 10 minutes pass. Every notice but the test has `TTL: 86400` and a topic of its own, so a later
+one never replaces an undelivered one of another kind, and `Urgency: high`, the same for all. There are at
+most two tries per device before it is marked `failing`.
 
-When notices are on, the Novie tab is configured, and at least one live device wants `novie-wrote`,
+When notices are on, the Novie tab is configured, and at least one live device wants notices,
 one sequential `news` line is kept open to her door. The first answer after start or resume only
 records the mark and never sends a notice. Failures back off exponentially up to 5 minutes with one
 log line per state change. A door that does not support `news` yet is harmless.
+
+## Alarms about her password
+
+Three kinds with fixed words: a new device has opened Novie, her password was changed or removed, and too
+many wrong passwords. They say nothing about who, where or which device; pressing one opens her page, where
+the rest stands. One switch turns on everything.
+
+They come from the same `news` line of her door, as bare numbers that only rise: `signins` (a new device,
+in the format since section 18), and `changed` and `shut`, which are proposed and no door says yet; until
+then those two alarms can't come. A number that has risen since the answer before is one alarm. The numbers
+of the last answer are kept in `notice_counts`, so what happens while this server restarts is told too. With
+no device switched on they are forgotten. A rise doesn't end the wait of an open `news` line, so an alarm
+can be up to about a minute late.
+
+An alarm ignores `here`, the 10 minutes and a device's failure pause: whoever has the page open may not be
+him. It is a second way beside the operator's own monitoring, never the only one.

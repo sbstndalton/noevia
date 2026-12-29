@@ -1,8 +1,8 @@
 //! Phone push notices ("Novie wrote"), off by default behind `NOEVIA_FEATURE_NOTICES=1`.
 //!
 //! Sends standard Web Push (VAPID RFC 8292 ES256 + RFC 8291/8188 `aes128gcm`), always padded to
-//! [`crypto::ENCRYPTED_BODY_BYTES`]. Payloads are fixed JSON tags only (`{"v":1,"kind":"novie-wrote"}`
-//! or `{"v":1,"kind":"test"}`); never words, names, or titles.
+//! [`crypto::ENCRYPTED_BODY_BYTES`]. Payloads are fixed JSON tags only (`{"v":1,"kind":"novie-wrote"}`,
+//! one of the three [`ALARMS`], or `{"v":1,"kind":"test"}`); never words, names, or titles.
 //!
 //! Logs record only kind, outcome word, and device count (or door state change); never endpoints,
 //! device names, keys, or message content.
@@ -76,28 +76,53 @@ pub const DEVICE_BACKOFF_MAX_MS: i64 = 30 * 60_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     NovieWrote,
+    /// The password has opened her on a device her door didn't know.
+    NewDevice,
+    /// Her password was changed or removed.
+    PasswordChanged,
+    /// Too many wrong passwords: her door has shut that way in for a while.
+    WrongTries,
     Test,
 }
+
+/// What must reach him also while he has her page open somewhere, and right after another notice: it may not be him who sits there.
+/// In the order of `door::News::counts`.
+pub const ALARMS: [Kind; 3] = [Kind::NewDevice, Kind::PasswordChanged, Kind::WrongTries];
+/// Every kind a browser can switch on, all by one switch.
+pub const SUBSCRIBABLE: [Kind; 4] = [
+    Kind::NovieWrote,
+    Kind::NewDevice,
+    Kind::PasswordChanged,
+    Kind::WrongTries,
+];
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::NovieWrote => "novie-wrote",
+            Kind::NewDevice => "new-device",
+            Kind::PasswordChanged => "password-changed",
+            Kind::WrongTries => "wrong-tries",
             Kind::Test => "test",
         }
     }
 
+    /// The push service reads this one, and a later notice replaces an undelivered one of the same topic. So each kind has its own,
+    /// and an alarm's says nothing.
     pub fn topic(self) -> &'static str {
         match self {
             Kind::NovieWrote => "novie",
+            Kind::NewDevice => "novie-2",
+            Kind::PasswordChanged => "novie-3",
+            Kind::WrongTries => "novie-4",
             Kind::Test => "novie-test",
         }
     }
 
     pub fn ttl_secs(self) -> u32 {
         match self {
-            Kind::NovieWrote => 24 * 3600,
             Kind::Test => 60,
+            _ => 24 * 3600,
         }
     }
 
@@ -107,10 +132,11 @@ impl Kind {
 
     /// Kinds a browser may subscribe to (excludes `Test`).
     pub fn from_subscribable(s: &str) -> Option<Self> {
-        match s {
-            "novie-wrote" => Some(Kind::NovieWrote),
-            _ => None,
-        }
+        SUBSCRIBABLE.into_iter().find(|k| k.as_str() == s)
+    }
+
+    pub fn is_alarm(self) -> bool {
+        ALARMS.contains(&self)
     }
 }
 
@@ -333,7 +359,8 @@ impl Service {
                 let wait = timing.wait;
                 async move {
                     let news = crate::novie_tab::door::news(&s, after.as_ref(), wait).await?;
-                    Ok((news.mark, news.at.and_then(|t| t.timestamp_ms())))
+                    let at_ms = news.at.and_then(|t| t.timestamp_ms());
+                    Ok((news.mark, at_ms, news.counts))
                 }
             })
             .await;
@@ -397,6 +424,9 @@ impl Service {
         kind: Kind,
         now_ms: i64,
     ) -> (Option<&'static str>, Option<i64>) {
+        if kind.is_alarm() {
+            return (None, None);
+        }
         let Ok(p) = self.presence.lock() else {
             return (None, None);
         };
@@ -426,7 +456,7 @@ impl Service {
         now_ms: i64,
         here_before: Option<i64>,
     ) {
-        if kind == Kind::Test {
+        if kind == Kind::Test || kind.is_alarm() {
             return;
         }
         if let Ok(mut p) = self.presence.lock() {
@@ -503,7 +533,7 @@ impl Service {
             (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let mut attempted = 0usize;
         for device in &devices {
-            if job.kind != Kind::Test && self.device_in_backoff(&device.id, now_ms) {
+            if job.kind == Kind::NovieWrote && self.device_in_backoff(&device.id, now_ms) {
                 backed_off += 1;
                 continue;
             }
@@ -623,6 +653,8 @@ impl Service {
                 .header(header::CONTENT_TYPE, "application/octet-stream")
                 .header("ttl", &ttl)
                 .header("topic", topic)
+                // The same for every kind, so it tells the push service nothing: a phone that sleeps is woken.
+                .header("urgency", "high")
                 .body(body.clone());
             match req.send().await {
                 Ok(res) => {
@@ -667,7 +699,10 @@ enum DoorMark {
 
 /// One sequential `news` listener against her door.
 ///
-/// - Idle (zero lines open) whenever no live device wants `novie-wrote`.
+/// - Idle (zero lines open) whenever no live device wants a notice.
+/// - A count of [`ALARMS`] that has risen tells him once. The counts of the last answer are kept in the store, so what happened while
+///   this server was down is told too; with no device they are forgotten, and the next answer only sets them. A count that has
+///   fallen means that her door counts anew.
 /// - First answer after start/resume only records `Unasked -> NoneYet | At(mark)`, never sends.
 /// - `NoneYet -> At(mark)` and `At(prev) -> At(next)` (where `prev != next`) notify him.
 /// - While `NoneYet`, the door answers immediately (no `after`), so sleep `timing.none_recheck`
@@ -682,7 +717,7 @@ pub async fn run_door_listener<F, Fut>(
     F: FnMut(Option<crate::novie_tab::door::Id>) -> Fut,
     Fut: Future<
         Output = Result<
-            (Option<crate::novie_tab::door::Id>, Option<i64>),
+            (Option<crate::novie_tab::door::Id>, Option<i64>, [u32; 3]),
             crate::novie_tab::door::Refusal,
         >,
     >,
@@ -695,7 +730,13 @@ pub async fn run_door_listener<F, Fut>(
         let now_ms = identity::now_ms();
         let acc = account.clone();
         let wanted = svc
-            .store_op(move |s| s.has_any_for_kind(&acc, Kind::NovieWrote.as_str(), now_ms))
+            .store_op(move |s| {
+                let wanted = s.has_any(&acc, now_ms)?;
+                if !wanted {
+                    s.forget_counts(&acc)?;
+                }
+                Ok(wanted)
+            })
             .await
             .unwrap_or(false);
         if !wanted {
@@ -718,7 +759,7 @@ pub async fn run_door_listener<F, Fut>(
         };
         let started = Instant::now();
         match ask_news(after).await {
-            Ok((new_mark, at_ms)) => {
+            Ok((new_mark, at_ms, counts)) => {
                 if door_down {
                     eprintln!("[notices] door up");
                     door_down = false;
@@ -760,6 +801,18 @@ pub async fn run_door_listener<F, Fut>(
                             Kind::NovieWrote,
                             at_ms.unwrap_or_else(identity::now_ms),
                         );
+                    }
+                }
+                let acc = account.clone();
+                let before = svc
+                    .store_op(move |s| s.swap_counts(&acc, counts))
+                    .await
+                    .unwrap_or(None);
+                if let Some(before) = before {
+                    for ((kind, was), is) in ALARMS.into_iter().zip(before).zip(counts) {
+                        if is > was {
+                            svc.tell_now(&account, kind, identity::now_ms());
+                        }
                     }
                 }
                 let min_gap = if matches!(state, DoorMark::NoneYet) {
@@ -853,7 +906,7 @@ fn offered_kinds(
             .as_ref()
             .is_some_and(|nt| nt.is_for(user_id));
     if may_novie {
-        vec![Kind::NovieWrote.as_str()]
+        SUBSCRIBABLE.map(Kind::as_str).to_vec()
     } else {
         Vec::new()
     }
@@ -1060,7 +1113,8 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
                 Ok(v) => v,
                 Err(status) => return reply::error(status, "bad_request", true),
             };
-            let Some(kind) = Kind::from_subscribable(&input.kind) else {
+            // Being here answers for what she wrote, never for an alarm.
+            let Some(kind) = Kind::from_subscribable(&input.kind).filter(|k| !k.is_alarm()) else {
                 return reply::error(StatusCode::BAD_REQUEST, "bad_request", true);
             };
             if !offered.contains(&kind.as_str()) {

@@ -16,6 +16,11 @@ import {
 export { NOTICE_MARK_KEY, isOurWorkerMessage } from './phone-notice-browser';
 
 export const NOTICE_KIND_NOVIE_WROTE = 'novie-wrote';
+/** One switch for all of these, as far as the server offers them. The words are the worker's (public/sw.js). */
+const NOTICE_KINDS = [NOTICE_KIND_NOVIE_WROTE, 'new-device', 'password-changed', 'wrong-tries'];
+const offeredHere = (data: NoticesPayload): string[] => NOTICE_KINDS.filter((k) => data.kinds.includes(k));
+/** This browser, when it gets everything that is offered. One that was switched on for less isn't "on": he would wait for an alarm that can't come. */
+const thisWithAll = (data: NoticesPayload): NoticeDevice | null => data.devices.find((d) => d.this && offeredHere(data).every((k) => d.kinds.includes(k))) ?? null;
 export const HERE_INTERVAL_MS = 30_000;
 
 export const NOTICE_LOCALES = ['en-GB', 'en-US', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'] as const;
@@ -218,7 +223,7 @@ export function derivePhoneNoticeState(args: {
   if (args.env === 'unsupported') return { kind: 'unsupported' };
   if (args.env === 'denied') return { kind: 'denied' };
   if (typeof args.switchingTo === 'boolean') return { kind: 'switching', target: args.switchingTo };
-  const mine = args.data.devices.find((d) => d.this && d.kinds.includes(NOTICE_KIND_NOVIE_WROTE)) ?? null;
+  const mine = thisWithAll(args.data);
   if (mine && args.alive) {
     if (mine.state === 'failing') return { kind: 'failing', device: mine, since: mine.since ?? null };
     return { kind: 'on', device: mine };
@@ -351,12 +356,12 @@ export async function syncNoticeLanguage(locale: string | undefined | null): Pro
   } catch { /* the words stay in the language before */ }
 }
 
-export function extractSubscriptionPayload(sub: PushSubscription, name: string): { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] } | null {
+export function extractSubscriptionPayload(sub: PushSubscription, name: string, kinds: string[]): { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] } | null {
   const endpoint = sub.endpoint;
   const p256dh = bytesToBase64Url(sub.getKey('p256dh'));
   const auth = bytesToBase64Url(sub.getKey('auth'));
   if (!endpoint || !p256dh || !auth) return null;
-  return { endpoint, p256dh, auth, name, kinds: [NOTICE_KIND_NOVIE_WROTE] };
+  return { endpoint, p256dh, auth, name, kinds };
 }
 
 export type NoticeFeedbackKey =
@@ -399,7 +404,7 @@ export interface NoticeControllerDeps {
   getSubscription: (reg: ServiceWorkerRegistration) => Promise<PushSubscription | null>;
   subscribe: (reg: ServiceWorkerRegistration, keyBytes: ArrayBuffer) => Promise<PushSubscription>;
   requestPermission: () => Promise<string>;
-  extractPayload: (sub: PushSubscription, name: string) => { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] } | null;
+  extractPayload: (sub: PushSubscription, name: string, kinds: string[]) => { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] } | null;
   registerDevice: (body: { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] }) => Promise<RegisterNoticeResult>;
   deleteDevice: (id: string) => Promise<{ ok: true } | { ok: false; status: number }>;
   sendTest: (id: string) => Promise<{ ok: true } | { ok: false; code: 'rate_limited' | 'not_found' | 'error' }>;
@@ -461,8 +466,7 @@ export function createPhoneNoticeController(deps: NoticeControllerDeps) {
     const offered = answer.status === 'ok' && answer.data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
     let on = false;
     if (offered) {
-      const listed = answer.data.devices.some((d) => d.this && d.kinds.includes(NOTICE_KIND_NOVIE_WROTE));
-      on = listed && await isAlive(answer.data.key);
+      on = !!thisWithAll(answer.data) && await isAlive(answer.data.key);
       if (mine !== seq) return;
       // Half switched on, or left behind without a mark: "off" is only said once it is off.
       if (!on && (deps.markOwner() !== null || await deps.findRegistration().catch(() => null))) {
@@ -516,6 +520,7 @@ export function createPhoneNoticeController(deps: NoticeControllerDeps) {
 
   const turnOn = (): Promise<void> => {
     const key = data?.key;
+    const kinds = data ? offeredHere(data) : [];
     const userId = deps.getUserId();
     if (!key || !userId) return Promise.resolve();
     const mine = () => deps.getUserId() === userId && deps.markOwner() === userId;
@@ -545,7 +550,7 @@ export function createPhoneNoticeController(deps: NoticeControllerDeps) {
           new Uint8Array(buffer).set(bytes);
           sub = await deps.subscribe(reg, buffer);
         }
-        const payload = sub && mine() ? deps.extractPayload(sub, deps.getDeviceLabel()) : null;
+        const payload = sub && mine() ? deps.extractPayload(sub, deps.getDeviceLabel(), kinds) : null;
         if (payload) saved = await deps.registerDevice(payload);
       } catch { saved = { ok: false, code: 'error' }; }
       if (saved.ok && mine()) return;
