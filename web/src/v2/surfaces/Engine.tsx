@@ -398,7 +398,7 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
         if (k === 'ai.dl.errRangesIgnored') return t('ai.dl.errRangesIgnoredKept', { done: dlSize(j.done ?? 0) });
         if (k === 'ai.dl.errNetwork' || k === 'ai.dl.errTimeout') return j.bytes ? t('ai.dl.lostKeptOf', { done: dlNumGB(j.done ?? 0), total: dlSize(j.bytes) }) : t('ai.dl.lostKept', { done: dlSize(j.done ?? 0) });
       }
-      return t(k);
+      return t(downloadErrorKey(j.error));
     }
     return jobStatus(j.status);
   };
