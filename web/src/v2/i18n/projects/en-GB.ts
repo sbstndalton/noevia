@@ -152,7 +152,6 @@ export const EN_GB_PROJECTS = {
   "projects.files.addFolder": "Add a folder",
   "projects.files.chooseFiles": "Choose files to add",
   "projects.files.chooseFolder": "Choose a folder to add",
-  "projects.files.chooseToProject": "Choose files to add to this project",
   "projects.files.drop": "Drop the files or the folder to add them to this project.",
   "projects.files.dropHint": "Drop files or a folder here, or choose them. Chats in this project can read them.",
   "projects.files.folderResult": "Folder import result",

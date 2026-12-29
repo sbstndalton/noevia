@@ -153,7 +153,6 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Een map toevoegen",
   "projects.files.chooseFiles": "Kies bestanden om toe te voegen",
   "projects.files.chooseFolder": "Kies een map om toe te voegen",
-  "projects.files.chooseToProject": "Kies bestanden om aan dit project toe te voegen",
   "projects.files.drop": "Laat de bestanden of de map los om ze aan dit project toe te voegen.",
   "projects.files.dropHint": "Laat bestanden of een map hier los, of kies ze. Chats in dit project kunnen ze lezen.",
   "projects.files.folderResult": "Resultaat van de mapimport",

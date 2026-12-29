@@ -2570,6 +2570,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-press:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.97);
 }
+/* A button that answers a permission question counts a press only while it stands still (lib/answer-guard.ts), and shrinking under the finger is a move: every press of a human
+   length was thrown away without a word. So nothing here changes its size or place, whatever the theme. It gets darker instead. */
+[data-armed] { transform: none !important; scale: none !important; translate: none !important; rotate: none !important; }
+[data-armed]:active:enabled { filter: brightness(.88); }
 
 /* Non-jank streaming caret: opacity-only animation, fixed inline dimensions, zero layout shift.
    Strictly scoped to the single final leaf block of .markdown-preview so multi-list or nested-list
