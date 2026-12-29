@@ -285,8 +285,8 @@ fn place_of(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     let country = headers.get("cf-ipcountry").and_then(|v| v.to_str().ok());
-    let country = country
-        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) && *c != "XX");
+    let country =
+        country.filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) && *c != "XX");
     Some(country.map_or_else(|| "internet".into(), |c| format!("internet {c}")))
 }
 
@@ -294,14 +294,18 @@ fn place_of(headers: &HeaderMap) -> Option<String> {
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
 enum Which {
     List {},
-    Close { session: Id },
+    Close {
+        session: Id,
+    },
     CloseAll {},
     /// Without names: every new device there is.
     Seen {
         #[serde(default, deserialize_with = "named")]
         sessions: Option<Vec<Id>>,
     },
-    NotMe { session: Id },
+    NotMe {
+        session: Id,
+    },
 }
 
 /// Names are there or not. A `null` is a mistake, not "all of them".
@@ -319,10 +323,9 @@ pub async fn sessions(settings: &Settings, pass: Option<Pass>, body: Body) -> Re
         Which::Seen { sessions: None } => (&settings.shorts, json!({"step": "seen"})),
         Which::Seen {
             sessions: Some(names),
-        } if (1..=NAMES).contains(&names.len()) => (
-            &settings.shorts,
-            json!({"step": "seen", "sessions": names}),
-        ),
+        } if (1..=NAMES).contains(&names.len()) => {
+            (&settings.shorts, json!({"step": "seen", "sessions": names}))
+        }
         Which::Seen { .. } => return Err(bad_request()),
         Which::CloseAll {} => (&settings.urgent, json!({"step": "close_all"})),
         Which::Close { session } => (

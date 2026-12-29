@@ -294,13 +294,13 @@ const CASES = [
   // Several are open: all others, and this one too.
   (browser) => withDoor(browser, 'several', async ({ base, door, make }) => {
     await door({ password: WORD });
-    const known = await make(SMALL, 'hers'), others = [await make(SMALL, 'none'), await make(LARGE, 'none')];
+    const others = [await make(SMALL, 'none'), await make(LARGE, 'none')], known = await make(SMALL, 'hers'); // the last one says the account's language
     await open(known.page, base); await unlock(known.page);
     for (const [i, o] of others.entries()) { await door({ place: i ? 'internet DE' : 'internet' }); await open(o.page, base); await word(o.page).waitFor({ timeout: 10000 }); await enter(o.page, WORD); await isOpen(o.page); }
     // Two new ones: "That wasn't me" for each, one "That was me" for both.
     await back(known.page); await known.page.locator('[data-novie-new-sign-in]').nth(1).waitFor({ timeout: 10000 }); await looks(known, 'several-new');
     check(await known.page.locator('[data-novie-were-me]').count() === 1 && await known.page.locator('[data-novie-was-me]').count() === 0 && await known.page.locator('[data-novie-not-me]').count() === 2, 'several: one answer says that all of them were him');
-    await known.page.waitForTimeout(700); await known.page.locator('[data-novie-were-me]').click(); await known.page.locator('[data-novie-new-sign-in]').first().waitFor({ state: 'detached', timeout: 8000 });
+    await known.page.locator('[data-novie-were-me]').scrollIntoViewIfNeeded(); await known.page.waitForTimeout(700); /* what has just moved can't be pressed */ await known.page.locator('[data-novie-were-me]').click(); await known.page.locator('[data-novie-new-sign-in]').first().waitFor({ state: 'detached', timeout: 8000 });
     await panel(known); await known.page.locator('[data-novie-session]').nth(2).waitFor({ timeout: 8000 });
     const text = await known.page.locator('[data-novie-sessions]').innerText();
     check(/über das Internet, ungefähr aus Deutschland/.test(text) && !/Heim|zu Hause/.test(text), 'several: from where, in his language, and never that somebody is at home'); await known.page.locator('[data-novie-sessions]').scrollIntoViewIfNeeded(); await looks(known, 'several-list', '[data-novie-sessions]');
@@ -317,7 +317,7 @@ const CASES = [
     await open(there.page, base); await there.page.waitForTimeout(1500);
     check(await word(there.page).count() === 0 && await there.page.locator('[data-novie-password]').count() === 0 && await there.page.locator('[data-novie-unlock]').count() === 1, 'older: a door without passwords offers none, and the lock is as it was');
     await open(known.page, base); await unlock(known.page);
-    await known.page.locator('.nav-i', { hasText: 'What opens her' }).click(); await known.page.locator('[data-novie-keys]').waitFor({ timeout: 8000 });
+    await known.page.locator('.nav-i:has(.lucide-key-round)').click(); await known.page.locator('[data-novie-keys]').waitFor({ timeout: 8000 });
     check(await known.page.locator('[data-novie-password-set], [data-novie-sessions]').count() === 0, 'older: nor in her menu');
     check((await heard(door, 'password')).length === 0, 'older: and it was asked for none');
   }),
