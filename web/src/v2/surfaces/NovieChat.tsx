@@ -264,8 +264,9 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     setWays((was) => (was.up === up && was.before === before ? was : { up, before }));
   }, []);
   useLayoutEffect(() => { movedAway(); });
-  const mine = `${sent} ${lastWaiting} ${told[told.length - 1]?.id}`;
-  useLayoutEffect(() => { goesBack.current = null; }, [mine]);
+  // A new message of his. One that waited and is taken up or read by now was here before.
+  const his = useRef(new Set<string | null>());
+  useLayoutEffect(() => { for (const id of [sent, ...waiting.map((w) => w.id), ...told.map((h) => h.id)]) if (!his.current.has(id)) { his.current.add(id); goesBack.current = null; } }, [sent, waiting, told]);
   // He has moved up and the browser has not said so yet: her next word must not take him back. With another box or window than before it can also be the browser,
   // which cuts the place when the talk gets more room for a moment: then only his hand on it says that it was him.
   useLayoutEffect(() => {

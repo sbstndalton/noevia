@@ -21,7 +21,7 @@ async function talk(d, { messages = TALK, older = null, earlier = [], approval =
   const deps = {
     fetch: async (url) => {
       const p = url.replace('/api/novie-tab', ''); asked.push(p);
-      if (p === '/status') return ok({ unlocked: true, until, novie: 'awake', wakes: null, runs, waiting: [], approval });
+      if (p === '/status') return ok({ unlocked: true, until, novie: 'awake', wakes: null, runs: d.runs ?? runs, waiting: d.waits ?? [], approval });
       if (/^\/history.*before=/.test(p)) { if (d.gate) await d.gate; return ok({ messages: d.earlier ?? earlier, older: d.stillOlder ?? null }); }
       if (p.startsWith('/history')) return ok({ messages: [...messages, ...(d.more ?? [])], older });
       return new Response('{}', { status: 404 });
@@ -198,6 +198,22 @@ test('a jump that waits for earlier messages is taken back by what he does meanw
     await d.act(async () => { p.tab.type('Hello'); void p.tab.send(); await tick(20); }); const at = page.at(); assert.equal(at, d.qa('[data-novie-message]').length * 400 - 600);
     await comes(); assert.equal(page.at(), at + 800, 'at what he has just sent');
   });
+  // The same while she answers: it waits for her, and is his newest all the same.
+  await slow(async ({ d, p, page, comes }) => {
+    d.runs = ['r_1']; await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(20); }); assert.equal(!!d.q('[data-novie-live]'), true);
+    await d.act(async () => { p.tab.type('And this'); void p.tab.send(); await tick(20); }); assert.equal(page.at(), 0, 'it stands above the box: the talk stays');
+    await comes(); assert.equal(page.at(), 800, 'and what he reads, too');
+  });
+  // Another one of his appears that waits: new. One that waited is taken up or read: not his doing now, and the jump goes on.
+  const waits = (n) => ({ run: `r_${n}`, message_id: `w_${n}`, since: Date.now(), why: 'behind', text: `Waits ${n}`, cut: false, files: [] });
+  for (const [then, ends] of [[{ runs: ['r_1', 'r_2', 'r_3'], waits: [waits(2), waits(3)] }, 800], [{ runs: ['r_2'], waits: [] }, 0], [{ runs: [], waits: [] }, 0]]) {
+    await withDom(server, {}, async (d) => {
+      let open; d.gate = new Promise((go) => { open = go; }); d.runs = ['r_1', 'r_2']; d.waits = [waits(2)];
+      await talk(d, { older: 'm_1', earlier: EARLIER }); const page = heights(d); await page.to(1000); for (let i = 0; i < 3; i += 1) await d.click(d.q('[data-novie-jump=his]'));
+      Object.assign(d, then); await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(20); }); await d.act(async () => { open(); await tick(20); });
+      assert.equal(page.at(), ends, JSON.stringify(then.runs));
+    });
+  }
   // He went to the end and presses again while it still loads: from there it is his last message; and pressed on, the one that is still to come.
   await slow(async ({ d, page, his, comes }) => {
     await d.click(d.q('[data-novie-jump=end]')); await his(); assert.equal(page.at(), 776); await his(); await his(); await d.act(() => new Promise((f) => { setTimeout(f, 400); }));
@@ -235,10 +251,20 @@ test('a quotation keeps the numbers of a list, and holds nothing that can’t be
     await d.act(async () => { p.tab.type(''); await tick(); });
     await p.select(textIn(d, el, 'three'), 2, textIn(d, el, 'more'), 4); await d.click(p.quote());
     assert.equal(p.tab.snapshot().draft, '> ree\n> 4. four more\n\n', 'a piece of a line has no number');
-    await d.click(p.of('m_1').querySelector('.md-code-bar button')); assert.equal(p.copies.at(-1), 'let ab;\n\tc');
+    await d.click(p.of('m_1').querySelector('.md-code-bar button')); assert.equal(p.copies.at(-1), 'let a\u200Bb;\n\tc', 'code is copied as it is');
     await d.click(p.of('m_1').querySelector('[data-novie-copy]')); assert.equal(p.copies.at(-1), 'A evil zw \u{1f469}\u200D\u{1f4bb} \u2764\uFE0F.\n\n3. three\n4. four **more**\n\n- dot\n\n```\nlet ab;\n\tc\n```');
     await d.settle(1300); // the code block says "Copied" that long
   });
+});
+
+test('what he sees stays in a copy, whatever the language: only signs of direction and truly invisible ones go', async () => {
+  const { dropHidden } = await server.ssrLoadModule('/src/shared/visible-controls.ts');
+  const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+  for (const [what, text] of Object.entries({
+    england, braille: 'a\u2800b', family: '\u{1F468}\u200D\u{1F469}\u{1F3FD}\u200D\u{1F467}', heart: '\u2764\uFE0F\u200D\u{1F525}', keycap: '1\uFE0F\u20E3', rainbow: '\u{1F3F3}\uFE0F\u200D\u{1F308}',
+    hindi: '\u0915\u094D\u200D\u0937 \u0915\u094D\u200C\u0937 \u0930\u094D\u200D ', persian: '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', sinhala: '\u0DC1\u0DCA\u200D\u0DBB\u0DD3', han: '\u845B\u{E0100} \uFA0E\uFE00', korean: '\u1112\u119E\u115F\u1160\u3164', mongolian: '\u1820\u180B', lines: 'a\n\tb\r\nc', accents: 'e\u0301 \u00A0 \u3000',
+  })) assert.equal(dropHidden(text), text, what);
+  for (const [text, left] of [['a\u202Eb\u202C\u2066c\u2069\u200E\u200F\u061C', 'abc'], ['pay\u200Bpal\u2060\uFEFF\u00AD', 'paypal'], ['a\u200Db\u200Cc', 'abc'], ['x\uFE0F y\u{E0101}', 'x y'], [`hi\u{E0068}\u{E0069}${england}\u{E0068}`, `hi${england}`], ['a\u0000\u001B\u0085b', 'ab']]) assert.equal(dropHidden(text), left);
 });
 
 test('behind a window the keys belong to the window, not to "Quote"', async () => {
