@@ -178,6 +178,7 @@ is shown and said. When no answer comes, the page asks what is set. A level with
   chooses. A message he sends right after a choice waits until that has arrived, five seconds at most.
 - `choice` in `status` counts his choices, on whichever page. When it changes, or another talk is open, the page asks `choices` again; also when the menu opens, because another model has other levels.
 - An older door has no `choice`: then nothing of this is shown, and it isn't asked. With fewer than two levels there is the word without a button.
+- On a narrow page the level has a row with the buttons. While the view is low (a phone's keyboard, a small phone on its side), she asks something, or a new device asks, that row is needed and the level isn't there.
 - Which model she runs on is in the door's answer too. The app passes it on to no page.
 
 ## When an answer fails, and what she is doing

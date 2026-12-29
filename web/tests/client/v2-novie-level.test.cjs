@@ -87,6 +87,9 @@ test('refused, no answer, and a choice that got there although its answer did no
     await press(d, 'End');
     await d.waitFor(() => slider(d).getAttribute('aria-valuemax') === '1', { what: 'the new list' });
     assert.deepEqual([word(d).textContent, why(d)], ['Low', 'refused']);
+    await press(d, 'Escape'); await d.waitFor(() => !slider(d), { what: 'closed' });
+    await openIt(d);
+    assert.equal(why(d), null, 'opened again, that is over');
     w.answer = () => { w.set = thinking('off', { list: ['off', 'low'] }); return refuse('lost', 503); };
     await press(d, 'Home');
     await d.waitFor(() => word(d).textContent === 'Off', { what: 'Off' });
