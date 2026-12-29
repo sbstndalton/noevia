@@ -186,6 +186,8 @@ test('what leads on, or reads once more: a finger leaves him writing; a press wi
       'the question in Code, read once more': [E(d, Question, { id: 'q', title: 'Run?', busy: false, again: a('Try again'), decline: a('Decline') }), '[data-question-again]', '[data-question]'],
     };
     const doc = d.w.document, box = doc.createElement('textarea'); doc.body.append(box);
+    // Nothing tells what is in view: then every request goes on. The harness puts its own back.
+    global.IntersectionObserver = undefined;
     for (const [name, [element, line, holds]] of Object.entries(cards)) {
       await d.mount(element); await d.settle(20);
       for (const [detail, at] of [[1, () => box], [0, () => d.q(holds)]]) {

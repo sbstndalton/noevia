@@ -64,7 +64,9 @@ async function one(browser, touch) {
     const show = async (mark) => { await page.locator(mark).evaluate((e) => e.scrollIntoView({ block: 'center' })); await wait(450); };
     const asks = async (word, writing = true) => {
       await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
-      await box.fill(word); await page.locator('[data-novie-send]').click(); await card.waitFor({ timeout: 15000 });
+      await box.fill(word); await page.evaluate(() => { window.qaPress.length = 0; }); await page.locator('[data-novie-send]').click();
+      // Was it lost, and where did the press go?
+      await card.waitFor({ timeout: 15000 }).catch(async () => { throw new Error(`"${word}" was sent and no card came: ${JSON.stringify(await page.evaluate(() => ({ press: window.qaPress, box: document.querySelector('[data-novie-box]')?.value, his: [...document.querySelectorAll('[data-novie-him]')].map((e) => e.textContent).slice(-2), send: document.querySelector('[data-novie-send]')?.getBoundingClientRect().toJSON(), at: document.querySelector('[data-novie-tab]')?.dataset.novieTab })))}`); });
       if (writing) { await box.focus(); await box.fill(DRAFT); await wait(400); }
       if (word === '#command') { await show('[data-request-start]'); await show('[data-novie-end]'); await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 8000 }); await wait(800); }
       return (await door()).heard.length;
