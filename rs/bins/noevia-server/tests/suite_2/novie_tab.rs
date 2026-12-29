@@ -1103,6 +1103,86 @@ async fn once_by_a_tap_only_while_her_door_says_so() {
     assert_eq!(him.post("/approval", good).await.json(), json!({"choice": "once"}));
 }
 
+/// Everything about the tap is right but one thing: where it comes from, who sends it, or what it asks for.
+#[tokio::test]
+async fn a_tap_counts_only_from_his_own_page_and_session() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"byTap": true}));
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let answers = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "approval").count()
+    };
+    let pass = him.cookie.strip_prefix(ADMIN).unwrap()[2..].to_owned();
+    let with = |who: &str| format!("{who}; {pass}");
+    let (member, other, nobody) = (with(MEMBER), with(OTHER_ADMIN), pass.clone());
+    let as_he = him.headers();
+    // His own headers with one of them said otherwise, or left out.
+    let but = |name: &'static str, value: Option<&'static str>| {
+        let mut h: Headers = as_he.clone();
+        h.retain(|(k, _)| *k != name);
+        h.extend(value.map(|v| (name, v)));
+        h
+    };
+    let from = |cookie: &'static str| but("cookie", Some(cookie));
+    let member: &'static str = Box::leak(member.into_boxed_str());
+    let other: &'static str = Box::leak(other.into_boxed_str());
+    let nobody: &'static str = Box::leak(nobody.into_boxed_str());
+    let mut form = but("x-csrf-token", None);
+    form.push(("sec-fetch-mode", "navigate"));
+    form.push(("content-type", "application/x-www-form-urlencoded"));
+    let mut navigation = as_he.clone();
+    navigation.push(("sec-fetch-mode", "navigate"));
+    let refused: Vec<(&str, Headers)> = vec![
+        ("signed out, with his pass", from(nobody)),
+        ("a member with his pass", from(member)),
+        ("another admin with his pass", from(other)),
+        ("another site", but("sec-fetch-site", Some("cross-site"))),
+        ("a sister site", but("sec-fetch-site", Some("same-site"))),
+        ("a typed address", but("sec-fetch-site", Some("none"))),
+        ("another origin", but("origin", Some("https://evil.test"))),
+        ("no origin", but("origin", None)),
+        ("no token", but("x-csrf-token", None)),
+        ("a form", form),
+        ("a navigation that has everything else", navigation),
+    ];
+    let path = "/api/novie-tab/approval";
+    for (who, headers) in &refused {
+        let said = call(him.at, "POST", path, headers, &once.to_string()).await;
+        assert!(said.status >= 400, "{who}: {} {}", said.status, said.text);
+        assert!(!said.text.contains("once"), "{who}: {}", said.text);
+        assert_eq!(answers(), 0, "{who}");
+    }
+    for method in ["GET", "PUT"] {
+        let said = call(him.at, method, path, &as_he, &once.to_string()).await;
+        assert!(said.status >= 400, "{method}: {}", said.status);
+    }
+    // Nothing that lasts.
+    for wide in ["always", "session", "approve_all", "Once", ""] {
+        let mut ask = once.clone();
+        ask["choice"] = json!(wide);
+        assert_eq!(code(&him.post("/approval", ask).await), (400, "bad_request".into()), "{wide}");
+    }
+    assert_eq!(answers(), 0, "none of them got as far as the door");
+    let mut elsewhere = once.clone();
+    elsewhere["run"] = json!("r_another");
+    assert!(him.post("/approval", elsewhere).await.status >= 400);
+    // Sent twice in the same breath, and once more later: she hears one yes.
+    let (one, two) = tokio::join!(him.post("/approval", once.clone()), him.post("/approval", once.clone()));
+    let mut both = [one.status, two.status];
+    both.sort_unstable();
+    assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
+    assert_eq!(code(&him.post("/approval", once).await), (409, "approval_over".into()));
+    // And his yes was for that question alone.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    let mut replay = question(&card, "once");
+    assert_eq!(him.post("/approval", replay.clone()).await.status, 409);
+    replay["run"] = next["run"].clone();
+    assert_eq!(code(&him.post("/approval", replay).await), (409, "approval_over".into()));
+    assert_eq!(him.post("/approval", question(&next, "deny")).await.json(), json!({"choice": "deny"}));
+}
+
 /// A door that is not hers any more: whatever it sends, his touch is good for nothing else.
 #[tokio::test]
 async fn a_false_door_gets_no_touch_it_could_use() {
@@ -2670,6 +2750,12 @@ async fn the_microphone_is_open_on_his_page_only() {
             for path in ["/", "/chat"] {
                 let said = call(at, "GET", path, &h, "").await;
                 assert_eq!(said.status, 200, "{path}");
+                // Nor can any other page put it in a frame and lay something over "Allow".
+                let has = |name: &str, what: &str| {
+                    let mut all = said.headers.iter();
+                    all.any(|(k, v)| k == name && v.contains(what))
+                };
+                assert!(has("content-security-policy", "frame-ancestors 'none'"));
                 let open = policy(&said).contains("microphone=(self)");
                 assert_eq!(open, on, "{path} {site}: {}", policy(&said));
                 assert!(policy(&said).contains("camera=()"));

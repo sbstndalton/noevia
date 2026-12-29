@@ -288,6 +288,10 @@ pub async fn who(app: &Arc<App>, creds: &Creds, path: &str) -> Option<Him> {
     if !matches!(creds.sec_fetch_site.as_deref(), None | Some("same-origin")) {
         return None;
     }
+    // The page asks with fetch. A form that is sent, or an address that is opened, never says or allows anything here.
+    if creds.method == "POST" && creds.sec_fetch_mode.as_deref() == Some("navigate") {
+        return None;
+    }
     him(app, creds, path).await
 }
 
