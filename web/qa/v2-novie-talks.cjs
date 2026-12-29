@@ -127,7 +127,8 @@ async function walk(browser, size, scheme) {
     check(JSON.stringify([...await rows()].sort()) === '["t_garden","t_now","t_trip"]', `${at}: nothing is gone`, await rows());
     check(await list.locator('[data-novie-talk-new]').count() === 0, `${at}: what he has seen is not new`);
     await hide();
-    // Hers comes into another talk.
+    // Hers comes into another talk. Her door's times are whole seconds: not in the very second of the last line there.
+    await page.waitForTimeout(1100);
     await door(base, { later: { chat: 't_garden', text: 'The bud opened after all.' } });
     if (size.phone) await show(); else { await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); }
     await row('t_garden').locator('[data-novie-talk-new]').waitFor({ timeout: 8000 });
