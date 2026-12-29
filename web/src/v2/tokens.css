@@ -1341,6 +1341,8 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
    actions on the right, and a hairline only once something has scrolled under it. */
 .top[data-mobile] { min-height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) var(--sp-1) 0; gap: 0; border-bottom-color: transparent; transition: border-color var(--dur-base) ease }
 .top[data-mobile][data-scrolled] { border-bottom-color: var(--border) }
+/* Compact it is lower than its buttons' 44 px, which reach over its edges. Its height still grows with the letters (--topbar-h). */
+:root[data-density="compact"] .top[data-mobile] { height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)) }
 .top[data-mobile] .title { display: block; flex: 1 1 auto; max-width: none; min-width: 0; padding: 0 var(--sp-1); font-size: 1rem; font-weight: 600; letter-spacing: -.01em; opacity: 0; transform: translateY(3px); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }
 .top[data-mobile][data-title-shown] .title { opacity: 1; transform: none }
 .top[data-mobile] .sp { display: none }

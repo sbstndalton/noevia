@@ -98,7 +98,8 @@ async function walk(browser, size, scheme) {
     if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(400);
-    check(await page.locator('.nt-middle button').count() === 1 && await page.locator('.nt-stop button').count() === 1, `${at}: locked: one button, and below it what stops the old tasks`);
+    await page.locator('[data-novie-password]').waitFor({ timeout: 15000 }).catch(() => {}); // it comes once her door has said that it knows passwords; the check below says if it doesn't
+    check(JSON.stringify(await page.locator('.nt-middle button').evaluateAll((all) => all.map((b) => (b.hasAttribute('data-novie-unlock') ? 'passkey' : b.hasAttribute('data-novie-password') ? 'password' : b.textContent)))) === '["passkey","password"]' && await page.locator('.nt-stop button').count() === 1, `${at}: locked: the passkey first, then the password, and below them what stops the old tasks`);
     check(await page.locator('[data-novie-first]').isVisible(), `${at}: the sentence about the finger, before the first use`);
     if (!size.touch) check(/Novie/.test(await page.locator(size.phone ? '[data-phone-tab="agent"]' : '.slim-item').first().innerText()), `${at}: the tab is called Novie`);
     check(await page.locator('.second-menu, main [data-menu-button]').count() === 0, `${at}: locked: no menu`);

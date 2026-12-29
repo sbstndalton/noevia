@@ -141,15 +141,19 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             await say('#long'); check(await until('[data-novie-ask]') === 1, `${at} long: she asks`); await p.clock.runFor(1500); await wait(300);
             const allow = p.locator('[data-novie-allow]'), off = () => allow.isDisabled(), stands = async () => { for (let i = 0; i < 6; i += 1) { await p.clock.runFor(200); await wait(60); } };
             // To where the end of the command stands `under` px below the lower edge of what he sees of it (above whatever stays at the bottom).
-            const to = (under) => p.evaluate((n) => { const end = document.querySelector('[data-novie-ask] [data-request-end]'); let q = end.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; const foot = document.querySelector('[data-novie-ask] .nt-foot')?.getBoundingClientRect(), low = Math.min(q.getBoundingClientRect().bottom, foot ? foot.top : Infinity, innerHeight); q.scrollTop += end.getBoundingClientRect().top - low - n; }, under);
+            const to = (under) => p.evaluate((n) => { const end = document.querySelector('[data-novie-ask] [data-novie-end]'); let q = end.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; const foot = document.querySelector('[data-novie-ask] .nt-foot')?.getBoundingClientRect(), low = Math.min(q.getBoundingClientRect().bottom, foot ? foot.top : Infinity, innerHeight); q.scrollTop += end.getBoundingClientRect().top - low - n; }, under);
             const line = await p.locator('[data-novie-ask] .nt-command').evaluate((e) => parseFloat(getComputedStyle(e).lineHeight));
             await to(line * 6); await stands(); check(await off(), `${at} long: "Allow" is off while the end is still to come`);
             await to(line * 0.75); await stands(); check(await off(), `${at} long: and off with the last line not yet up`);
             await to(-line * 0.5); await stands(); check(!await off(), `${at} long: read to its end, "Allow" comes on`);
-            // His letters grow meanwhile: the same words run another way, so the end has to be before him once more.
-            const grow = (to) => p.evaluate((x) => { document.documentElement.style.fontSize = x; }, to), larger = `${16 * SCALE / 100 + 8}px`;
-            await grow(larger); await stands(); check(await off(), `${at} long: with still larger letters "Allow" is off again`);
-            await to(-line * 0.5); await stands(); check(!await off(), `${at} long: and on once the end was before him in those`);
+            const pressed = await allow.evaluate((b) => { b.scrollIntoView({ block: 'center' }); const o = b.getBoundingClientRect(); return o.top >= 0 && o.bottom <= innerHeight && b.contains(document.elementFromPoint((o.left + o.right) / 2, (o.top + o.bottom) / 2)); }); await stands();
+            check(pressed && !await off(), `${at} long: he gets to it, and it stays on`);
+            // His letters grow meanwhile: the same words run another way, so all of them have to be before him once more, from the beginning.
+            const grow = (to) => p.evaluate((x) => { document.documentElement.style.fontSize = x; }, to), larger = 16 * SCALE / 100 + 8, now = line * larger / (16 * SCALE / 100);
+            await to(now * 6); await grow(`${larger}px`); await stands(); check(await off(), `${at} long: with still larger letters "Allow" is off again`);
+            await to(-now * 0.5); await stands(); check(await off(), `${at} long: the end alone is not enough`);
+            await p.evaluate(() => { const begin = document.querySelector('[data-novie-ask] [data-request-start]'); let q = begin.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; q.scrollTop += begin.getBoundingClientRect().top - q.getBoundingClientRect().top - 48; }); await stands();
+            await to(-now * 0.5); await stands(); check(!await off(), `${at} long: read once more from its beginning to its end, it is on`);
             await grow(''); await stands();
           }
           if (name === 'opens') {
@@ -190,7 +194,7 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
               check(end && room >= 60, `${at} ${name}: "No" is one move away (${end}), and the card has the sheet (${room} % of the screen)`);
             }
           }
-          if (name === 'novie') { await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900);
+          if (name === 'novie') { if (!phone) check(await p.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches), `${at} novie: there is a mouse`); await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900);
             // When it was, and "Copy": by a tap on his message, or by pointing at hers.
             const mine = p.locator('[data-novie-message][data-who="him"]').last(), hers = p.locator('[data-novie-message][data-who="novie"]').first(); await hers.waitFor({ timeout: 10000 });
             if (phone) await mine.locator('.msg-u').tap(); else await hers.hover(); await p.clock.runFor(600); await wait(200);
@@ -222,8 +226,8 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
         }
         // The compact setting keeps its lower bar at the normal size, also where the bar has two lines.
         if (phone && ['novie', 'diary'].includes(name)) {
-          const bar = await p.evaluate(() => { const root = document.documentElement, had = [root.style.fontSize, root.dataset.density]; root.style.fontSize = '16px'; root.dataset.density = 'compact'; const h = Math.round(document.querySelector('.top[data-mobile]').getBoundingClientRect().height * 10) / 10; root.style.fontSize = had[0]; if (had[1] === undefined) delete root.dataset.density; else root.dataset.density = had[1]; return h; });
-          if (SCALE !== 100 || process.env.COMPACT) check(bar === 42, `${at} ${name}: compact, the bar is 42 px high (${bar})`);
+          const [low, bar] = await p.evaluate(() => { const root = document.documentElement, top = document.querySelector('.top[data-mobile]'), had = [root.style.fontSize, root.dataset.density], probe = document.createElement('i'); root.style.fontSize = '16px'; root.dataset.density = 'compact'; probe.style.cssText = 'position:absolute;width:1px;height:var(--topbar-h)'; top.append(probe); const both = [probe, top].map((e) => Math.round(e.getBoundingClientRect().height * 10) / 10); probe.remove(); root.style.fontSize = had[0]; if (had[1] === undefined) delete root.dataset.density; else root.dataset.density = had[1]; return both; });
+          if (SCALE !== 100 || process.env.COMPACT) check(low === 42 && bar === 42, `${at} ${name}: compact, the bar is 42 px high (${low}, ${bar})`);
         }
         if (SCALE === 100) { if (SHOTS) fs.writeFileSync(path.join(SHOTS, `text-100-${at}-${name}.json`), JSON.stringify(await p.evaluate(() => [...document.body.querySelectorAll('*')].filter((e) => !e.closest('script, style, wbr')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [`${e.tagName}.${String(e.className?.baseVal ?? e.className).slice(0, 40)}`, [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 20) / 20).join(), s.fontSize, s.lineHeight].join(' | '); })))); return; }
         check(all.seen > 3 && all.small.length === 0, `${at} ${name}: every letter has grown (${all.seen} texts) ${all.small.join(' | ')}`);
@@ -236,7 +240,8 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
   } finally { server.kill(); }
 }
 (async () => {
-  const browser = await chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args: SCALE === 100 ? [] : [`--blink-settings=defaultFontSize=${16 * SCALE / 100}`] });
+  const browser = await chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), // Playwright says by the same switch that there is a mouse, and only one of them counts.
+    args: SCALE === 100 ? [] : [`--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4,defaultFontSize=${16 * SCALE / 100}`] });
   try { const only = (process.env.ONLY || '').split(',').filter(Boolean), of = (pages) => pages.filter(([n]) => !only.length || only.includes(n));
     await Promise.all(VIEWS.map((v) => view(browser, v, of(PAGES)))); await Promise.all(VIEWS.flatMap((v) => of(OVER).map((o) => view(browser, v, [o])))); } finally { await browser.close(); }
   console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);

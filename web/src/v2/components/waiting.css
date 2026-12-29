@@ -5,6 +5,7 @@
   .waiting-line { min-height: calc(44px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
   /* The line has already kept clear of the camera, so the bar under it needs not; put away for want of room, it keeps clear of nothing. */
   [data-shell="phone"] main:not([data-little-room], [data-little-room] *):has(.waiting-line) .top[data-mobile] { min-height: var(--topbar-h); padding-top: 0 }
+  :root[data-density="compact"] [data-shell="phone"] main:not([data-little-room], [data-little-room] *):has(.waiting-line) .top[data-mobile] { height: var(--topbar-h) }
 }
 /* A phone on its side has width to spare and no height: the line stands upright at the edge of the page, the mark and the number, and every room keeps its height.
    #root has already kept clear of the notch at either side (tokens.css). */
