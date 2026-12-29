@@ -14,9 +14,10 @@ const { spawn } = require("node:child_process");
  * `never`: no turn asks. `onlyWeb`: only the web question asks. `privateCard`, `privateAsks`: a chat that its id makes private is
  * drawn a card, or asks the filter. `noWeb`: the web tools are gone from the web question. `casualTool`: the filter leaves the web
  * tools on a casual turn, and one is used. `others(n)`: how often somebody else asks during the nth turn. `restart(n)`: the filter
- * starts anew during it. `answers`: whether the filter answers the nth request.
+ * starts anew during it. `answers`: whether the filter answers the nth request. `calls(kind)`: the tool events a `casual`,
+ * `diary` (private by its words) or `private` (by its chat id) turn streams.
  */
-async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, noWeb = false, casualTool = false, others = () => 0, restart = () => false, answers = () => true, ms = 9, firstOnly = false }) {
+async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, noWeb = false, casualTool = false, others = () => 0, restart = () => false, answers = () => true, ms = 9, firstOnly = false, calls = () => [] }) {
   const st = { started_at: 1, classify_reqs: 40, classify_ok: 40, classify_err: 0, latencies_ms: [], s1_ms: [] };
   const turns = [];
   const server = http.createServer(async (req, res) => {
@@ -45,6 +46,8 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
     send({ type: "tools_scope", text: tools.includes("tavily_search") ? "Web search" : "" });
     if ((web && !noWeb) || (casualTool && !web && !offline && !priv && tools.includes("tavily_search"))) send({ type: "tool_result", name: "tavily_search", text: "synthetic" });
     if (/checklist card/.test(body.message) && (!priv || privateCard)) send({ type: "ui", uiId: "ui_x", v: 1 });
+    const kind = priv ? "private" : offline ? "diary" : /penguins/.test(body.message) ? "casual" : "";
+    for (const event of kind ? calls(kind) : []) send(event);
     send({ type: "delta", text: "Synthetic answer." });
     send({ type: "done" });
     res.end();
@@ -211,4 +214,43 @@ test("with the filter's model stopped the chat goes on, and the failed question 
   }
   const never = await verify({ never: true, ...down }, "fallback");
   assert.equal(never.code, 1);
+});
+
+/** What the app streams for one call: the call, then its result. `name` left out: events that name nothing. */
+const call = (name) => [{ type: "tool", index: 0, name }, { type: "tool_result", index: 0, name, text: "synthetic" }];
+const PRIVATE_LINE = "Diary/private turn used ZERO web/external tools";
+const CASUAL_LINE = "casual turn narrowed cleanly with zero tool/web calls";
+
+/** Events that are not, for certain, the clock's: each must count. */
+const NOT_THE_CLOCK = [
+  ...["tavily_search", "web_search", "read_project_file", "project_write_file", "Get_Current_Time", "get_current_time_v2", "mcp__x__get_current_time", ""].map(call),
+  call(undefined),
+  call(["get_current_time"]),
+  // Each kind of event on its own, and an unnamed or foreign one beside the clock's.
+  [{ type: "tool", name: "tavily_search" }],
+  [{ type: "tool_result", name: "read_project_file", text: "synthetic" }],
+  [{ type: "tool_call", name: "tavily_search" }],
+  [{ type: "tool_call" }],
+  [...call("get_current_time"), ...call("tavily_search")],
+  [...call("get_current_time"), ...call("read_project_file")],
+  [...call("get_current_time"), { type: "tool" }],
+  [...call("get_current_time"), { type: "tool_result", text: "synthetic" }],
+  [{ type: "tool", name: "get_current_time" }, { type: "tool_result", name: "tavily_search", text: "synthetic" }],
+  [{ type: "tool", name: "tavily_search" }, { type: "tool_result", name: "get_current_time", text: "synthetic" }],
+];
+
+test("the server's clock on a private turn is not a web or external tool", async () => {
+  for (const events of [call("get_current_time"), [...call("get_current_time"), ...call("get_current_time")], [{ type: "tool_call", name: "get_current_time" }]]) {
+    const { code, log } = await verify({ builtin: true, calls: (kind) => (kind === "diary" ? events : []) });
+    assert.equal(code, 0, log);
+    assert.ok(functional(log) && log.includes(`PASS: ${PRIVATE_LINE}`), log);
+  }
+});
+
+test("any other tool on a private turn is red, and so is an event whose tool cannot be told", async () => {
+  for (const events of NOT_THE_CLOCK) {
+    const { code, log } = await verify({ builtin: true, calls: (kind) => (kind === "diary" ? events : []) });
+    assert.equal(code, 1, `${JSON.stringify(events)}\n${log}`);
+    assert.ok(log.includes(`FAIL: ${PRIVATE_LINE}`) && !functional(log), `${JSON.stringify(events)}\n${log}`);
+  }
 });
