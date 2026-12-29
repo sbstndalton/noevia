@@ -5,7 +5,7 @@
 // uncovered, Approve and Deny are in view with it, 44 px on a phone, nothing sideways, and a preset cannot recolour it.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-approval-card.cjs
 'use strict';
-const { steady } = require('./steady.cjs');
+const { steady, pressed } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -102,7 +102,7 @@ const ONCE = [
         check(await allow.isDisabled(), `${at} chat, long: turned, both are asked for anew`);
         await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(500);
         for (let i = 0; i < 4 && await way.count(); i += 1) { await way.focus(); await p.keyboard.press('Enter'); await p.waitForTimeout(500); } // to its end, and to its beginning
-        await steady(allow); await (phone ? allow.tap() : allow.click()); await p.waitForTimeout(200);
+        await pressed(allow, { touch: phone }); await p.waitForTimeout(200);
         check(answers.length === sent + 1 && answers[sent].decision === 'approve', `${at} chat, long: after it stood still one press is one answer`);
         await p.goto(`${BASE}/ui-v2.html#/agents`);
       }

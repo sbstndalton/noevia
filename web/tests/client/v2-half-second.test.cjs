@@ -42,10 +42,12 @@ async function stage(d, element) {
   d.w.HTMLElement.prototype.getBoundingClientRect = function () { const y = this.tagName === 'BUTTON' ? w.y : 0; return { x: 0, y, left: 0, top: y, width: 100, height: 44, right: 100, bottom: y + 44 }; };
   w.draw = async (id) => d.mount(await element(d, id, (x) => w.got.push(x)));
   const b = (re) => d.qa('button').find((x) => re.test(x.textContent));
-  const send = (re, type, more = {}) => d.act(async () => { b(re).dispatchEvent(new d.w.MouseEvent(type, { bubbles: true, cancelable: true, ...more })); });
-  w.down = (re) => send(re, 'pointerdown');
-  w.up = (re) => send(re, 'click', { detail: 1 });
-  w.tap = async (re) => { await w.down(re); await w.up(re); };
+  /** `ago`: made so long ago, and heard only now. */
+  const send = (re, type, more = {}, ago = 0) => d.act(async () => { const e = new d.w.MouseEvent(type, { bubbles: true, cancelable: true, ...more }); if (ago) Object.defineProperty(e, 'timeStamp', { value: d.w.performance.now() - ago }); b(re).dispatchEvent(e); });
+  w.down = (re, ago) => send(re, 'pointerdown', {}, ago);
+  w.up = (re, ago) => send(re, 'click', { detail: 1 }, ago);
+  w.tap = async (re, ago) => { await w.down(re, ago); await w.up(re, ago); };
+  w.says = () => d.q('[data-approval="open"] [role="alert"], [data-question] [role="alert"]').textContent;
   w.key = async (re, repeat) => { const e = new d.w.KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }); await d.act(async () => { b(re).dispatchEvent(e); }); return e.defaultPrevented; };
   await w.draw('q1');
   return w;
@@ -91,15 +93,67 @@ for (const [name, [element, once, no, more, [yes, deny, always]]] of Object.entr
     });
   });
 }
-test('his own press moves no button that answers: each has the mark, and the styles let nothing with it shrink (in a real browser: qa/v2-allow-press.cjs)', async () => {
+test('his own press moves no button that answers, nor does the finger on it move a sheet: each has the marks, and the styles let nothing with it shrink (in a real browser: qa/v2-allow-press.cjs)', async () => {
   const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/tokens.css'), 'utf8');
   assert.match(css, /\[data-armed\] \{ transform: none !important; scale: none !important; translate: none !important; rotate: none !important; \}/);
   for (const [name, [element, ...buttons]] of Object.entries(PLACES)) {
     await withDom(server, { role: 'admin' }, async (d) => {
       await stage(d, element);
-      for (const re of buttons.slice(0, 3)) assert.ok(d.qa('button').find((b) => re.test(b.textContent)).hasAttribute('data-armed'), `${name}: ${re}`);
+      for (const re of buttons.slice(0, 3)) assert.ok(d.qa('button').find((b) => re.test(b.textContent)).matches('[data-armed][data-vaul-no-drag]'), `${name}: ${re}`);
     });
   }
+});
+const NOT_COUNTED = /^That press didn’t count: .*Nothing was allowed\. Press it once more\.$/;
+for (const [name, [element, once, no, more]] of Object.entries(PLACES)) {
+  test(`${name}: a press that comes too early says that it did not count; an answer that counts, "no" too, takes that back`, async () => {
+    await withDom(server, { role: 'admin' }, async (d) => {
+      const w = await stage(d, element);
+      assert.equal(w.says(), '');
+      for (const [again, answers] of [[once, 1], [no, 2], [more, 3]]) {
+        if (answers === 1) await w.tap(once); else { w.y += 60; await w.tap(once); }
+        assert.match(w.says(), NOT_COUNTED);
+        await d.settle(1100); await w.tap(again);
+        assert.deepEqual([w.got.length, w.says()], [answers, ''], String(again));
+      }
+      w.y += 60; await w.tap(once); await w.draw('q2');
+      assert.equal(w.says(), '', 'another question');
+    });
+  });
+  test(`${name}: a press counts from when it was made, not from when a page that hung hears of it`, async () => {
+    await withDom(server, { role: 'admin' }, async (d) => {
+      const w = await stage(d, element);
+      await d.settle(700);
+      await w.tap(once, 600);
+      assert.deepEqual(w.got, [], 'made a tenth of a second after the button came');
+      assert.match(w.says(), NOT_COUNTED);
+      await w.tap(once, 20);
+      assert.equal(w.got.length, 1);
+    });
+  });
+}
+test('the time of a press: counted from the opening of the page, or from 1970; what makes no sense is taken as just now', async () => {
+  const { pressedAgo } = await server.ssrLoadModule('/src/v2/lib/answer-guard.ts');
+  const now = 5000, wall = 1798530000000;
+  assert.deepEqual([4990, 4300, 5000, 5000.4].map((t) => Math.round(pressedAgo(t, now, wall))), [10, 700, 0, 0]);
+  assert.deepEqual([wall - 10, wall - 700].map((t) => pressedAgo(t, now, wall)), [10, 700]);
+  for (const t of [0, -3, NaN, undefined, 9000, wall + 90000, wall - 90000]) assert.equal(pressedAgo(t, now, wall), 0, String(t));
+  assert.equal(pressedAgo(10, 100000, wall), 0, 'older than a minute is another clock');
+});
+test('the question in Code: a press on what is off, because it was not read, says so and leads there; read, it says so no longer', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { Question } = await d.ssr('/src/v2/components/Question.tsx'), got = [], led = [];
+    const a = (label, x) => ({ label, onAnswer: () => got.push(x) }), said = () => d.q('[data-question] [role="alert"]').textContent;
+    const draw = (unread) => d.mount(E(d, Question, { id: 'q', title: 'Run?', busy: false, unread, approve: a('Allow once', 'yes'), decline: a('Decline', 'no'), more: a('Allow for this task', 'all') }));
+    await draw({ label: 'It goes on below', onRead: () => led.push(said()) });
+    for (const which of ['approve', 'more']) {
+      led.length = 0;
+      assert.equal(d.q(`[data-answer="${which}"]`).disabled, true);
+      await d.click(d.q(`[data-answer-around="${which}"]`));
+      assert.deepEqual([got, led, said()], [[], ['Read it to the end first.'], 'Read it to the end first.'], which);
+    }
+    await draw(undefined);
+    assert.equal(said(), '');
+  });
 });
 test('half a second in the app', () => {
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/lib/answer-guard.ts'), 'utf8'), /ARM = \{ ms: 500 \}/);
