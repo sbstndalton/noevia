@@ -68,6 +68,11 @@ const look = (page) => page.evaluate(() => {
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5; }).map((e) => (e.getAttribute('aria-label') || e.textContent).slice(0, 20)),
     bar: bar && { ids: [...bar.querySelectorAll('[data-phone-tab]')].map((b) => b.dataset.phoneTab), lit: [...bar.querySelectorAll('[aria-current]')].map((b) => b.dataset.phoneTab), box: box(bar), text: [...bar.querySelectorAll('.one-word')].map((e) => e.textContent) },
     end: end.map(box), under,
+    // No outlines: a border with a width and a colour, or a shadow that is a ring, on anything that is the navigation's.
+    lines: [...document.querySelectorAll('[data-one-bar], .one-pill, [data-one-bar] button, .hb, .one-side, .one-side > *, [data-one-place], [data-one-places], [data-one-line], [data-phone-menu], .phone-page, main .top')].filter(seen).filter((e) => {
+      const c = getComputedStyle(e), clear = (x) => x === 'transparent' || /,\s*0\)$|\/\s*0\)$/.test(x);
+      return ['Top', 'Right', 'Bottom', 'Left'].some((s) => parseFloat(c[`border${s}Width`]) > 0 && c[`border${s}Style`] !== 'none' && !clear(c[`border${s}Color`])) || c.boxShadow.split(/,(?![^(]*\))/).some((x) => { const n = x.replace(/[\w-]+\([^)]*\)/g, '').match(/-?[\d.]+px/g) ?? []; return n.length === 4 && parseFloat(n[2]) === 0 && parseFloat(n[3]) > 0; });
+    }).map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`),
     old: document.querySelectorAll('[data-slim-menu], .second-menu, nav.tabbar:not(.one-bar)').length,
   };
 });
@@ -81,6 +86,7 @@ async function walk(browser, size) {
     await page.waitForTimeout(350);
     const l = await look(page);
     check(l.over <= 0 && l.cut.length === 0 && l.out.length === 0 && !l.overlap, `${at}: ${what}: nothing is cut, on top of another or wider than the window`, { over: l.over, cut: l.cut, out: l.out, overlap: l.overlap });
+    check(l.lines.length === 0, `${at}: ${what}: no outlines`, l.lines);
     if (touch) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
     check(l.under.length === 0, `${at}: ${what}: nothing lies under the header's end`, l.under);
     check(l.old === 0, `${at}: ${what}: nothing of the old navigation`, l.old);
