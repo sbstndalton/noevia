@@ -1,6 +1,6 @@
 // A further device for Novie (data/novie-keys.ts): on the new one the number, on one that opens her the card that asks for it, everywhere the notice that a key was added,
 // and the list of what opens her. What a device calls itself comes from one that isn't let in yet: plain text, set apart from the page's own words.
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { KeyRound, Plus } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
@@ -88,7 +88,7 @@ function Number({ mine, keys }: { mine: Extract<Mine, { how: 'waiting' }>; keys:
 }
 
 /** What a device calls itself. */
-const Name = ({ name }: { name: string | null }) => { const t = useT(); return name ? <bdi className="nt-name">{showDirectionControls(name)}</bdi> : <>{t('novie.keys.noName')}</>; };
+export const Name = ({ name }: { name: string | null }) => { const t = useT(); return name ? <bdi className="nt-name">{showDirectionControls(name)}</bdi> : <>{t('novie.keys.noName')}</>; };
 
 /** On a device that opens her, above the talk: a new one asks, how that ended, and that a key was added. */
 export function NewDevice({ keys }: { keys: NovieKeys }) {
@@ -146,7 +146,7 @@ function Card({ asking, keys }: { asking: Asking; keys: NovieKeys }) {
 }
 
 /** Everything that opens her, opened from her menu. */
-export function HerKeys({ keys }: { keys: NovieKeys }) {
+export function HerKeys({ keys, children }: { keys: NovieKeys; /** What else opens her, and what is open. */ children?: ReactNode }) {
   const t = useT();
   const { keys: held, listed } = useKeys(keys);
   return (
@@ -162,6 +162,7 @@ export function HerKeys({ keys }: { keys: NovieKeys }) {
             ))}
           </ul>
           <p className="nt-left">{t('novie.keys.remove')}</p>
+          {children}
         </NovieView>
       )}
     </Dialog>

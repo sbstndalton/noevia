@@ -260,6 +260,8 @@ async fn the_examples_of_the_format_are_understood() {
             "picture" => "picture",
             "made" => "made",
             "add_key" => "add_key",
+            "password" => "password",
+            "sessions" => "sessions",
             "things" => "things",
             "thing" => "thing",
             "thing-set" => "thing-set",
@@ -348,9 +350,10 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(json!(retry_after), line["retry_after"]);
         assert_eq!(events[0].for_page().unwrap()["left"], line["left"]);
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
+        assert_eq!(events[0].for_page().unwrap()["why"], line["why"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 21);
+    assert_eq!(words.len(), 27);
 }
 
 /// The worked values of the format, and nothing but the five known fields.

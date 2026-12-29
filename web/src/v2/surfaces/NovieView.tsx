@@ -12,7 +12,7 @@ export const BehindContext = createContext<Behind>(null);
 
 /** Where the question or the card stands: in view, and with the focus, for a keyboard and a screen reader. false: it is gone meanwhile. */
 function lead(): boolean {
-  const el = document.querySelector<HTMLElement>('[data-novie-ask]') ?? document.querySelector<HTMLElement>('[data-novie-new-device]'), talk = el?.closest<HTMLElement>('.nt-scroll');
+  const el = document.querySelector<HTMLElement>('[data-novie-ask]') ?? document.querySelector<HTMLElement>('[data-novie-new-device], [data-novie-needs="device"]'), talk = el?.closest<HTMLElement>('.nt-scroll');
   if (el && talk) talk.scrollTop = el.offsetTop - 24;
   el?.focus({ preventScroll: true });
   return !!el;
