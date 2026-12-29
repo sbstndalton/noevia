@@ -146,6 +146,11 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             await to(line * 6); await stands(); check(await off(), `${at} long: "Allow" is off while the end is still to come`);
             await to(line * 0.75); await stands(); check(await off(), `${at} long: and off with the last line not yet up`);
             await to(-line * 0.5); await stands(); check(!await off(), `${at} long: read to its end, "Allow" comes on`);
+            // His letters grow meanwhile: the same words run another way, so the end has to be before him once more.
+            const grow = (to) => p.evaluate((x) => { document.documentElement.style.fontSize = x; }, to), larger = `${16 * SCALE / 100 + 8}px`;
+            await grow(larger); await stands(); check(await off(), `${at} long: with still larger letters "Allow" is off again`);
+            await to(-line * 0.5); await stands(); check(!await off(), `${at} long: and on once the end was before him in those`);
+            await grow(''); await stands();
           }
           if (name === 'opens') {
             // What opens her, with the password being changed and the list of what is open.
