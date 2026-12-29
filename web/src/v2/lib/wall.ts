@@ -35,8 +35,9 @@ const bare = (to: string) => [...to].filter((c) => c > ' ').join('');
 const onlyPoints = (to: string) => /^data:image\/(?:png|jpe?g|gif|webp|avif)[;,]/i.test(bare(to));
 /** What a film or a sound of hers may play. */
 const onlyPlays = (e: Element, to: string) => /^(?:audio|video|source)$/i.test(e.localName) && /^data:(?:audio|video)\/[\w.-]+[;,]/i.test(bare(to));
-/** Every address in a `srcset`, taken apart as a browser does; one bad one and all of it goes. */
-const allPoints = (set: string) => [...set.matchAll(/[\s,]*(\S*[^\s,])(?:,+|\s*[^,]*,?)/g)].every((m) => onlyPoints(m[1]!));
+/** Every address in a `srcset`, taken apart as a browser does; one bad one and all of it goes. One with a bracket goes too: a browser finds the
+    next address elsewhere then. */
+const allPoints = (set: string) => !/[()]/.test(set) && [...set.matchAll(/[\s,]*(\S*[^\s,])(?:,+|\s*[^,]*,?)/g)].every((m) => onlyPoints(m[1]!));
 /** A place in the page itself, or the picture of a drawing's own <image>: only SVG's, for in MathML the same name is a link. */
 const inside = (e: Element, to: string) => to.trim().startsWith('#') || (e.namespaceURI === 'http://www.w3.org/2000/svg' && /^(image|feimage)$/i.test(e.localName) && onlyPoints(to));
 /** The addresses a picture can have. What isn't points could not be loaded anyway, and a drawing inside a page has no other way to be shown. */
@@ -86,23 +87,22 @@ export function pointsOf(width: string | null, height: string | null, viewBox: s
   return { w: Math.max(1, Math.floor(to.w * less)), h: Math.max(1, Math.floor(to.h * less)), own };
 }
 
-/** What the finished points are like: nothing at all, one colour from side to side, and a number that is another one as soon as a point is. */
-export interface Seen { clear: boolean; one: boolean; sum: number }
+/** What the finished points are like: nothing at all, or one colour from side to side. */
+export interface Seen { clear: boolean; one: boolean }
 /** Every point, in strips, so that a phone needn't hold them twice. The outermost two may be blended with nothing and don't count for the colour. */
 function lookAt(pen: CanvasRenderingContext2D, w: number, h: number): Seen {
   const EDGE = w > 8 && h > 8 ? 2 : 0, ROWS = 256;
-  let clear = true, one = true, sum = 0x811c9dc5, first: number | null = null;
+  let clear = true, one = true, first: number | null = null;
   for (let top = 0; top < h; top += ROWS) {
     const rows = Math.min(ROWS, h - top), points = new Uint32Array(pen.getImageData(0, top, w, rows).data.buffer);
     for (let i = 0; i < points.length; i += 1) {
       const p = points[i]!, x = i % w, y = top + (i - x) / w;
-      sum = Math.imul(sum ^ p, 0x01000193);
       if (p) clear = false;
       if (!one || x < EDGE || y < EDGE || x >= w - EDGE || y >= h - EDGE) continue;
       if (first === null) first = p; else if (p !== first) one = false;
     }
   }
-  return { clear, one, sum };
+  return { clear, one };
 }
 
 /** What draws; a test has no canvas and puts its own here. Both throw when the browser can't, or won't give the points back. */
@@ -124,16 +124,14 @@ export const easel = {
       return good(lookAt(pen, w, h)) ? canvas.toDataURL('image/png') : null;
     } finally { canvas.width = 0; canvas.height = 0; } // an iPhone keeps the memory of a canvas for long otherwise
   },
-  rest: (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); }),
 };
-const PART = 'rect, circle, ellipse, line, polyline, polygon, path, text, image, use, foreignObject', UNSEEN = 'defs, clipPath, mask, symbol, pattern, marker', TRIES = 5;
+const PART = 'rect, circle, ellipse, line, polyline, polygon, path, text, image, use, foreignObject', UNSEEN = 'defs, clipPath, mask, symbol, pattern, marker';
 
 /** What is shown of a drawing is a photograph of it: points in a PNG, drawn once from an image that is never in the page. So nothing of hers is in what he sees, whatever he
     or the browser does with it, and there is no rule for cleaning that something could get around. When there is none it is null, and never the drawing itself. (An address
     in `data:`, for the app's own policy lets no picture come from `blob:`.)
     A drawing that moves stands still, at its beginning. When nothing is to be seen there (it fades in), there is no photograph: an empty sheet would say that she drew
-    nothing. A part that only comes later can't be told from one that isn't there. Some browsers draw before the pictures inside a drawing are ready: it is compared with
-    the same without them, tried again, and given up when they don't come. */
+    nothing. A part that only comes later can't be told from one that isn't there. */
 export async function asPicture(code: string, sharp = globalThis.devicePixelRatio): Promise<string | null> {
   try {
     const doc = new DOMParser().parseFromString(sourceOf(code), 'image/svg+xml'), svg = doc.documentElement;
@@ -141,21 +139,9 @@ export async function asPicture(code: string, sharp = globalThis.devicePixelRati
     const { w, h, own } = pointsOf(svg.getAttribute('width'), svg.getAttribute('height'), svg.getAttribute('viewBox'), sharp);
     if (!svg.hasAttribute('viewBox')) svg.setAttribute('viewBox', `0 0 ${own.w} ${own.h}`);
     svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
-    const words = () => new XMLSerializer().serializeToString(svg), whole = words();
-    const parts = [...svg.querySelectorAll(PART)].filter((e) => !e.closest(UNSEEN)).length, pictures = svg.querySelectorAll('image, feImage');
-    let without: number | null = null;
-    if (pictures.length) {
-      for (const p of pictures) p.remove();
-      await easel.paint(await easel.load(words()), w, h, (seen) => { without = seen.sum; return false; });
-    }
-    const image = await easel.load(whole);
-    for (let n = 1; n <= TRIES; n += 1) {
-      let missing = false;
-      const png = await easel.paint(image, w, h, (seen) => { missing = seen.sum === without; return !missing && !seen.clear && !(seen.one && parts > 1); });
-      if (png !== null) return png.startsWith('data:image/png;base64,') ? png : null;
-      if (!missing) return null;
-      await easel.rest(100 * n);
-    }
-    return null;
+    const parts = [...svg.querySelectorAll(PART)].filter((e) => !e.closest(UNSEEN)).length;
+    const png = await easel.paint(await easel.load(new XMLSerializer().serializeToString(svg)), w, h, (seen) => !seen.clear && !(seen.one && parts > 1));
+    if (png === null) return null;
+    return png.startsWith('data:image/png;base64,') ? png : null;
   } catch { return null; }
 }

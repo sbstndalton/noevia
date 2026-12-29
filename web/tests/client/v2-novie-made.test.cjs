@@ -95,7 +95,7 @@ test('words are shown as words, all of them can be copied, and nothing in them b
 test('a web page and a drawing stand only behind the wall, without scripts; a picture is large; the name decides nothing', async () => {
   const evil = '<h1 style="color:red">Lemons</h1><script>window.__bad=1</script><a href="//x.y">out</a>', svg = '<svg viewBox="0 0 9 9" onload="window.__bad=1"><a href="//x.y"><circle r="4"/></a></svg>';
   await withDom(server, {}, async (d) => {
-    const { walled, easel, MOST } = await d.ssr('/src/v2/lib/wall.ts'), drawn = []; easel.load = async (from) => from; easel.paint = async (from, w, h, good) => { drawn.push([from, w, h]); if (/refuse/.test(from)) throw new Error('no'); return !good({ clear: false, one: false, sum: 1 }) ? null : /half/.test(from) ? `data:image/svg+xml,${from}` : 'data:image/png;base64,AAAA'; };
+    const { walled, easel, MOST } = await d.ssr('/src/v2/lib/wall.ts'), drawn = []; easel.load = async (from) => from; easel.paint = async (from, w, h, good) => { drawn.push([from, w, h]); if (/refuse/.test(from)) throw new Error('no'); return !good({ clear: false, one: false }) ? null : /half/.test(from) ? `data:image/svg+xml,${from}` : 'data:image/png;base64,AAAA'; };
     const m = madeUp([file(1, 'holiday.png', 'text/html', evil), file(2, 'lemon.svg', 'image/svg+xml', svg), file(3, 'page.html', 'text/plain', evil), file(4, 'lemon.txt', 'image/png', LEMON),
       file(5, 'lies.png', 'image/png', evil, { as: 'text/plain; charset=utf-8' }), file(6, 'lies.html', 'text/html', LEMON, { as: 'image/png' }), file(7, 'big.html', 'text/html', `<p>${'a'.repeat(MOST)}`), file(8, 'no.svg', 'image/svg+xml', '<svg viewBox="0 0 9 9"><!-- refuse --></svg>'), file(9, 'half.svg', 'image/svg+xml', '<svg viewBox="0 0 9 9"><!-- half --></svg>'), file(10, 'broken.svg', 'image/svg+xml', '<svg><g></svg>')]);
     await page(d, m);
@@ -170,19 +170,16 @@ test('a drawing keeps its proportions, is sharp, and never has more points than 
   });
 });
 
-test('an empty sheet is no photograph, and one whose pictures did not come is none either', async () => {
+test('an empty sheet is no photograph; a picture inside that is covered or can not be loaded spoils nothing', async () => {
   await withDom(server, {}, async (d) => {
     globalThis.DOMParser = d.w.DOMParser; globalThis.XMLSerializer = d.w.XMLSerializer;
-    const { asPicture, easel } = await d.ssr('/src/v2/lib/wall.ts'), PNG = 'data:image/png;base64,AAAA', rests = [];
-    let looks; easel.load = async (from) => from; easel.rest = async (ms) => { rests.push(ms); };
-    const of = async (inner, ...seen) => { looks = 0; rests.length = 0; easel.paint = async (from, _w, _h, good) => (good({ clear: false, one: false, sum: 7, ...seen[Math.min(looks++, seen.length - 1)], from }) ? PNG : null); return asPicture(`<svg viewBox="0 0 9 9">${inner}</svg>`, 1); };
+    const { asPicture, easel } = await d.ssr('/src/v2/lib/wall.ts'), PNG = 'data:image/png;base64,AAAA';
+    let looks; easel.load = async (from) => from;
+    const of = async (inner, seen) => { looks = 0; easel.paint = async (_from, _w, _h, good) => { looks += 1; return good({ clear: false, one: false, ...seen }) ? PNG : null; }; return asPicture(`<svg viewBox="0 0 9 9">${inner}</svg>`, 1); };
     const two = '<rect width="9" height="9"/><text>Hi</text>';
     assert.equal(await of(two, {}), PNG); assert.equal(await of(two, { clear: true, one: true }), null, 'nothing at all'); assert.equal(await of(two, { one: true }), null, 'one colour, though it has parts');
     assert.equal(await of('<rect width="9" height="9"/>', { one: true }), PNG, 'a sheet of one colour that she drew'); assert.equal(await of('<defs><path id="a"/><path id="b"/></defs><rect width="9" height="9"/>', { one: true }), PNG, 'what is only kept for use is no part'); assert.equal(looks, 1);
-    const pic = `${two}<image href="data:image/png;base64,AA=="/>`;
-    assert.equal(await of(pic, { sum: 1 }, { sum: 2 }), PNG); assert.deepEqual([looks, rests], [2, []]);
-    assert.equal(await of(pic, { sum: 1 }, { sum: 1 }, { sum: 1 }, { sum: 2 }), PNG, 'they came a moment later'); assert.equal(rests.length, 2);
-    assert.equal(await of(pic, { sum: 1 }), null, 'they never came'); assert.equal(rests.length, 5);
+    for (const pic of ['<image href="https://x.y/a.png"/>', '<image href="data:image/png;base64,AA=="/><rect width="9" height="9"/>', '<image/>']) { assert.equal(await of(`${pic}${two}`, {}), PNG, pic); assert.equal(looks, 1); }
   });
 });
 
