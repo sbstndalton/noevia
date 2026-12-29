@@ -278,7 +278,12 @@ pub fn tell(account: &str, kind: Kind, at_ms: i64) {
 impl Service {
     /// Construct a new notices service and ensure its table exists in `UI_DATA_DIR/cowork.db`.
     pub fn new(settings: Settings, data_dir: &Path) -> Result<Arc<Self>, StoreErr> {
-        Self::new_with_policy(settings, data_dir, Policy::standard(), Duration::from_millis(500))
+        Self::new_with_policy(
+            settings,
+            data_dir,
+            Policy::standard(),
+            Duration::from_millis(500),
+        )
     }
 
     pub fn new_with_policy(
@@ -323,22 +328,14 @@ impl Service {
         let account = novie_tab.account().to_owned();
         let timing = DoorTiming::default();
         crate::egress::spawn_in_context(async move {
-            run_door_listener(
-                svc,
-                account,
-                timing,
-                move |after| {
-                    let s = novie_tab.clone();
-                    let wait = timing.wait;
-                    async move {
-                        let news = crate::novie_tab::door::news(&s, after.as_ref(), wait).await?;
-                        Ok((
-                            news.mark,
-                            news.at.and_then(|t| t.timestamp_ms()),
-                        ))
-                    }
-                },
-            )
+            run_door_listener(svc, account, timing, move |after| {
+                let s = novie_tab.clone();
+                let wait = timing.wait;
+                async move {
+                    let news = crate::novie_tab::door::news(&s, after.as_ref(), wait).await?;
+                    Ok((news.mark, news.at.and_then(|t| t.timestamp_ms())))
+                }
+            })
             .await;
         });
     }
@@ -394,7 +391,12 @@ impl Service {
     }
 
     /// Read-only suppression check: never stamps `last_sent` before a push actually succeeds.
-    fn check_suppressed(&self, account: &str, kind: Kind, now_ms: i64) -> (Option<&'static str>, Option<i64>) {
+    fn check_suppressed(
+        &self,
+        account: &str,
+        kind: Kind,
+        now_ms: i64,
+    ) -> (Option<&'static str>, Option<i64>) {
         let Ok(p) = self.presence.lock() else {
             return (None, None);
         };
@@ -417,7 +419,13 @@ impl Service {
 
     /// Stamp `last_sent` only after at least one push service accepted the notice, and only if
     /// `mark_here` did not arrive while sending was in flight.
-    fn record_sent_if_unchanged(&self, account: &str, kind: Kind, now_ms: i64, here_before: Option<i64>) {
+    fn record_sent_if_unchanged(
+        &self,
+        account: &str,
+        kind: Kind,
+        now_ms: i64,
+        here_before: Option<i64>,
+    ) {
         if kind == Kind::Test {
             return;
         }
@@ -454,8 +462,10 @@ impl Service {
             let delay = DEVICE_BACKOFF_INITIAL_MS
                 .saturating_mul(1i64 << shift)
                 .min(DEVICE_BACKOFF_MAX_MS);
-            p.device_backoff
-                .insert(device_id.to_owned(), (failures, now_ms.saturating_add(delay)));
+            p.device_backoff.insert(
+                device_id.to_owned(),
+                (failures, now_ms.saturating_add(delay)),
+            );
         }
     }
 
@@ -560,12 +570,7 @@ impl Service {
     /// Deliver one notice to one device: validate endpoint, resolve ONCE and pin checked address,
     /// encrypt with fixed-length `aes128gcm`, sign VAPID ES256, at most [`MAX_ATTEMPTS`] tries,
     /// zero redirects.
-    pub async fn send_to_device(
-        &self,
-        device: &Device,
-        kind: Kind,
-        now_ms: i64,
-    ) -> SendOutcome {
+    pub async fn send_to_device(&self, device: &Device, kind: Kind, now_ms: i64) -> SendOutcome {
         let Ok(url) = self.policy.parse(&device.endpoint) else {
             self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::BadEndpoint;
@@ -675,7 +680,12 @@ pub async fn run_door_listener<F, Fut>(
     mut ask_news: F,
 ) where
     F: FnMut(Option<crate::novie_tab::door::Id>) -> Fut,
-    Fut: Future<Output = Result<(Option<crate::novie_tab::door::Id>, Option<i64>), crate::novie_tab::door::Refusal>>,
+    Fut: Future<
+        Output = Result<
+            (Option<crate::novie_tab::door::Id>, Option<i64>),
+            crate::novie_tab::door::Refusal,
+        >,
+    >,
 {
     let mut state = DoorMark::Unasked;
     let mut door_down = false;
@@ -799,7 +809,10 @@ fn note_log(kind: Kind, outcome: &str, devices: usize) {
 pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     app.notices.as_ref()?;
     let path = req.uri().path();
-    let matches = path == PREFIX || path.strip_prefix(PREFIX).is_some_and(|r| r.starts_with('/'));
+    let matches = path == PREFIX
+        || path
+            .strip_prefix(PREFIX)
+            .is_some_and(|r| r.starts_with('/'));
     matches.then(|| creds(req.method(), req.headers()))
 }
 
@@ -826,7 +839,12 @@ struct HereBody {
     kind: String,
 }
 
-fn offered_kinds(app: &App, user_id: &str, user_role: Role, account_role: Role) -> Vec<&'static str> {
+fn offered_kinds(
+    app: &App,
+    user_id: &str,
+    user_role: Role,
+    account_role: Role,
+) -> Vec<&'static str> {
     let may_novie = user_role == Role::Admin
         && account_role == Role::Admin
         && app
@@ -880,8 +898,10 @@ fn empty(status: StatusCode) -> Response<Body> {
     let mut res = Response::new(Body::empty());
     *res.status_mut() = status;
     reply::security_headers(res.headers_mut(), true);
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     res
 }
 
@@ -928,14 +948,18 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             let uid = user_id.clone();
             let devices = match svc.store_op(move |s| s.list_devices(&uid, now_ms)).await {
                 Ok(d) => d,
-                Err(_) => return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Store error", true),
+                Err(_) => {
+                    return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Store error", true)
+                }
             };
             let list: Vec<Value> = devices
                 .into_iter()
                 .map(|d| {
                     let (state_str, since) = match d.state {
                         DeviceState::Ok => ("ok", None),
-                        DeviceState::Failing { since_ms } => ("failing", Some(fmt_rfc3339(since_ms))),
+                        DeviceState::Failing { since_ms } => {
+                            ("failing", Some(fmt_rfc3339(since_ms)))
+                        }
                     };
                     let mut obj = json!({
                         "id": d.id,

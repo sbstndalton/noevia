@@ -10,8 +10,10 @@
 //! - Stores NO notice history.
 
 use rand_core::{OsRng, RngCore};
-use server_store::rusqlite::{self, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use server_auth::identity::IDLE_MS;
+use server_store::rusqlite::{
+    self, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
+};
 use std::path::{Path, PathBuf};
 
 /// Maximum number of push devices per account.
@@ -156,7 +158,10 @@ impl Store {
                AND (s.last_seen_at + ?4) > ?3
              ORDER BY p.created_at ASC, p.id ASC",
         )?;
-        let rows = stmt.query_map(params![user_id, &self.vapid_fp, now_ms, IDLE_MS as i64], row_to_device)?;
+        let rows = stmt.query_map(
+            params![user_id, &self.vapid_fp, now_ms, IDLE_MS as i64],
+            row_to_device,
+        )?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 

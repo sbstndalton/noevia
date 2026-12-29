@@ -5,6 +5,7 @@
 //!   Sources:
 //!   - https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers
 //!   - https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/
+//!
 //!   NOTE for Security review: Apple/WebKit's "Meet Web Push" post also says servers that tightly
 //!   manage endpoints should allow any subdomain of `push.apple.com` (`*.push.apple.com`). This list
 //!   intentionally keeps `web.push.apple.com` alone until Security says otherwise.
@@ -136,7 +137,7 @@ impl Policy {
         let port = url.port_or_known_default().ok_or(ResolveErr::Refused)?;
         match url.host() {
             Some(Host::Ipv4(ip)) if self.allow_loopback_http && ip.is_loopback() => {
-                return Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]);
+                Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)])
             }
             Some(Host::Domain(host)) => {
                 if !is_allowed_host(host) {
@@ -233,10 +234,11 @@ pub fn is_allowed_host_by(rules: &[HostRule], host: &str) -> bool {
     if host.is_empty() || !host.is_ascii() || host.ends_with('.') {
         return false;
     }
-    if host
-        .split('.')
-        .any(|label| label.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("xn--")))
-    {
+    if host.split('.').any(|label| {
+        label
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+    }) {
         return false;
     }
     rules.iter().any(|rule| matches_rule(*rule, host))
@@ -302,7 +304,8 @@ impl reqwest::dns::Resolve for PinnedResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "refused: unpinned push host",
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
             Ok(iter)

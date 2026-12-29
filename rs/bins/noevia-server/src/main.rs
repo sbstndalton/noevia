@@ -125,7 +125,10 @@ fn ensure_vapid_key_cli(
 ) -> ExitCode {
     let explicit = args.next();
     if args.next().is_some() {
-        let _ = writeln!(err, "usage: noevia-server --ensure-vapid-key [absolute-path]");
+        let _ = writeln!(
+            err,
+            "usage: noevia-server --ensure-vapid-key [absolute-path]"
+        );
         return ExitCode::from(2);
     }
     let path = if let Some(p) = explicit.filter(|s| !s.is_empty()) {

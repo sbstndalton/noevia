@@ -200,7 +200,9 @@ pub fn ensure_key_file(path: &Path) -> Result<Ensured, &'static str> {
     if !path.is_absolute() {
         return Err("key file path must be absolute");
     }
-    let parent = path.parent().ok_or("key file path has no parent directory")?;
+    let parent = path
+        .parent()
+        .ok_or("key file path has no parent directory")?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -318,7 +320,9 @@ fn hkdf_expand_le32(prk: &[u8; 32], info: &[u8], len: usize) -> Result<Vec<u8>, 
     mac.update(info);
     mac.update(&[0x01]);
     let out = mac.finalize().into_bytes();
-    Ok(out[..len].to_vec())
+    out.get(..len)
+        .map(<[u8]>::to_vec)
+        .ok_or("hkdf expand failed")
 }
 
 /// Derive the RFC 8291 / RFC 8188 content encryption key (16 bytes) and nonce (12 bytes).
@@ -345,7 +349,11 @@ fn derive_cek_and_nonce(
     // CEK = HKDF-Expand(PRK, "Content-Encoding: aes128gcm\0", 16)
     // NONCE = HKDF-Expand(PRK, "Content-Encoding: nonce\0", 12)
     let prk = Zeroizing::new(hkdf_extract(salt, &ikm)?);
-    let cek_vec = Zeroizing::new(hkdf_expand_le32(&prk, b"Content-Encoding: aes128gcm\0", 16)?);
+    let cek_vec = Zeroizing::new(hkdf_expand_le32(
+        &prk,
+        b"Content-Encoding: aes128gcm\0",
+        16,
+    )?);
     let nonce_vec = hkdf_expand_le32(&prk, b"Content-Encoding: nonce\0", 12)?;
     let mut cek = Zeroizing::new([0u8; 16]);
     cek.copy_from_slice(&cek_vec);
@@ -404,8 +412,13 @@ pub fn encrypt_aes128gcm_with(
     )?;
     // RFC 8188 single final record: plaintext || 0x02 || zero padding to fixed padded_len.
     let mut padded = Zeroizing::new(vec![0u8; padded_len]);
-    padded[..plaintext.len()].copy_from_slice(plaintext);
-    padded[plaintext.len()] = 0x02;
+    padded
+        .get_mut(..plaintext.len())
+        .ok_or("plaintext too long")?
+        .copy_from_slice(plaintext);
+    *padded
+        .get_mut(plaintext.len())
+        .ok_or("plaintext too long")? = 0x02;
 
     let cipher =
         <Aes128Gcm as KeyInit>::new_from_slice(cek.as_slice()).map_err(|_| "cipher init failed")?;
@@ -414,8 +427,7 @@ pub fn encrypt_aes128gcm_with(
         .encrypt_in_place_detached(nonce, &[], padded.as_mut())
         .map_err(|_| "encryption failed")?;
 
-    let mut out =
-        Vec::with_capacity(SALT_BYTES + 4 + 1 + PUBLIC_KEY_BYTES + padded.len() + 16);
+    let mut out = Vec::with_capacity(SALT_BYTES + 4 + 1 + PUBLIC_KEY_BYTES + padded.len() + 16);
     out.extend_from_slice(salt);
     out.extend_from_slice(&RECORD_SIZE.to_be_bytes());
     out.push(PUBLIC_KEY_BYTES as u8);
@@ -437,15 +449,17 @@ pub fn decrypt_aes128gcm(
         return Err("body too short");
     }
     let mut salt = [0u8; SALT_BYTES];
-    salt.copy_from_slice(&body[..SALT_BYTES]);
-    let _rs = u32::from_be_bytes([body[16], body[17], body[18], body[19]]);
-    let idlen = body[20] as usize;
+    salt.copy_from_slice(body.get(..SALT_BYTES).ok_or("body too short")?);
+    let idlen = usize::from(*body.get(20).ok_or("bad header")?);
     if idlen != PUBLIC_KEY_BYTES || body.len() < 21 + idlen + 17 {
         return Err("bad header");
     }
     let mut as_public = [0u8; PUBLIC_KEY_BYTES];
-    as_public.copy_from_slice(&body[21..21 + PUBLIC_KEY_BYTES]);
-    let ciphertext = &body[21 + PUBLIC_KEY_BYTES..];
+    as_public.copy_from_slice(
+        body.get(21..21 + PUBLIC_KEY_BYTES)
+            .ok_or("bad header")?,
+    );
+    let ciphertext = body.get(21 + PUBLIC_KEY_BYTES..).ok_or("bad header")?;
 
     let as_pk = PublicKey::from_sec1_bytes(&as_public).map_err(|_| "invalid as public key")?;
     let shared = diffie_hellman(ua_secret.to_nonzero_scalar(), as_pk.as_affine());
