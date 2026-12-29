@@ -1,5 +1,6 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 import { cn } from '../lib/utils';
+import '../look.css';
 import './her-button.css';
 
 /**
