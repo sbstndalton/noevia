@@ -58,6 +58,12 @@ async function page(d, m, { wide = true } = {}) {
   return { tab, button, pane, look, open: async () => { await d.click(button()); await d.act(() => tick(20)); }, rows: () => d.qa('[data-novie-log-row]').map((r) => r.querySelector('p').textContent.replace(/\s+/g, ' ').trim()), five: () => d.act(() => m.five()) };
 }
 
+/** Her talk without the page drawn: the log as the page would hold it. */
+async function bare(d, m) {
+  const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = new NovieTab('u1', m.deps); await tab.open(); await tick(20); tab.log.show(); await tick(20);
+  const log = () => tab.log.snapshot(); return { tab, log, ids: () => log().rows.map((x) => x.entry), five: () => m.five(), older: async () => { await tab.log.loadOlder(); await tick(10); } };
+}
+
 test('what runs, by kind and one by one, and the log below it: her words as text, the kind alone without them, length and end', () => withDom(server, {}, async (d) => {
   const m = madeUp([e(1, 'private', 13, { open: true }), e(2, 'chat', 2, { open: true, line: 'planning **the** <b>beds</b> https://elsewhere.invalid' }), e(3, 'job', 0, { open: true }), e(4, 'heartbeat', 60, over(40)), e(5, 'helper', 70, over(360, 'stopped', 'comparing')), e(6, 'job', 80, over(3900, 'failed', 'Weather')), e(7, 'private', 90, { seconds: 1500 }), e(8, 'chat', 95, { seconds: 5 })]);
   const p = await page(d, m);
@@ -102,6 +108,69 @@ test('a line that turns private loses its words on the page and in memory, on an
   assert.equal(/SECRETword|OTHERword/.test(all()), false);
 }));
 
+test('a line that her door takes back goes at once, wherever it stands: on an older page, as the last one, one that is over, and with the log closed', () => withDom(server, {}, async (d) => {
+  const done = Array.from({ length: 150 }, (_, i) => e(i + 10, 'heartbeat', i + 1, over())), taken = [e(500, 'chat', 200, { open: true, line: 'DIARYword' }), e(501, 'helper', 201, over(5, 'done', 'DIARYhelp'))], last = e(600, 'job', 300, over());
+  const m = madeUp([...done, ...taken, last]), p = await page(d, m); await p.open();
+  await d.click(d.q('[data-novie-log-older]')); await d.act(() => tick(20)); const all = () => JSON.stringify(p.tab.log.snapshot()) + p.pane()?.textContent;
+  assert.ok(/DIARYword/.test(all()) && /DIARYhelp/.test(all()));
+  m.change([...done, last]); await p.five();
+  assert.deepEqual([/DIARY/.test(all()), p.rows().length, d.q('[data-novie-log-line]').textContent], [false, 151, 'Nothing is running here right now.']);
+  // The last one of a short log.
+  m.change([e(1, 'job', 1, over()), e(2, 'chat', 2, { open: true, line: 'DIARYword' })]); await p.five(); assert.ok(/DIARYword/.test(all()));
+  m.change([e(1, 'job', 1, over())]); await p.five(); assert.deepEqual([/DIARY/.test(all()), p.rows().length], [false, 1]);
+  m.change([]); await p.five(); assert.equal(p.rows().length, 0);
+  // Closed: what an older page held is not kept on trust.
+  m.change([...done, ...taken, last]); await p.five(); await d.click(d.q('[data-novie-log-older]')); await d.act(() => tick(20)); await d.click(d.q('[data-novie-log-close]'));
+  m.change([e(1, 'job', 0, over()), ...done, last]); await p.look(); assert.equal(/DIARY/.test(JSON.stringify(p.tab.log.snapshot())), false);
+}));
+
+test('what it holds is read again as far down as he has loaded, by the marks her door gave and no others; if that breaks off, it says so and asks again', () => withDom(server, {}, async (d) => {
+  const rows = Array.from({ length: 260 }, (_, i) => e(i + 10, 'job', i + 1, over())), m = madeUp(rows), p = await bare(d, m); await p.older(); await p.older();
+  assert.equal(p.ids().length, 260);
+  const marks = new Set([id(109), id(209), id(108), id(208)]), from = m.logs().length;
+  m.change([e(1, 'chat', 0, over()), ...rows.slice(0, 220), ...rows.slice(221)]); await p.five();
+  assert.deepEqual([p.ids().length, new Set(p.ids()).size, p.ids().includes(id(230)), p.ids()[0]], [260, 260, false, id(1)]);
+  assert.equal(m.logs().slice(from).every((x) => x === '/log' || marks.has(x.split('before=')[1])), true, m.logs().slice(from).join());
+  // The second page doesn't answer.
+  m.she.special = async (x) => (x.startsWith('/log?') ? refuse('away', 503) : null); m.change(rows.slice(1)); await p.five(); assert.equal(p.log().lost, true);
+  m.she.special = null; await p.five(); assert.deepEqual([p.log().lost, p.ids().length], [false, 259]);
+}));
+
+test('an empty answer to a mark means that the line it names is gone, not that nothing is older: read again from the top', () => withDom(server, {}, async (d) => {
+  const rows = Array.from({ length: 230 }, (_, i) => e(i + 10, 'chat', i + 1, over(5, 'done', i === 99 ? 'DIARYword' : `line ${i}`))), m = madeUp(rows), p = await bare(d, m);
+  // Her door as it is: a mark it no longer keeps gives an empty page.
+  const strict = (x) => { const mark = x.split('before=')[1]; return mark && !m.she.rows.some((r) => r.entry === mark) ? ok({ running: NONE, entries: [], older: null }) : null; }; m.she.special = async (x) => strict(x);
+  // The last line of the first page is taken back, and he presses "Show older" before any look has said so.
+  m.change([...rows.slice(0, 99), ...rows.slice(100)]); await p.older();
+  assert.deepEqual([p.ids().length, /DIARY/.test(JSON.stringify(p.log())), p.log().older !== null], [200, false, true]);
+  // The same between two pages while everything is read again.
+  await p.older(); assert.equal(p.ids().length, 229);
+  let once = true, gone = ''; m.she.special = async (x) => { if (once && x.includes('before=')) { once = false; gone = x.split('before=')[1]; m.she.rows = m.she.rows.filter((r) => r.entry !== gone); } return strict(x); };
+  m.change([e(1, 'job', 0, over()), ...m.she.rows]); await p.five();
+  assert.deepEqual([once, p.ids().length, p.ids().includes(gone), new Set(p.ids()).size, p.log().lost], [false, 229, false, 229, false]);
+}));
+
+test('an answer that comes after the lock or a sign-out is taken in by nobody: the first page, an older one, and a status', () => withDom(server, {}, async (d) => {
+  for (const ends of ['locked', 'signed out']) for (const late of ['/log', '/log?before=', '/status']) {
+    {
+      const m = madeUp([e(1, 'chat', 1, { open: true, line: 'WASword' }), ...Array.from({ length: 120 }, (_, i) => e(i + 10, 'job', i + 2, over()))]), p = await bare(d, m);
+      let go; const held = new Promise((r) => { go = r; }); let once = true;
+      m.she.special = async (x) => { if (once && x.startsWith(late) && (late !== '/log' || x === '/log')) { once = false; const was = late === '/status' ? null : x; await held; if (was) return ok({ running: { ...NONE, chat: 1 }, entries: [e(700, 'chat', 0, { line: 'LATEword' })], older: null }); } return null; };
+      const asks = late === '/log?before=' ? p.tab.log.loadOlder() : (m.change([e(2, 'chat', 0, { open: true, line: 'NEWword' }), ...m.she.rows]), m.five());
+      await tick(20); assert.equal(once, false, `${late} is on its way`);
+      if (ends === 'locked') { m.she.unlocked = false; await p.tab.open(); } else p.tab.close();
+      await tick(20); go(); await Promise.race([asks, tick(60)]); await tick(40);
+      const left = JSON.stringify(p.tab.log.snapshot()); assert.equal(/WASword|LATEword|NEWword/.test(left), false, `${ends}, ${late}: ${left}`);
+      assert.deepEqual([p.tab.log.snapshot().rows.length, p.tab.log.snapshot().open, p.tab.log.snapshot().able], [0, false, false], `${ends}, ${late}`);
+    }
+  }
+}));
+
+test('the page’s own look at her fails: the log says that nobody knows, before its own next look', () => withDom(server, {}, async (d) => {
+  const m = madeUp([e(1, 'chat', 3, { open: true })]), p = await page(d, m); await p.open(); assert.equal(d.qa('[data-runs]').length, 1);
+  m.she.down = true; await p.look(); assert.deepEqual([!!d.q('[data-novie-log-lost]'), d.qa('[data-runs]').length], [true, 0]);
+}));
+
 test('older lines that were on their way while something turned private are asked for anew', async () => {
   const { NovieLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts');
   const rows = Array.from({ length: 100 }, (_, i) => e(i, 'job', i, over()));
@@ -110,7 +179,7 @@ test('older lines that were on their way while something turned private are aske
     page: async (before) => { asks.push(before); if (!before) return { running: { ...NONE, chat: 1 }, entries: rows, older: id(99) }; const now = turned ? e(200, 'private', 300) : e(200, 'chat', 300, { line: 'SECRETword' }); if (!turned) await new Promise((r) => { go = r; }); return { running: NONE, entries: [now], older: null }; },
     status: async () => ({ unlocked: true, log: 1 }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false,
   });
-  log.told(1); await tick(); const loads = log.loadOlder(); await tick();
+  log.told(1); await tick(); log.show(); const loads = log.loadOlder(); await tick();
   turned = true; log.told(2); await tick(); go(); await loads; await tick();
   assert.equal(JSON.stringify(log.snapshot()).includes('SECRETword'), false);
   assert.equal(log.snapshot().rows.at(-1).kind, 'private');
@@ -128,19 +197,19 @@ test('a log that never stops changing: older lines wait for the next press rathe
   asked = 9; await log.loadOlder(); assert.equal(log.snapshot().rows.at(-1).line, 'fine');
 });
 
-test('joined by id: what ended ends, older lines stay, a gap leaves only the new ones, and at most 500 are held', async () => {
+test('joined by id: what ended ends, older lines stay, what is gone goes, and at most 500 are held', async () => {
   const { NovieLog, readLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts');
   let all = Array.from({ length: 700 }, (_, i) => e(1000 - i, 'job', i, over()));
   const log = new NovieLog({ page: async (before) => { const from = before ? all.findIndex((r) => r.entry === before) + 1 : 0; return { running: NONE, entries: all.slice(from, from + 100), older: from + 100 < all.length ? all[from + 99].entry : null }; }, status: async () => ({ unlocked: true, log: 1 }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false });
   const held = () => log.snapshot().rows.map((r) => r.entry);
-  log.told(1); await tick(); await log.loadOlder(); assert.equal(held().length, 200);
+  log.told(1); await tick(); log.show(); await log.loadOlder(); assert.equal(held().length, 200);
   all = [e(1002, 'chat', 0), e(1001, 'chat', 0), ...all]; log.told(2); await tick();
-  assert.deepEqual([held().length, held().slice(0, 3), new Set(held()).size], [202, [id(1002), id(1001), id(1000)], 202]);
-  await log.loadOlder(); assert.equal(held()[202], all[202].entry, 'the way back goes on where it was');
+  assert.deepEqual([held().length, held().slice(0, 3), new Set(held()).size], [300, [id(1002), id(1001), id(1000)], 300], 'as far down as before, in whole pages');
+  await log.loadOlder(); assert.equal(held()[300], all[300].entry, 'the way back goes on where it was');
   for (let i = 0; i < 6; i += 1) await log.loadOlder();
   assert.deepEqual([held().length, log.snapshot().full, log.snapshot().older], [500, true, null]);
   all = Array.from({ length: 300 }, (_, i) => e(5000 - i, 'job', i, over())); log.told(3); await tick();
-  assert.deepEqual([held().length, held()[0], log.snapshot().full], [100, id(5000), false], 'nothing in common');
+  assert.deepEqual([held().length, held()[0], log.snapshot().full], [300, id(5000), false], 'nothing of the old ones is left');
   log.told(1); await tick(); assert.equal(log.snapshot().lost, false, 'a lower number is another one, too');
   // What the page takes over of an answer.
   const good = { running: NONE, entries: [], older: null }, one = (more) => readLog({ ...good, entries: [{ ...e(1, 'chat', 1), ...more }] });

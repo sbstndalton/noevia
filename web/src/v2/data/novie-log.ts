@@ -1,5 +1,5 @@
 // Her live log (server: rs/bins/noevia-server/src/novie_tab/log.rs, FORMAT.md section 17): what she does, one line a turn, newest first. `status` carries a number that differs whenever
-// something changed; then the first page is asked for again and joined to what is here by the id of each line. Everything is in memory only and gone with the unlock.
+// something changed; then what is here is asked for again, from the first line down. Everything is in memory only and gone with the unlock.
 // - Private wins at once and for good: the old words of such a line go from here too, and an answer that was on its way longer never brings them back.
 // - The page never makes a subject itself, and says that something runs only while her door says so.
 import { useSyncExternalStore } from 'react';
@@ -79,7 +79,6 @@ export class NovieLog {
   private toldAt = -Infinity;
   /** Counts up at every lock: an answer from before says nothing any more. */
   private round = 0;
-  private busy: Promise<void> | null = null;
   private readonly privates = new Set<string>();
   private timer: (() => void) | null = null;
   constructor(private readonly deps: LogDeps) {}
@@ -99,7 +98,7 @@ export class NovieLog {
   clear(): void {
     this.round += 1;
     this.timer?.(); this.timer = null;
-    this.busy = null; this.have = null; this.want = null; this.toldAt = -Infinity;
+    this.line = Promise.resolve(); this.waits = false; this.have = null; this.want = null; this.toldAt = -Infinity;
     this.privates.clear();
     if (this.state !== START) this.set(START);
   }
@@ -132,39 +131,57 @@ export class NovieLog {
   }
   async glance(every: number): Promise<void> { if (this.state.able && !this.state.open && this.deps.now() - this.toldAt >= every) await this.look(); }
 
-  /** One asking after the other, so that no answer overtakes a newer one. */
+  /** One asking after the other, so that no answer overtakes a newer one. A lock begins a new line: nobody waits for what was asked before it. */
+  private line: Promise<void> = Promise.resolve();
+  private waits = false;
+  private run(job: (over: () => boolean) => Promise<void>): Promise<void> {
+    const { round } = this, over = () => round !== this.round;
+    this.line = this.line.then(() => (over() ? undefined : job(over))).catch((e: unknown) => { if (over()) return; if (this.deps.isLocked(e)) this.deps.locked(); else this.unknown(); });
+    return this.line;
+  }
   private ask(): Promise<void> {
-    const { round } = this;
-    this.busy ??= this.first().catch((e: unknown) => {
-      if (round !== this.round) return;
-      if (this.deps.isLocked(e)) this.deps.locked(); else this.unknown();
-    }).finally(() => { if (round === this.round) this.busy = null; });
-    return this.busy;
+    if (this.waits) return this.line;
+    this.waits = true;
+    return this.run((over) => { this.waits = false; return this.readAgain(over); });
   }
   private async get(before: string | null): Promise<LogPage> {
     const page = readLog(await this.deps.page(before));
     if (!page) throw new Error('not a log');
     return page;
   }
-  private async first(): Promise<void> {
-    const { round } = this;
-    // Something may change while the answer is on its way: then once more, but not for ever.
+  /** Something changed: everything that is held is read again, page after page, as far down as it goes. Nothing is kept because it was there before: her door may have taken a line
+   *  back (a talk that turned out to be the Diary's), and then it no longer names it. While the log is closed the first page is enough, and the others go. */
+  private async readAgain(over: () => boolean): Promise<void> {
+    // Something may change while the answers are on their way: then once more, but not for ever.
     for (let n = 0; n < 3; n += 1) {
-      const number = this.want, page = await this.get(null);
-      if (round !== this.round) return;
-      this.join(page);
-      // What still runs may stand on an older page: how it is with that says only that page.
-      for (const row of this.state.rows.slice(page.entries.length).filter((e) => !isOver(e) && !(e.kind === 'private' && page.running.private === 0))) {
-        const at = this.state.rows.findIndex((e) => e.entry === row.entry), before = this.state.rows[at - 1];
-        if (!before || isOver(this.state.rows[at]!)) continue;
-        const older = await this.get(before.entry);
-        if (round !== this.round) return;
-        this.set({ rows: this.state.rows.map((e) => older.entries.find((x) => x.entry === e.entry) ?? e).map(this.quiet) });
+      const number = this.want, held = this.state.rows, last = this.state.open ? held[held.length - 1] : undefined, most = Math.min(MOST_ROWS, held.length + 100);
+      let read: LogEntry[] = [], page = await this.get(null);
+      const { running } = page;
+      for (;;) {
+        if (over()) return;
+        const ids = new Set(read.map((e) => e.entry));
+        read = [...read, ...page.entries.filter((e) => !ids.has(e.entry)).map(this.quiet)];
+        // As far as the last line that was held, or past where it stood.
+        const done = page.older === null || last === undefined || read.length >= most || read.some((e) => e.entry === last.entry) || Date.parse(read[read.length - 1]?.at ?? '') < Date.parse(last.at);
+        if (done) { this.hold(read, page.older); break; }
+        // What this answer reaches is as it says, at once. What lies further down waits for the next one.
+        this.set({ rows: [...read, ...this.below(read)] });
+        const more = await this.get(page.older);
+        // Nothing behind a mark that was given a moment ago: the line it names has been taken back meanwhile. From the top again.
+        if (!more.entries.length) { read = []; break; }
+        page = more;
       }
+      if (over()) return;
+      if (!read.length && page.entries.length) { if (n === 2) throw new Error('it changes all the time'); continue; }
       this.have = number;
-      this.set({ running: page.running, lost: false, seenAt: this.deps.now() });
+      this.set({ running, lost: false, seenAt: this.deps.now() });
       if (this.want === this.have) return;
     }
+  }
+  /** The lines held that lie further down than what has been read. */
+  private below(read: readonly LogEntry[]): LogEntry[] {
+    const ids = new Set(read.map((e) => e.entry)), held = this.state.rows, end = Date.parse(read[read.length - 1]?.at ?? '');
+    return held.slice(held.map((e) => ids.has(e.entry)).lastIndexOf(true) + 1).filter((e) => Date.parse(e.at) <= end);
   }
   /** A line that was private once stays so, whatever an answer from before says. */
   private readonly quiet = (e: LogEntry): LogEntry => {
@@ -172,34 +189,31 @@ export class NovieLog {
     else if (this.privates.has(e.entry)) return { entry: e.entry, kind: 'private', at: e.at, ...(e.seconds !== undefined ? { seconds: e.seconds } : {}) };
     return e;
   };
-  private join(page: LogPage): void {
-    const news = page.entries.map(this.quiet), ids = new Set(news.map((e) => e.entry)), held = this.state.rows;
-    const shared = held.map((e) => ids.has(e.entry)).lastIndexOf(true);
-    // Nothing in common: there is a gap, and the old lines go. What comes after the last one in common is older than this page.
-    const rest = shared === -1 ? [] : held.slice(shared + 1);
-    this.hold([...news, ...rest], rest.length ? this.state.older : page.older);
-  }
   private hold(rows: LogEntry[], older: string | null): void {
     const full = rows.length > MOST_ROWS || (rows.length === MOST_ROWS && older !== null);
     this.set({ rows: rows.slice(0, MOST_ROWS), older: full ? null : older, full });
   }
 
   async loadOlder(): Promise<void> {
-    const { older } = this.state, { round } = this;
-    if (!older || this.state.loadingOlder) return;
+    if (!this.state.older || this.state.loadingOlder) return;
+    const { round } = this;
     this.set({ loadingOlder: true });
-    try {
-      await this.busy;
-      if (round !== this.round) return;
-      const from = this.state.older;
-      if (!from) return;
+    await this.run(async (over) => {
       // Something changed while the answer was on its way: it may hold words that are private by now, and is asked for anew.
-      let page: LogPage, number: number | null, tries = 0;
-      do { number = this.want; page = await this.get(from); if (round !== this.round) return; } while (number !== this.want && (tries += 1) < 3);
-      if (number !== this.want) return;
-      // Meanwhile there may have been a gap: then these don't belong here any more.
-      if (this.state.older === from) { const ids = new Set(this.state.rows.map((e) => e.entry)); this.hold([...this.state.rows, ...page.entries.filter((e) => !ids.has(e.entry)).map(this.quiet)], page.older); }
-    } catch (e) { if (round === this.round) { if (this.deps.isLocked(e)) this.deps.locked(); else this.unknown(); } } finally { if (round === this.round) this.set({ loadingOlder: false }); }
+      for (let tries = 0; tries < 3; tries += 1) {
+        const from = this.state.older, number = this.want;
+        if (!from) return;
+        const page = await this.get(from);
+        if (over()) return;
+        if (number !== this.want) continue;
+        // An empty answer doesn't say that nothing is older: her door no longer keeps the line it was asked from. What is held is read again, and then asked from there.
+        if (!page.entries.length) { await this.readAgain(over); if (over()) return; continue; }
+        const ids = new Set(this.state.rows.map((e) => e.entry));
+        this.hold([...this.state.rows, ...page.entries.filter((e) => !ids.has(e.entry)).map(this.quiet)], page.older);
+        return;
+      }
+    });
+    if (round === this.round) this.set({ loadingOlder: false });
   }
 }
 
