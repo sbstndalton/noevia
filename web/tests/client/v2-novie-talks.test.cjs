@@ -5,6 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
 
+/** Each takes a moment only. One that hangs fails under its own name, and the others still run. */
+const SOON = { timeout: 25_000 };
 let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
@@ -75,7 +77,7 @@ const row = (tab, chat) => rows(tab).find((r) => r.chat === chat);
 const said = (tab) => tab.snapshot().lines.filter((l) => l.kind === 'said').map((l) => l.text);
 const posts = (door) => door.asked.filter((a) => /-chat$/.test(a.p)).map((a) => a.p);
 
-test('the others are listed, called by his first words, and one press goes there and back', () => inDom(async (NovieTab) => {
+test('the others are listed, called by his first words, and one press goes there and back', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   assert.deepEqual([tab.chats.snapshot().can, tab.chats.snapshot().now, rows(tab).map((r) => r.chat)], [true, 't_now', ['t_old']]);
@@ -95,7 +97,7 @@ test('the others are listed, called by his first words, and one press goes there
   assert.equal(tab.chats.snapshot().why, 'gone');
 }));
 
-test('a draft belongs to its talk, there and back, over a reload, and in a tab that takes over', () => inDom(async (NovieTab) => {
+test('a draft belongs to its talk, there and back, over a reload, and in a tab that takes over', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), one = page(door), tab = one.make(NovieTab);
   await tab.open(); await tick();
   tab.type('for the balcony');
@@ -124,7 +126,7 @@ test('a draft belongs to its talk, there and back, over a reload, and in a tab t
   assert.equal(global.localStorage.getItem('noevia.v2.novieTab.draft:t2'), null);
 }));
 
-test('an older draft without a talk stays in the box of the open one; one a day old goes, the others stay', () => inDom(async (NovieTab) => {
+test('an older draft without a talk stays in the box of the open one; one a day old goes, the others stay', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), put = (v) => global.localStorage.setItem('noevia.v2.novieTab.draft:t1', JSON.stringify({ user: 'u1', ...v }));
   put({ text: 'from before', at: door.at });
   let tab = page(door).make(NovieTab);
@@ -138,7 +140,7 @@ test('an older draft without a talk stays in the box of the open one; one a day 
   assert.equal(tab.snapshot().draft, 'still good');
 }));
 
-test('while she answers, a message waits or she asks something, nothing changes and nothing is lost', () => inDom(async (NovieTab) => {
+test('while she answers, a message waits or she asks something, nothing changes and nothing is lost', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('first'); const a = tab.send(); await tick();
@@ -168,7 +170,7 @@ test('while she answers, a message waits or she asks something, nothing changes 
   assert.equal(await other.chats.go(null), true);
 }));
 
-test('her door says no: she is at something this page did not know of', () => inDom(async (NovieTab) => {
+test('her door says no: she is at something this page did not know of', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('mine'); door.runs = ['r_9'];
@@ -176,7 +178,7 @@ test('her door says no: she is at something this page did not know of', () => in
   assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk, tab.snapshot().draft, tab.snapshot().live.run], ['answers', 't_now', 'mine', 'r_9'], 'and the page has looked: there is her answer');
 }));
 
-test('the line broke on the way: the page shows the talk that is really open', () => inDom(async (NovieTab) => {
+test('the line broke on the way: the page shows the talk that is really open', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('stays here');
@@ -188,7 +190,7 @@ test('the line broke on the way: the page shows the talk that is really open', (
   assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk], ['failed', 't_old']);
 }));
 
-test('a message that may not have arrived keeps its number in its talk, and lends it to no other', () => inDom(async (NovieTab) => {
+test('a message that may not have arrived keeps its number in its talk, and lends it to no other', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   door.answer['/send'] = () => refuse('away', 503);
@@ -201,7 +203,7 @@ test('a message that may not have arrived keeps its number in its talk, and lend
   assert.deepEqual(door.asked.filter((x) => x.p === '/send').map((x) => x.body.message_id), ['t1-id-1', 't1-id-2', 't1-id-1']);
 }));
 
-test('files not yet sent stay with their talk, also after a reload; one on its way goes on when he is back', () => inDom(async (NovieTab) => {
+test('files not yet sent stay with their talk, also after a reload; one on its way goes on when he is back', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(); let hold = true; const begun = [];
   const uploads = (_b, s, _p, stop) => { const name = new URLSearchParams(s).get('name'); begun.push(name); return name === 'slow.txt' && hold ? new Promise((_, no) => { stop.addEventListener('abort', () => no(Object.assign(new Error('gone'), { code: 'lost' }))); }) : Promise.resolve(`f_${name}`); };
   const tab = page(door, { uploads }).make(NovieTab);
@@ -224,7 +226,7 @@ test('files not yet sent stay with their talk, also after a reload; one on its w
 }));
 
 const PLAN = { made: 'a_0000000001', name: 'plan.md', type: 'text/markdown', size: 6 };
-test('a file of an answer he stopped before a word stands in its own talk only, also when he said the same in both, and is there again when he is back', () => inDom(async (NovieTab) => {
+test('a file of an answer he stopped before a word stands in its own talk only, also when he said the same in both, and is there again when he is back', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   const cards = () => tab.snapshot().lines.filter((l) => l.made).map((l) => l.made[0].name);
   await tab.open(); await tick();
@@ -242,7 +244,7 @@ test('a file of an answer he stopped before a word stands in its own talk only, 
   assert.deepEqual(cards(), ['plan.md']);
 }));
 
-test('an open file closes with its talk, whoever opens the other one, and nothing of it stays; one he is saving still arrives', () => inDom(async (NovieTab) => {
+test('an open file closes with its talk, whoever opens the other one, and nothing of it stays; one he is saving still arrives', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab), saved = [], asked = [];
   tab.made.deps.save = (bytes, name) => saved.push([name, Buffer.from(bytes).toString()]);
   let hold = null;
@@ -264,7 +266,7 @@ test('an open file closes with its talk, whoever opens the other one, and nothin
   assert.deepEqual([asked.slice(-2).map((s) => s.aborted), tab.made.snapshot().open, saved], [[true, false], null, [['seeds.md', '# Plan']]]);
 }));
 
-test('something that comes into another talk is new there, until he has seen it', () => inDom(async (NovieTab) => {
+test('something that comes into another talk is new there, until he has seen it', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('And the basil?'); const sent = tab.send(); await tick(); await answers(door, 'Sunny side.'); await sent; await tick();
@@ -288,7 +290,7 @@ test('something that comes into another talk is new there, until he has seen it'
   assert.equal(row(again, 't_else').news, false);
 }));
 
-test('what she wrote first and he has not seen stays new in the talk he leaves', () => inDom(async (NovieTab) => {
+test('what she wrote first and he has not seen stays new in the talk he leaves', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   door.talks.t_now.lines.push({ ...line('m_b', 'novie', 'By the way', door.at - 5000), began: true });
   door.began = { message: 'm_b', at: iso(door.at - 5000), mark: String(door.at - 5000), seen: false };
@@ -300,7 +302,7 @@ test('what she wrote first and he has not seen stays new in the talk he leaves',
   assert.deepEqual(tab.snapshot().unread, []);
 }));
 
-test('another device opens another talk: the page goes along, says so, and his words stay where he wrote them', () => inDom(async (NovieTab) => {
+test('another device opens another talk: the page goes along, says so, and his words stay where he wrote them', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('half a sentence');
@@ -314,7 +316,7 @@ test('another device opens another talk: the page goes along, says so, and his w
   assert.equal(tab.snapshot().moved, null);
 }));
 
-test('a send that waits takes the words of the press, in the talk of the press, or none', () => inDom(async (NovieTab) => {
+test('a send that waits takes the words of the press, in the talk of the press, or none', SOON, () => inDom(async (NovieTab) => {
   // The level is on its way, and he goes to a talk where a draft stands.
   const door = herDoor(); door.levels = true;
   const tab = page(door).make(NovieTab);
@@ -343,7 +345,7 @@ test('a send that waits takes the words of the press, in the talk of the press, 
   assert.deepEqual([sent(door).length, tab.snapshot().draft, tab.snapshot().note.code], [1, 'Leave them', 'typed_on']);
 }));
 
-test('Send pressed twice while it waits is one message, and nothing untrue is said about it', () => inDom(async (NovieTab) => {
+test('Send pressed twice while it waits is one message, and nothing untrue is said about it', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(); door.levels = true;
   const tab = page(door).make(NovieTab);
   await tab.open(); await tick();
@@ -369,7 +371,7 @@ test('Send pressed twice while it waits is one message, and nothing untrue is sa
   void one; void three;
 }));
 
-test('a broken answer, and another device opens another talk while the page finds out: nothing of that one goes out', () => inDom(async (NovieTab) => {
+test('a broken answer, and another device opens another talk while the page finds out: nothing of that one goes out', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   await tab.chats.go('t_old'); tab.type('half a thought'); await tab.chats.go('t_now'); await tick();
@@ -383,7 +385,7 @@ test('a broken answer, and another device opens another talk while the page find
   assert.equal(row(tab, 't_now').draft, true);
 }));
 
-test('two devices: what he sends goes into the talk he sees or nowhere, and he is told where it stands', () => inDom(async (NovieTab) => {
+test('two devices: what he sends goes into the talk he sees or nowhere, and he is told where it stands', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), here = page(door).make(NovieTab), phone = page(door, { tab: 't2' }).make(NovieTab);
   await here.open(); await phone.open(); await tick();
   await phone.chats.go('t_old');
@@ -398,7 +400,7 @@ test('two devices: what he sends goes into the talk he sees or nowhere, and he i
   assert.equal(new Set(door.asked.filter((a) => a.p === '/send').map((a) => a.body.message_id)).size, 1);
 }));
 
-test('an older door, and his message went into the talk another device had just opened: said only when that talk shows it', () => inDom(async (NovieTab) => {
+test('an older door, and his message went into the talk another device had just opened: said only when that talk shows it', SOON, () => inDom(async (NovieTab) => {
   const go = async (late) => {
     const door = herDoor(); door.checks = false;
     const tab = page(door).make(NovieTab);
@@ -420,7 +422,7 @@ test('an older door, and his message went into the talk another device had just 
   assert.deepEqual(await go((door) => { door.talks.t_old.lines.push(line('m_x', 'him', 'Water the ferns', door.at - 62_000), line('m_y', 'novie', 'Which ones?', door.at - 61_000)); }), ['t_old', false]);
 }));
 
-test('a request that never answers: Send is his again after a few seconds, his words are in the box, and the page goes on', () => inDom(async (NovieTab) => {
+test('a request that never answers: Send is his again after a few seconds, his words are in the box, and the page goes on', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), pg = page(door), tab = pg.make(NovieTab), never = () => new Promise(() => {});
   /** The time is up for whatever waits so long. */
   const pass = async (ms) => { const due = pg.waits.filter((w) => !w.off && w.ms === ms); assert.ok(due.length, `nothing waits ${ms} ms`); for (const w of due) { w.off = true; void w.fn(); } await tick(); };
@@ -454,7 +456,7 @@ test('a request that never answers: Send is his again after a few seconds, his w
   assert.notEqual(numbers().at(-1), numbers().at(-2), 'another message');
 }));
 
-test('she thinks for minutes before her first word: her door keeps saying that it is there, and that is no broken line', () => inDom(async (NovieTab) => {
+test('she thinks for minutes before her first word: her door keeps saying that it is there, and that is no broken line', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), pg = page(door), tab = pg.make(NovieTab), quiet = () => pg.waits.filter((w) => !w.off && w.ms === 60_000);
   await tab.open(); await tick();
   tab.type('a hard one'); const s = tab.send(); await tick();
@@ -468,7 +470,7 @@ test('she thinks for minutes before her first word: her door keeps saying that i
   assert.equal(said(tab).at(-1), 'There it is.');
 }));
 
-test('a slow line: a file on its way has no limit of ours, and an answer that has begun may take its time', () => inDom(async (NovieTab) => {
+test('a slow line: a file on its way has no limit of ours, and an answer that has begun may take its time', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), pg = page(door, { uploads: () => new Promise(() => {}) }), tab = pg.make(NovieTab);
   await tab.open(); await tick();
   const before = pg.waits.filter((w) => !w.off).length;
@@ -484,7 +486,7 @@ test('a slow line: a file on its way has no limit of ours, and an answer that ha
   assert.deepEqual(said(tab), ['The balcony list', 'Two ferns.']);
 }));
 
-test('"Your last message went into this talk" is about his last one, and his words do not stay in memory after a lock', () => inDom(async (NovieTab) => {
+test('"Your last message went into this talk" is about his last one, and his words do not stay in memory after a lock', SOON, () => inDom(async (NovieTab) => {
   const start = async () => {
     const door = herDoor(); door.checks = false;
     const tab = page(door).make(NovieTab);
@@ -509,7 +511,7 @@ test('"Your last message went into this talk" is about his last one, and his wor
   }
 }));
 
-test('while a talk is on its way nothing is typed, sent or said into the one he leaves', () => inDom(async (NovieTab) => {
+test('while a talk is on its way nothing is typed, sent or said into the one he leaves', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('mine');
@@ -538,7 +540,7 @@ test('while a talk is on its way nothing is typed, sent or said into the one he 
   assert.deepEqual([tab.chats.snapshot().why, tab.snapshot().talk, tab.snapshot().moving], ['speaks', 't_now', false]);
 }));
 
-test('a level belongs to its talk, also while it is on its way, and with two devices', () => inDom(async (NovieTab) => {
+test('a level belongs to its talk, also while it is on its way, and with two devices', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(); door.levels = true;
   const tab = page(door).make(NovieTab);
   await tab.open(); await tick();
@@ -559,7 +561,7 @@ test('a level belongs to its talk, also while it is on its way, and with two dev
   assert.deepEqual([door.level.t_now, tab.snapshot().talk, tab.level.snapshot().set.now], ['low', 't_now', 'low']);
 }));
 
-test('a name that did not come is asked for again with the next list', () => inDom(async (NovieTab) => {
+test('a name that did not come is asked for again with the next list', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   door.answer['/opening'] = () => { throw new TypeError('Load failed'); };
@@ -569,7 +571,7 @@ test('a name that did not come is asked for again with the next list', () => inD
   assert.equal(row(tab, 't_old').words, 'Old secretword');
 }));
 
-test('drafts that have no room together: the short ones are still written down', () => inDom(async (NovieTab) => {
+test('drafts that have no room together: the short ones are still written down', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('short one'); await tab.chats.go('t_old'); door.at += 1000;
@@ -578,7 +580,7 @@ test('drafts that have no room together: the short ones are still written down',
   assert.deepEqual([kept.text, kept.others.map((o) => o.text)], ['', ['short one']]);
 }));
 
-test('locked: no name, no line and no list stays; his words do. In the browser are ids and times only', () => inDom(async (NovieTab) => {
+test('locked: no name, no line and no list stays; his words do. In the browser are ids and times only', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.chats.name(['t_old']); await tick();
@@ -601,7 +603,7 @@ test('locked: no name, no line and no list stays; his words do. In the browser a
   assert.deepEqual(Object.keys(global.localStorage).filter((k) => k.startsWith('noevia.v2.novieTab')), []);
 }));
 
-test('an older door: no list, and it is not asked about one when it names no talk', () => inDom(async (NovieTab) => {
+test('an older door: no list, and it is not asked about one when it names no talk', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(); door.can = false;
   const tab = page(door).make(NovieTab);
   await tab.open(); await tick();
@@ -615,7 +617,7 @@ test('an older door: no list, and it is not asked about one when it names no tal
   assert.equal(door.lines.length, 1, 'and the talk goes on');
 }));
 
-test('the session ran out: what stands in the boxes is there again after signing in', () => inDom(async (NovieTab) => {
+test('the session ran out: what stands in the boxes is there again after signing in', SOON, () => inDom(async (NovieTab) => {
   const door = herDoor(), tab = page(door).make(NovieTab);
   await tab.open(); await tick();
   tab.type('one'); await tab.chats.go('t_old'); tab.type('two');
@@ -627,7 +629,7 @@ test('the session ran out: what stands in the boxes is there again after signing
   assert.equal(next.snapshot().draft, 'one');
 }));
 
-test('on the page: the side list on a computer, the words of a new talk, and why a press came to nothing', async () => {
+test('on the page: the side list on a computer, the words of a new talk, and why a press came to nothing', SOON, async () => {
   const door = herDoor();
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     fresh();
