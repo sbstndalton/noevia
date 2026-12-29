@@ -160,7 +160,8 @@ def test_the_note_for_one_message_has_only_its_words(post, diary, model, bad):  
     assert "(one or more entries):\nthe fox was back\n" in asked and "[Message" not in asked
 
 
-@pytest.mark.parametrize("said", ["NO NOTE", "NO NOTE.", "No note", '"NO NOTE"', "**NO NOTE**\n", "<think>hm, is there one?</think>NO NOTE"])
+@pytest.mark.parametrize("said", ["NO NOTE", "NO NOTE.", "No note", '"NO NOTE"', "**NO NOTE**\n", "<think>hm, is there one?</think>NO NOTE", "NO NOTE. His own words say it.", "**NO NOTE** (nothing to add)", "No note. The entry says it all.",
+                                  "no note \u2013 he said it himself", "NO NOTE needed here", "NO NOTE\n\nHis words stand for themselves.", "Keine Notiz.", "Aucune note", "*Geen notitie.*", "Ingen anteckning"])
 def test_no_note_is_an_answer_and_nothing_is_written(post, diary, model, said):  # noqa: F811
     (xid, _), = post.write("Rain all day. Read a bit.")
     before, model.note = diary.file(), said
@@ -175,6 +176,9 @@ def test_no_note_at_the_second_try_is_one_too_and_a_cut_one_is_none(post, diary,
     assert diary.summary(xid).json()["none"] is True
     model.note = ("NO NOTE", "length")
     assert diary.summary(xid).status_code == 502
+    for said in ("No note came from Tilda, and he waited until nine.", "No note, only a picture, was in the letter.", "Keine Notiz lag auf dem Tisch, als er kam.", "Keine Notiz. Er hat sie gesucht und nicht gefunden.", "No, he did not go to Kolja."):
+        other, model.note = diary.words("she wrote nothing")[0], said
+        assert diary.summary(other).json()["text"] == said
     model.note = "No note of the piano was wrong, he wrote."
     assert diary.summary(xid).json()["text"] == model.note and "none" not in diary.summary(xid).json(), "a sentence that begins like it is a note, and what stands there stays"
 
