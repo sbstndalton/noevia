@@ -19,6 +19,7 @@ pub mod door;
 pub mod hear;
 mod key;
 pub mod made;
+mod password;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -615,6 +616,11 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             key::Told::Quiet(res) => return res,
             key::Told::Said(answer) => ("key", answer),
         },
+        ("POST", "/password") => (
+            "password",
+            password::serve(app, &settings, &him, pass, &parts, body).await,
+        ),
+        ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
         ("POST", "/approval") => (
             "approval",
             approval(app, &settings, &creds, pass, body).await,
@@ -673,11 +679,13 @@ fn refuse(why: &Refusal) -> Response<Body> {
     let status = match why {
         Refusal::Door { code, .. } => match code {
             Code::BadRequest => StatusCode::BAD_REQUEST,
-            Code::BadThing => StatusCode::UNPROCESSABLE_ENTITY,
+            Code::BadThing | Code::Weak | Code::WeakBy(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
-            Code::TouchRefused | Code::NeedPasskey => StatusCode::FORBIDDEN,
+            Code::TouchRefused | Code::Wrong | Code::NeedPasskey | Code::CodeNeeded => {
+                StatusCode::FORBIDDEN
+            }
             Code::ChallengeOver
             | Code::NotFound
             | Code::ApprovalOver
@@ -807,6 +815,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         change,
         shorten,
         shortening,
+        password,
+        with,
+        session,
+        signins,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -844,6 +856,13 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         if let (Some(true), Some(state)) = (on, state.as_object_mut()) {
             state.insert(name.into(), json!(true));
         }
+    }
+    // An older door says none of these; then nothing about a password is offered.
+    if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
+        state.insert("password".into(), json!(password));
+        state.insert("with".into(), json!(with));
+        state.insert("session".into(), json!(session));
+        state.insert("signins".into(), json!(signins));
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
@@ -1353,7 +1372,8 @@ async fn unlock(
                 "unlock",
                 json!({"step": "answer", "challenge_id": challenge_id, "credential": credential.0}),
             );
-            let Event::Unlocked { pass, until } = only(door::once(settings, ask).await?)? else {
+            let Event::Unlocked { pass, until, .. } = only(door::once(settings, ask).await?)?
+            else {
                 return Err(Refusal::Odd);
             };
             let age = until
