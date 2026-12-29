@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
 // 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
-// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, files she made as cards and one of them open, a long command of hers that has to be read to its end, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
+// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, files she made as cards and one of them open, a long command of hers that has to be read to its end, her password on a locked page and where it is set, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size; ONLY=chat,ask: only these)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -12,7 +12,7 @@ let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
 const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
 /** What asks him something on top of an open list: each with a Novie of its own, or it would stand on the other pages too. */
-const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents'], ['long', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file', 'long'];
+const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents'], ['long', '#/agents'], ['pass', '#/agents'], ['opens', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file', 'long', 'opens'];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -88,6 +88,7 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
           await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
         }
         if (name === 'add') { await p.route('**/api/model-manager/search?*', (route) => route.fulfill({ json: FOUND })); await p.route('**/api/model-manager/search/repo?*', (route) => route.fulfill({ json: { repo: FOUND.results[0].id, groups: GROUPS, gated: '' } })); }
+        if (name === 'pass') await p.addInitScript(() => { delete window.PublicKeyCredential; try { Object.defineProperty(navigator, 'credentials', { value: undefined }); } catch { /* as it is */ } });
         await p.clock.install({ time: NOW }); await p.goto(`${base}/ui-v2.html${hash}`); await p.clock.runFor(3000);
         // Until the page stands: its text stays the same and nothing is still being fetched for it. A fixed time is too short on a busy machine.
         for (let i = 0, was = '', same = 0; i < 100 && same < 4; i += 1) { await p.clock.runFor(300); await wait(250); const now = await p.evaluate(() => (document.querySelector('[data-lazy-loading]') ? '' : document.body.innerText)); same = now.length > 60 && now === was ? same + 1 : 0; was = now; }
@@ -146,6 +147,12 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             await to(line * 0.75); await stands(); check(await off(), `${at} long: and off with the last line not yet up`);
             await to(-line * 0.5); await stands(); check(!await off(), `${at} long: read to its end, "Allow" comes on`);
           }
+          if (name === 'opens') {
+            // What opens her, with the password being changed and the list of what is open.
+            await door({ password: 'made up and long enough' }); if (phone) await p.locator('[data-menu-button]').first().click(); await p.clock.runFor(500); await p.locator('.nav-i', { hasText: lang === 'de-DE' ? 'Was sie öffnet' : 'What opens her' }).click();
+            check(await until('[data-novie-password-set]') === 1 && await until('[data-novie-session]') > 0, `${at} opens: the password and what is open stand there`); await p.clock.runFor(500);
+            await p.locator('[data-novie-password-change]').click(); check(await until('[data-novie-word="first"]') === 1, `${at} opens: he can write another one`); await p.locator('[data-novie-word="first"]').fill('short'); await p.locator('[data-novie-word="second"]').fill('short').catch(() => {}); await p.clock.runFor(500); await wait(200);
+          }
           if (name === 'made' || name === 'file') {
             await say('#files please'); check(await until('[data-novie-made-file]') > 1, `${at} ${name}: the files she made have cards`); await p.clock.runFor(1500); await wait(300);
             if (name === 'file') {
@@ -185,6 +192,16 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             const row = await (phone ? mine : hers).locator('[data-novie-row]').evaluate((e) => { const o = getComputedStyle(e), time = e.querySelector('time').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-col .msg-u, .nt-col [data-novie-words], .nt-col .nt-day')].map((x) => x.getBoundingClientRect()); return [o.opacity === '1' && time.width > 10, all.filter((x) => Math.min(x.right, time.right) - Math.max(x.left, time.left) > 2 && Math.min(x.bottom, time.bottom - time.height / 5) - Math.max(x.top, time.top + time.height / 5) > 2).length, `the time at ${Math.round(time.top)} to ${Math.round(time.bottom)}, the words at ${all.map((x) => `${Math.round(x.top)} to ${Math.round(x.bottom)}`).join(', ')}`]; });
             check(row[0] && row[1] === 0, `${at} novie: the time and "Copy" of a message are to be seen and lie on nobody's words (${row})`);
           }
+        }
+        if (name === 'pass') {
+          // A device without a passkey: the password, and that it was the wrong one.
+          await ctx.request.post(`${base}/api/qa-novie-tab`, { data: { set: { password: 'made up and long enough' } } });
+          const shows = async (what) => { for (let i = 0; i < 40 && !await p.locator(what).count(); i += 1) { await p.clock.runFor(300); await wait(100); } return p.locator(what).count(); };
+          if (!await p.locator('[data-novie-password-form]').count()) await p.locator('[data-novie-password]').first().click({ timeout: 8000 });
+          check(await shows('[data-novie-password-form]') === 1, `${at} pass: the page asks for the password`);
+          await p.locator('[data-novie-word="open"]').fill('not this one, my friend'); await p.locator('[data-novie-password-open]').click(); check(await shows('[data-novie-password-why]') > 0, `${at} pass: and says that it was the wrong one`); await p.clock.runFor(600); await wait(200);
+          const fits = await p.evaluate(() => ['[data-novie-word="open"]', '[data-novie-password-open]'].every((q) => { const e = document.querySelector(q); e.scrollIntoView({ block: 'center' }); const o = e.getBoundingClientRect(); return o.top >= 0 && o.bottom <= innerHeight && o.right <= innerWidth && e.contains(document.elementFromPoint((o.left + o.right) / 2, (o.top + o.bottom) / 2)); }));
+          check(fits, `${at} pass: the box and its button can be reached`);
         }
         if (name === 'add') {
           await p.locator('[data-hub-search]').fill('made up'); await p.locator('[data-hub-search]').press('Enter'); await p.clock.runFor(1500);

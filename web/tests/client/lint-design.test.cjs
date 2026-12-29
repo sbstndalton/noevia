@@ -38,7 +38,7 @@ test('letters in px are found wherever they can be written; a px limit beside a 
   const rules = (css) => lint(css).map((f) => f.rule);
   for (const css of ['a { font: 14px/1.5 sans-serif; }', 'a { font: 600 11px var(--ui-font); }', 'a { font: 600 0.75rem/16px var(--ui-font) }', ':root { --fs-h1: 34px; }', ':root { --text-foo: 14px }', ':root { --text-foo--line-height: 20px; }',
     'a { line-height: 20px }', 'a { font-size: max(12px, 14px); }', 'a { font-size: calc(10px + 4px) }', '.a { color: red; font:500 13px/1 var(--mono-font) }']) assert.deepEqual(rules(css), ['type-scale'], css);
-  for (const css of ['a { font: 0.9375rem/1.5 var(--ui-font); }', 'a { font: inherit }', ':root { --fs-h1m: max(1.25rem, min(1.75rem, 11vw)); }', 'a { font-size: min(var(--text-sm), 15px); line-height: min(1.25rem, 20px) }', 'a { font-size: max(1em, 16px) }',
+  for (const css of ['a { font: 0.9375rem/1.5 var(--ui-font); }', 'a { font: inherit }', ':root { --fs-h1m: max(1.25rem, min(1.75rem, 11vw)); }', 'a { font-size: min(var(--text-sm), 15px); line-height: min(1.25rem, 22px) }', 'a { font-size: max(1em, 16px) }',
     'a { line-height: 1.5; }', 'a { font-family: var(--ui-font); padding: 14px }', ':root { --text-muted: #888; --shadow-text: 0 1px 2px #000 }', 'a { font-size: 0px }']) assert.deepEqual(rules(css), [], css);
 });
 
