@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react';
-import { AnswerGuard, type AnswerKind } from '../lib/answer-guard';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { AnswerGuard, pressedAgo, type AnswerKind } from '../lib/answer-guard';
 
 /** What a button that answers a permission question needs, so that only a press meant for it counts (lib/answer-guard.ts). `question`: which one it answers; another
- *  one in the same place makes it a new button. A key held down allows nothing. */
-export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: MouseEvent<HTMLButtonElement>) => void) | undefined) {
+ *  one in the same place makes it a new button. A key held down allows nothing. `onMissed`: a press that didn't count, so that somebody tells him. */
+export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: MouseEvent<HTMLButtonElement>) => void) | undefined, onMissed?: () => void) {
   const button = useRef<HTMLButtonElement>(null);
   const guard = useRef<AnswerGuard | null>(null);
   guard.current ??= new AnswerGuard(kind);
@@ -15,6 +15,7 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
     // Behind a window he can't press it: its time begins when that is gone, or the second tap of the one that closed it would count.
     guard.current!.see(r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null, !!b && !b.disabled && !b.closest('[aria-hidden="true"], [inert]'));
   };
+  const ago = (e: { timeStamp: number }) => pressedAgo(e.timeStamp, window.performance.now(), Date.now());
   useLayoutEffect(() => { guard.current!.reset(); began.current = null; }, [question]);
   useLayoutEffect(look);
   useEffect(() => {
@@ -23,14 +24,18 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
   }, []);
   return {
     ref: button,
-    onPointerDown: () => { look(); began.current = guard.current!.counts(); },
+    // His own press must not move it either, or it would undo itself: tokens.css lets no button with this mark shrink.
+    'data-armed': '',
+    // Nor may his finger: a sheet (vaul) goes along with it as soon as it slips a pixel or two downwards, and the button in it with the sheet.
+    'data-vaul-no-drag': '',
+    onPointerDown: (e: PointerEvent) => { look(); began.current = guard.current!.counts(ago(e)); },
     onKeyDown: (e: KeyboardEvent) => { if (e.repeat && kind !== 'decline' && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); },
     onClick: (e: MouseEvent<HTMLButtonElement>) => {
       look();
       const down = began.current;
       began.current = null;
       // A finger that came down too early doesn't count, however late it is lifted. A key has no such beginning (detail 0).
-      if (guard.current!.counts() && !(e.detail > 0 && down === false)) onAnswer?.(e);
+      if (guard.current!.counts(ago(e)) && !(e.detail > 0 && down === false)) onAnswer?.(e); else onMissed?.();
     },
   };
 }

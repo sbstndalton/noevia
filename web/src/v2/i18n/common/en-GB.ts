@@ -29,6 +29,8 @@ export const EN_GB_COMMON = {
   "common.approvalNeeded": "Approval needed",
   "common.restNotShown": "The rest is not shown.",
   "common.foldedFirst": "Part of the text is not shown yet. Show all of it first.",
+  "common.pressMoved": "That press didn’t count: the button had only just appeared or moved. Nothing was allowed. Press it once more.",
+  "common.readFirst": "Read it to the end first.",
   "common.goesOnBelow": "It goes on below",
   "common.beginsAbove": "It begins further up",
   "common.showAll": "Show all",
