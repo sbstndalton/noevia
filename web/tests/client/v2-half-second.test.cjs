@@ -155,6 +155,28 @@ for (const [name, [element, ...buttons]] of Object.entries(PLACES)) {
     });
   });
 }
+test('every button of a card leaves the focus where he is writing, also one that is off and the line that leads on; the words of the card can still be marked', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { ToolCalls } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const args = JSON.stringify({ path: 'a.md', content: Array.from({ length: 120 }, (_, i) => `Line ${i}`).join('\n') });
+    const w = await stage(d, () => E(d, ToolCalls, { calls: [{ name: 'write_file', args, target: 'a.md', status: 'pending', approvalId: 'long' }], onDecide: () => undefined }));
+    assert.deepEqual(w.got, []);
+    const doc = d.w.document, card = d.q('[data-approval="open"]'), box = doc.createElement('textarea'); doc.body.append(box);
+    const held = (at, where = {}) => { const e = new d.w.MouseEvent('mousedown', { bubbles: true, cancelable: true, ...where }); at.dispatchEvent(e); return e.defaultPrevented; };
+    const each = (yes, when) => {
+      for (const b of card.querySelectorAll('button')) assert.equal(held(b.disabled ? b.parentElement : b, { clientX: 50, clientY: 120 }), yes, `${when}: ${b.textContent}`);
+      assert.equal(held(card.querySelector('pre, dd'), { clientX: 50, clientY: 5 }), false, `${when}: the words`);
+    };
+    const all = d.q('[data-approval-show-all]');
+    assert.ok(all && [...card.querySelectorAll('button')].some((b) => b.disabled), 'folded: what allows is off');
+    each(false, 'he is not writing');
+    box.focus(); each(true, 'he is writing');
+    await d.click(all); assert.equal(doc.activeElement, box, 'after "Show all"');
+    each(true, 'opened');
+    const on = d.q('[data-question-more]');
+    if (on) { await d.click(on); assert.equal(doc.activeElement, box, 'after the line that leads on'); }
+  });
+});
 test('the time of a press: counted from the opening of the page, or from 1970; what makes no sense is taken as just now', async () => {
   const { pressedAgo } = await server.ssrLoadModule('/src/v2/lib/answer-guard.ts');
   const now = 5000, wall = 1798530000000;

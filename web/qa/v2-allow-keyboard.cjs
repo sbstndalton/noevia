@@ -48,7 +48,9 @@ async function one(browser, touch) {
       const keys = (px) => { left = px; document.documentElement.toggleAttribute('data-short-viewport', (px || innerHeight) <= 550); real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport')); };
       document.addEventListener('focusin', (e) => { if (e.target.matches('[data-novie-box]')) keys(520); }); document.addEventListener('focusout', (e) => { if (e.target.matches('[data-novie-box]')) keys(0); });
       // Where the button stood when the finger came down, and when the click came.
-      window.qaPress = []; for (const type of ['pointerdown', 'click']) document.addEventListener(type, (e) => { const b = e.target.closest?.('[data-novie-allow], [data-novie-deny]'); window.qaPress.push([type, b && Math.round(b.getBoundingClientRect().y), document.activeElement?.matches('[data-novie-box]') ?? false]); }, true);
+      window.qaPress = []; for (const type of ['pointerdown', 'click']) document.addEventListener(type, (e) => { const b = e.target.closest?.('button'); window.qaPress.push([type, b && Math.round(b.getBoundingClientRect().y), document.activeElement?.matches('[data-novie-box]') ?? false]); }, true);
+      // The passkey window stands open for as long as the test says.
+      window.qaWait = null; const ask = navigator.credentials.get; navigator.credentials.get = async (o) => { if (window.qaWait) await window.qaWait; return ask(o); };
     }, key.id);
     await page.goto(`${base}/#/agents`); await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 20000 }); await wait(300);
     if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
@@ -80,6 +82,28 @@ async function one(browser, touch) {
       check(now.focus && now.draft === DRAFT, `${at}: he goes on writing, with what he had written`, now);
       if (!away) { await wait(800); await deny.click(); await gone(); }
     }
+    // The way to a working "Allow" while he writes: by the line that leads on, again and again, and then Allow.
+    {
+      const from = await asks('#long'), more = page.locator('[data-novie-more]'), lost = []; let times = 0;
+      for (; times < 8 && await allow.isDisabled(); times += 1) {
+        if (!(await more.count())) { await wait(300); continue; }
+        const did = await press(more), [down, click] = [did.find((d) => d[0] === 'pointerdown'), did.find((d) => d[0] === 'click')]; await wait(450);
+        if (!down || !click || down[1] === null || down[1] !== click[1] || !(await his()).focus) lost.push({ did, his: await his() });
+      }
+      check(times > 0 && !lost.length, `${at}: each press on the line that leads on lands there, and the keyboard stays`, { times, lost });
+      check(await allow.isEnabled(), `${at}: and it leads to where he can allow, while he writes`, { times });
+      if (await allow.isEnabled()) { await wait(800); await press(allow); }
+      const away = await gone(); check(away && await answers(from) === 'once' && (await his()).focus && (await his()).draft === DRAFT, `${at}: then one press allows it, once, and he goes on writing`, { away, got: await answers(from), his: await his() });
+      if (!away) { await wait(800); await deny.click(); await gone(); }
+    }
+    // An answer is on its way: "Deny" is off, and a press on it takes nothing away from him.
+    {
+      const from = await asks('#command'); await page.evaluate(() => { window.qaWait = new Promise((go) => { window.qaGo = go; }); }); await press(allow); await wait(300);
+      const off = await deny.isDisabled(); await box.focus(); await wait(300); await press(deny); const now = await his();
+      check(off && now.focus && now.draft === DRAFT && await answers(from) === '', `${at}: a press on "Deny" while it is off leaves him writing`, { off, now });
+      await page.evaluate(() => { window.qaGo(); window.qaWait = null; }); const away = await gone();
+      check(away && await answers(from) === 'once', `${at}: and what was on its way arrives, once`, { away, got: await answers(from) });
+    }
     // Without a pointer: by keyboard, and the click a screen reader makes.
     for (const [name, go] of [['Enter', async () => { await allow.focus(); await page.keyboard.press('Enter'); }], ['the space bar', async () => { await allow.focus(); await page.keyboard.press('Space'); }], ['a screen reader’s click', () => allow.evaluate((b) => b.click())]]) {
       if (touch && name !== 'a screen reader’s click') continue;
@@ -100,9 +124,43 @@ async function one(browser, touch) {
     } else if (touch) console.log(`NOTE ${ENGINE}: a finger that scrolls can't be imitated here`);
   } catch (e) { check(false, `${at}: ${String(e.message).split('\n')[0]}`); } finally { await ctx?.close().catch(() => {}); child.kill(); }
 }
+/** A card in a chat with a text that is cut short: "Show all", then the line that leads on, then "Approve", while he writes in the chat's own box. */
+async function chat(browser, touch) {
+  const at = `${touch ? 'a finger' : 'the mouse'}, a card in a chat`, port = takePort(), base = `http://localhost:${port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
+  let ctx;
+  try {
+    for (let i = 0; i < 150; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await wait(100); }
+    ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, isMobile: touch, hasTouch: touch, colorScheme: 'dark', locale: 'en-GB', reducedMotion: 'no-preference' });
+    if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
+    const page = await ctx.newPage(), cdp = CHROME ? await ctx.newCDPSession(page) : null, answers = []; let pending = [{ id: 'qa-k', kind: 'write', card: { id: 'qa-k', name: 'write_file', targetKind: 'drive', target: 'Notes/long.md', args: JSON.stringify({ path: 'Notes/long.md', content: Array.from({ length: 120 }, (_, i) => `Line ${i + 1} of a long note`).join('\n') }) } }];
+    page.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
+    await page.route(/\/api\/tool-approvals(\?|\/|$)/, (r) => { if (r.request().method() === 'POST') { answers.push(r.request().postDataJSON().decision); pending = []; return r.fulfill({ json: { ok: true } }); } return r.fulfill({ json: { pending } }); });
+    await page.route(/\/api\/chats\/qa-c1\/history/, (r) => r.fulfill({ json: r.request().method() === 'GET' ? { history: [{ role: 'user', content: 'Save this for me, please.' }], revision: 'qa-r1' } : { ok: true, revision: 'qa-r1' } }));
+    await page.addInitScript(() => { window.qaPress = []; for (const type of ['pointerdown', 'click']) document.addEventListener(type, (e) => { const b = e.target.closest?.('button'); window.qaPress.push([type, b && b.textContent.trim().slice(0, 30)]); }, true); });
+    await page.goto(`${base}/ui-v2.html#/chat/qa-c1`);
+    const card = page.locator('[data-approval="open"]').first(), box = page.locator('.composer textarea').first(), allow = card.locator('button', { hasText: /^(Approve|Allow once)$/ }), all = card.locator('[data-approval-show-all]'), more = card.locator('[data-question-more]');
+    await all.waitFor({ timeout: 15000 }); await box.fill(DRAFT); await box.focus(); await all.evaluate((e) => e.scrollIntoView({ block: 'center' })); await wait(500);
+    const his = () => box.evaluate((b) => ({ focus: document.activeElement === b, draft: b.value }));
+    const press = async (button) => {
+      await page.evaluate(() => { window.qaPress.length = 0; }); const b = await button.boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+      if (!touch) { await page.mouse.move(x, y); await page.mouse.down(); await wait(120); await page.mouse.up(); }
+      else if (cdp) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await wait(120); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+      else await page.touchscreen.tap(x, y);
+      await wait(500); return page.evaluate(() => window.qaPress.slice());
+    };
+    let did = await press(all), now = await his();
+    check(!(await all.count()) && now.focus && now.draft === DRAFT, `${at}: "Show all" shows all, and he goes on writing`, { did, now });
+    const lost = []; let times = 0;
+    for (; times < 8 && await allow.isDisabled(); times += 1) { if (!(await more.count())) { await wait(300); continue; } await more.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); await wait(200); did = await press(more); now = await his(); if (!now.focus) lost.push({ did, now }); }
+    check(!lost.length && await allow.isEnabled(), `${at}: the line that leads on brings him to where he can allow, and he goes on writing`, { times, lost });
+    if (await allow.isEnabled()) { await allow.scrollIntoViewIfNeeded(); await wait(800); did = await press(allow); now = await his(); }
+    check(answers.join() === 'approve' && now.focus && now.draft === DRAFT, `${at}: and one press is one answer`, { answers, did, now });
+  } catch (e) { check(false, `${at}: ${String(e.message).split('\n')[0]}`); } finally { await ctx?.close().catch(() => {}); child.kill(); }
+}
 (async () => {
   const browser = await pw[ENGINE].launch(CHROME && process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-  try { await Promise.all([one(browser, true), one(browser, false)]); } finally { await browser.close(); }
+  try { await Promise.all([one(browser, true), one(browser, false), chat(browser, true), chat(browser, false)]); } finally { await browser.close(); }
   console.log(failed ? `${failed} check(s) failed` : 'v2-allow-keyboard: all checks passed');
   process.exit(failed ? 1 : 0);
 })();

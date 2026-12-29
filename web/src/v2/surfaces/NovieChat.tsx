@@ -4,6 +4,7 @@ import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEff
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton, type Missed } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
+import { isWriting } from '../components/use-armed';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
@@ -703,7 +704,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
       <div className="nt-foot">
         {/* The line goes away once he has been there: the focus stays with the question, not nowhere. */}
         {more && (
-          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); lead(); }}>
+          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { if (!isWriting()) e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); lead(); }}>
             {says === 'above' ? <><ArrowUp aria-hidden className="size-4" /> {t('common.beginsAbove')}</> : <><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</>}
           </button>
         )}
