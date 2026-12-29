@@ -13,7 +13,7 @@ let failed = 0;
 const check = (ok, label, seen) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${ok || seen === undefined ? '' : `: ${JSON.stringify(seen)}`}`); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** How long, and how far to the side and down. */
-const FINGERS = [[200, 2, 0], [300, -3, 3], [400, 6, 1]];
+const FINGERS = [[200, 2, 0], [300, -3, 3], [250, 1, 6], [400, 6, 1]]; // mostly downwards drags a sheet
 const VIEWS = [{ at: '393 touch', w: 393, h: 852, touch: true }, { at: '1280 mouse', w: 1280, h: 800 }];
 
 async function slip({ page, cdp, touch }, button, [ms, dx, dy]) {

@@ -25,6 +25,8 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
     ref: button,
     // His own press must not move it either, or it would undo itself: tokens.css lets no button with this mark shrink.
     'data-armed': '',
+    // Nor may his finger: a sheet (vaul) goes along with it as soon as it slips a pixel or two downwards, and the button in it with the sheet.
+    'data-vaul-no-drag': '',
     onPointerDown: () => { look(); began.current = guard.current!.counts(); },
     onKeyDown: (e: KeyboardEvent) => { if (e.repeat && kind !== 'decline' && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); },
     onClick: (e: MouseEvent<HTMLButtonElement>) => {

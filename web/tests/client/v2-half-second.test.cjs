@@ -91,13 +91,13 @@ for (const [name, [element, once, no, more, [yes, deny, always]]] of Object.entr
     });
   });
 }
-test('his own press moves no button that answers: each has the mark, and the styles let nothing with it shrink (in a real browser: qa/v2-allow-press.cjs)', async () => {
+test('his own press moves no button that answers, nor does the finger on it move a sheet: each has the marks, and the styles let nothing with it shrink (in a real browser: qa/v2-allow-press.cjs)', async () => {
   const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/tokens.css'), 'utf8');
   assert.match(css, /\[data-armed\] \{ transform: none !important; scale: none !important; translate: none !important; rotate: none !important; \}/);
   for (const [name, [element, ...buttons]] of Object.entries(PLACES)) {
     await withDom(server, { role: 'admin' }, async (d) => {
       await stage(d, element);
-      for (const re of buttons.slice(0, 3)) assert.ok(d.qa('button').find((b) => re.test(b.textContent)).hasAttribute('data-armed'), `${name}: ${re}`);
+      for (const re of buttons.slice(0, 3)) assert.ok(d.qa('button').find((b) => re.test(b.textContent)).matches('[data-armed][data-vaul-no-drag]'), `${name}: ${re}`);
     });
   }
 });
