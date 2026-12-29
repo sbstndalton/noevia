@@ -1504,4 +1504,10 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "ai.dl.notFound": "No se encontró esa descarga.",
   "ai.dl.cancelRefused": "No se pudo cancelar porque ya no está activa.",
   "ai.dl.doneNoChecksum": "Hecho (sin verificar: el proveedor no dio una suma de comprobación)",
+  "ai.dl.hdrStopped": "{n} detenidas",
+  "ai.dl.hdrChanged": "{n} cambiadas en el origen",
+  "ai.dl.hdrRunning": "{n} en curso",
+  "ai.dl.hdrPaused": "{n} en pausa",
+  "ai.dl.stateRunning": "Descargando",
+  "ai.dl.stateStopped": "Detenida",
 };

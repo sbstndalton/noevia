@@ -699,13 +699,23 @@ impl Downloads {
                 .and_then(|place| place.temp_len().ok())
                 .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
                 .unwrap_or(0);
+            let mut restored_validator = p.validator;
             let (chunks, parallel, downloaded) = if p.parallel && !p.chunks.is_empty() {
                 match validate_restored_chunks(&p.chunks, p.total, disk_len) {
                     Some(valid) => {
                         let sum: i64 = valid.iter().map(|c| c.downloaded).sum();
                         (valid, true, sum)
                     }
-                    None => (Vec::new(), false, 0),
+                    None => {
+                        // R2-B1: never leave a preallocated sparse parallel part behind when
+                        // downgrading to non-parallel, or single() could mistake zeros for data.
+                        if let Ok(Some(place)) = engine::Place::open(&config.models_dir, &dest) {
+                            place.remove(&place.temp);
+                            place.drop_validator();
+                        }
+                        restored_validator.clear();
+                        (Vec::new(), false, 0)
+                    }
                 }
             } else {
                 (Vec::new(), false, p.downloaded.min(disk_len).max(0))
@@ -729,7 +739,7 @@ impl Downloads {
                     chunks,
                     parallel,
                     samples: Vec::new(),
-                    validator: p.validator,
+                    validator: restored_validator,
                     expected_sha256: p.expected_sha256,
                     changed: p.changed,
                     resume_on_start,
@@ -833,19 +843,40 @@ impl Downloads {
         });
     }
 
+    /// True only when the job actually has prior transfer metadata or partial bytes on disk.
+    fn has_prior_state(&self, job: &Job) -> bool {
+        let has_meta = {
+            let s = job.state();
+            !s.validator.is_empty() || s.expected_sha256.is_some() || s.downloaded > 0
+        };
+        if has_meta {
+            return true;
+        }
+        engine::Place::open(&self.config.models_dir, &job.dest)
+            .ok()
+            .flatten()
+            .and_then(|p| p.temp_len().ok())
+            .is_some_and(|n| n > 0)
+    }
+
     /// Resume jobs that were running when the manager last shut down cleanly.
     /// Paused jobs stay paused and errored jobs stay errored.
+    /// R2-B2: 0-byte queued jobs with no validator/sum/part start fresh (`is_resume = false`).
     pub fn resume_saved(self: &Arc<Self>) {
-        let to_resume: Vec<Arc<Job>> = lock(&self.jobs)
+        let to_resume: Vec<(Arc<Job>, bool)> = lock(&self.jobs)
             .iter()
             .filter(|j| {
                 let s = j.state();
                 s.status == "queued" && s.resume_on_start
             })
             .cloned()
+            .map(|j| {
+                let is_resume = self.has_prior_state(&j);
+                (j, is_resume)
+            })
             .collect();
-        for job in to_resume {
-            self.spawn_worker(job, true);
+        for (job, is_resume) in to_resume {
+            self.spawn_worker(job, is_resume);
         }
     }
 
@@ -955,11 +986,15 @@ impl Downloads {
     }
 
     /// Lock-free check against an already-locked job slice (strict lock order: `jobs -> job.state`).
+    /// Includes queued, downloading, paused, and resumable error jobs with kept parts.
     fn other_job_uses_dest_locked(jobs: &[Arc<Job>], dest: &str, exclude_id: &str) -> bool {
         jobs.iter().any(|j| {
-            j.id != exclude_id
-                && j.dest == dest
-                && matches!(j.state().status, "queued" | "downloading" | "paused")
+            if j.id == exclude_id || j.dest != dest {
+                return false;
+            }
+            let s = j.state();
+            matches!(s.status, "queued" | "downloading" | "paused")
+                || Self::is_resumable_state(&s)
         })
     }
 
@@ -1081,6 +1116,9 @@ impl Downloads {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let notified = self.workers_idle.notified();
+            tokio::pin!(notified);
+            // R2-M2: register waiter before reading running_workers so notify_waiters cannot be lost.
+            notified.as_mut().enable();
             if self
                 .running_workers
                 .load(std::sync::atomic::Ordering::SeqCst)
@@ -1109,6 +1147,8 @@ impl Downloads {
             let Some(job) = job else {
                 return PauseOutcome::NotFound;
             };
+            // R2-M2: subscribe before checking status so a finish right after the read cannot drop wakeup.
+            let rx = job.stopped.subscribe();
             let status = job.state().status;
             if status == "paused" {
                 return PauseOutcome::Paused;
@@ -1116,7 +1156,6 @@ impl Downloads {
             if !matches!(status, "queued" | "downloading") {
                 return PauseOutcome::NotPausable;
             }
-            let rx = job.stopped.subscribe();
             job.control.send_replace(Control::Pause);
             (job, rx)
         };
@@ -1148,11 +1187,12 @@ impl Downloads {
             )
         };
         let _ = status;
+        let has_prior = !restart && self.has_prior_state(&job);
         let head = self.preflight_head(&job).await;
         let mut cur_total = saved_total;
         match head {
             Ok(info) => {
-                if !restart {
+                if !restart && has_prior {
                     if let Err(_reason) = engine::check_same_file(
                         saved_total,
                         &saved_val,
@@ -1247,7 +1287,7 @@ impl Downloads {
                 s.validator.clear();
                 s.expected_sha256 = None;
                 s.was_resumed = false;
-            } else {
+            } else if has_prior {
                 s.was_resumed = true;
             }
             if cur_total > 0 && (restart || s.total <= 0) {
@@ -1262,8 +1302,7 @@ impl Downloads {
             job.control.send_replace(Control::Run);
         }
         self.persist();
-        let is_resume = !restart;
-        self.spawn_worker(job, is_resume);
+        self.spawn_worker(job, has_prior);
         ResumeOutcome::Resumed
     }
 
@@ -1298,59 +1337,60 @@ impl Downloads {
     }
 
     /// `manager.cancel(job_id)` also cancels paused and errored jobs and deletes their parts
-    /// (never removing a part that another queued, downloading, or paused job uses).
+    /// (never removing a part that another queued, downloading, paused, or resumable job uses).
+    /// R2-M1: status transition, ownership check, and unlink all happen under `lock(&self.jobs)`.
     pub fn cancel(&self, id: &str) -> bool {
-        let (job, shared_dest) = {
+        let mut need_persist = false;
+        let ok = {
             let jobs = lock(&self.jobs);
             let Some(job) = jobs.iter().find(|j| j.id == id).cloned() else {
                 return false;
             };
-            let shared = jobs.iter().any(|other| {
-                other.id != job.id
-                    && other.dest == job.dest
-                    && matches!(other.state().status, "queued" | "downloading" | "paused")
-            });
-            (job, shared)
-        };
-        if job.active() {
-            job.control.send_replace(Control::Cancel);
-            true
-        } else if matches!(job.state().status, "paused" | "error") {
-            {
-                let mut s = job.state();
-                s.status = "canceled";
-                s.completed_at = Some(self.now());
-                s.downloaded = 0;
-                s.chunks.clear();
-                s.validator.clear();
-                s.expected_sha256 = None;
-                s.changed = false;
-                s.resume_on_start = false;
-            }
-            if !shared_dest {
-                let place = match job.place.get() {
-                    Some(place) => Some(place.clone()),
-                    None => engine::Place::open(&self.config.models_dir, &job.dest)
-                        .ok()
-                        .flatten()
-                        .map(Arc::new),
-                };
-                if let Some(place) = place {
-                    place.remove(&place.temp);
-                    place.drop_validator();
+            let shared_dest = Self::other_job_uses_dest_locked(&jobs, &job.dest, &job.id);
+            if job.active() {
+                job.control.send_replace(Control::Cancel);
+                true
+            } else if matches!(job.state().status, "paused" | "error") {
+                {
+                    let mut s = job.state();
+                    s.status = "canceled";
+                    s.completed_at = Some(self.now());
+                    s.downloaded = 0;
+                    s.chunks.clear();
+                    s.validator.clear();
+                    s.expected_sha256 = None;
+                    s.changed = false;
+                    s.resume_on_start = false;
                 }
+                if !shared_dest {
+                    let place = match job.place.get() {
+                        Some(place) => Some(place.clone()),
+                        None => engine::Place::open(&self.config.models_dir, &job.dest)
+                            .ok()
+                            .flatten()
+                            .map(Arc::new),
+                    };
+                    if let Some(place) = place {
+                        place.remove(&place.temp);
+                        place.drop_validator();
+                    }
+                }
+                need_persist = true;
+                true
+            } else {
+                false
             }
+        };
+        if need_persist {
             self.persist();
-            true
-        } else {
-            false
         }
+        ok
     }
 
     /// `manager.clear_finished()` also removes kept partial files for cleared error jobs when no
-    /// other active or paused job uses the same destination.
+    /// other active, paused, or resumable job uses the same destination.
+    /// R2-M1: ownership check and unlink stay under `lock(&self.jobs)`.
     pub fn clear(&self) -> usize {
-        let mut to_unlink = Vec::new();
         let removed = {
             let mut jobs = lock(&self.jobs);
             let before = jobs.len();
@@ -1367,18 +1407,15 @@ impl Downloads {
                 if j.state().status == "error"
                     && !Self::other_job_uses_dest_locked(&kept, &j.dest, &j.id)
                 {
-                    to_unlink.push(j.dest.clone());
+                    if let Ok(Some(place)) = engine::Place::open(&self.config.models_dir, &j.dest) {
+                        place.remove(&place.temp);
+                        place.drop_validator();
+                    }
                 }
             }
             *jobs = kept;
             before - jobs.len()
         };
-        for dest in to_unlink {
-            if let Ok(Some(place)) = engine::Place::open(&self.config.models_dir, &dest) {
-                place.remove(&place.temp);
-                place.drop_validator();
-            }
-        }
         if removed > 0 {
             self.persist();
         }
@@ -1467,6 +1504,7 @@ impl Downloads {
                     }
                 }
                 for (existing, planned_total) in to_resume {
+                    let is_resume = self.has_prior_state(&existing);
                     let mut s = existing.state();
                     if planned_total > 0 && s.total <= 0 {
                         s.total = planned_total;
@@ -1476,11 +1514,13 @@ impl Downloads {
                     s.changed = false;
                     s.completed_at = None;
                     s.resume_on_start = true;
-                    s.was_resumed = true;
+                    if is_resume {
+                        s.was_resumed = true;
+                    }
                     s.samples.clear();
                     existing.control.send_replace(Control::Run);
                     drop(s);
-                    resumed.push(existing);
+                    resumed.push((existing, is_resume));
                 }
                 for (p, dest) in fresh {
                     let mut st = State::plain("queued", p.total_bytes);
@@ -1503,8 +1543,8 @@ impl Downloads {
                 drop(reserved);
             }
             self.persist();
-            for job in resumed {
-                self.spawn_worker(job, true);
+            for (job, is_resume) in resumed {
+                self.spawn_worker(job, is_resume);
             }
             for job in started {
                 self.spawn_worker(job, false);
@@ -1630,12 +1670,11 @@ impl Downloads {
             for (existing, planned_total) in to_resume {
                 if let Some(sec) = crate::setup::section_group_for(&existing.filename) {
                     if let Some(ps) = pending_by_section.get(&sec) {
-                        let mut slot = lock(&existing.pending_setup);
-                        if slot.is_none() {
-                            *slot = Some(ps.clone());
-                        }
+                        // R2-M3: replace any prior aborted PendingSetup when retrying a shard.
+                        *lock(&existing.pending_setup) = Some(ps.clone());
                     }
                 }
+                let is_resume = self.has_prior_state(&existing);
                 let mut s = existing.state();
                 if planned_total > 0 && s.total <= 0 {
                     s.total = planned_total;
@@ -1645,11 +1684,13 @@ impl Downloads {
                 s.changed = false;
                 s.completed_at = None;
                 s.resume_on_start = true;
-                s.was_resumed = true;
+                if is_resume {
+                    s.was_resumed = true;
+                }
                 s.samples.clear();
                 existing.control.send_replace(Control::Run);
                 drop(s);
-                resumed.push(existing);
+                resumed.push((existing, is_resume));
             }
             for (p, dest) in fresh {
                 let pending_setup = crate::setup::section_group_for(&p.filename)
@@ -1675,8 +1716,8 @@ impl Downloads {
             drop(reserved);
         }
         self.persist();
-        for job in resumed {
-            self.spawn_worker(job, true);
+        for (job, is_resume) in resumed {
+            self.spawn_worker(job, is_resume);
         }
         for job in started {
             self.spawn_worker(job, false);

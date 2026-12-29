@@ -1504,4 +1504,10 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.dl.notFound": "Fant ikke den nedlastingen.",
   "ai.dl.cancelRefused": "Kunne ikke avbryte fordi den ikke lenger er aktiv.",
   "ai.dl.doneNoChecksum": "Ferdig (ikke sjekket: utgiveren oppga ingen sjekksum)",
+  "ai.dl.hdrStopped": "{n} stoppet",
+  "ai.dl.hdrChanged": "{n} endret hos kilden",
+  "ai.dl.hdrRunning": "{n} pågår",
+  "ai.dl.hdrPaused": "{n} på pause",
+  "ai.dl.stateRunning": "Laster ned",
+  "ai.dl.stateStopped": "Stoppet",
 };

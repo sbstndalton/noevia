@@ -89,10 +89,13 @@ async function runPhoneDe(browser, base, { name, width, height, largeText = fals
   await p.locator('[data-downloads-tray] [data-tray-toggle]').waitFor({ timeout: 15000 });
   const bg = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
   check(bg === 'rgb(0, 0, 0)', `${name}: true black stays black (${bg})`);
+  const norm = (s) => s.replace(/\u00a0/g, ' ').trim();
+  const foldedHeader = norm(await p.locator('[data-downloads-tray] [data-tray-toggle]').innerText());
+  check(foldedHeader.includes('1 gestoppt') && foldedHeader.includes('1 pausiert'), `${name}: folded header names failure and paused (${foldedHeader})`);
+  await shot(p, `paused-${name}-folded`);
   await p.click('[data-tray-toggle]');
   await p.locator('[data-tray-job="jlost"]').waitFor({ timeout: 5000 });
 
-  const norm = (s) => s.replace(/\u00a0/g, ' ').trim();
   const pausedText = norm(await p.locator('[data-tray-job="jpause"] [data-tray-bytes]').innerText());
   check(pausedText === 'Pausiert, 6,1 von 14,2 GB sind da', `${name}: German paused state (${pausedText})`);
   const lostText = norm(await p.locator('[data-tray-job="jlost"] [data-tray-bytes]').innerText());

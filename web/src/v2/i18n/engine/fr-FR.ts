@@ -1504,4 +1504,10 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.dl.notFound": "Ce téléchargement est introuvable.",
   "ai.dl.cancelRefused": "Impossible d’annuler car il n’est plus actif.",
   "ai.dl.doneNoChecksum": "Terminé (non vérifié : l’éditeur n’a pas fourni de somme de contrôle)",
+  "ai.dl.hdrStopped": "{n} arrêtés",
+  "ai.dl.hdrChanged": "{n} modifiés à la source",
+  "ai.dl.hdrRunning": "{n} en cours",
+  "ai.dl.hdrPaused": "{n} en pause",
+  "ai.dl.stateRunning": "Téléchargement",
+  "ai.dl.stateStopped": "Arrêté",
 };

@@ -1503,5 +1503,11 @@ export const EN_GB_ENGINE = {
   "ai.dl.notFound": "That download could not be found.",
   "ai.dl.cancelRefused": "Could not cancel it because it is no longer active.",
   "ai.dl.doneNoChecksum": "Done (not verified: the publisher gave no checksum)",
+  "ai.dl.hdrStopped": "{n} stopped",
+  "ai.dl.hdrChanged": "{n} changed at the source",
+  "ai.dl.hdrRunning": "{n} running",
+  "ai.dl.hdrPaused": "{n} paused",
+  "ai.dl.stateRunning": "Downloading",
+  "ai.dl.stateStopped": "Stopped",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;

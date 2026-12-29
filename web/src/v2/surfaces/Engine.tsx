@@ -350,14 +350,26 @@ const dlActionCodeKey: Record<string, V2Key> = {
   not_found: 'ai.dl.notFound',
   cancel_refused: 'ai.dl.cancelRefused',
 };
-const dlHardCodes = new Set(['no_space', 'file_changed', 'not_running', 'not_paused', 'not_found', 'cancel_refused']);
+const dlHardCodes = new Set(['no_space', 'file_changed', 'not_paused', 'not_found', 'cancel_refused']);
 
 function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished?: () => void; refreshKey?: number; now?: boolean }) {
   const t = useT();
+  const reqSeq = useRef(0);
+  const doneSeq = useRef(0);
+  const mountedRef = useRef(true);
+  const [pollDoneTick, setPollDoneTick] = useState(0);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const fetchTracked = () => {
+    const seq = ++reqSeq.current;
+    return fetchDownloadState().finally(() => {
+      if (seq > doneSeq.current) doneSeq.current = seq;
+      if (mountedRef.current) setPollDoneTick((n) => n + 1);
+    });
+  };
   const isRun = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
   const isSlow = (j: DownloadJob) => j.status === 'paused' || (j.status === 'error' && (j.done ?? 0) > 0);
   const { data: dlState, error, status, reload } = usePolled(
-    fetchDownloadState,
+    fetchTracked,
     3000,
     (v) => v.jobs.some((j) => isRun(j) || isSlow(j)),
     { pollInterval: (v) => (v.jobs.some(isRun) ? 3000 : DL_SLOW_POLL_MS) },
@@ -366,7 +378,7 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
   const canPause = dlState?.canPause === true;
   const [failure, setFailure] = useState<{ id: string; expect: 'paused' | 'running' | 'gone' | null; text: string } | null>(null);
   const [busy, setBusy] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume' } | null>(null);
-  const [pendingAct, setPendingAct] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume'; expect: 'paused' | 'running' | 'gone' } | null>(null);
+  const [pendingAct, setPendingAct] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume'; afterSeq: number } | null>(null);
   const [asking, setAsking] = useState<DownloadJob | null>(null);
   const [setUp, setSetUp] = useState<Notice | null>(null);
   // A new download was queued or updated elsewhere: read the list again (the page keeps this list mounted, so what it is watching and its messages stay).
@@ -377,6 +389,9 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
     return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    if (pendingAct && doneSeq.current > pendingAct.afterSeq) setPendingAct(null);
+  }, [pollDoneTick, pendingAct]);
+  useEffect(() => {
     if (!jobs) return;
     const hit = (id: string, expect: 'paused' | 'running' | 'gone') => {
       const j = jobs.find((x) => x.id === id);
@@ -384,7 +399,6 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
       if (!j) return false;
       return expect === 'paused' ? j.status === 'paused' : (isRun(j) || j.status === 'done');
     };
-    if (pendingAct && hit(pendingAct.id, pendingAct.expect)) setPendingAct(null);
     if (failure && failure.expect && hit(failure.id, failure.expect)) setFailure(null);
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
   // Shared server-driven reconciler (download-setup.ts), identical to DownloadsTray.
@@ -410,14 +424,29 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
   const runAct = (id: string, kind: 'cancel' | 'pause' | 'resume', expect: 'paused' | 'running' | 'gone', fn: () => Promise<void>, fallback: string) => {
     if (busy || pendingAct?.id === id) return;
     setFailure(null); setBusy({ id, kind });
-    void fn().then(() => { setPendingAct({ id, kind, expect }); }).catch((e: unknown) => {
+    let succeeded = false;
+    void fn().then(() => { succeeded = true; }).catch((e: unknown) => {
       const code = (e as { code?: string })?.code;
       const mapped = code && code in dlActionCodeKey ? t(dlActionCodeKey[code]!) : null;
-      setFailure({ id, expect: code && dlHardCodes.has(code) ? null : expect, text: mapped ?? plainError(e, fallback) });
-    }).finally(() => { setBusy(null); setAsking(null); notifyDownloadsChanged(); reload(); });
+      const nextExpect: 'paused' | 'running' | 'gone' | null = code === 'not_running' ? 'paused' : (code && dlHardCodes.has(code) ? null : expect);
+      setFailure({ id, expect: nextExpect, text: mapped ?? plainError(e, fallback) });
+    }).finally(() => {
+      setBusy(null); setAsking(null);
+      if (succeeded) setPendingAct({ id, kind, afterSeq: reqSeq.current });
+      notifyDownloadsChanged(); reload();
+    });
   };
   const jobName = (j: DownloadJob) => j.filename || j.repo;
   const isChanged = (j: DownloadJob) => j.changed === true || (j.status === 'error' && downloadErrorKey(j.error) === 'ai.dl.errChanged');
+  const announceText = (j: DownloadJob) => {
+    if (canPause && isChanged(j)) return t('ai.dl.errChanged');
+    if (j.status === 'queued') return t('engine.job.queued');
+    if (j.status === 'downloading') return t('ai.dl.stateRunning');
+    if (j.status === 'paused') return t('ai.dl.paused');
+    if (j.status === 'done') return j.checksumMissing ? t('ai.dl.doneNoChecksum') : t('engine.job.done');
+    if (j.status === 'error') return t('ai.dl.stateStopped');
+    return t('engine.job.cancelled');
+  };
   const statusText = (j: DownloadJob) => {
     if (canPause && isChanged(j)) {
       return (j.done ?? 0) > 0 ? t('ai.dl.errChangedKept', { done: dlSize(j.done ?? 0) }) : t('ai.dl.errChanged');
@@ -458,16 +487,18 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
           if (running(j)) runAct(j.id, 'pause', 'paused', () => pauseDownloadJob(j.id), t('ai.dl.pauseFailed'));
           else runAct(j.id, 'resume', 'running', () => resumeDownloadJob(j.id, restartOnly ? { restart: true } : undefined), t('ai.dl.resumeFailed'));
         };
+        const isOff = busy !== null || busyHere;
         return (
           <div key={j.id} data-dl-job={j.id} data-job-status={j.status} className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="min-w-0 flex-1 truncate" title={j.repo}>{name}</span>
-              <span role="status" aria-live="polite" className={cn('text-xs tabular-nums break-words', j.status === 'error' || isChanged(j) ? 'text-danger' : 'text-fg-subtle')}>
+              <span className="sr-only" role="status" aria-live="polite" data-dl-announce>{announceText(j)}</span>
+              <span className={cn('text-xs tabular-nums break-words', j.status === 'error' || isChanged(j) ? 'text-danger' : 'text-fg-subtle')}>
                 {statusText(j)}
               </span>
               {(running(j) || canContinue) && (
-                <Button size="icon-sm" variant="ghost" className="min-h-touch min-w-touch" disabled={busy !== null || busyHere} aria-label={t('engine.dl.cancelName', { name })}
-                  onClick={() => { setFailure(null); setAsking(j); }}><X /></Button>
+                <Button size="icon-sm" variant="ghost" className={cn('min-h-touch min-w-touch', isOff && 'cursor-not-allowed opacity-50')} aria-disabled={isOff || undefined} aria-label={t('engine.dl.cancelName', { name })}
+                  onClick={() => { if (!isOff) { setFailure(null); setAsking(j); } }}><X /></Button>
               )}
             </div>
             {(j.status === 'downloading' || j.status === 'paused') && (
@@ -475,8 +506,8 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
             )}
             {canPause && (running(j) || canContinue) && (
               <div className="flex flex-wrap items-center gap-2">
-                <Button key="toggle" size="sm" variant="outline" className="min-h-touch" data-dl-pause={running(j) ? '' : undefined} data-dl-resume={canContinue ? '' : undefined}
-                  disabled={busy !== null || busyHere} aria-label={toggleAria} onClick={onToggle}>
+                <Button key="toggle" size="sm" variant="outline" className={cn('min-h-touch', isOff && 'cursor-not-allowed opacity-50')} data-dl-pause={running(j) ? '' : undefined} data-dl-resume={canContinue ? '' : undefined}
+                  aria-disabled={isOff || undefined} aria-label={toggleAria} onClick={() => { if (!isOff) onToggle(); }}>
                   {toggleLabel}
                 </Button>
               </div>

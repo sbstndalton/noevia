@@ -63,7 +63,7 @@ const ACTION_CODE_KEYS: Record<string, V2Key> = {
   not_found: 'ai.dl.notFound',
   cancel_refused: 'ai.dl.cancelRefused',
 };
-const HARD_CODES = new Set(['no_space', 'file_changed', 'not_running', 'not_paused', 'not_found', 'cancel_refused']);
+const HARD_CODES = new Set(['no_space', 'file_changed', 'not_paused', 'not_found', 'cancel_refused']);
 /** What the owner should see unfolded on desktop: a running download, an auto-tune waiting for Start. */
 const attentionIds = (jobs: DownloadJob[], queue: QueuedTune[] | null) => [...jobs.filter(running).map((j) => j.id), ...(queue ?? []).filter((q) => q.state === 'waiting').map((q) => `tune:${q.id}`)];
 const readHidden = (): string[] => { try { const v = JSON.parse(safeLocal.get(HIDDEN_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } };
@@ -79,8 +79,20 @@ export function DownloadsTray({ inDialog = false }: { inDialog?: boolean } = {})
 
 function Tray({ inDialog }: { inDialog: boolean }) {
   const t = useT();
+  const reqSeq = useRef(0);
+  const doneSeq = useRef(0);
+  const mountedRef = useRef(true);
+  const [pollDoneTick, setPollDoneTick] = useState(0);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const fetchTracked = () => {
+    const seq = ++reqSeq.current;
+    return fetchDownloadState().finally(() => {
+      if (seq > doneSeq.current) doneSeq.current = seq;
+      if (mountedRef.current) setPollDoneTick((n) => n + 1);
+    });
+  };
   const { data: dlState, error: jobsError, status: jobsStatus, reload } = usePolled(
-    fetchDownloadState,
+    fetchTracked,
     2000,
     (v) => v.jobs.some((j) => running(j) || needsSlowWatch(j)),
     { keepRetrying: true, pollInterval: (v) => (v.jobs.some(running) ? 2000 : SLOW_POLL_MS) },
@@ -96,26 +108,36 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   const [failure, setFailure] = useState<{ id: string; expect: ExpectState | null; text: string } | null>(null);
   const [setUpNote, setSetUpNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume' } | null>(null);
-  const [pendingAct, setPendingAct] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume'; expect: ExpectState } | null>(null);
+  const [pendingAct, setPendingAct] = useState<{ id: string; kind: 'cancel' | 'pause' | 'resume'; afterSeq: number } | null>(null);
   const [asking, setAsking] = useState<DownloadJob | null>(null);
   // Folded on a phone by default, so the tray never covers the page it sits on; the header unfolds it. Elsewhere `null` until the first answers decide it.
   const [phone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches);
   const [open, setOpen] = useState<boolean | null>(phone ? false : null);
+  const userOpened = useRef(false);
   const known = useRef<Set<string> | null>(null);
   const seenErrors = useRef<Set<string> | null>(null);
   const hadRunning = useRef<boolean | null>(null);
   useEffect(() => {
+    if (pendingAct && doneSeq.current > pendingAct.afterSeq) setPendingAct(null);
+  }, [pollDoneTick, pendingAct]);
+  useEffect(() => {
     if (!jobs) return;
-    if (pendingAct && matchesExpect(jobs, pendingAct.id, pendingAct.expect)) setPendingAct(null);
     if (failure && failure.expect && matchesExpect(jobs, failure.id, failure.expect)) setFailure(null);
     const errIds = jobs.filter((j) => j.status === 'error').map((j) => j.id);
+    const errSet = new Set(errIds);
+    // Forget jobs that left error state so a second failure after "Go on" opens the tray again.
+    if (seenErrors.current) {
+      for (const id of Array.from(seenErrors.current)) {
+        if (!errSet.has(id)) seenErrors.current.delete(id);
+      }
+    }
     const anyRunningNow = jobs.some(running);
     const now = attentionIds(jobs, queue);
     if (!known.current) {
       known.current = new Set(now);
       seenErrors.current = new Set(errIds);
       hadRunning.current = anyRunningNow;
-      // On a phone, initial load stays folded even when paused or failed jobs exist.
+      // On a phone, initial load stays folded even when paused or failed jobs exist (the header names them).
       setOpen((o) => o ?? (phone ? false : (queue ?? []).some((q) => q.state === 'waiting' && !hidden.includes(`tune:${q.id}`))));
       return;
     }
@@ -125,7 +147,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
     for (const id of fresh) known.current.add(id);
     if (phone) {
       if (newErrors.length > 0) setOpen(true);
-      else if (hadRunning.current && !anyRunningNow) setOpen(false);
+      else if (hadRunning.current && !anyRunningNow && !userOpened.current && !failure && !setUpNote) setOpen(false);
     } else if (fresh.length || newErrors.length) {
       setOpen(true);
     }
@@ -153,18 +175,25 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   const hide = (id: string) => { const next = [...hidden, id].slice(-50); setHidden(next); safeLocal.set(HIDDEN_KEY, JSON.stringify(next)); };
   const act = (id: string, kind: 'cancel' | 'pause' | 'resume', expect: ExpectState | null, fn: () => Promise<void>, fallback: string, after: () => void) => {
     if (busy || (expect && pendingAct?.id === id)) return;
+    userOpened.current = true;
     setBusy({ id, kind }); setFailure(null);
+    let succeeded = false;
     fn().then(() => {
-      if (expect) setPendingAct({ id, kind, expect });
+      succeeded = true;
     }).catch((e: unknown) => {
       const code = (e as { code?: string })?.code;
       const mapped = code && code in ACTION_CODE_KEYS ? t(ACTION_CODE_KEYS[code]!) : null;
       const text = e instanceof HandTunedError ? t('engine.tune.handsOff') : mapped ?? plainError(e, fallback);
-      // Clear stale error automatically on the next list if the server actually completed the change.
-      setFailure({ id, expect: code && HARD_CODES.has(code) ? null : expect, text });
+      // A slow pause (> 10 s) can return not_running while still finishing; clear it once the list shows paused.
+      const nextExpect: ExpectState | null = code === 'not_running' ? 'paused' : (code && HARD_CODES.has(code) ? null : expect);
+      setFailure({ id, expect: nextExpect, text });
     }).finally(() => {
       setBusy(null);
       setAsking(null);
+      if (succeeded && expect) {
+        // Wait only for the first list asked for after this press, whatever it says.
+        setPendingAct({ id, kind, afterSeq: reqSeq.current });
+      }
       notifyDownloadsChanged();
       after();
     });
@@ -187,10 +216,30 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   if (shownJobs.length === 0 && shownTunes.length === 0 && !setUpNote) return null;
 
   const runningCount = allJobs.filter(running).length;
-  const pausedCount = allJobs.filter(isPaused).length;
-  const headerLabel = pausedCount > 0
-    ? t('ai.dl.titleCountPaused', { n: String(runningCount), p: String(pausedCount) })
-    : t('ai.dl.titleCount', { n: String(runningCount) });
+  const changedCount = allJobs.filter(isChangedJob).length;
+  const stoppedCount = allJobs.filter((j) => j.status === 'error' && !isChangedJob(j)).length;
+  const pausedCount = allJobs.filter((j) => isPaused(j) && !isChangedJob(j)).length;
+  const headerLabel = (stoppedCount > 0 || changedCount > 0)
+    ? [
+      t('ai.dl.title'),
+      ...(stoppedCount > 0 ? [t('ai.dl.hdrStopped', { n: String(stoppedCount) })] : []),
+      ...(changedCount > 0 ? [t('ai.dl.hdrChanged', { n: String(changedCount) })] : []),
+      ...(runningCount > 0 ? [t('ai.dl.hdrRunning', { n: String(runningCount) })] : []),
+      ...(pausedCount > 0 ? [t('ai.dl.hdrPaused', { n: String(pausedCount) })] : []),
+    ].join(' · ')
+    : (pausedCount > 0
+      ? t('ai.dl.titleCountPaused', { n: String(runningCount), p: String(pausedCount) })
+      : t('ai.dl.titleCount', { n: String(runningCount) }));
+
+  const announceText = (j: DownloadJob) => {
+    if (canPause && isChangedJob(j)) return t('ai.dl.errChanged');
+    if (j.status === 'queued') return t('ai.dl.waiting');
+    if (j.status === 'downloading') return t('ai.dl.stateRunning');
+    if (j.status === 'paused') return t('ai.dl.paused');
+    if (j.status === 'done') return j.checksumMissing ? t('ai.dl.doneNoChecksum') : t('ai.dl.done');
+    if (j.status === 'error') return t('ai.dl.stateStopped');
+    return t('ai.dl.cancelled');
+  };
 
   const jobLine = (j: DownloadJob) => {
     if (canPause && isChangedJob(j)) {
@@ -212,7 +261,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   return (
     <CornerPanel data-downloads-tray aria-label={t('ai.dl.title')} className={cn('gap-3', inDialog && 'md:m-0 md:max-h-48 md:w-auto md:self-stretch md:rounded-none md:border-t md:border-border md:bg-transparent md:px-6 md:shadow-none')}>
       <h2 className="text-xs font-medium text-fg-subtle">
-        <button type="button" data-tray-toggle aria-expanded={!!open} onClick={() => setOpen((o) => !o)} className="flex min-h-touch w-full items-center justify-between gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" data-tray-toggle aria-expanded={!!open} onClick={() => setOpen((o) => { const next = !o; userOpened.current = next; return next; })} className="flex min-h-touch w-full items-center justify-between gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span>{headerLabel}</span>
           <ChevronDown className={cn('size-4 transition-transform duration-sm ease-standard motion-reduce:transition-none', open ? undefined : 'rotate-180')} aria-hidden />
         </button>
@@ -238,6 +287,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
           if (running(j)) act(j.id, 'pause', 'paused', () => pauseDownloadJob(j.id), t('ai.dl.pauseFailed'), reload);
           else act(j.id, 'resume', 'running', () => resumeDownloadJob(j.id, restartOnly ? { restart: true } : undefined), t('ai.dl.resumeFailed'), reload);
         };
+        const isOff = busy !== null || busyHere;
         return (
           <div key={j.id} data-tray-job={j.id} data-job-status={j.status} style={staggerStyle(i)} className="nv-list-item flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -246,20 +296,21 @@ function Tray({ inDialog }: { inDialog: boolean }) {
                 <Button size="icon-sm" variant="ghost" aria-label={t('ai.dl.hide', { name })} onClick={() => hide(j.id)}><X /></Button>
               )}
             </div>
-            <span role="status" aria-live="polite" data-tray-bytes className={cn('text-xs tabular-nums break-words', j.status === 'error' || isChangedJob(j) ? 'text-danger' : 'text-fg-muted')}>{jobLine(j)}</span>
+            <span className="sr-only" role="status" aria-live="polite" data-tray-announce>{announceText(j)}</span>
+            <span data-tray-bytes className={cn('text-xs tabular-nums break-words', j.status === 'error' || isChangedJob(j) ? 'text-danger' : 'text-fg-muted')}>{jobLine(j)}</span>
             {(j.status === 'downloading' || j.status === 'paused') && (j.bytes
               ? <Progress value={Math.min(100, ((j.done ?? 0) / j.bytes) * 100)} aria-label={t('engine.dl.progressName', { name })} />
               : j.status === 'downloading' && <div data-indeterminate role="progressbar" aria-label={t('engine.dl.progressName', { name })} className="relative h-1.5 w-full overflow-hidden rounded-full bg-selected"><div className="nv-shimmer-bar absolute inset-y-0 left-0 w-2/5 rounded-full bg-brand" /></div>)}
             {(running(j) || canContinue) && (
               <div className="flex flex-wrap items-center gap-2">
                 {showToggle && (
-                  <Button key="toggle" size="sm" variant="outline" className="min-h-touch" data-tray-toggle-job="" data-tray-pause={running(j) ? '' : undefined} data-tray-resume={canContinue ? '' : undefined}
-                    disabled={busy !== null || busyHere} aria-label={toggleAria} onClick={onToggle}>
+                  <Button key="toggle" size="sm" variant="outline" className={cn('min-h-touch', isOff && 'cursor-not-allowed opacity-50')} data-tray-toggle-job="" data-tray-pause={running(j) ? '' : undefined} data-tray-resume={canContinue ? '' : undefined}
+                    aria-disabled={isOff || undefined} aria-label={toggleAria} onClick={() => { if (!isOff) onToggle(); }}>
                     {toggleLabel}
                   </Button>
                 )}
-                <Button size="sm" variant="ghost" className="min-h-touch" data-tray-cancel disabled={busy !== null || busyHere} aria-label={t('ai.dl.cancelName', { name })}
-                  onClick={() => requestCancel(j)}>
+                <Button size="sm" variant="ghost" className={cn('min-h-touch', isOff && 'cursor-not-allowed opacity-50')} data-tray-cancel aria-disabled={isOff || undefined} aria-label={t('ai.dl.cancelName', { name })}
+                  onClick={() => { if (!isOff) requestCancel(j); }}>
                   {busyKind === 'cancel' ? t('engine.dl.cancelling') : t('common.cancel')}
                 </Button>
               </div>

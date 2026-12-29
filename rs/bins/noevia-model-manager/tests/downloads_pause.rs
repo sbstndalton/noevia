@@ -1631,3 +1631,369 @@ fn corrupt_restored_chunks_are_rejected_safely() {
     assert_eq!(j["downloaded"], 0, "invalid chunks must reset downloaded to 0: {j}");
     assert!(j["chunks"].as_array().unwrap().is_empty());
 }
+
+// ---------- Engine review round-2 regression tests (R2-B1, R2-B2, R2-M1..M3, random walk) ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_b1_rejected_parallel_chunks_unlink_sparse_file_and_never_install_zeros() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(128 * 1024, 149);
+    let pub_ = Publisher::new(content.clone(), "v1-r2b1", false);
+    let url = pub_.spawn().await;
+
+    let dest = models.join("sp/zeros.gguf");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    // Simulate a preallocated sparse zero-filled parallel part + both validator files.
+    std::fs::write(models.join("sp/zeros.gguf.download"), vec![0u8; content.len()]).unwrap();
+    std::fs::write(
+        models.join("sp/zeros.gguf.download.validator"),
+        format!("\"v1-r2b1\"\t{}", content.len()),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("sp/zeros.gguf.download.parallel.validator"),
+        format!("\"v1-r2b1\"\t{}", content.len()),
+    )
+    .unwrap();
+    let persisted = serde_json::json!([{
+        "id": "sparse000001",
+        "repo_id": "synth/repo",
+        "filename": "sp/zeros.gguf",
+        "url": url,
+        "dest": dest.to_str().unwrap(),
+        "temp": models.join("sp/zeros.gguf.download").to_str().unwrap(),
+        "status": "paused",
+        "error": null,
+        "total": content.len(),
+        "downloaded": content.len(),
+        "started_at": 1.0,
+        "completed_at": null,
+        "parallel": true,
+        "chunks": [
+            {"idx": 0, "start": 0, "end": 65535, "downloaded": 65536},
+            {"idx": 1, "start": 60000, "end": content.len() - 1, "downloaded": 65536}
+        ],
+        "validator": "\"v1-r2b1\"",
+        "expected_sha256": null,
+        "changed": false,
+        "resume_on_start": false,
+        "was_resumed": true
+    }]);
+    std::fs::write(
+        data.join("downloads-state.json"),
+        serde_json::to_vec(&persisted).unwrap(),
+    )
+    .unwrap();
+
+    let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+    let table = make_table(&models, &data, 64 * 1024 * 1024, free);
+    let state = make_state(table.clone());
+    // Unusable sparse part and both validators must be removed on load.
+    assert!(!models.join("sp/zeros.gguf.download").exists());
+    assert!(!models.join("sp/zeros.gguf.download.validator").exists());
+    assert!(!models.join("sp/zeros.gguf.download.parallel.validator").exists());
+
+    // Resuming starts fresh and installs the real publisher bytes (never zeros).
+    let (rs, rbody) = send(
+        &state,
+        "POST",
+        "/api/v1/downloads/sparse000001/resume",
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(rs, 200, "{rbody}");
+    wait_job(&table, |j| j["id"] == "sparse000001" && j["status"] == "done").await;
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        content,
+        "must never install a zero-filled sparse file"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_b2_queued_zero_byte_jobs_survive_restart_one_at_a_time() {
+    let (_d, models, data) = temp_pair();
+    let content = make_bytes(256 * 1024, 151);
+    let pub_ = Publisher::new(content.clone(), "v1-q3", false);
+    pub_.delay_ms.store(40, Ordering::SeqCst);
+    let url = pub_.spawn().await;
+
+    let mk_one = |free_val: u64| {
+        let free = Arc::new(AtomicU64::new(free_val));
+        let t = Downloads::new(Config {
+            models_dir: models.to_str().unwrap().to_owned(),
+            database: data.join("model_loader.db"),
+            max_concurrent: 1,
+            token_origin: TokenOrigin::hub(),
+            parallel_min: 64 * 1024 * 1024,
+            unknown_cap: 64 * 1024 * 1024,
+            clock: || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64())
+            },
+        })
+        .unwrap();
+        t.set_free_space(Arc::new(move |_| Some(u128::from(free.load(Ordering::SeqCst)))));
+        t
+    };
+
+    let t1 = mk_one(50 * 1024 * 1024);
+    for name in ["q3/one.gguf", "q3/two.gguf", "q3/three.gguf"] {
+        assert_eq!(
+            t1.queue(plan_one(&url, name, content.len() as i64)),
+            Queued::Done
+        );
+    }
+    wait_job(&t1, |j| j["status"] == "downloading").await;
+    t1.shutdown_all().await;
+
+    // Restart with max_concurrent = 1 and let all 3 finish cleanly.
+    pub_.delay_ms.store(0, Ordering::SeqCst);
+    let t2 = mk_one(50 * 1024 * 1024);
+    t2.resume_saved();
+    for name in ["q3/one.gguf", "q3/two.gguf", "q3/three.gguf"] {
+        let done = wait_job(&t2, |j| {
+            j["filename"] == name && matches!(j["status"].as_str(), Some("done" | "error"))
+        })
+        .await;
+        assert_eq!(done["status"], "done", "queued job {name} failed: {done}");
+        assert_eq!(std::fs::read(models.join(name)).unwrap(), content);
+    }
+}
+
+/// Fast deterministic xorshift64 PRNG so every failing random walk prints a reproducible seed.
+struct Rng(u64);
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn pick(&mut self, n: usize) -> usize {
+        (self.next_u64() as usize) % n
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeded_random_walk_invariants_never_install_wrong_sha_or_share_part() {
+    let base_seed: u64 = std::env::var("WALK_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x5eed_5005_2026_1229);
+    let walks: usize = if std::env::var("WALK_SEED").is_ok() { 1 } else { 200 };
+
+    let size_single = 96 * 1024usize;
+    let size_par = 192 * 1024usize;
+    let v1_single = make_bytes(size_single, 21);
+    let v2_single = make_bytes(size_single, 67);
+    let v1_par = make_bytes(size_par, 33);
+    let v2_par = make_bytes(size_par, 88);
+    let shas_single = [sha256_hex(&v1_single), sha256_hex(&v2_single)];
+    let shas_par = [sha256_hex(&v1_par), sha256_hex(&v2_par)];
+
+    let pub_s = Publisher::new(v1_single.clone(), "s-v1", false);
+    *pub_s.linked_etag.lock().unwrap() = Some(shas_single[0].clone());
+    let url_s = pub_s.spawn().await;
+    let pub_p = Publisher::new(v1_par.clone(), "p-v1", true);
+    *pub_p.linked_etag.lock().unwrap() = Some(shas_par[0].clone());
+    let url_p = pub_p.spawn().await;
+
+    for w in 0..walks {
+        let seed = base_seed.wrapping_add((w as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut rng = Rng(seed.max(1));
+        // Reset publishers to v1 cleanly before each walk.
+        *pub_s.data.lock().unwrap() = v1_single.clone();
+        *pub_s.etag.lock().unwrap() = "\"s-v1\"".into();
+        *pub_s.linked_etag.lock().unwrap() = Some(shas_single[0].clone());
+        pub_s.ignore_ranges_on_get.store(false, Ordering::SeqCst);
+        *pub_s.drop_after.lock().unwrap() = None;
+        pub_s.delay_ms.store(0, Ordering::SeqCst);
+        *pub_p.data.lock().unwrap() = v1_par.clone();
+        *pub_p.etag.lock().unwrap() = "\"p-v1\"".into();
+        *pub_p.linked_etag.lock().unwrap() = Some(shas_par[0].clone());
+        pub_p.ignore_ranges_on_get.store(false, Ordering::SeqCst);
+        *pub_p.drop_after.lock().unwrap() = None;
+        pub_p.delay_ms.store(0, Ordering::SeqCst);
+
+        let (_d, models, data) = temp_pair();
+        let free = Arc::new(AtomicU64::new(50 * 1024 * 1024));
+        let mut table = make_table(&models, &data, 64 * 1024, free.clone());
+        let mut expected_kept_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let files = [
+            ("w/s.gguf", &url_s, size_single as i64, &shas_single),
+            ("w/p.gguf", &url_p, size_par as i64, &shas_par),
+        ];
+
+        for _step in 0..10 {
+            let act = rng.pick(10);
+            let fidx = rng.pick(files.len());
+            let (fname, url, sz, _) = files[fidx];
+            match act {
+                0 | 1 => {
+                    let _ = table.queue(plan_one(url, fname, sz));
+                }
+                2 => {
+                    let list: Value = serde_json::from_str(&table.list()).unwrap();
+                    if let Some(id) = list["jobs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|j| matches!(j["status"].as_str(), Some("queued" | "downloading")))
+                        .and_then(|j| j["id"].as_str())
+                        .map(str::to_owned)
+                    {
+                        let _ = table.pause(&id).await;
+                    }
+                }
+                3 | 4 => {
+                    let list: Value = serde_json::from_str(&table.list()).unwrap();
+                    if let Some(id) = list["jobs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|j| matches!(j["status"].as_str(), Some("paused" | "error")))
+                        .and_then(|j| j["id"].as_str())
+                        .map(str::to_owned)
+                    {
+                        let restart = act == 4;
+                        let _ = table.resume(&id, restart).await;
+                    }
+                }
+                5 => {
+                    let list: Value = serde_json::from_str(&table.list()).unwrap();
+                    if let Some(id) = list["jobs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|j| j["status"] != "done" && j["status"] != "canceled")
+                        .and_then(|j| j["id"].as_str())
+                        .map(str::to_owned)
+                    {
+                        let _ = table.cancel(&id);
+                        expected_kept_ids.remove(&id);
+                    }
+                }
+                6 => {
+                    // Toggle mid-stream drop on the selected publisher.
+                    let p = if fidx == 0 { &pub_s } else { &pub_p };
+                    let drop_next = rng.pick(2) == 0;
+                    *p.drop_after.lock().unwrap() = drop_next.then_some(16 * 1024);
+                }
+                7 => {
+                    // Toggle range refusal on the selected publisher.
+                    let p = if fidx == 0 { &pub_s } else { &pub_p };
+                    p.ignore_ranges_on_get.store(rng.pick(2) == 0, Ordering::SeqCst);
+                }
+                8 => {
+                    // Change file version at publisher (v1 <-> v2).
+                    let use_v2 = rng.pick(2) == 1;
+                    if fidx == 0 {
+                        *pub_s.data.lock().unwrap() =
+                            if use_v2 { v2_single.clone() } else { v1_single.clone() };
+                        *pub_s.etag.lock().unwrap() =
+                            if use_v2 { "\"s-v2\"" } else { "\"s-v1\"" }.into();
+                        *pub_s.linked_etag.lock().unwrap() =
+                            Some(shas_single[usize::from(use_v2)].clone());
+                    } else {
+                        *pub_p.data.lock().unwrap() =
+                            if use_v2 { v2_par.clone() } else { v1_par.clone() };
+                        *pub_p.etag.lock().unwrap() =
+                            if use_v2 { "\"p-v2\"" } else { "\"p-v1\"" }.into();
+                        *pub_p.linked_etag.lock().unwrap() =
+                            Some(shas_par[usize::from(use_v2)].clone());
+                    }
+                }
+                _ => {
+                    // Restart manager cleanly and verify no kept non-terminal job was lost.
+                    table.shutdown_all().await;
+                    expected_kept_ids.clear();
+                    let before: Value = serde_json::from_str(&table.list()).unwrap();
+                    for j in before["jobs"].as_array().unwrap() {
+                        let st = j["status"].as_str().unwrap_or("");
+                        if matches!(st, "queued" | "downloading" | "paused")
+                            || (st == "error"
+                                && (j["downloaded"].as_u64().unwrap_or(0) > 0
+                                    || j["changed"] == true
+                                    || j["parallel"] == true))
+                        {
+                            expected_kept_ids.insert(j["id"].as_str().unwrap().to_owned());
+                        }
+                    }
+                    table = make_table(&models, &data, 64 * 1024, free.clone());
+                    assert!(
+                        table.state_corrupt().is_none(),
+                        "SEED={seed}: state corrupt after restart"
+                    );
+                    let after: Value = serde_json::from_str(&table.list()).unwrap();
+                    let after_ids: std::collections::HashSet<&str> = after["jobs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|j| j["id"].as_str())
+                        .collect();
+                    for id in &expected_kept_ids {
+                        assert!(
+                            after_ids.contains(id.as_str()),
+                            "SEED={seed}: lost job {id} across restart! after={after}"
+                        );
+                    }
+                    table.resume_saved();
+                }
+            }
+
+            // Check per-step invariants: no duplicate live owner per filename.
+            let snap: Value = serde_json::from_str(&table.list()).unwrap();
+            let mut owners: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for j in snap["jobs"].as_array().unwrap() {
+                let st = j["status"].as_str().unwrap_or("");
+                if matches!(st, "queued" | "downloading" | "paused")
+                    || (st == "error"
+                        && (j["downloaded"].as_u64().unwrap_or(0) > 0
+                            || j["changed"] == true
+                            || j["parallel"] == true))
+                {
+                    let fname = j["filename"].as_str().unwrap().to_owned();
+                    let id = j["id"].as_str().unwrap().to_owned();
+                    if let Some(prev) = owners.insert(fname.clone(), id.clone()) {
+                        panic!("SEED={seed}: two live jobs own {fname}: {prev} and {id}: {snap}");
+                    }
+                }
+            }
+            if snap["jobs"].as_array().unwrap().iter().any(|j| j["status"] == "done") {
+                for (fname, _, _, valid_shas) in &files {
+                    let p = models.join(fname);
+                    if p.exists() {
+                        let actual = sha256_hex(&std::fs::read(&p).unwrap());
+                        assert!(
+                            valid_shas.iter().any(|s| s == &actual),
+                            "SEED={seed}: installed {fname} has wrong sha256 {actual}!"
+                        );
+                    }
+                }
+            }
+        }
+        table.shutdown_all().await;
+        // No leftover .tmp files in data dir.
+        for entry in std::fs::read_dir(&data).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.ends_with(".tmp"), "SEED={seed}: leftover temp file {name}");
+        }
+        // Final check: any file installed on disk matches a valid whole version SHA-256.
+        for (fname, _, _, valid_shas) in &files {
+            let p = models.join(fname);
+            if p.exists() {
+                let actual = sha256_hex(&std::fs::read(&p).unwrap());
+                assert!(
+                    valid_shas.iter().any(|s| s == &actual),
+                    "SEED={seed}: final installed {fname} has wrong sha256 {actual}!"
+                );
+            }
+        }
+    }
+}

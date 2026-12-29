@@ -3392,11 +3392,11 @@ async fn native_downloads(
             }
             downloads::PauseOutcome::NotFound => json_bytes(
                 StatusCode::NOT_FOUND,
-                r#"{"ok":false,"code":"not_found","error":"Download not found."}"#,
+                r#"{"ok":false,"code":"not_found","detail":"Download not found.","error":"Download not found."}"#,
             ),
             downloads::PauseOutcome::NotPausable => json_bytes(
                 StatusCode::CONFLICT,
-                r#"{"ok":false,"code":"not_running","error":"Download is not running."}"#,
+                r#"{"ok":false,"code":"not_running","detail":"Download is not running.","error":"Download is not running."}"#,
             ),
         },
         DownloadRoute::Resume(id) => {

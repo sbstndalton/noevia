@@ -37,6 +37,7 @@ pub(super) struct Place {
     dest: String,
     pub(super) temp: String,
     validator: String,
+    parallel_validator: String,
 }
 
 fn io(e: rustix::io::Errno) -> std::io::Error {
@@ -157,6 +158,7 @@ impl Place {
             dir,
             dest: name.to_owned(),
             validator: format!("{temp}.validator"),
+            parallel_validator: format!("{temp}.parallel.validator"),
             temp,
         }))
     }
@@ -186,6 +188,7 @@ impl Place {
 
     pub(super) fn drop_validator(&self) {
         self.remove(&self.validator);
+        self.remove(&self.parallel_validator);
     }
 
     fn install(&self) -> Result<(), std::io::Error> {
@@ -955,10 +958,12 @@ impl Downloads {
         }
         let now = self.now();
         if !can_resume_chunks {
+            // R2-B1: parallel transfers keep their own validator file, never single()'s.
+            place.remove(&place.validator);
             if !validator.is_empty() {
-                write_validator(job, place, validator, total)?;
+                write_validator_file(job, place, &place.parallel_validator, validator, total)?;
             } else {
-                place.drop_validator();
+                place.remove(&place.parallel_validator);
             }
             let file = place
                 .file(&place.temp, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC)
@@ -1335,16 +1340,18 @@ impl Downloads {
             .temp_len()
             .map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
         let (stored, stored_total) = read_validator(job, place)?;
-        let total = job.state().total;
-        // Single-stream paused at 100%: identity already passed HEAD check in `stream()`.
-        if is_resume && total > 0 && start == total {
-            let has_identity = !stored.is_empty() || job.state().expected_sha256.is_some();
+        let (total, saved_downloaded, saved_sha) = {
+            let s = job.state();
+            (s.total, s.downloaded, s.expected_sha256.clone())
+        };
+        // R2-B1: only accept a 100%-complete part when the job's own downloaded byte count also
+        // equals total (never trust a sparse preallocated file full of zeros).
+        if is_resume && total > 0 && start == total && saved_downloaded == total {
+            let has_identity = !stored.is_empty() || saved_sha.is_some();
             if has_identity
                 && (stored.is_empty() || current.is_empty() || current == stored)
                 && (stored_total == 0 || stored_total == total)
             {
-                let mut s = job.state();
-                s.downloaded = start;
                 return Ok(());
             }
             return Err(failed(
@@ -1490,14 +1497,13 @@ impl Downloads {
             if is_resume && start > 0 {
                 let resp_val = pyfmt::validator(&|name| header_get(&headers, name), self.now());
                 let resp_total = length(&headers);
-                let resp_sha = sha256_from_headers(&headers);
                 if check_same_file(
                     stored_total,
                     &stored,
                     job.state().expected_sha256.as_deref(),
                     resp_total,
                     &resp_val,
-                    resp_sha.as_deref(),
+                    get_sha.as_deref(),
                 )
                 .is_err()
                 {
@@ -1772,21 +1778,30 @@ fn read_validator(job: &Job, place: &Place) -> Result<(String, i64), Stop> {
     Ok((pyfmt::py_strip(value).to_owned(), total))
 }
 
-/// `_write_validator(job, value, total)`.
-fn write_validator(job: &Job, place: &Place, value: &str, total: i64) -> Result<(), Stop> {
+/// Write a validator file at `name` (`single` and `parallel` keep separate files).
+fn write_validator_file(
+    job: &Job,
+    place: &Place,
+    name: &str,
+    value: &str,
+    total: i64,
+) -> Result<(), Stop> {
     if !value.is_empty() && !value.contains(['\t', '\r', '\n']) {
-        let path = pyfmt::validator_path(&job.temp);
+        let path = format!("{}.validator", job.temp);
         place
-            .file(
-                &place.validator,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC,
-            )
+            .file(name, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC)
             .and_then(|mut f| f.write_all(format!("{value}\t{}", total.max(0)).as_bytes()))
             .map_err(|e| os_error(&e, &path, None))
     } else {
-        place.drop_validator();
+        place.remove(name);
         Ok(())
     }
+}
+
+/// `_write_validator(job, value, total)` for single-stream transfers.
+fn write_validator(job: &Job, place: &Place, value: &str, total: i64) -> Result<(), Stop> {
+    let _ = pyfmt::validator_path(&job.temp);
+    write_validator_file(job, place, &place.validator, value, total)
 }
 
 #[cfg(test)]

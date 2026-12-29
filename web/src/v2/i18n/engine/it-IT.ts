@@ -1504,4 +1504,10 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.dl.notFound": "Questo download non è stato trovato.",
   "ai.dl.cancelRefused": "Impossibile annullare perché non è più attivo.",
   "ai.dl.doneNoChecksum": "Fatto (non verificato: l’editore non ha fornito un checksum)",
+  "ai.dl.hdrStopped": "{n} fermati",
+  "ai.dl.hdrChanged": "{n} cambiati alla fonte",
+  "ai.dl.hdrRunning": "{n} attivi",
+  "ai.dl.hdrPaused": "{n} in pausa",
+  "ai.dl.stateRunning": "In download",
+  "ai.dl.stateStopped": "Fermato",
 };

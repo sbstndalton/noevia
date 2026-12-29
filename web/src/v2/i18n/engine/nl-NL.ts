@@ -1504,4 +1504,10 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.dl.notFound": "Die download is niet gevonden.",
   "ai.dl.cancelRefused": "Kon niet annuleren omdat de download niet meer actief is.",
   "ai.dl.doneNoChecksum": "Klaar (niet gecontroleerd: de aanbieder gaf geen controlesom)",
+  "ai.dl.hdrStopped": "{n} gestopt",
+  "ai.dl.hdrChanged": "{n} gewijzigd bij de bron",
+  "ai.dl.hdrRunning": "{n} bezig",
+  "ai.dl.hdrPaused": "{n} gepauzeerd",
+  "ai.dl.stateRunning": "Downloaden",
+  "ai.dl.stateStopped": "Gestopt",
 };

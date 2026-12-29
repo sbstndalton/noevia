@@ -78,12 +78,14 @@ test('tray shows Pause, Paused state, changed-with-paused reason, phone-true con
 
     await d.mount(d.React.createElement(DownloadsTray));
     await d.waitFor(() => d.q('[data-tray-toggle]'));
-    assert.equal(textOf(d.q('[data-tray-toggle]')), 'Downloads · 1 running · 2 paused');
+    assert.equal(textOf(d.q('[data-tray-toggle]')), 'Downloads · 1 stopped · 1 changed at the source · 1 running · 1 paused');
     await d.click(d.q('[data-tray-toggle]'));
     await d.waitFor(() => d.q('[data-tray-job="jchg"]'));
 
     assert.equal(textOf(d.q('[data-tray-job="jpause"] [data-tray-bytes]')), 'Paused, 6.1 of 14.2 GB are here');
-    assert.equal(d.q('[data-tray-job="jpause"] [data-tray-bytes]').getAttribute('role'), 'status');
+    assert.equal(d.q('[data-tray-job="jpause"] [data-tray-bytes]').getAttribute('role'), null, 'bytes line must not be role=status');
+    assert.equal(d.q('[data-tray-job="jpause"] [data-tray-announce]').getAttribute('role'), 'status', 'dedicated hidden line announces state');
+    assert.equal(textOf(d.q('[data-tray-job="jpause"] [data-tray-announce]')), 'Paused');
     assert.match(textOf(d.q('[data-tray-job="jlost"] [data-tray-bytes]')), /The connection was lost\. 4\.5 of 14\.2 GB are here and stay here\. Check whether the computer running Noevia is online\./);
     assert.match(textOf(d.q('[data-tray-job="jchg"] [data-tray-bytes]')), /file changed at the publisher.*Starting over deletes what is here/i);
     assert.equal(textOf(d.q('[data-tray-job="jchg"] [data-tray-resume]')), 'Start over');
@@ -238,5 +240,96 @@ test('checksumMissing renders an honest unverified message instead of bare Done'
     await d.waitFor(() => d.q('[data-tray-job="nc1"]'));
     const txt = textOf(d.q('[data-tray-job="nc1"] [data-tray-bytes]'));
     assert.ok(txt.includes('no checksum'), `expected unverified checksum text, got: ${txt}`);
+  });
+});
+
+test('second-look #1: folded line names stopped and changed; second failure re-opens; never folds under finger', async () => {
+  const state = {
+    jobs: [
+      { id: 'je', repo: 'synth/r', filename: 'Err.gguf', status: 'error', error: 'RemoteProtocolError: peer closed', bytes: 10e9, downloaded: 2e9, pct: 20 },
+      { id: 'jc', repo: 'synth/r', filename: 'Chg.gguf', status: 'paused', changed: true, bytes: 10e9, downloaded: 1e9, pct: 10 },
+    ],
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: makeHandler(state) }, async (d) => {
+    d.w.matchMedia = (q) => ({ matches: q.includes('max-width: 767px'), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-tray-toggle]'));
+    assert.equal(d.q('[data-tray-toggle]').getAttribute('aria-expanded'), 'false', 'starts folded on phone');
+    assert.equal(textOf(d.q('[data-tray-toggle]')), 'Downloads · 1 stopped · 1 changed at the source');
+
+    // Second failure after "Go on" opens the tray again because seenErrors forgot the id while running.
+    state.jobs = [
+      { id: 'je', repo: 'synth/r', filename: 'Err.gguf', status: 'downloading', bytes: 10e9, downloaded: 2.5e9, pct: 25 },
+    ];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => textOf(d.q('[data-tray-toggle]')).includes('1 running'));
+    state.jobs = [
+      { id: 'je', repo: 'synth/r', filename: 'Err.gguf', status: 'error', error: 'RemoteProtocolError: peer closed', bytes: 10e9, downloaded: 3e9, pct: 30 },
+    ];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => d.q('[data-tray-toggle]').getAttribute('aria-expanded') === 'true', { what: 'second failure re-opens' });
+
+    // Never fold under his finger when he pauses the only running download after opening it himself.
+    state.jobs = [{ id: 'jr', repo: 'synth/r', filename: 'Run.gguf', status: 'downloading', bytes: 10e9, downloaded: 1e9, pct: 10 }];
+    state.onPause = () => {
+      state.jobs = [{ id: 'jr', repo: 'synth/r', filename: 'Run.gguf', status: 'paused', bytes: 10e9, downloaded: 1e9, pct: 10 }];
+      return { ok: true, status: 'paused' };
+    };
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => d.q('[data-tray-job="jr"] [data-tray-pause]'));
+    await d.click(d.q('[data-tray-job="jr"] [data-tray-pause]'));
+    await d.waitFor(() => d.q('[data-tray-job="jr"][data-job-status="paused"]'));
+    assert.equal(d.q('[data-tray-toggle]').getAttribute('aria-expanded'), 'true', 'stays open after pressing Pause');
+  });
+});
+
+test('second-look #2, #3, #4, #5: announce stays silent on byte ticks; first list ends pendingAct; aria-disabled keeps focus; slow pause clears not_running', async () => {
+  let resolvePause;
+  const state = {
+    jobs: [{ id: 'j1', repo: 'synth/r', filename: 'One.gguf', status: 'downloading', bytes: 10e9, downloaded: 1e9, pct: 10 }],
+    onPause: () => new Promise((r) => { resolvePause = r; }),
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: makeHandler(state) }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-tray-toggle]'));
+    await d.click(d.q('[data-tray-toggle]'));
+    await d.waitFor(() => d.q('[data-tray-job="j1"] [data-tray-toggle-job]'));
+
+    // #2: bytes advance, hidden announce stays strictly "Downloading".
+    assert.equal(textOf(d.q('[data-tray-job="j1"] [data-tray-announce]')), 'Downloading');
+    assert.equal(d.q('[data-tray-job="j1"] [data-tray-bytes]').getAttribute('role'), null);
+    state.jobs = [{ id: 'j1', repo: 'synth/r', filename: 'One.gguf', status: 'downloading', bytes: 10e9, downloaded: 3e9, pct: 30 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => textOf(d.q('[data-tray-job="j1"] [data-tray-bytes]')).includes('3.0'));
+    assert.equal(textOf(d.q('[data-tray-job="j1"] [data-tray-announce]')), 'Downloading');
+
+    // #4: during press, aria-disabled="true" (NOT disabled) keeps focus on the button.
+    const btn = d.q('[data-tray-job="j1"] [data-tray-toggle-job]');
+    btn.focus();
+    await d.click(btn);
+    await d.waitFor(() => btn.getAttribute('aria-disabled') === 'true', { what: 'aria-disabled during press' });
+    assert.equal(btn.hasAttribute('disabled'), false, 'must not set HTML disabled during press');
+    assert.equal(d.w.document.activeElement, btn, 'focus stays on button during press');
+
+    // #5: slow pause gets 409 not_running, then clears once the list shows paused.
+    resolvePause(json({ ok: false, code: 'not_running', error: 'Download is not running.' }, 409));
+    await d.waitFor(() => textOf(d.q('[data-tray-failure]')) === 'That download is no longer running.', { what: 'not_running message' });
+    state.jobs = [{ id: 'j1', repo: 'synth/r', filename: 'One.gguf', status: 'paused', bytes: 10e9, downloaded: 3e9, pct: 30 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => d.q('[data-tray-job="j1"][data-job-status="paused"]') && !d.q('[data-tray-failure]'), { what: 'not_running clears on paused' });
+
+    // #3: press Go on downloading, answered by another device (next list says error): button unlocks immediately!
+    state.onResume = () => {
+      state.jobs = [{ id: 'j1', repo: 'synth/r', filename: 'One.gguf', status: 'error', error: 'RemoteProtocolError: peer closed', bytes: 10e9, downloaded: 3e9, pct: 30 }];
+      return { ok: true, status: 'queued' };
+    };
+    await d.click(d.q('[data-tray-job="j1"] [data-tray-toggle-job]'));
+    await d.waitFor(() => d.q('[data-tray-job="j1"][data-job-status="error"]'));
+    await d.waitFor(() => !d.q('[data-tray-job="j1"] [data-tray-toggle-job]').getAttribute('aria-disabled'), { what: 'button unlocks after first list even when desired state never came' });
+    assert.equal(textOf(d.q('[data-tray-job="j1"] [data-tray-announce]')), 'Stopped');
   });
 });

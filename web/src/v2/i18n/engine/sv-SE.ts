@@ -1504,4 +1504,10 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.dl.notFound": "Den hämtningen hittades inte.",
   "ai.dl.cancelRefused": "Kunde inte avbryta eftersom den inte längre är aktiv.",
   "ai.dl.doneNoChecksum": "Klar (inte kontrollerad: utgivaren angav ingen kontrollsumma)",
+  "ai.dl.hdrStopped": "{n} stoppade",
+  "ai.dl.hdrChanged": "{n} ändrade vid källan",
+  "ai.dl.hdrRunning": "{n} pågår",
+  "ai.dl.hdrPaused": "{n} pausade",
+  "ai.dl.stateRunning": "Hämtar",
+  "ai.dl.stateStopped": "Stoppad",
 };
