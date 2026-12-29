@@ -28,8 +28,6 @@ export interface PasswordState {
   /** Whether one is set. Null: locked, or an older door. Then nothing of this is offered. */
   set: boolean | null;
   with: 'passkey' | 'password' | null;
-  /** "Allow once" takes no passkey just now, her door says: then the password is enough for it too. */
-  tap: boolean;
   /** The box for a new one is there. */
   form: boolean;
   /** How long what he types for it is, and what is easy to guess about it. */
@@ -62,7 +60,7 @@ export interface PasswordDeps {
 export const LEAST = 12, MOST_SIGNS = 200;
 const DEVICE = 'noevia.v2.novieTab.device', UNTIL = 'noevia.v2.novieTab.passwordUntil.';
 const A_DAY = 86_400_000;
-const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, tap: false, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, closing: null };
+const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, closing: null };
 
 /** So that her door knows a new device from one it has seen. It opens nothing and says nothing about him. */
 export function deviceId(): string {
@@ -191,10 +189,9 @@ export class NoviePassword {
   // ── She is open ───────────────────────────────────────────────────────────────────────────
 
   /** What `status` says, with an unlock. */
-  told(s: { password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; once_touch?: unknown }): void {
+  told(s: { password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown }): void {
     if (this.closed) return;
     const set = (s.password as { set?: unknown } | null | undefined)?.set, how = s.with === 'passkey' || s.with === 'password' ? s.with : null;
-    const tap = s.once_touch === false;
     const first = !this.open, was = { with: this.state.with, session: this.session };
     this.open = true;
     this.words.open = '';
@@ -204,7 +201,7 @@ export class NoviePassword {
     // Opened with something less by now, in another tab: what only a passkey may do goes.
     const less = this.state.form && how !== 'passkey';
     if (less) this.wipe();
-    if (first || less || set !== this.state.set || how !== this.state.with || tap !== this.state.tap) this.set({ ...(first ? { asked: false, busy: false, why: null, ends: 0, ended: false } : {}), ...(less ? { form: false, signs: 0, easy: null } : {}), can: true, set, with: how, tap });
+    if (first || less || set !== this.state.set || how !== this.state.with) this.set({ ...(first ? { asked: false, busy: false, why: null, ends: 0, ended: false } : {}), ...(less ? { form: false, signs: 0, easy: null } : {}), can: true, set, with: how });
     // He has changed from the password to his passkey on this page: the session before that is nobody's any more.
     if (how === 'passkey' && was.with === 'password' && was.session && was.session !== this.session) { void this.step({ step: 'close', session: was.session }).catch(() => undefined); }
     const signins = typeof s.signins === 'number' ? s.signins : 0;

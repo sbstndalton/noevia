@@ -168,6 +168,40 @@ async fn only_a_passkey_sets_it_and_a_password_does_less() {
     }
 }
 
+/// "Allow once" with the password: only while the door says that a tap is enough, and then as on any other page.
+#[tokio::test]
+async fn allow_by_a_tap_is_the_same_with_the_password() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"password": WORD}));
+    let there = opened(him.at).await;
+    let (card, _rest) = there.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let mut begin = once.clone();
+    begin["step"] = json!("begin");
+    for body in [&once, &begin] {
+        let said = there.post("/approval", body.clone()).await;
+        assert_eq!(code(&said), (403, "need_passkey".into()), "{body}");
+    }
+    door.set(json!({"byTap": true}));
+    let state = there.get("/status").await.json();
+    assert_eq!(
+        (&state["with"], &state["once_touch"]),
+        (&json!("password"), &json!(false))
+    );
+    let said = there.post("/approval", begin).await;
+    assert_eq!(code(&said), (403, "need_passkey".into()), "no touch of his");
+    // Whoever has only his session has neither.
+    let said = stranger(him.at).post("/approval", once.clone()).await;
+    assert_eq!(code(&said), (423, "locked".into()));
+    let said = there.post("/approval", once.clone()).await;
+    assert_eq!(said.json(), json!({"choice": "once"}), "{}", said.text);
+    let again = there.post("/approval", once).await;
+    assert_eq!(code(&again), (409, "approval_over".into()));
+    // The rest needs a passkey as before.
+    let said = there.post("/password", set("another one, long enough")).await;
+    assert_eq!(code(&said), (403, "need_passkey".into()));
+}
+
 /// The door can't know it, so this server looks, as often as a sign-in may be tried and no more.
 #[tokio::test]
 async fn his_noevia_password_is_refused_and_nobody_can_guess_it_here() {

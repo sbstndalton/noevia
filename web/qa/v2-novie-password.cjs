@@ -222,6 +222,22 @@ const CASES = [
     check(true, 'less: when its hours are over the lock says so'); await looks(d, 'ended');
     await page.reload(); await page.locator('[data-novie-password-ended]').waitFor({ timeout: 10000 }); check(true, 'less: after a reload too');
   }),
+  // Her door says that a tap is enough: then it is enough on a page the password has opened, too, and nothing else is.
+  ...[['tap-320', SMALL], ['tap-computer', LARGE]].map(([name, how]) => (browser) => withDoor(browser, name, async ({ base, door, make }) => {
+    await door({ password: WORD, byTap: true });
+    const d = await make(how, 'none'), page = d.page;
+    await open(page, base); await word(page).waitFor({ timeout: 10000 }); await enter(page, WORD); await isOpen(page);
+    await page.locator('[data-novie-box]').fill('#command'); await page.locator('[data-novie-send]').click();
+    const allow = page.locator('[data-novie-allow]'); await page.locator('[data-novie-ask]').waitFor({ timeout: 8000 });
+    check(await allow.count() === 1 && await page.locator('[data-novie-ask-less]').count() === 0, `${name}: the question can be allowed here`);
+    await looks(d, `${name}-question`);
+    if (await page.locator('[data-novie-more]').count()) await page.locator('[data-novie-more]').click();
+    await page.locator('[data-novie-allow]:enabled').waitFor({ timeout: 8000 }); await page.waitForTimeout(700); await allow.click();
+    await page.locator('[data-novie-answered="once"]').waitFor({ timeout: 8000 });
+    const once = (await heard(door, 'approval')).filter((x) => x.choice === 'once');
+    check(once.length === 1 && !once[0].challenge_id && (await door()).touches === 0, `${name}: one tap, one answer, no touch`);
+    await panel(d); check(await page.locator('[data-novie-needs="all"]').count() === 1 && await page.locator('[data-novie-password-change]').count() === 0, `${name}: the password itself still needs a passkey`);
+  })),
   // Several are open: all others, and this one too.
   (browser) => withDoor(browser, 'several', async ({ base, door, make }) => {
     await door({ password: WORD });

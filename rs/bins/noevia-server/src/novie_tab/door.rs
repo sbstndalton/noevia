@@ -658,6 +658,8 @@ pub enum Code {
     TooLarge,
     Locked,
     TouchRefused,
+    /// "Once" without a touch, and here it takes one; or something that a session opened with the password can't do.
+    NeedPasskey,
     ChallengeOver,
     NotFound,
     ApprovalOver,
@@ -688,8 +690,6 @@ pub enum Code {
     Weak,
     #[serde(skip_deserializing)]
     WeakBy(Weakness),
-    /// Not for a session that the password has opened.
-    NeedPasskey,
     /// A second step, which this version doesn't have.
     CodeNeeded,
     /// Also every code this version does not know.
@@ -704,6 +704,7 @@ impl Code {
             Code::TooLarge => "too_large",
             Code::Locked => "locked",
             Code::TouchRefused => "touch_refused",
+            Code::NeedPasskey => "need_passkey",
             Code::ChallengeOver => "challenge_over",
             Code::NotFound => "not_found",
             Code::ApprovalOver => "approval_over",
@@ -722,7 +723,6 @@ impl Code {
             Code::BadThing => "bad_thing",
             Code::Wrong => "wrong",
             Code::Weak | Code::WeakBy(_) => "weak",
-            Code::NeedPasskey => "need_passkey",
             Code::CodeNeeded => "code_needed",
             Code::DoorFailed => "door_failed",
         }
@@ -919,6 +919,9 @@ pub enum Event {
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
+        /// `false`: "once" needs no touch of its own just now. Not there, or anything else: it does.
+        #[serde(default, deserialize_with = "if_good")]
+        once_touch: Option<bool>,
         approval: Option<Box<Card>>,
         #[serde(default, deserialize_with = "if_good")]
         keys: Option<Box<Keys>>,
@@ -1025,10 +1028,9 @@ impl Event {
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
                 let mut v = json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
                     "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds});
-                if let (Some(things), Some(o)) = (
-                    things.as_ref().filter(|t| !t.is_empty()),
-                    v.as_object_mut(),
-                ) {
+                if let (Some(things), Some(o)) =
+                    (things.as_ref().filter(|t| !t.is_empty()), v.as_object_mut())
+                {
                     o.insert("things".into(), json!(things));
                 }
                 v

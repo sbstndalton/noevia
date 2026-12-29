@@ -34,7 +34,7 @@ function madeUp(more = false) {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, once_touch: she.once_touch, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -1726,6 +1726,73 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
   });
 });
 
+test('his answer was on its way and no word came back, and she asks the next thing: nobody says that nothing was allowed', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const [how, answer, why] of [
+      ['the line broke', () => { throw new TypeError('Failed to fetch'); }, 'lost'], ['her door is away', () => refuse('away', 503), 'lost'], ['something odd came back', () => refuse('door_failed', 503), 'lost'],
+      ['her door said no', () => refuse('touch_refused', 403), 'changed'],
+    ]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps); Object.assign(m.she, { runs: ['r_1'], approval: card(), once_touch: false }); await tab.open(); await tick();
+      let go; const held = new Promise((r) => { go = r; });
+      m.she.answer['/approval answer'] = async () => { await held; return answer(); };
+      const allowing = tab.allow(); await tick();
+      m.she.approval = card({ request: 'a_2', command: 'ls' }); await tab.open(); await tick();
+      go(); await allowing;
+      assert.deepEqual([tab.snapshot().card.request, tab.snapshot().cardWhy], ['a_2', why], how);
+    }
+  });
+});
+
+test('what an earlier press said does not hide why "Deny" came to nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    await page(d, m);
+    const why = () => d.q('[data-novie-ask] .nt-why').textContent;
+    await d.click(d.q('[data-allow-around]'));
+    assert.equal(why(), 'Read it to the end first');
+    m.she.answer['/approval answer'] = () => refuse('too_many', 429);
+    await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
+    assert.equal(why(), 'Too much at once.');
+  });
+});
+
+test('"Allow once" by a tap: only while her door says so, once, for this question, and never by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), which = { run: 'r_1', request: 'a_1', generation: 7 };
+    const open = async (more, she = {}) => { const m = madeUp(), tab = new NovieTab('u1', m.deps); Object.assign(m.she, { runs: ['r_1'], approval: card(more), ...she }); await tab.open(); await tick(); return { m, tab, sent: () => m.asked.filter((a) => a.p === '/approval').map((a) => a.body) }; };
+    let { m, tab, sent } = await open({}, { once_touch: false });
+    assert.deepEqual(sent(), [], 'nothing goes by itself');
+    await Promise.all([tab.allow(), tab.allow()]);
+    assert.deepEqual([sent(), m.touches], [[{ step: 'answer', ...which, choice: 'once' }], []]);
+    assert.equal(tab.snapshot().lines.at(-1).outcome, 'once');
+    // Whatever is not `false` asks for his passkey, as ever.
+    for (const said of [undefined, true, null, 'false', 0]) {
+      ({ m, tab, sent } = await open({}, { once_touch: said }));
+      await tab.allow();
+      assert.deepEqual([sent().map((b) => b.step), m.touches.length], [['begin', 'answer'], 1], String(said));
+    }
+    // What can't be shown whole can't be allowed by a tap either.
+    ({ tab, sent } = await open({ command: '', choices: ['deny'] }, { once_touch: false }));
+    await tab.allow(); assert.deepEqual(sent(), []);
+    // Her door wants his passkey after all: the same press goes on to it, and the card says so meanwhile.
+    ({ m, tab, sent } = await open({}, { once_touch: false }));
+    let first = true, waits = null;
+    m.she.answer['/approval answer'] = () => { if (first) { first = false; return refuse('need_passkey', 403); } return new Response(JSON.stringify({ choice: 'once' }), { status: 200 }); };
+    m.deps.touch = async (o) => { m.touches.push(o); waits = tab.snapshot().cardTouch; return { id: 'k' }; };
+    await tab.allow();
+    assert.deepEqual([sent().map((b) => `${b.step} ${b.challenge_id ?? ''}`.trim()), m.touches.length, waits], [['answer', 'begin', 'answer c_2'], 1, true]);
+    assert.equal(tab.snapshot().lines.at(-1).outcome, 'once');
+    // And if the passkey doesn't come then, it says so, and nothing was allowed.
+    ({ m, tab, sent } = await open({}, { once_touch: false }));
+    m.she.answer['/approval answer'] = () => refuse('need_passkey', 403);
+    m.deps.touch = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
+    await tab.allow();
+    const { card: still, cardWhy, cardBusy, cardTouch } = tab.snapshot();
+    assert.deepEqual([still.request, cardWhy, cardBusy, cardTouch, sent().map((b) => b.step)], ['a_1', 'cancelled', false, false, ['answer', 'begin']]);
+  });
+});
+
 test('"Allow once" takes a touch of its own; "Deny" takes none; a refusal allows nothing', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
@@ -1827,8 +1894,16 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.click(d.q('[data-novie-more]'));
     d.w.HTMLElement.prototype.scrollIntoView = into;
     assert.deepEqual(went, [true], 'one press leads to its end');
-    await d.click(allow);
-    assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
+    const why = () => ask.querySelector('.nt-why').textContent, asked = () => m.asked.some((x) => x.p === '/approval');
+    assert.equal(why(), '');
+    // A press on it while it is off says why, leads to the end, and can allow nothing; a browser gives that press to what lies around the button.
+    d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-novie-end')); };
+    for (const what of [allow, allow.closest('[data-allow-around]')]) {
+      went.length = 0;
+      await d.click(what);
+      assert.deepEqual([why(), went, asked()], ['Read it to the end first', [true], false]);
+    }
+    d.w.HTMLElement.prototype.scrollIntoView = into;
     const [end] = ends();
     // The mark sits after the last word.
     assert.ok(ask.querySelector('pre').compareDocumentPosition(end.el) & 4);
@@ -1836,6 +1911,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     await d.act(async () => end.fn([{ isIntersecting: true }]));
     await comesOn(d);
+    assert.equal(why(), '', 'read: said no longer');
     assert.equal(d.q('[data-novie-more]'), null);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
@@ -2515,7 +2591,7 @@ test('new words under the same number: the page shows them, nobody has read them
     await d.act(async () => { finger(); await tick(); });
     const sent = () => m.asked.filter((a) => a.p === '/approval').map((a) => `${a.body.step} ${a.body.generation} ${a.body.choice}`);
     assert.deepEqual(sent(), ['begin 8 once']);
-    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy], ['rm -rf / --no-preserve-root', true, false]);
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy, tab.snapshot().cardWhy], ['rm -rf / --no-preserve-root', true, false, 'changed'], 'and it says that nothing was allowed');
     // He says no to these. Asked again under the same number it is a question of its own, and never hidden.
     await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
     assert.deepEqual([sent().at(-1), d.q('[data-novie-ask]')], ['answer 9 deny', null]);

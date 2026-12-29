@@ -30,6 +30,8 @@ export const SV_SE_COMMON: Record<CommonKey, string> = {
   "common.approvalNeeded": "Kräver godkännande",
   "common.restNotShown": "Resten visas inte.",
   "common.foldedFirst": "En del av texten visas inte än. Visa allt först.",
+  "common.pressMoved": "Det trycket räknades inte: knappen hade precis dykt upp eller flyttat sig. Inget tilläts. Tryck en gång till.",
+  "common.readFirst": "Läs till slutet först.",
   "common.goesOnBelow": "Det fortsätter nedanför",
   "common.beginsAbove": "Det börjar längre upp",
   "common.showAll": "Visa allt",
