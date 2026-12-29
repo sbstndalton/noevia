@@ -762,6 +762,29 @@ impl Gate {
         (decision, lease)
     }
 
+    /// Classifies why a `Wire` request did not obtain a dedicated slot lease (fail-closed).
+    pub(crate) fn wire_slot_failure_for(&self, canon: &str) -> prefill_policy::WireSlotFailure {
+        let inner = self.lock();
+        let total_slots = inner
+            .model_caps
+            .get(canon)
+            .and_then(|c| c.props_total_slots)
+            .map(|observed| {
+                if self.cfg.policy.slots > 0 {
+                    observed.min(self.cfg.policy.slots)
+                } else {
+                    observed
+                }
+            });
+        let busy = inner.slot_busy.get(canon).cloned().unwrap_or_default();
+        prefill_policy::wire_slot_failure(
+            self.cfg.lane_slot_affinity,
+            &self.cfg.lane_slot_map,
+            total_slots,
+            &busy,
+        )
+    }
+
     /// Current active reservation count for `(canon, slot)` (used by tests).
     #[cfg(test)]
     pub(crate) fn slot_busy_count(&self, canon: &str, slot: usize) -> usize {

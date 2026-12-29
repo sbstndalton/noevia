@@ -1010,6 +1010,12 @@ async fn send_model_request(
         g.set_affinity_lane(affinity_lane);
     }
     if !path.ends_with("/chat/completions") {
+        if affinity_lane == crate::prefill_policy::AffinityLane::Wire {
+            if let Some(mut g) = guard {
+                g.mark_upstream_ended();
+            }
+            return refuse(gate, parts, Refusal::InvalidJson);
+        }
         let outgoing = if gate.cfg.lane_slot_affinity {
             match sanitize_outgoing_json(outgoing) {
                 Ok(o) => o,
@@ -1028,7 +1034,8 @@ async fn send_model_request(
         return resp;
     }
     let Outgoing::Buffered(raw_bytes) = outgoing else {
-        if gate.cfg.lane_slot_affinity {
+        if gate.cfg.lane_slot_affinity || affinity_lane == crate::prefill_policy::AffinityLane::Wire
+        {
             if let Some(mut g) = guard {
                 g.mark_upstream_ended();
             }
@@ -1038,7 +1045,17 @@ async fn send_model_request(
         attach_reroute_headers(&mut resp, rerouted.as_ref());
         return resp;
     };
-    let mut body_val = if gate.cfg.lane_slot_affinity {
+    if affinity_lane == crate::prefill_policy::AffinityLane::Wire
+        && raw_bytes.len() > crate::prefill_policy::WIRE_MAX_BODY_BYTES
+    {
+        if let Some(mut g) = guard {
+            g.mark_upstream_ended();
+        }
+        return refuse(gate, parts, Refusal::BodyTooLarge);
+    }
+    let mut body_val = if gate.cfg.lane_slot_affinity
+        || affinity_lane == crate::prefill_policy::AffinityLane::Wire
+    {
         match crate::prefill_policy::parse_json_for_slot_sanitization(&raw_bytes) {
             Ok(val) => val,
             Err(_) => {
@@ -1111,12 +1128,42 @@ async fn send_model_request(
         }
     }
 
+    if affinity_lane == crate::prefill_policy::AffinityLane::Wire {
+        if !crate::prefill_policy::enforce_wire_body_caps(
+            &mut body_val,
+            crate::prefill_policy::WIRE_MAX_TOKENS,
+        ) {
+            if let Some(mut g) = guard {
+                g.mark_upstream_ended();
+            }
+            return refuse(gate, parts, Refusal::InvalidJson);
+        }
+        body_mutated = true;
+    }
+
     let mut slot_lease: Option<crate::SlotLease> = None;
+    if affinity_lane == crate::prefill_policy::AffinityLane::Wire && !gate.cfg.lane_slot_affinity {
+        if let Some(mut g) = guard {
+            g.mark_upstream_ended();
+        }
+        return refuse(gate, parts, Refusal::EngineUnavailable);
+    }
     if gate.cfg.lane_slot_affinity {
         if gate.is_model_loaded(&canon) {
             let _ = gate.ensure_runtime_props(&canon).await;
         }
         let (decision, lease) = gate.reserve_slot(&canon, affinity_lane);
+        if affinity_lane == crate::prefill_policy::AffinityLane::Wire && decision.assigned.is_none()
+        {
+            if let Some(mut g) = guard {
+                g.mark_upstream_ended();
+            }
+            let r = match gate.wire_slot_failure_for(&canon) {
+                crate::prefill_policy::WireSlotFailure::Busy => Refusal::EngineBusy,
+                crate::prefill_policy::WireSlotFailure::Unavailable => Refusal::EngineUnavailable,
+            };
+            return refuse(gate, parts, r);
+        }
         if let Some(lease) = lease {
             if let Some(g) = guard.as_mut() {
                 g.set_slot_lease(lease);
