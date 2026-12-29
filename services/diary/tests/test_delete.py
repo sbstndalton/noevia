@@ -6,13 +6,14 @@ import sqlite3
 import threading
 import uuid
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 
 import agent.app as appmod
 from agent import corpus as fmt
-from agent import deletion, tenant_writer
+from agent import deletion, tenant_writer, vector_slots
 from tests.test_webdav_dialects import SPACE_HOME
 from tests.test_words_first import ANSWER, NOTE, diary, indexed, model, until  # noqa: F401
 from tests.test_words_first_own_storage import own_page, put, server  # noqa: F401
@@ -59,9 +60,12 @@ def settled(talk):
 
 
 def on_disk(talk):
-    """Every byte the service keeps of this account (the pages of its databases, whatever is let go of too)."""
-    dbs = {str(talk.st.journal.db_path), str(getattr(talk.st.store.backend, "db_path", talk.st.journal.db_path))}
-    return b"".join(open(p, "rb").read() for p in dbs)
+    """Every byte the service keeps of this account: whole files as they lie there, with what SQLite has let go of between
+    its pages, and with a `-wal` or `-journal` beside a database."""
+    dbs = {Path(talk.st.journal.db_path), Path(getattr(talk.st.store.backend, "db_path", talk.st.journal.db_path))}
+    files = {f for db in dbs for f in db.parent.rglob("*") if f.is_file()}
+    assert dbs <= files
+    return b"\0".join(f.read_bytes() for f in sorted(files))
 
 
 def nowhere(talk, words, day=DAY):
@@ -507,6 +511,29 @@ def test_any_error_at_any_step_is_not_deleted_yet_and_the_same_again_finishes_it
     assert said["code"] == ("busy" if what == "the account" else "storageAway")
     assert gone(talk, xid).status_code == 200 and stays in talk.file()
     nowhere(talk, SECRET)
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+def test_no_word_and_no_vector_of_it_is_left_in_the_raw_bytes_of_any_file(talk, whole):
+    """Longer than a page of the database, so it lay in several; looked for word by word, and its vectors piece by piece."""
+    words = [f"zq{n:04d}x" for n in range(1200)]
+    stays, xid = say(talk, OTHER), say(talk, " ".join(words))
+    settled(talk)
+    search = talk.st.retrieval
+    assert search.vec_available
+    with search._lock:
+        ids = [r[0] for r in search._conn.execute("SELECT id FROM chunks WHERE body LIKE '%zq0%'").fetchall()]
+        vectors = [bytes(r[0]) for slot in vector_slots.list_slots(search._conn) for i in ids
+                   for r in search._conn.execute(f"SELECT embedding FROM {slot['table']} WHERE chunk_id = ?", (i,)).fetchall()]
+    pieces = [v[i:i + 32] for v in vectors for i in range(0, len(v), 32)]  # a vector may lie across two pages
+    before = on_disk(talk)
+    assert ids and vectors and all(w.encode() in before for w in words) and any(x in before for x in pieces)
+    r = gone(talk, *([stays, xid] if whole else [xid]), wholeDay=whole)
+    assert r.status_code == 200, r.text
+    after = on_disk(talk)
+    assert [w for w in words if w.encode() in after] == []
+    assert [x.hex() for x in pieces if x in after] == []
+    assert (OTHER.encode() in after) is not whole
 
 
 def test_what_an_older_release_let_go_of_between_the_pages_goes_too(talk):
