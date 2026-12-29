@@ -795,6 +795,7 @@ impl Gate {
             return Err(prefill_policy::wire_slot_failure(
                 self.cfg.lane_slot_affinity,
                 &self.cfg.lane_slot_map,
+                self.cfg.policy.reserve_user_slot,
                 total_slots,
                 &busy,
             ));

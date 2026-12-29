@@ -98,6 +98,18 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
         if parts.method != Method::GET && path != "/v1/chat/completions" {
             return refuse(&gate, &parts, Refusal::PathNotAllowed);
         }
+        // Fail closed before buffering or admission when wire slot isolation is not configured.
+        if parts.method != Method::GET
+            && (!gate.cfg.lane_slot_affinity
+                || gate
+                    .cfg
+                    .lane_slot_map
+                    .effective_slot(crate::prefill_policy::AffinityLane::Wire)
+                    .is_none()
+                || gate.cfg.lane_slot_map.validate_wire_isolation().is_err())
+        {
+            return refuse(&gate, &parts, Refusal::EngineUnavailable);
+        }
     }
     let body_cap = if is_wire_early {
         gate.cfg
@@ -394,6 +406,17 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     // H5: explicitly pass autoload=false upstream so stale listing/sleep races
                     // can never trigger an upstream GPU load or wake.
                     parts.uri = with_autoload_false(&parts.uri);
+                }
+            }
+            // Fail closed for Wire BEFORE admit_request: Wire can NEVER trigger autoload/eviction
+            // of the active GPU model (even when automated_no_load=0 or targeting an exempt model).
+            if crate::prefill_policy::AffinityLane::is_wire_client(effective_lane, &client) {
+                autoload = false;
+                forced_no_autoload = true;
+                parts.uri = with_autoload_false(&parts.uri);
+                let canon_wire = gate.canon_model(&model);
+                if !gate.is_model_loaded(&canon_wire) {
+                    return refuse(&gate, &parts, Refusal::EngineUnavailable);
                 }
             }
             // Activate peer EOF/RST watching (when INFERENCE_GATE_EOF_WATCH_MS > 0) after request
@@ -1072,8 +1095,11 @@ async fn send_model_request(
                     decision,
                     affinity_lane,
                 );
+                if let Some(g) = guard.as_mut() {
+                    g.set_slot_requested(applied.requested_slot);
+                }
                 if applied.mutated {
-                    match serde_json::to_vec(&val) {
+                    match crate::body_json::encode(&raw, &val) {
                         Ok(bytes) => Outgoing::Buffered(Bytes::from(bytes)),
                         Err(_) => {
                             if let Some(mut g) = guard {
@@ -1101,8 +1127,16 @@ async fn send_model_request(
         } else {
             outgoing
         };
-        let mut resp = send(gate, parts, outgoing, guard, None, eof_watch, permit).await;
-        drop(non_chat_lease);
+        let mut resp = send(
+            gate,
+            parts,
+            outgoing,
+            guard,
+            non_chat_lease,
+            eof_watch,
+            permit,
+        )
+        .await;
         attach_reroute_headers(&mut resp, rerouted.as_ref());
         return resp;
     }

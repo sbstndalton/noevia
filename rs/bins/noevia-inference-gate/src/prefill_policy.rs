@@ -357,6 +357,7 @@ pub fn choose_slot(
             };
         };
         if preferred >= total
+            || (reserve_user_slot && total < 3)
             || reserved_user_slot == Some(preferred)
             || busy_slots.get(&preferred).is_some_and(|&count| count > 0)
         {
@@ -435,6 +436,7 @@ pub enum WireSlotFailure {
 pub fn wire_slot_failure(
     affinity_enabled: bool,
     map: &LaneSlotMap,
+    reserve_user_slot: bool,
     total_slots: Option<usize>,
     busy_slots: &BTreeMap<usize, usize>,
 ) -> WireSlotFailure {
@@ -444,10 +446,16 @@ pub fn wire_slot_failure(
     let Some(preferred) = map.effective_slot(AffinityLane::Wire) else {
         return WireSlotFailure::Unavailable;
     };
-    let Some(total) = total_slots.filter(|&n| n >= 2) else {
+    let min_slots = if reserve_user_slot { 3 } else { 2 };
+    let Some(total) = total_slots.filter(|&n| n >= min_slots) else {
         return WireSlotFailure::Unavailable;
     };
-    if preferred >= total {
+    let reserved_user_slot = reserve_user_slot.then(|| {
+        map.effective_slot(AffinityLane::User)
+            .filter(|&s| s < total)
+            .unwrap_or(0)
+    });
+    if preferred >= total || reserved_user_slot == Some(preferred) {
         return WireSlotFailure::Unavailable;
     }
     if busy_slots.get(&preferred).is_some_and(|&count| count > 0) {
@@ -1432,7 +1440,7 @@ mod tests {
         let d2 = choose_slot(true, &map, true, Some(2), AffinityLane::Wire, &empty);
         assert_eq!(d2.assigned, None);
         assert_eq!(
-            wire_slot_failure(true, &map, Some(2), &empty),
+            wire_slot_failure(true, &map, true, Some(2), &empty),
             WireSlotFailure::Unavailable
         );
 
@@ -1446,13 +1454,13 @@ mod tests {
         let d3_busy = choose_slot(true, &map, true, Some(3), AffinityLane::Wire, &busy);
         assert_eq!(d3_busy.assigned, None);
         assert_eq!(
-            wire_slot_failure(true, &map, Some(3), &busy),
+            wire_slot_failure(true, &map, true, Some(3), &busy),
             WireSlotFailure::Busy
         );
 
         // Affinity off -> fail closed Unavailable
         assert_eq!(
-            wire_slot_failure(false, &map, Some(3), &empty),
+            wire_slot_failure(false, &map, true, Some(3), &empty),
             WireSlotFailure::Unavailable
         );
     }
@@ -1589,7 +1597,7 @@ mod tests {
             None
         );
         assert_eq!(
-            wire_slot_failure(true, &c_agent, Some(3), &BTreeMap::new()),
+            wire_slot_failure(true, &c_agent, false, Some(3), &BTreeMap::new()),
             WireSlotFailure::Unavailable
         );
 
@@ -1597,7 +1605,7 @@ mod tests {
         let mut busy0 = BTreeMap::new();
         busy0.insert(0, 1);
         assert_eq!(
-            wire_slot_failure(true, &remap, Some(1), &busy0),
+            wire_slot_failure(true, &remap, false, Some(1), &busy0),
             WireSlotFailure::Unavailable
         );
 
@@ -1612,6 +1620,27 @@ mod tests {
                 .get("max_completion_tokens")
                 .and_then(serde_json::Value::as_u64),
             Some(120)
+        );
+    }
+    #[test]
+    fn wire_requires_at_least_3_slots_when_reserve_user_slot_enabled() {
+        let map = LaneSlotMap::parse("user=0,hermes-agent=2,wire=1", 0).unwrap();
+        assert!(map.validate_wire_isolation().is_ok());
+        let empty = BTreeMap::new();
+        // On a 2-slot model with reserve_user_slot=true, slot 0 is user and slot 1 is wire,
+        // leaving zero slots for non-user/non-wire lanes -> Wire fails closed Unavailable.
+        assert_eq!(
+            choose_slot(true, &map, true, Some(2), AffinityLane::Wire, &empty).assigned,
+            None
+        );
+        assert_eq!(
+            wire_slot_failure(true, &map, true, Some(2), &empty),
+            WireSlotFailure::Unavailable
+        );
+        // On a 3-slot model, slot 2 is free for non-user/non-wire lanes -> Wire gets slot 1.
+        assert_eq!(
+            choose_slot(true, &map, true, Some(3), AffinityLane::Wire, &empty).assigned,
+            Some(1)
         );
     }
 }
