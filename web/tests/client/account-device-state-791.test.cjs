@@ -39,7 +39,7 @@ function fresh() {
   const pageDrafts = load('page-drafts.ts', {});
   const favoriteModels = load('favorite-models.ts', {});
   const newChatFiles = load('new-chat-files.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './diary-draft-keys': load('diary-draft-keys.ts', {}), './new-chat-files': newChatFiles }, { sessionStorage: session_ });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './diary-draft-keys': load('diary-draft-keys.ts', {}), './new-chat-files': newChatFiles, './phone-notice-browser': { claimPhoneNotice() {}, releasePhoneNotice() {} } }, { sessionStorage: session_ });
   return { drafts, lastView, device, pageDrafts, newChatFiles, storage: global.localStorage, session: session_ };
 }
 const place = (user, chatId = 'chat-of-a') => ({ user, view: { kind: 'chat', chatId, projectId: null }, settings: null });
@@ -109,7 +109,7 @@ test('drafts saved before owners were recorded are kept only for the account the
 test('storage being unavailable never throws out of sign-in or sign-out', () => {
   global.localStorage = { getItem: () => { throw Error('blocked'); }, setItem: () => { throw Error('blocked'); }, removeItem: () => { throw Error('blocked'); } };
   const drafts = load('chat-drafts.ts', {}), lastView = load('last-view.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}), './diary-draft-keys': load('diary-draft-keys.ts', {}), './new-chat-files': load('new-chat-files.ts', {}) });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}), './diary-draft-keys': load('diary-draft-keys.ts', {}), './new-chat-files': load('new-chat-files.ts', {}), './phone-notice-browser': { claimPhoneNotice() {}, releasePhoneNotice() {} } });
   assert.doesNotThrow(() => device.claimDeviceState('user-a'));
   assert.doesNotThrow(() => device.clearDeviceState());
 });

@@ -9,6 +9,7 @@ import { passkeyStepDeferred } from '../../shared/passkey-later';
 import { ACCOUNT_KEYS, SIGN_IN_AGAIN_EVENT, announceSignIn, claimDeviceState, clearDeviceState, dropDiaryOfOthers } from '../../shared/account-device-state';
 import { unsavedDiaryWords } from '../../shared/diary-unsent';
 import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, watchAccountSession } from '../../shared/account-session';
+import { endOwnPhoneNotice, endPhoneNoticeOfNobody, retryPhoneNoticeEnd, shortly } from '../../shared/phone-notice-browser';
 import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
 import { SignOutAsk } from '../shell/SignOutAsk';
 import { StartupMark } from '../shell/StartupMark';
@@ -122,6 +123,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
 
   useEffect(() => {
     if (hasEntryParams(window.location.search)) window.history.replaceState(window.history.state, '', addressWithoutEntryParams(window.location));
+    retryPhoneNoticeEnd();
     let live = true;
     void (async () => {
       // Classic asks the server first whether it was ever set up. Only an explicit "not set up" opens the wizard.
@@ -138,7 +140,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
         if (phaseKind.current === 'account-changed') return;
         // Also before the question about the link: the tab is this account's from here on, and whatever waited in it for another one goes.
         if (user && openedWithLink.current) { claimDeviceState(user.id); setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
-        if (!user) dropDiaryOfOthers();
+        if (!user) { dropDiaryOfOthers(); void endPhoneNoticeOfNobody(); }
         setPhase(user ? nextPhase(user, hasGuided.current) : { kind: 'signed-out' });
       } catch { if (live && phaseKind.current !== 'account-changed') setPhase({ kind: 'signed-out', error: t('auth.session.unreachable') }); }
     })();
@@ -163,7 +165,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     const again = () => leave(t('auth.session.signInAgain'));
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
     // reload is declined, the screen says why this tab is empty.
-    const changed = () => { stay(); dropDiaryOfOthers(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
+    const changed = () => { stay(); void endOwnPhoneNotice(); dropDiaryOfOthers(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
     const reloadBlocked = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: true }); };
     window.addEventListener('noevia:unauthorized', dropped);
     window.addEventListener(SIGN_IN_AGAIN_EVENT, again);
@@ -240,6 +242,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     const restore = announceSignIn();
     try {
       await completeRecovery(link.token, password);
+      await shortly(endPhoneNoticeOfNobody());
       restore(); // every session ended: no account is signed in, so the previous marker stands until the next sign-in
       setLink(null);
       setPhase({ kind: 'signed-out', notice: t('auth.session.passwordChanged') });
@@ -254,7 +257,9 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // The server session stays live until logout resolves: a failed logout keeps the app on screen so the
   // person can retry. logout (api.ts) releases the tab's account and device state only on success.
   const signOutNow = useCallback(async () => {
-    await logout();
+    // This browser's notices end at the press, not after the server's answer: with the network gone or hanging they must not go on arriving either.
+    const ended = shortly(endOwnPhoneNotice());
+    try { await logout(); } finally { await ended; }
     clearChatStreams();
     setPhase({ kind: 'signed-out' });
   }, []);

@@ -13,6 +13,7 @@ import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
 import { claimNovieHints, clearNovieHints, guardNovieHintWrites } from './novie-hints';
 import { DIARY_DRAFT_PREFIXES } from './diary-draft-keys';
 import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from './favorite-models';
+import { claimPhoneNotice, releasePhoneNotice } from './phone-notice-browser';
 
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
 // into storage every tab shares.
@@ -134,6 +135,7 @@ export function claimDeviceState(userId: string): void {
   claimNovieHints(userId);
   claimNewChatFiles(userId);
   claimMailReturn(userId);
+  claimPhoneNotice(userId);
 }
 
 /** The page wants a new sign-in although the session has not ended (its token is no longer taken): the sign-in page says it that way. */
@@ -158,6 +160,7 @@ export function clearDeviceState({ keepDiary = false }: { keepDiary?: boolean } 
   clearFavoriteModels();
   clearNovieHints();
   safeSession.remove(MAIL_RETURN_KEY);
+  void releasePhoneNotice();
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
   safeLocal.remove(FEATURE_FLAGS_KEY);

@@ -15,6 +15,7 @@ import '../i18n/settings';
 import '../i18n/shell';
 import { NOTICES, T3_MIT_TEXT, T3_NOTICE } from '../lib/licenses';
 import { LanguageSection, PreferencesSection } from './SettingsPanes';
+import { PhoneNoticeSection } from './PhoneNoticeSection';
 import { Row, Section } from './settings-ui';
 import type { Appearance } from './theme';
 
@@ -51,6 +52,7 @@ export function GeneralPane({ appearance, setAppearance }: { appearance: Appeara
       {line && <p role="status" className="text-sm text-fg-muted">{line}</p>}
       <LanguageSection act={act} />
       <PreferencesSection act={act} part="notify" />
+      <PhoneNoticeSection />
       <PreferencesSection act={act} part="send" />
       <Section title={t('settings.chat.a11yTitle')}>
         <Row label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => setAppearance({ ...appearance, reduceMotion: false })}>
