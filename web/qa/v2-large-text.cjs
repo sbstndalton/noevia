@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
 // 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
-// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, files she made as cards and one of them open, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
+// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, files she made as cards and one of them open, a long command of hers that has to be read to its end, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size; ONLY=chat,ask: only these)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -12,7 +12,7 @@ let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
 const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
 /** What asks him something on top of an open list: each with a Novie of its own, or it would stand on the other pages too. */
-const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file'];
+const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents'], ['long', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file', 'long'];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -136,6 +136,16 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             const seen = await p.evaluate(() => { const b = document.querySelector('[data-novie-behind]'), r = b.getBoundingClientRect(), w = document.querySelector('[data-novie-large]').getBoundingClientRect(), h = b.closest('[data-slot=dialog-header]').getBoundingClientRect(), x = document.querySelector('[data-novie-large] [data-slot=dialog-close], [data-novie-large] button:not([data-novie-behind])')?.getBoundingClientRect(); return { whole: r.left >= w.left && r.right <= w.right + 0.5 && r.top >= 0 && r.bottom <= innerHeight && b.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)), head: Math.round(h.height / innerHeight * 100), clear: !x || x.bottom <= r.top || x.top >= r.bottom || x.left >= r.right || x.right <= r.left }; });
             check(seen.whole && seen.clear && seen.head <= 60, `${at} view: the line is whole, clear of the cross, and the head leaves the picture room (${JSON.stringify(seen)})`);
           }
+          if (name === 'long') {
+            await say('#long'); check(await until('[data-novie-ask]') === 1, `${at} long: she asks`); await p.clock.runFor(1500); await wait(300);
+            const allow = p.locator('[data-novie-allow]'), off = () => allow.isDisabled(), stands = async () => { for (let i = 0; i < 6; i += 1) { await p.clock.runFor(200); await wait(60); } };
+            // To where the end of the command stands `under` px below the lower edge of what he sees of it (above whatever stays at the bottom).
+            const to = (under) => p.evaluate((n) => { const end = document.querySelector('[data-novie-ask] [data-request-end]'); let q = end.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; const foot = document.querySelector('[data-novie-ask] .nt-foot')?.getBoundingClientRect(), low = Math.min(q.getBoundingClientRect().bottom, foot ? foot.top : Infinity, innerHeight); q.scrollTop += end.getBoundingClientRect().top - low - n; }, under);
+            const line = await p.locator('[data-novie-ask] .nt-command').evaluate((e) => parseFloat(getComputedStyle(e).lineHeight));
+            await to(line * 6); await stands(); check(await off(), `${at} long: "Allow" is off while the end is still to come`);
+            await to(line * 0.75); await stands(); check(await off(), `${at} long: and off with the last line not yet up`);
+            await to(-line * 0.5); await stands(); check(!await off(), `${at} long: read to its end, "Allow" comes on`);
+          }
           if (name === 'made' || name === 'file') {
             await say('#files please'); check(await until('[data-novie-made-file]') > 1, `${at} ${name}: the files she made have cards`); await p.clock.runFor(1500); await wait(300);
             if (name === 'file') {
@@ -187,6 +197,11 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
           await p.evaluate((x) => { const e = [...document.querySelectorAll('*')].filter((o) => o.scrollHeight > o.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(o).overflowY) && o.clientHeight > 150).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]; if (e) e.scrollTop = x * (e.scrollHeight - e.clientHeight); }, part); if (name === 'add' && part === 0.5) await p.locator('[data-quant-row]').first().evaluate((e) => e.scrollIntoView({ block: 'center' })); await wait(150);
           const m = await p.evaluate(measure); all.side = Math.max(all.side, m.side); all.seen += m.seen; if (m.after > 60) all.off.push(`an open sheet ends in ${m.after} px of nothing`); for (const k of ['off', 'over', 'tight', 'small', 'burst']) all[k] = [...new Set([...all[k], ...m[k]])];
           if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `text-${SCALE}-${at}-${name}${part ? `-${part * 2}` : ''}.png`) }); }
+        }
+        // The compact setting keeps its lower bar at the normal size, also where the bar has two lines.
+        if (phone && ['novie', 'diary'].includes(name)) {
+          const bar = await p.evaluate(() => { const root = document.documentElement, had = [root.style.fontSize, root.dataset.density]; root.style.fontSize = '16px'; root.dataset.density = 'compact'; const h = Math.round(document.querySelector('.top[data-mobile]').getBoundingClientRect().height * 10) / 10; root.style.fontSize = had[0]; if (had[1] === undefined) delete root.dataset.density; else root.dataset.density = had[1]; return h; });
+          if (SCALE !== 100 || process.env.COMPACT) check(bar === 42, `${at} ${name}: compact, the bar is 42 px high (${bar})`);
         }
         if (SCALE === 100) { if (SHOTS) fs.writeFileSync(path.join(SHOTS, `text-100-${at}-${name}.json`), JSON.stringify(await p.evaluate(() => [...document.body.querySelectorAll('*')].filter((e) => !e.closest('script, style, wbr')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [`${e.tagName}.${String(e.className?.baseVal ?? e.className).slice(0, 40)}`, [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 20) / 20).join(), s.fontSize, s.lineHeight].join(' | '); })))); return; }
         check(all.seen > 3 && all.small.length === 0, `${at} ${name}: every letter has grown (${all.seen} texts) ${all.small.join(' | ')}`);

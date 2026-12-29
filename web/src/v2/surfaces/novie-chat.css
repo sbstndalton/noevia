@@ -264,11 +264,13 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }
 /* Two lines in her head too: her name, and how she is. */
 :is(.phone-page, [data-shell]):has(.top .nt-bar small) { --topbar-h: max(48px, 2.75rem) }
+:root[data-density="compact"] :is(.phone-page, [data-shell]):has(.top .nt-bar small) { --topbar-h: max(42px, 2.35rem) }
 /* Large letters over an open keyboard: his words stay large, and what stands around them grows only so far that all of it is in reach. */
 :root[data-short-viewport] :is(.nt-send-now, .nt-send-later, .nt-waits) { font-size: min(.9375rem, 17px); line-height: min(1.5em, 22.5px) }
 :root[data-short-viewport] .nt-waits { font-size: min(.875rem, 16px) }
 @media (max-width: 359px) { :root[data-short-viewport] :is(.nt-send-now, .nt-send-later) { font-size: min(.8125rem, 15px) } }
 :root[data-short-viewport]:has(.top .nt-bar small) :is(.phone-page, [data-shell]):has(.top .nt-bar small) { --topbar-h: 48px }
+:root[data-density="compact"][data-short-viewport]:has(.top .nt-bar small) :is(.phone-page, [data-shell]):has(.top .nt-bar small) { --topbar-h: 42px }
 :root[data-short-viewport] .top .nt-bar :is(b, h1) { font-size: min(1.0625rem, 19px) }
 :root[data-short-viewport] .top .nt-bar small { font-size: min(.8125rem, 15px) }
 :root[data-short-viewport] .nt-box .composer > textarea { max-height: min(96px, 120px - 1.4rem) }
@@ -276,6 +278,6 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* Files on their way leave the box in reach. */
 @media (max-width: 18rem) { .nt-files { max-height: 24dvh } }
 :root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
-:root[data-short-viewport] .nt[data-asks] .nt-acts button { font-size: min(var(--text-sm), 15px); line-height: min(1.25rem, 20px) }
-:root[data-short-viewport] .nt[data-asks] .nt-more { font-size: min(.875rem, 15px); line-height: min(1.25rem, 20px) }
-:root[data-short-viewport] .nt[data-asks] .nt-left { font-size: min(.8125rem, 14px) }
+:root[data-short-viewport] .nt[data-asks] .nt-acts button { font-size: min(var(--text-sm), 15px); line-height: min(1.25rem, 20px) } /* design-lint: allow type-scale — over the keyboard her question, "Allow" and "Deny" must all be in reach; letters of 15 px have room in 20 */
+:root[data-short-viewport] .nt[data-asks] .nt-more { font-size: min(.875rem, 15px); line-height: min(1.25rem, 20px) } /* design-lint: allow type-scale — the same */
+:root[data-short-viewport] .nt[data-asks] .nt-left { font-size: min(.8125rem, 14px) } /* design-lint: allow type-scale — the same */

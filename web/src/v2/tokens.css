@@ -1233,7 +1233,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 .recent[aria-current="page"], .recent:has(a[aria-current="page"]) { background: var(--selected); color: var(--text) }
 @media (hover: hover) and (pointer: fine) { .recent:hover { background: var(--hover); color: var(--text) } }
 .side-foot { flex: none; padding: var(--sp-2); border-top: 1px solid var(--border) }
-.avatar { width: 24px; height: 24px; border-radius: 50%; background: var(--field); display: grid; place-items: center; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); flex: none }
+.avatar { width: max(24px, 1.5rem); height: max(24px, 1.5rem); border-radius: 50%; background: var(--field); display: grid; place-items: center; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); flex: none }
 
 /* L38 PR 3: one rail skeleton in every mode. Search (the ⌘K palette's door), the mode's primary action, the mode's list, one profile button. Quiet: 32px rows,
    an 8px selected pill, no icon where the words are enough, section labels that stay put while the list scrolls. */
@@ -1364,7 +1364,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 .tabbar button[aria-current="page"]::after, .tabbar button.cur::after { content: ""; position: absolute; top: -6px; left: 50%; width: 24px; height: 2px; translate: -50% 0; border-radius: var(--radius-full); background: var(--text) }
 @media (forced-colors: active) { .tabbar button.cur::after { forced-color-adjust: none; background: CanvasText } }
 .tabbar .i { width: 22px; height: 22px }
-.tbadge { position: absolute; top: 2px; left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 0.6875rem; font-weight: 600; line-height: 1rem; text-align: center }
+.tbadge { position: absolute; top: 2px; left: calc(50% + var(--sp-2)); min-width: max(16px, 1rem); height: max(16px, 1rem); padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 0.6875rem; font-weight: 600; line-height: 1rem; text-align: center }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .tabbar button:active, :root:not([data-motion="full"]) .back-btn:active { transform: none } }
 
 /* Flat tabs: on a phone's page every row of tabs looks like the bottom bar: no capsule, equal shares of the whole width, a short line under the open one.
@@ -2629,8 +2629,6 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 /* Five names side by side: they grow as far as the longest ones have room on this screen, and no further. */
 .tabbar { --tab-name: max(12px, min(.75rem, 3.75vw)) }
 .tabbar button { font-size: var(--tab-name) }
-.avatar { width: max(24px, 1.5rem); height: max(24px, 1.5rem) }
-.tbadge { min-width: max(16px, 1rem); height: max(16px, 1rem) }
 [data-context-meter] button { flex-wrap: wrap }
 /* So large that hardly twenty letters fit side by side (never at 100 %): what stands beside something goes under it, or leaves room for it. */
 @media (max-width: 18rem) {

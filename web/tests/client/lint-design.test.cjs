@@ -42,6 +42,29 @@ test('letters in px are found wherever they can be written; a px limit beside a 
     'a { line-height: 1.5; }', 'a { font-family: var(--ui-font); padding: 14px }', ':root { --text-muted: #888; --shadow-text: 0 1px 2px #000 }', 'a { font-size: 0px }']) assert.deepEqual(rules(css), [], css);
 });
 
+test('a size that follows only the screen, or stops at its normal size, does not grow with the browser\'s letters', () => {
+  const rules = (css) => lint(css).map((f) => f.rule);
+  for (const css of ['a { font-size: 4vw }', 'a { font-size: max(14px, 3vw) }', 'a { font-size: clamp(14px, 2vw, 20px) }', 'a { line-height: 5cqw }', 'a { font-size: min(1rem, 16px) }', 'a { font-size: min(.875rem, 15px) }', 'a { font-size: clamp(12px, 1rem, 17px) }', ':root { --fs-x: max(1rem, 3vw, min(1.25rem, 20px)) }'])
+    assert.deepEqual(rules(css), ['type-scale'], css);
+  for (const css of ['a { font-size: min(1rem, 18px) }', 'a { font-size: min(1.0625rem, 6vw) }', 'a { font-size: max(1.25rem, min(2.125rem, 11vw)) }', 'a { font-size: calc(1rem + 1vw) }', 'a { font-size: clamp(1rem, 4vw, 2rem) }', 'a { font-size: 90% }',
+    'a { font-size: min(1rem, 16px) } /* design-lint: allow type-scale — over the keyboard */', 'a { width: 4vw; height: calc(100dvh - 40px); font-size: 1rem }']) assert.deepEqual(rules(css), [], css);
+});
+
+test('what holds letters grows with them: no fixed height in px beside a size of letters, wherever the rule breaks its lines', () => {
+  const found = (css, file) => lint(css, file).map((f) => `${f.rule}@${f.line}`);
+  for (const css of ['.a { height: 24px; font-size: 0.75rem }', '.a { font: 0.75rem/1 var(--ui-font); height: 16px; }', '.a { line-height: 1.25rem; height: calc(20px + 4px) }', '@media (max-width: 359px) { .a { font-size: 0.75rem; height: 20px } }']) assert.deepEqual(found(css), ['letter-room@1'], css);
+  assert.deepEqual(found('/* a\n   comment { height: 9px; font-size: 1rem } */\n.a {\n  font-size: 0.75rem;\n  height: 24px;\n}', 'a.css'), ['letter-room@5'], 'the line of the height itself');
+  for (const css of ['.a { min-height: 44px; font-size: 1rem }', '.a { height: max(20px, 1rem + 4px); font-size: 0.75rem }', '.a { max-height: 220px; font-size: 1rem }', '.a { --row-height: 24px; font-size: 1rem }', '.a { width: 24px; height: 24px }', '.a { height: 1px; font-size: 1rem }',
+    '.a { height: auto; line-height: 1.2 }', '.a { height: 24px } .b { font-size: 1rem }', '/* design-lint: allow letter-room — a drawing, no words */\n.a { height: 24px; font-size: 1rem }']) assert.deepEqual(found(css), [], css);
+  assert.deepEqual(found('const a = { height: 24px; font-size: 1 }', 'a.tsx'), [], 'style sheets only');
+});
+
+test('a size of letters in a script follows the text size too', () => {
+  const rules = (text, file = 'a.tsx') => lint(text, file).map((f) => f.rule);
+  for (const text of ['<p style={{ fontSize: 13 }}>', "<p style={{ fontSize: '13px', color: 'red' }}>", 'const o = {\n  fontSize: 13,\n};']) assert.deepEqual(rules(text), ['type-scale'], text);
+  for (const text of ["<p style={{ fontSize: '0.875rem' }}>", "<p style={{ fontSize: 'inherit' }}>", '<p style={{ fontSize: size }}>', 'const fontSize = 13;', 'const o = {\n  fontSize: 13, // design-lint: allow type-scale — takes a number only\n};']) assert.deepEqual(rules(text), [], text);
+});
+
 test('flags var() references to tokens defined nowhere in the stylesheets', () => {
   const { undefinedTokens } = require('../../scripts/lint-design.cjs');
   const files = [{ file: 'tokens.css', text: ':root { --bg-surface: #fff; --text-secondary: #555; }' },
