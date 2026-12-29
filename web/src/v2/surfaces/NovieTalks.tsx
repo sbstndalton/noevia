@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { MessagesSquare, SquarePen, X } from 'lucide-react';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
 import { useActiveTalks, useTalks, type NovieTalks, type StayWhy, type TalkRow, type TalksState } from '../data/novie-talks';
+import { ShortenTalk } from './NovieRedo';
 import { BehindLine } from './NovieView';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatTime } from '../i18n/format';
@@ -11,7 +12,7 @@ import '../i18n/common';
 import '../i18n/novie';
 import './novie-talks.css';
 
-const WHY = { answers: 'novie.talks.answers', asks: 'novie.talks.asks', speaks: 'novie.talks.speaks', gone: 'novie.talks.gone', failed: 'novie.talks.failed', same: 'novie.talks.same' } as const satisfies Record<StayWhy, string>;
+const WHY = { shortens: 'novie.short.going', answers: 'novie.talks.answers', asks: 'novie.talks.asks', speaks: 'novie.talks.speaks', gone: 'novie.talks.gone', failed: 'novie.talks.failed', same: 'novie.talks.same' } as const satisfies Record<StayWhy, string>;
 /** So many stand in the side list until he asks for all. */
 const FIRST = 6;
 type T = ReturnType<typeof useT>;
@@ -78,6 +79,7 @@ export function TalksButton({ talks }: { talks: NovieTalks }) {
         </button>
         <DrawerDescription id="nt-talks-keeps" className="not-sr-only nt-talks-keeps">{t('novie.talks.keeps')}</DrawerDescription>
         <Says state={state} />
+        {talks.short && <ShortenTalk short={talks.short} begun={() => setOpen(false)} />}
         {rows.length > 0 && (
           <div className="nt-talks-list" role="group" aria-label={t('novie.talks.others')}>
             <p aria-hidden className="nt-talks-label">{t('novie.talks.others')}</p>
@@ -108,6 +110,7 @@ function RailRows({ talks, state, onNavigate }: { talks: NovieTalks; state: Talk
       </button>
       <span id={keeps} hidden>{t('novie.talks.keeps')}</span>
       <Says state={state} />
+      {talks.short && <ShortenTalk short={talks.short} />}
       {rows.length > 0 && <p className="nt-talks-label">{t('novie.talks.others')}</p>}
       {shown.map((r) => <Row key={r.chat} row={r} going={going === r.chat} open={() => go(r.chat)} />)}
       {hidden > 0 && <button type="button" className="nt-talks-all" data-novie-talks-all="" onClick={() => setAll(true)}>{t('novie.talks.all', { count: rows.length })}</button>}

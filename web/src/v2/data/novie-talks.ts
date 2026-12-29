@@ -5,6 +5,7 @@
 // Her door has no names for them. A talk is called by the first words he wrote in it, asked for one at a time and only for the rows he sees. They live in this page's memory and
 // go when she is locked. In the browser are only ids and how far he has seen each (shared/novie-hints.ts), so that an answer that came into another talk is shown as new there.
 import { useSyncExternalStore } from 'react';
+import type { NovieShorten } from './novie-shorten';
 
 export interface TalkRow {
   chat: string; began: string | null; last: string;
@@ -16,7 +17,7 @@ export interface TalkRow {
   draft: boolean;
 }
 /** Why he can't change now. `answers`: she is at something, or a message of his waits. `same`: the open one is still empty, so it is new. */
-export type StayWhy = 'answers' | 'asks' | 'speaks' | 'gone' | 'failed' | 'same';
+export type StayWhy = 'shortens' | 'answers' | 'asks' | 'speaks' | 'gone' | 'failed' | 'same';
 export interface TalksState {
   /** Her door can do it. */
   can: boolean;
@@ -57,6 +58,8 @@ export class NovieTalks {
   private naming: string[] = [];
   private busy = false;
   /** Where he stood in each when he left it: the first line in view and how far it was from the top. At the end there is none. Only while this page is there. */
+  /** The open one made shorter. */
+  short: NovieShorten | null = null;
   readonly places = new Map<string, { line: string; at: number }>();
   /** The talk he has just come back to: it opens at his place, once. */
   returned: string | null = null;

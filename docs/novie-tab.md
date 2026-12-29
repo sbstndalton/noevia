@@ -53,6 +53,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /new-chat`, `POST /open-chat` | A new talk (`{}`), or back to an older one (`chat`). The answer names the one that is open then; `busy` while she answers |
 | `GET /choices` | How much she thinks: the level that is set, the levels there are, where it counts. `null` when her door can't tell |
 | `POST /choose` | `thinking`: one of those levels. The answer is what is set then |
+| `POST /again`, `POST /change` | His last message once more (`message_id`, `of`), or with other words (`text`). An event stream that begins with `redone` |
+| `POST /shorten` | Her program sums up the older part of the talk: `shortening`, `alive`, `shortened` |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
@@ -204,6 +206,21 @@ open, on every page of his. `chat` in `status` names it, and the page goes by th
 - An open list of hers beside the talk stays open: it belongs to no talk. The thinking level belongs to one, so the page asks for it again.
 - An older door has no `chats`: then none of this is shown.
 
+## His last message once more, and a shorter talk
+
+`status` names `again`, `change` and `shorten` while her door offers them, and only then the page shows them: "Ask again" and "Change" beside copy and time of his last message, "Shorten this talk" where his talks
+stand (`web/src/v2/surfaces/NovieRedo.tsx`, `data/novie-shorten.ts`; what happens to the talk is in `novie-tab.ts`, "His last message once more"). None of it is there while she answers, a message waits, she asks
+something, a message of hers that answers nothing stands after his, or she still has his message for later.
+
+- **`of` names the message he means** by her door's own id. The page asks the history for it when it has written that line down itself. If another one is his last by now, nothing is asked.
+- **Nothing on the page changes before `redone`.** Then that message and all below it go, and it stands there again, on its way to her. Lines he had added while she answered come back into the box. Her old answer
+  can't be brought back, and what she did for it stays done: the page says so before the press.
+- **Other words are written in the place of the message,** so what stands in the box stays there. When it is no longer his last message, or after a reload, they stand in the box.
+- **His words are never lost:** refused before the talk went back, they stay where he wrote them. An error with `redone` puts them back into the box, under a new number. `unknown_outcome` or a broken line: the history
+  says what became of it, and words that stand nowhere go into the box. A message with pictures can't be asked again; changed, it goes without its files.
+- **Shortening** is asked once. He keeps seeing the whole talk. It goes on without the page and nothing ends it; `shortening` in `status` says that it is under way, also on another device. Meanwhile what he sends stays in
+  the box and no other talk is opened.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
@@ -306,4 +323,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-talks.cjs` for several talks; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-talks.cjs` for several talks; `v2-novie-redo.cjs` for his last message once more and a shorter talk; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

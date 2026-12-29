@@ -1,0 +1,20 @@
+/* His last message with other words, and the talk made shorter (NovieRedo.tsx). */
+.nt-msg:has(> .nt-edit) { flex-direction: column; align-items: stretch }
+.nt-msg:has(> .nt-edit) > .nt-row { display: none }
+.nt-edit { display: flex; flex-direction: column; gap: var(--sp-2); width: 100%; padding: var(--sp-2) var(--sp-3) var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--surface); scroll-margin: var(--sp-5) }
+.nt-edit textarea { width: 100%; min-height: 44px; padding: 10px var(--sp-1) }
+.nt-edit > .nt-over { margin: 0; line-height: 1.45; text-wrap: pretty }
+.nt-edit > .nt-acts, .nt-short-asks > .nt-acts { justify-content: flex-end }
+.nt-short { display: flex; flex: none; flex-direction: column; gap: var(--sp-1); min-width: 0 }
+.nt-short > .nt-over { margin: 0; padding: var(--sp-1) var(--sp-2); line-height: 1.45; text-wrap: pretty }
+.nt-short-open { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: start }
+.nt-short-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+@media (hover: hover) and (pointer: fine) { .nt-short-open:hover { background: var(--hover); color: var(--text) } }
+.nt-short-asks { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.45 }
+.nt-short-asks p { text-wrap: pretty }
+.nt-talks-rail .nt-short { padding-inline: var(--sp-1) }
+.nt-talks-sheet .nt-short { margin-top: var(--sp-2) }
+.nt-short-line { display: flex; align-items: baseline; gap: var(--sp-2); width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: 0 var(--sp-5) var(--sp-2); color: var(--text-muted); font-size: 14px; line-height: 1.45; text-wrap: pretty }
+.nt-short-line:empty { display: none }
+.nt-short-line i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); animation: nt-breathe calc(var(--dur-lg) * 5) var(--ease-in-out) infinite alternate }
+@media (prefers-reduced-motion: reduce) { .nt-short-line i { animation: none } }

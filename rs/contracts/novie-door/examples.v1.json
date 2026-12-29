@@ -78,6 +78,31 @@
   {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":2,"event":"page","older":null},
   {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":3,"event":"end"}
  ]},
+{"name":"again",
+ "request":{"v":1,"id":"5c6d7e8f-2323-4e5f-9a6b-7c8d9e0f1a23","do":"again","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","message_id":"2c1a0b9d-2323-4e5f-9a6b-7c8d9e0f1a24","of":"m_01uE8yGs4RbN6cHk2ZjWqD"},
+ "answer":[
+  {"v":1,"id":"5c6d7e8f-2323-4e5f-9a6b-7c8d9e0f1a23","n":0,"event":"redone","of":"m_01uE8yGs4RbN6cHk2ZjWqD","back":[{"text":"and the lime"}]},
+  {"v":1,"id":"5c6d7e8f-2323-4e5f-9a6b-7c8d9e0f1a23","n":1,"event":"accepted","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+  {"v":1,"id":"5c6d7e8f-2323-4e5f-9a6b-7c8d9e0f1a23","n":2,"event":"text","add":"Bertha."},
+  {"v":1,"id":"5c6d7e8f-2323-4e5f-9a6b-7c8d9e0f1a23","n":3,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Bertha.","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":2},
+  {"v":1,"id":"5c6d7e8f-2323-4e5f-9a6b-7c8d9e0f1a23","n":4,"event":"end"}
+ ]},
+{"name":"change",
+ "request":{"v":1,"id":"5c6d7e8f-2424-4e5f-9a6b-7c8d9e0f1a23","do":"change","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","message_id":"9f3b0b9d-2424-4e5f-9a6b-7c8d9e0f1a24","of":"m_01uE8yGs4RbN6cHk2ZjWqD","text":"the green one instead"},
+ "answer":[
+  {"v":1,"id":"5c6d7e8f-2424-4e5f-9a6b-7c8d9e0f1a23","n":0,"event":"redone","of":"m_01uE8yGs4RbN6cHk2ZjWqD","back":[]},
+  {"v":1,"id":"5c6d7e8f-2424-4e5f-9a6b-7c8d9e0f1a23","n":1,"event":"accepted","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+  {"v":1,"id":"5c6d7e8f-2424-4e5f-9a6b-7c8d9e0f1a23","n":2,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Then the green one.","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":2},
+  {"v":1,"id":"5c6d7e8f-2424-4e5f-9a6b-7c8d9e0f1a23","n":3,"event":"end"}
+ ]},
+{"name":"shorten",
+ "request":{"v":1,"id":"5c6d7e8f-2525-4e5f-9a6b-7c8d9e0f1a23","do":"shorten","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"5c6d7e8f-2525-4e5f-9a6b-7c8d9e0f1a23","n":0,"event":"shortening"},
+  {"v":1,"id":"5c6d7e8f-2525-4e5f-9a6b-7c8d9e0f1a23","n":1,"event":"alive"},
+  {"v":1,"id":"5c6d7e8f-2525-4e5f-9a6b-7c8d9e0f1a23","n":2,"event":"shortened","result":"done"},
+  {"v":1,"id":"5c6d7e8f-2525-4e5f-9a6b-7c8d9e0f1a23","n":3,"event":"end"}
+ ]},
 {"name":"chats",
  "request":{"v":1,"id":"2f3a4b5c-1616-4a6b-8c81-7a6f5e4d3c16","do":"chats","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[
@@ -271,6 +296,10 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong_number","retry_after":null,"left":2},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"key_known","retry_after":null},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"keys_full","retry_after":null},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_offered","retry_after":null}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_offered","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"moved_on","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"nothing","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"cant_redo","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"unknown_outcome","retry_after":null}
 ]
 }

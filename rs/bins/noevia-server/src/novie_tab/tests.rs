@@ -258,6 +258,9 @@ async fn the_examples_of_the_format_are_understood() {
             "drop" => "drop",
             "file" => "file",
             "picture" => "picture",
+            "again" => "again",
+            "change" => "change",
+            "shorten" => "shorten",
             "chats" => "chats",
             "new_chat" => "new_chat",
             "open_chat" => "open_chat",
@@ -285,7 +288,7 @@ async fn the_examples_of_the_format_are_understood() {
         let text: String = answer.iter().map(|l| format!("{l}\n")).collect();
         let (events, broken) = all(id, &text).await;
         assert_eq!((events.len(), broken), (answer.len(), None), "{name}");
-        if what == "send" {
+        if matches!(what, "send" | "again" | "change" | "shorten") {
             for (event, line) in events.iter().zip(answer) {
                 let mut line = line.clone();
                 for own in ["v", "id", "n"] {
@@ -354,7 +357,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 22);
+    assert_eq!(words.len(), 26);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -1026,6 +1029,30 @@ fn a_file_is_named_once_and_whole() {
     ] {
         assert!(Named::of(&bad).is_none(), "{bad}");
     }
+}
+
+/// After the talk has gone back, an error brings his words along; before that it says nothing of the kind.
+#[test]
+fn an_error_after_the_talk_has_gone_back_brings_his_words() {
+    let page = |v: Value| {
+        let event: Event = serde_json::from_value(v).unwrap();
+        event.for_page().unwrap()
+    };
+    let back = json!([{"text": "And the lime?", "id": "MARKER"}, {"text": "soon"}]);
+    let said = json!({"event": "error", "code": "away", "retry_after": null, "redone": "m_1", "back": back, "why": "MARKER"});
+    assert_eq!(
+        page(said),
+        json!({"event": "error", "code": "away", "retry_after": null, "redone": true, "back": [{"text": "And the lime?"}, {"text": "soon"}]})
+    );
+    for none in [json!(null), json!(false)] {
+        let said = json!({"event": "error", "code": "busy", "redone": none, "back": back});
+        assert!(page(said).get("redone").is_none());
+    }
+    let redone = json!({"event": "redone", "of": "m_1", "text": "MARKER"});
+    assert_eq!(
+        page(redone),
+        json!({"event": "redone", "of": "m_1", "back": []})
+    );
 }
 
 /// A talk of his Diary, or one that can't be read, is not in the list; the others are.

@@ -597,6 +597,27 @@ fn talks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Talk>, D::Error> 
         .collect())
 }
 
+/// A line of his that comes back out of the talk: he had added it while she answered, or it is his message itself.
+#[derive(Serialize, Deserialize)]
+pub struct Back {
+    text: String,
+}
+
+/// How a shortening ended.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shorter {
+    Done,
+    /// There was nothing to shorten.
+    Nothing,
+}
+
+/// Said, in whatever form: anything but `false` and `null`.
+fn if_said_so<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(!matches!(v, Value::Null | Value::Bool(false)))
+}
+
 /// Where a choice counts. A place this version does not know leaves the whole part out: the page could not say it.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -697,8 +718,16 @@ pub enum Code {
     NoFolder,
     /// She was stopped before she read a hint: it went nowhere.
     NotRead,
-    /// This level isn't in the list, or no longer.
+    /// This level isn't in the list, or no longer; or answering again, changing or shortening is not offered.
     NotOffered,
+    /// It isn't his last message any more.
+    MovedOn,
+    /// There is no message of his, or no talk.
+    Nothing,
+    /// Pictures can't be sent a second time, an added line can't be changed, or her program refused.
+    CantRedo,
+    /// Her program was asked and gave no answer: the talk may or may not have changed.
+    UnknownOutcome,
     /// Another device asks already.
     Busy,
     /// Not the number the new device shows.
@@ -732,6 +761,10 @@ impl Code {
             Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
             Code::NotOffered => "not_offered",
+            Code::MovedOn => "moved_on",
+            Code::Nothing => "nothing",
+            Code::CantRedo => "cant_redo",
+            Code::UnknownOutcome => "unknown_outcome",
             Code::Busy => "busy",
             Code::WrongNumber => "wrong_number",
             Code::KeyKnown => "key_known",
@@ -882,6 +915,17 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
+    /// The talk has gone back to right before `of`: that message and everything below it are off the page. `back` are lines he
+    /// had added while she answered.
+    Redone {
+        of: Id,
+        #[serde(default, deserialize_with = "if_good")]
+        back: Option<Vec<Back>>,
+    },
+    Shortening,
+    Shortened {
+        result: Shorter,
+    },
     /// His talks on this page, the newest first; `now` is the open one.
     Chats {
         now: Id,
@@ -942,6 +986,16 @@ pub enum Event {
         /// Goes up with every choice of his, on whichever page. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         choice: Option<u64>,
+        /// Whether she can answer his last message again, whether he can change it, whether the talk can be shortened, and
+        /// whether that is under way. Not there: it isn't offered.
+        #[serde(default, deserialize_with = "if_good")]
+        again: Option<bool>,
+        #[serde(default, deserialize_with = "if_good")]
+        change: Option<bool>,
+        #[serde(default, deserialize_with = "if_good")]
+        shorten: Option<bool>,
+        #[serde(default, deserialize_with = "if_good")]
+        shortening: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -978,6 +1032,11 @@ pub enum Event {
         /// How often the number may still be tried.
         #[serde(default, deserialize_with = "if_good")]
         left: Option<u8>,
+        /// The talk had gone back already: nothing went to her, and `back` are his words.
+        #[serde(default, deserialize_with = "if_said_so")]
+        redone: bool,
+        #[serde(default, deserialize_with = "if_good")]
+        back: Option<Vec<Back>>,
     },
     End,
     /// Something newer than this app: skipped.
@@ -1039,6 +1098,11 @@ impl Event {
                 }
                 v
             }
+            Event::Redone { of, back } => {
+                json!({"event": "redone", "of": of, "back": back.as_deref().unwrap_or_default()})
+            }
+            Event::Shortening => json!({"event": "shortening"}),
+            Event::Shortened { result } => json!({"event": "shortened", "result": result}),
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
             Event::Error {
@@ -1046,13 +1110,22 @@ impl Event {
                 retry_after,
                 run,
                 left,
-            } => Refusal::Door {
-                code: *code,
-                retry_after: *retry_after,
-                run: run.clone(),
-                left: *left,
+                redone,
+                back,
+            } => {
+                let mut v = Refusal::Door {
+                    code: *code,
+                    retry_after: *retry_after,
+                    run: run.clone(),
+                    left: *left,
+                }
+                .for_page();
+                if let (true, Some(o)) = (*redone, v.as_object_mut()) {
+                    o.insert("redone".into(), json!(true));
+                    o.insert("back".into(), json!(back.as_deref().unwrap_or_default()));
+                }
+                v
             }
-            .for_page(),
             Event::Challenge { .. }
             | Event::Unlocked { .. }
             | Event::Locked
@@ -1329,6 +1402,7 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
                     retry_after,
                     run,
                     left,
+                    ..
                 } => {
                     return Err(Refusal::Door {
                         code,

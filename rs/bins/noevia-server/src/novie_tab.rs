@@ -431,6 +431,26 @@ struct Choose {
     thinking: door::Level,
 }
 
+/// `of` names the message he means: her door takes no other.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Again {
+    message_id: String,
+    of: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    message_id: String,
+    of: Id,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shorten {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewChat {}
@@ -580,6 +600,18 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             Ok(stream) => return stream,
             Err(why) => ("send", Err(why)),
         },
+        ("POST", "/again") => match again(&settings, pass, body).await {
+            Ok(stream) => return stream,
+            Err(why) => ("again", Err(why)),
+        },
+        ("POST", "/change") => match change(&settings, pass, body).await {
+            Ok(stream) => return stream,
+            Err(why) => ("change", Err(why)),
+        },
+        ("POST", "/shorten") => match shorten(&settings, pass, body).await {
+            Ok(stream) => return stream,
+            Err(why) => ("shorten", Err(why)),
+        },
         _ => return reply::error(StatusCode::NOT_FOUND, "Not found", true),
     };
     let how = match &answer {
@@ -618,6 +650,10 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::AlreadySent
             | Code::NotRead
             | Code::NotOffered
+            | Code::MovedOn
+            | Code::Nothing
+            | Code::CantRedo
+            | Code::UnknownOutcome
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
@@ -730,6 +766,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         approval,
         keys,
         choice,
+        again,
+        change,
+        shorten,
+        shortening,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -753,6 +793,17 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     // Without the number her door has nothing to choose, or can't say.
     if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
         state.insert("choice".into(), json!(choice));
+    }
+    // Only what she offers now is named.
+    for (name, on) in [
+        ("again", again),
+        ("change", change),
+        ("shorten", shorten),
+        ("shortening", shortening),
+    ] {
+        if let (Some(true), Some(state)) = (on, state.as_object_mut()) {
+            state.insert(name.into(), json!(true));
+        }
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
@@ -1345,14 +1396,82 @@ async fn send(
     let place = Arc::clone(lane)
         .try_acquire_owned()
         .map_err(|_| too_many())?;
-    let ask = Ask::new("send", fields);
+    Ok(told(settings, "send", fields, place))
+}
+
+/// Another answer to his last message. The door goes back and sends it once more, as it was.
+async fn again(
+    settings: &Settings,
+    pass: Option<Pass>,
+    body: Body,
+) -> Result<Response<Body>, Refusal> {
+    let Again { message_id, of } = body_of(body).await?;
+    if !is_uuid(&message_id) {
+        return Err(bad_request());
+    }
+    let pass = need(pass)?;
+    let place = Arc::clone(&settings.talks)
+        .try_acquire_owned()
+        .map_err(|_| too_many())?;
+    let fields = json!({"pass": pass.secret(), "message_id": message_id, "of": of});
+    Ok(told(settings, "again", fields, place))
+}
+
+/// The same with other words.
+async fn change(
+    settings: &Settings,
+    pass: Option<Pass>,
+    body: Body,
+) -> Result<Response<Body>, Refusal> {
+    let Change {
+        message_id,
+        of,
+        text,
+    } = body_of(body).await?;
+    if !is_uuid(&message_id) || text.trim().is_empty() || text.contains('\0') {
+        return Err(bad_request());
+    }
+    if text.len() > TEXT {
+        return Err(Refusal::code(Code::TooLarge));
+    }
+    let pass = need(pass)?;
+    let place = Arc::clone(&settings.talks)
+        .try_acquire_owned()
+        .map_err(|_| too_many())?;
+    let fields = json!({"pass": pass.secret(), "message_id": message_id, "of": of, "text": text});
+    Ok(told(settings, "change", fields, place))
+}
+
+/// Her program sums up the older part of the talk. It can take minutes, and goes on without the page.
+async fn shorten(
+    settings: &Settings,
+    pass: Option<Pass>,
+    body: Body,
+) -> Result<Response<Body>, Refusal> {
+    let Shorten {} = body_of(body).await?;
+    let pass = need(pass)?;
+    let place = Arc::clone(&settings.talks)
+        .try_acquire_owned()
+        .map_err(|_| too_many())?;
+    let fields = json!({"pass": pass.secret()});
+    Ok(told(settings, "shorten", fields, place))
+}
+
+/// Her line, read to its end by a task of its own, and passed on to the page as it comes.
+fn told(
+    settings: &Settings,
+    what: &'static str,
+    fields: Value,
+    place: OwnedSemaphorePermit,
+) -> Response<Body> {
+    let ask = Ask::new(what, fields);
     let (page, events) = mpsc::channel::<Bytes>(PAGE_BEHIND);
     let settings = settings.clone();
     // Its own task from the first byte: hyper drops a request's future with its connection, and she must not notice.
     egress::spawn_in_context(async move {
         let _place = place;
         let since = Instant::now();
-        note("send", follow(&settings, ask, page).await, since);
+        note(what, follow(&settings, ask, page).await, since);
     });
     let body = Body::from_stream(futures_util::stream::unfold(events, |mut rx| async move {
         rx.recv()
@@ -1371,7 +1490,7 @@ async fn send(
         HeaderValue::from_static("no-store, no-transform"),
     );
     h.insert("x-accel-buffering", HeaderValue::from_static("no"));
-    Ok(res)
+    res
 }
 
 /// Reads her answer to its end, whether or not a page still listens, and says how it went.

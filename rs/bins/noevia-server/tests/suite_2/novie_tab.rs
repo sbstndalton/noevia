@@ -2109,6 +2109,110 @@ async fn he_begins_a_new_talk_and_goes_back_to_an_older_one() {
     }
 }
 
+/// Another answer to his last message, other words for it, and a shorter talk: only when she offers it, only his last one,
+/// and what he had added comes back.
+#[tokio::test]
+async fn he_asks_again_changes_his_last_message_and_shortens_the_talk() {
+    let (_data, door, him) = tab().await;
+    let status = || async { him.get("/status").await.json() };
+    let last = || async {
+        let all = him.get("/history").await.json()["messages"].clone();
+        let mine = all.as_array().unwrap().iter().rev();
+        let mut mine = mine.filter(|m| m["who"] == "him");
+        mine.next().unwrap()["message"].clone()
+    };
+    him.say("What's my lemon tree called?").await;
+    // Switched off, nothing of it is named, and the door refuses.
+    for name in ["again", "change", "shorten", "shortening"] {
+        assert!(status().await.get(name).is_none(), "{name}");
+    }
+    let of = last().await;
+    let ask = |of: &Value| json!({"message_id": uuid(), "of": of});
+    let refused = him.post("/again", ask(&of)).await;
+    assert_eq!(events(&refused.text)[0]["code"], "not_offered");
+
+    door.set(json!({"redo": true}));
+    let now = status().await;
+    assert_eq!(
+        (&now["again"], &now["change"], &now["shorten"]),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    let again = events(&him.post("/again", ask(&of)).await.text);
+    assert_eq!(
+        names(&again),
+        ["redone", "accepted", "text", "reply", "end"]
+    );
+    assert_eq!((&again[0]["of"], &again[0]["back"]), (&of, &json!([])));
+    let said = him.get("/history").await.json();
+    assert_eq!(
+        said["messages"].as_array().unwrap().len(),
+        2,
+        "the old answer is gone"
+    );
+
+    let first = last().await;
+    let mut other = ask(&first);
+    other["text"] = json!(format!("{MARKER} instead"));
+    let changed = events(&him.post("/change", other).await.text);
+    assert_eq!(names(&changed)[0], "redone");
+    let said = him.get("/history").await.json();
+    assert_eq!(said["messages"][0]["text"], format!("{MARKER} instead"));
+    // Only his last one.
+    let old = events(&him.post("/again", ask(&first)).await.text);
+    assert_eq!(old[0]["code"], "moved_on");
+
+    // The talk had gone back, and then nothing went to her: his words come back.
+    door.set(json!({"redoFails": "away"}));
+    let of = last().await;
+    let lost = events(&him.post("/again", ask(&of)).await.text);
+    assert_eq!(names(&lost), ["redone", "error"]);
+    assert_eq!(lost[1]["redone"], true);
+    assert_eq!(lost[1]["back"][0]["text"], format!("{MARKER} instead"));
+    door.set(json!({"redoFails": null}));
+
+    him.say("one").await;
+    let short = events(&him.post("/shorten", json!({})).await.text);
+    assert_eq!(names(&short), ["shortening", "shortened", "end"]);
+    assert_eq!(short[1]["result"], "nothing");
+
+    let heard = door.heard().len();
+    for (path, bad) in [
+        ("/again", json!({"message_id": uuid()})),
+        ("/again", json!({"message_id": "x", "of": of})),
+        ("/again", json!({"message_id": uuid(), "of": "no id!"})),
+        (
+            "/again",
+            json!({"message_id": uuid(), "of": of, "text": "x"}),
+        ),
+        (
+            "/again",
+            json!({"message_id": uuid(), "of": of, "talk": "diary", "day": "2026-12-26"}),
+        ),
+        ("/change", json!({"message_id": uuid(), "of": of})),
+        (
+            "/change",
+            json!({"message_id": uuid(), "of": of, "text": " "}),
+        ),
+        (
+            "/change",
+            json!({"message_id": uuid(), "of": of, "text": "x", "files": ["f_1"]}),
+        ),
+        ("/shorten", json!({"talk": "diary"})),
+    ] {
+        let said = him.post(path, bad.clone()).await;
+        assert_eq!(code(&said), (400, "bad_request".into()), "{path} {bad}");
+    }
+    let locked = Him::new(him.at);
+    for (path, body) in [
+        ("/again", ask(&of)),
+        ("/change", json!({"message_id": uuid(), "of": of, "text": "x"})),
+        ("/shorten", json!({})),
+    ] {
+        assert_eq!(code(&locked.post(path, body).await), (423, "locked".into()));
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+}
+
 /// The name of a long talk: its beginning is looked for a few pages back, and beyond that it has none.
 #[tokio::test]
 async fn the_beginning_of_a_talk_is_looked_for_a_few_pages_back() {

@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, moved_on: 409, nothing: 409, cant_redo: 409, unknown_outcome: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422 };
 
 /** Mirrors rs/bins/noevia-server/src/novie_tab/things.rs so QA planted-fault checks match the real front. */
 function validThingSnapshot(t) {
@@ -224,11 +224,11 @@ module.exports = (on, port, hears = false) => {
       await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
       return;
     }
-    if (route !== 'POST /send') { said(404, { error: 'Not found' }); return; }
+    if (!['POST /send', 'POST /again', 'POST /change', 'POST /shorten'].includes(route)) { said(404, { error: 'Not found' }); return; }
     if (!pass) { locked(); return; }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', date: new Date().toUTCString() });
     const tell = (l) => { if (!res.destroyed) res.write(`data: ${JSON.stringify(l)}\n\n`); };
-    ask({ do: 'send', pass, ...b }, tell, (lost) => { if (lost) tell({ event: 'error', code: lost, retry_after: null }); res.end(); });
+    ask({ do: route.slice(6), pass, ...b }, tell, (lost) => { if (lost) tell({ event: 'error', code: lost, retry_after: null }); res.end(); });
   }
 
   return {

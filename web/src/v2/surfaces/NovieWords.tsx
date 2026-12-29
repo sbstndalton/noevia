@@ -1,7 +1,7 @@
 // What he can do with the words of the talk (surfaces/NovieChat.tsx): see when a message was written and copy it, and take a piece of her answer into the box as a quotation.
 // Nothing of it shows until he points at a message, reaches it with the keyboard, taps it or selects words.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
-import { Check, Copy, Quote as QuoteIcon } from 'lucide-react';
+import { Check, Copy, Pencil, Quote as QuoteIcon, RotateCw } from 'lucide-react';
 import type { Line } from '../data/novie-tab';
 import { FloatingButton } from '../components/ui/floating-button';
 import { dropHidden } from '../../shared/visible-controls';
@@ -14,7 +14,9 @@ import './novie-words.css';
 type SaidLine = Extract<Line, { kind: 'said' }>;
 
 /** One message, and under or beside it when it was and "Copy". With a finger one tap shows them and another one hides them. */
-export function Message({ line, children, after, tapped }: { line: SaidLine; children: ReactNode; /** What stands between her message and its row. */ after?: ReactNode; /** He has opened or folded it by a tap: nothing else may move for it. */ tapped: (row: HTMLElement | null) => void }) {
+/** What can be done with his last message. */
+export interface Redo { again: (() => void) | null; change: (() => void) | null }
+export function Message({ line, children, after, tapped, redo }: { line: SaidLine; children: ReactNode; redo?: Redo; /** What stands between her message and its row. */ after?: ReactNode; /** He has opened or folded it by a tap: nothing else may move for it. */ tapped: (row: HTMLElement | null) => void }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null), told = useRef(false);
   /** A finger that came down on words, with nothing selected: a tap that lets go of a selection is not one for this. */
@@ -31,12 +33,12 @@ export function Message({ line, children, after, tapped }: { line: SaidLine; chi
     <div className="nt-msg" data-novie-message={line.id} data-who={line.who} data-open={open ? '' : undefined} onPointerDown={down} onClick={tap}>
       {children}
       {after}
-      <Row ref={row} line={line} />
+      <Row ref={row} line={line} redo={redo} />
     </div>
   );
 }
 
-function Row({ line, ref }: { line: SaidLine; ref: RefObject<HTMLDivElement | null> }) {
+function Row({ line, redo, ref }: { line: SaidLine; redo?: Redo; ref: RefObject<HTMLDivElement | null> }) {
   const t = useT();
   const [copied, setCopied] = useState<'yes' | 'no' | null>(null);
   useEffect(() => {
@@ -50,6 +52,8 @@ function Row({ line, ref }: { line: SaidLine; ref: RefObject<HTMLDivElement | nu
   return (
     <div ref={ref} className="nt-row" data-novie-row="" data-told={copied ?? undefined}>
       <time dateTime={line.at} title={`${formatLongDay(at, true)}, ${formatTime(at)}`}>{formatTime(at)}</time>
+      {redo?.again && <button type="button" data-novie-again="" aria-label={t('novie.redo.again')} title={`${t('novie.redo.again')}. ${t('novie.redo.againHint')}`} onClick={redo.again}><RotateCw aria-hidden className="size-4" /></button>}
+      {redo?.change && <button type="button" data-novie-change-last="" aria-label={t('novie.redo.changeLabel')} title={t('novie.redo.changeLabel')} onClick={redo.change}><Pencil aria-hidden className="size-4" /></button>}
       {line.text && <button type="button" data-novie-copy="" aria-label={t('novie.copy')} title={t('novie.copy')} onClick={() => void copy()}>{copied === 'yes' ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}</button>}
       <span role="status" className={copied === 'no' ? undefined : 'sr-only'}>{copied && t(copied === 'yes' ? 'common.copied' : 'novie.copy.failed')}</span>
     </div>
