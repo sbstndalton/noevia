@@ -261,6 +261,36 @@ async function few(n, jobs) {
     } finally { on.child.kill(); }
   };
 
+  // The other place for the moon, for him to choose: large and dim at the lower edge. The same rule: behind no day, word or button, wherever the page has been moved to.
+  const low = async (size, scheme, locale = 'en-US') => {
+    const on = await stub(), at = `low moon/${size.name}/${size.width}/${scheme}`;
+    try {
+      const { ctx, page, wrong } = await open(on, size, scheme, { locale });
+      await page.addInitScript(() => { window.qaMoon = 'low'; });
+      const shot = (what) => page.screenshot({ path: path.join(OUT, `low-${size.width}-${scheme}-${what}.png`) });
+      const look = () => page.evaluate(() => {
+        const c = document.querySelector('canvas.dust'), main = c.parentElement.getBoundingClientRect(), k = c.width / c.clientWidth, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        const dots = (r, more = 0) => { let n = 0; for (let y = Math.max(0, Math.floor((r.top - main.top - more) * k)); y < Math.min(c.height, (r.bottom - main.top + more) * k); y += 1) for (let x = Math.max(0, Math.floor((r.left - main.left - more) * k)); x < Math.min(c.width, (r.right - main.left + more) * k); x += 1) if (d[(y * c.width + x) * 4 + 3] > 25) n += 1; return n; };
+        const hit = [], range = document.createRange(), root = document.querySelector('.journal-column');
+        for (const e of root.querySelectorAll('button, a, input, textarea, [role="note"], [role="status"]')) { const n = dots(e.getBoundingClientRect(), 3); if (n) hit.push([e.tagName, e.className.toString().slice(0, 30), n]); }
+        const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) { if (!walk.currentNode.nodeValue.trim()) continue; range.selectNodeContents(walk.currentNode); for (const r of range.getClientRects()) { const n = dots(r, 3); if (n) hit.push([walk.currentNode.parentElement.tagName, n]); } }
+        return { hit, all: dots(main) };
+      });
+      const move = (n) => page.evaluate((y) => { let s = document.querySelector('.journal-column'); while (s && s.scrollHeight <= s.clientHeight + 1) s = s.parentElement; if (s) s.scrollTop = y; }, n);
+      await page.goto(`${on.base}/ui-v2.html#/diary`);
+      await page.locator('.journal-days button').first().waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(1500); await settled(page); await shot('1-calendar');
+      const seen = [];
+      for (const by of [0, 120, 400, 99_999]) { await move(by); await page.waitForTimeout(300); await settled(page); const l = await look(); seen.push(l.all); check(l.hit.length === 0, `${at}: moved by ${by}: behind no day, word or button`, l); }
+      await shot('2-end'); console.log(`     ${at}: points of it to be seen, from the top to the end: ${seen.join(', ')}`);
+      await move(0); await page.locator('.journal-view button').nth(1).click(); await page.waitForTimeout(700); await settled(page); await shot('3-list');
+      const list = await look(); check(list.hit.length === 0, `${at}: nor in the list`, list);
+      check(wrong.length === 0, `${at}: no errors`, wrong);
+      await ctx.close();
+    } finally { on.child.kill(); }
+  };
+
   // The person's own colours: another palette, and true black off, where the page has a dark ground of its own.
   const looks = async (name, appearance, black, size = phone) => {
     const on = await stub(), at = `look/${size.name}/${name}`;
@@ -599,7 +629,7 @@ async function few(n, jobs) {
   };
   try {
     // Six pages at a time: more of them wait for each other, and the pictures come late.
-    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), ...[320, 393].flatMap((w) => [false, true].flatMap((big) => ['moves', 'still', 'off'].map((m) => () => question(w, big, m)))), () => alone('dark'), () => alone('light'), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => novie(phone, 'dark'), () => novie(phone, 'light'), () => novie(computer, 'dark'), () => novie(computer, 'light'), () => novie(phone, 'dark', ['cobalt', { preset: 'cobalt' }]), () => novie(phone, 'dark', ['not-black', { trueBlack: false }]), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('burgundy', {}, true, computer), () => looks('cobalt', { preset: 'cobalt' }, true, computer), () => looks('not-black', { trueBlack: false }, false, computer), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false, computer), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
+    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => low(phone, 'dark'), () => low(phone, 'light'), () => low({ name: 'phone', width: 320, height: 640, phone: true }, 'dark', 'de-DE'), () => low(computer, 'dark'), () => low(computer, 'light'), ...[320, 393].flatMap((w) => [false, true].flatMap((big) => ['moves', 'still', 'off'].map((m) => () => question(w, big, m)))), () => alone('dark'), () => alone('light'), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => novie(phone, 'dark'), () => novie(phone, 'light'), () => novie(computer, 'dark'), () => novie(computer, 'light'), () => novie(phone, 'dark', ['cobalt', { preset: 'cobalt' }]), () => novie(phone, 'dark', ['not-black', { trueBlack: false }]), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('burgundy', {}, true, computer), () => looks('cobalt', { preset: 'cobalt' }, true, computer), () => looks('not-black', { trueBlack: false }, false, computer), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false, computer), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]), ...await Promise.allSettled([scrolls(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);

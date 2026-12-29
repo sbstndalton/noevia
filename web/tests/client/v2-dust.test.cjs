@@ -571,3 +571,17 @@ test('the menu of a phone is out: it holds still and measures nothing, and looks
   await d.act(() => { el.removeAttribute('inert'); }); await d.settle(80);
   assert.ok(seen.lines > lines, 'measured again');
 }));
+
+test("the large moon at the lower edge: dim, still, and not a grain where anything of the Diary stands", () => withDom(server, {}, async (d) => {
+  const e = await engine(d), { lowShape, lowMoon } = await d.ssr('/src/v2/dust/shapes/low.ts'), full = Date.UTC(2026, 11, 24, 1);
+  const see = (page) => { e.set({ shape: lowShape, page, facts: { time: full, south: 0 } }); e.run(4000); return e.seen.dots; };
+  const free = { ...PAGE, foot: 760, floor: 760, words: [[16, 80, 377, 300]] }, m = lowMoon(free), all = see(free);
+  assert.ok(all.length > 800, `seen: ${all.length}`);
+  assert.ok(all.every((p) => Math.hypot(p.x - m.x, p.y - m.y) <= m.r + 1 && p.y > 300), 'all of it in its own circle');
+  assert.ok(Math.max(...all.map((p) => level(e.colors, p.paint))) <= 24, 'very dim');
+  const days = [[16, 80, 377, 300], [16, 420, 377, 700]], half = see({ ...free, words: days });
+  assert.ok(half.length > 0 && half.length < all.length / 2, `less of it: ${half.length}`);
+  assert.ok(half.every((p) => days.every(([l, t, r, b]) => p.x < l - 5 || p.x > r + 5 || p.y < t - 5 || p.y > b + 5)), 'behind no day, and not close to one');
+  assert.equal(see({ ...free, words: [[0, 0, 393, 760]] }).length, 0, 'a full page has none');
+  assert.equal(e.run(30_000), 0, 'and it stands still');
+}));

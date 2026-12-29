@@ -11,7 +11,7 @@ const main = () => document.querySelector('main');
 const roomNow = (): DustRoom | null => {
   const at = window.location.hash;
   if (document.querySelector('.settings-page, [data-settings-page]') || /^#\/settings/.test(at)) return null;
-  return /^#\/diary/.test(at) ? 'diary' : /^#\/agents$/.test(at) ? 'novie' : /^#\/?$|^#\/chat/.test(at) ? 'chat' : null;
+  return /^#\/diary/.test(at) ? ((window as { qaMoon?: string }).qaMoon === 'low' ? 'low' : 'diary') : /^#\/agents$/.test(at) ? 'novie' : /^#\/?$|^#\/chat/.test(at) ? 'chat' : null;
 };
 let chat = '', said = 0, last = 0, opened = 0;
 function tell() {
@@ -24,7 +24,7 @@ function tell() {
   tellDust('novie', { mood: MOODS.indexOf(mood), waiting });
   // The Diary keeps an empty place beside its title for tonight's moon.
   const head = page?.querySelector('.diary-head-t');
-  if (head && !head.querySelector('.diary-sky')) { const place = document.createElement('span'); place.className = 'diary-sky'; place.setAttribute('aria-hidden', 'true'); head.prepend(place); }
+  if (head && (window as { qaMoon?: string }).qaMoon !== 'low' && !head.querySelector('.diary-sky')) { const place = document.createElement('span'); place.className = 'diary-sky'; place.setAttribute('aria-hidden', 'true'); head.prepend(place); }
 }
 function Alive() {
   const [at, setAt] = useState<{ main: Element | null; room: DustRoom | null; motion: Motion }>({ main: null, room: null, motion: 'moves' });

@@ -4,6 +4,7 @@ import type { Numbers, Shape } from './shape';
 import { chatShape, type ChatNumbers } from './shapes/chat';
 import { dawnHour } from './shapes/dawn';
 import { diaryShape, type DiaryNumbers } from './shapes/diary';
+import { lowShape } from './shapes/low';
 import { isSouthern } from './shapes/moon';
 import { novieShape, type NovieNumbers } from './shapes/novie';
 import { seatAt } from './shapes/seat';
@@ -25,8 +26,11 @@ export interface Room<Told, Drawn extends Numbers> {
 const sooner = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
 const QUARTER = 900_000;
 let south: number | null = null;
+/** The moon hardly turns in a quarter of an hour. It is looked at when the page opens or comes back into sight, never by a timer. */
+const tonight = (now: number) => ({ numbers: { time: Math.floor(now / QUARTER) * QUARTER, south: south ??= isSouthern(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 1 : 0 }, next: null });
+const DIARY_PARTS = '.journal-column > :not(.diary-head, [data-diary-section]), [data-diary-section] > :not(.journal-calendar), .journal-calendar > :not(.journal-month), .journal-month > *';
 
-export const ROOMS: { readonly chat: Room<DustRooms['chat'], ChatNumbers>; readonly diary: Room<DustRooms['diary'], DiaryNumbers>; readonly novie: Room<DustRooms['novie'], NovieNumbers> } = {
+export const ROOMS: { readonly chat: Room<DustRooms['chat'], ChatNumbers>; readonly diary: Room<DustRooms['diary'], DiaryNumbers>; readonly low: Room<DustRooms['low'], DiaryNumbers>; readonly novie: Room<DustRooms['novie'], NovieNumbers> } = {
   chat: {
     shape: chatShape,
     numbers: (told, now, day) => {
@@ -37,10 +41,11 @@ export const ROOMS: { readonly chat: Room<DustRooms['chat'], ChatNumbers>; reado
   },
   diary: {
     shape: diaryShape,
-    // The moon hardly turns in a quarter of an hour. It is looked at when the page opens or comes back into sight, never by a timer.
-    numbers: (_told, now) => ({ numbers: { time: Math.floor(now / QUARTER) * QUARTER, south: south ??= isSouthern(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 1 : 0 }, next: null }),
-    words: '.diary-head-t > :not(.diary-sky), .journal-column > :not(.diary-head, [data-diary-section]), [data-diary-section] > :not(.journal-calendar), .journal-calendar > :not(.journal-month), .journal-month > *', lines: false, box: null, bar: '.top', place: '.diary-sky',
+    numbers: (_told, now) => tonight(now),
+    words: `.diary-head-t > :not(.diary-sky), ${DIARY_PARTS}`, lines: false, box: null, bar: '.top', place: '.diary-sky',
   },
+  // The same page with the moon in the other place. `place`: it has none of its own, but what the page leaves free is looked at again while he scrolls.
+  low: { shape: lowShape, numbers: (_told, now) => tonight(now), words: `.diary-head-t, ${DIARY_PARTS}`, lines: false, box: null, bar: '.top', place: '.diary-head-t' },
   novie: {
     shape: novieShape,
     // Her light goes about twelve points an hour: to the quarter is enough, and only when something is told anyway.
