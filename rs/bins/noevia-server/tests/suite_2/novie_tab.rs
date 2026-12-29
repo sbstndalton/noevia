@@ -2440,7 +2440,10 @@ async fn he_asks_again_changes_his_last_message_and_shortens_the_talk() {
         door.set(json!({"checks": checks, "goTo": "new"}));
         him.get("/status").await;
         for (path, body) in [
-            ("/again", json!({"message_id": uuid(), "of": of, "chat": saw})),
+            (
+                "/again",
+                json!({"message_id": uuid(), "of": of, "chat": saw}),
+            ),
             (
                 "/change",
                 json!({"message_id": uuid(), "of": of, "text": "x", "chat": saw}),
@@ -2486,7 +2489,10 @@ async fn he_asks_again_changes_his_last_message_and_shortens_the_talk() {
     let locked = Him::new(him.at);
     for (path, body) in [
         ("/again", ask(&of)),
-        ("/change", json!({"message_id": uuid(), "of": of, "text": "x"})),
+        (
+            "/change",
+            json!({"message_id": uuid(), "of": of, "text": "x"}),
+        ),
         ("/shorten", json!({})),
     ] {
         assert_eq!(code(&locked.post(path, body).await), (423, "locked".into()));

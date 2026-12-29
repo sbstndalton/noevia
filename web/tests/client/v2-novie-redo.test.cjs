@@ -5,6 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
 
+/** Each takes a moment only. One that hangs fails under its own name, and the others still run. */
+const SOON = { timeout: 25_000 };
 let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
@@ -41,7 +43,7 @@ const inDom = (fn) => withDom(server, {}, async (d) => { fresh(); const m = awai
 const said = (tab) => tab.snapshot().lines.filter((l) => l.kind === 'said').map((l) => l.text);
 const reply = (run, text) => ({ event: 'reply', run, result: 'completed', text, cut: false, pictures: 0 });
 
-test('asked again: his message and her old answer go only when her door says so, and the new answer stands there', () => inDom(async (NovieTab) => {
+test('asked again: his message and her old answer go only when her door says so, and the new answer stands there', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.type('my draft');
@@ -56,7 +58,7 @@ test('asked again: his message and her old answer go only when her door says so,
   assert.deepEqual([said(tab), tab.snapshot().draft, tab.snapshot().note, tab.snapshot().redoing], [['Hello', 'Hi.', 'The blue one', 'Blue, again.'], 'my draft', null, null]);
 }));
 
-test('the message he has just sent: her door is asked for its number first', () => inDom(async (NovieTab) => {
+test('the message he has just sent: her door is asked for its number first', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.type('And green?'); const sent = tab.send(); await tick();
@@ -77,7 +79,7 @@ test('the message he has just sent: her door is asked for its number first', () 
   assert.equal(other.snapshot().note.code, 'moved_on');
 }));
 
-test('other words: written in their place, and the box stays his', () => inDom(async (NovieTab) => {
+test('other words: written in their place, and the box stays his', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.type('my draft');
@@ -98,7 +100,7 @@ test('other words: written in their place, and the box stays his', () => inDom(a
   assert.equal(JSON.parse(global.localStorage.getItem('noevia.v2.novieTab.draft:t1')).text, 'and the lime\n\nmy draft');
 }));
 
-test('refused before: the talk stands, and his new words stay where he wrote them', () => inDom(async (NovieTab) => {
+test('refused before: the talk stands, and his new words stay where he wrote them', SOON, () => inDom(async (NovieTab) => {
   for (const code of ['busy', 'away', 'cant_redo', 'not_offered', 'too_large']) {
     const m = made(), tab = m.make(NovieTab);
     await tab.open(); await tick();
@@ -110,7 +112,7 @@ test('refused before: the talk stands, and his new words stay where he wrote the
   }
 }));
 
-test('the talk had gone back and nothing went to her: his words are in the box, in their order, under a new number', () => inDom(async (NovieTab) => {
+test('the talk had gone back and nothing went to her: his words are in the box, in their order, under a new number', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.type('my draft');
@@ -122,7 +124,7 @@ test('the talk had gone back and nothing went to her: his words are in the box, 
   assert.equal(m.she.lines[1].body.message_id, 'id-2');
 }));
 
-test('nobody knows whether it worked: the history says it, and his words are somewhere he sees them', () => inDom(async (NovieTab) => {
+test('nobody knows whether it worked: the history says it, and his words are somewhere he sees them', SOON, () => inDom(async (NovieTab) => {
   // It had gone through.
   let m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
@@ -151,7 +153,7 @@ test('nobody knows whether it worked: the history says it, and his words are som
   }
 }));
 
-test('no answer ever comes: after a minute it is a broken line, his words are where he wrote them, and he can go on', () => inDom(async (NovieTab) => {
+test('no answer ever comes: after a minute it is a broken line, his words are where he wrote them, and he can go on', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.startEdit(); tab.typeEdit('The green one');
@@ -163,7 +165,7 @@ test('no answer ever comes: after a minute it is a broken line, his words are wh
   assert.deepEqual([tab.snapshot().redoing, tab.snapshot().edit.text, tab.snapshot().note.code], [null, 'The green one', 'lost']);
 }));
 
-test('it is no longer his last message while he writes: his words go into the box', () => inDom(async (NovieTab) => {
+test('it is no longer his last message while he writes: his words go into the box', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.startEdit(); tab.typeEdit('The green one');
@@ -178,7 +180,7 @@ test('it is no longer his last message while he writes: his words go into the bo
   assert.deepEqual([other.snapshot().edit, other.snapshot().draft], [null, '']);
 }));
 
-test('offered only for his last message, and only while nothing is under way', () => inDom(async (NovieTab, { lastOfHis }) => {
+test('offered only for his last message, and only while nothing is under way', SOON, () => inDom(async (NovieTab, { lastOfHis }) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   const s = tab.snapshot();
@@ -194,7 +196,7 @@ test('offered only for his last message, and only while nothing is under way', (
   assert.deepEqual([m.she.lines.length, tab.snapshot().edit], [0, null]);
 }));
 
-test('shortening: what he writes meanwhile waits in the box, nothing of the talk goes, and it is over when her door says so', () => inDom(async (NovieTab) => {
+test('shortening: what he writes meanwhile waits in the box, nothing of the talk goes, and it is over when her door says so', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   const done = tab.short.go(); await tick();
@@ -223,7 +225,7 @@ test('shortening: what he writes meanwhile waits in the box, nothing of the talk
   }
 }));
 
-test('another device has opened another talk: nothing there is gone back or shortened, and his words stay with the one he wrote them in', () => inDom(async (NovieTab) => {
+test('another device has opened another talk: nothing there is gone back or shortened, and his words stay with the one he wrote them in', SOON, () => inDom(async (NovieTab) => {
   const m = made(), tab = m.make(NovieTab);
   await tab.open(); await tick();
   tab.type('my draft'); tab.startEdit(); tab.typeEdit('The green one');
@@ -235,7 +237,7 @@ test('another device has opened another talk: nothing there is gone back or shor
   assert.equal(tab.snapshot().draft, 'my draft\n\nThe green one');
 }));
 
-test('a door that offers nothing of it: no button, and nothing is asked. Locked, nothing of it stays', () => inDom(async (NovieTab) => {
+test('a door that offers nothing of it: no button, and nothing is asked. Locked, nothing of it stays', SOON, () => inDom(async (NovieTab) => {
   const m = made({ offers: {} }), tab = m.make(NovieTab);
   await tab.open(); await tick();
   assert.deepEqual([tab.snapshot().redo, tab.short.snapshot().can], [{ again: false, change: false }, false]);
@@ -251,7 +253,7 @@ test('a door that offers nothing of it: no button, and nothing is asked. Locked,
   assert.equal(other.snapshot().edit.text, 'The green one', 'his words are there again');
 }));
 
-test('on the page: two buttons at his last message, his words in its place, and shortening asked once', async () => {
+test('on the page: two buttons at his last message, his words in its place, and shortening asked once', SOON, async () => {
   const m = made();
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     fresh();

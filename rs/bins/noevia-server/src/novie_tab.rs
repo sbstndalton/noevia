@@ -1201,6 +1201,7 @@ async fn carry(
             retry_after,
             run,
             left,
+            ..
         } => {
             return Err(Refusal::Door {
                 code,
@@ -1241,6 +1242,7 @@ async fn carry(
                     retry_after,
                     run,
                     left,
+                    ..
                 } => {
                     return Err(Refusal::Door {
                         code,
@@ -1260,6 +1262,7 @@ async fn carry(
             retry_after,
             run,
             left,
+            ..
         } => Err(Refusal::Door {
             code,
             retry_after,

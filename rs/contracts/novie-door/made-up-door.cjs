@@ -197,12 +197,12 @@ const diffLists = (prevValues, nextValues) => {
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, dropped: [], added: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0, checks: true, redo: false, redoFails: null, shortening: false, shortMs: 300 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, dropped: [], added: [], attach: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0, checks: true, redo: false, redoFails: null, shortening: false, shortMs: 300 };
   /** His talks on this page; `diary` is one of his Diary, which is in no list and can't be opened. What belongs to the open one, `door` has under its own name. */
   const aTalk = ({ chat = id('t'), began = null, history = [], diary = false } = {}) => ({ chat, began, history, diary, begun: null, seenTo: '0000000000000' });
   const talks = [aTalk()];
   let present = talks[0];
-  for (const k of ['chat', 'history', 'begun', 'seenTo']) Object.defineProperty(door, k, { enumerable: true, get: () => present[k], set: (v) => { present[k], attach: [] = v; } });
+  for (const k of ['chat', 'history', 'begun', 'seenTo']) Object.defineProperty(door, k, { enumerable: true, get: () => present[k], set: (v) => { present[k] = v; } });
   const listed = (chat) => { const it = talks.find((x) => x.chat === chat && !x.diary); if (!it) throw new Problem('not_found'); return it; };
   const notBusy = () => { if (runs.size || door.kept.length || door.shortening) throw new Problem('busy'); };
   const toTalk = (it) => { if (it !== present) { present = it; door.thinking = 'low'; } return [{ event: 'chat', chat: door.falsely?.chat ?? it.chat, began: it.began }]; };
