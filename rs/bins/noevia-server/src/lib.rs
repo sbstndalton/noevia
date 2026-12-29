@@ -283,6 +283,7 @@ pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
 pub mod constitution_routes;
 pub mod egress;
+pub mod fork_door;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
 pub mod novie_door;
@@ -915,6 +916,8 @@ pub struct App {
     pub(crate) hermes_limits: workspace_token::Limits,
     /// Owner-explicit local-only read-only Hermes Diary bridge state (hermes_diary_bridge.rs).
     pub hermes_diary_bridge: Arc<hermes_diary_bridge::BridgeState>,
+    /// Dedicated second-host door state (fork_door.rs); `None` when `NOEVIA_FORK_DOOR` is off.
+    pub fork_door: Option<Arc<fork_door::State>>,
     /// Structural outbound egress taint source (egress.rs).
     pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
@@ -1252,6 +1255,10 @@ impl App {
             code_net,
             hermes_limits: workspace_token::Limits::new(identity::now_ms()),
             hermes_diary_bridge,
+            fork_door: config
+                .fork_door
+                .is_some()
+                .then(|| Arc::new(fork_door::State::new())),
             egress_source,
             config,
         });
@@ -1435,6 +1442,16 @@ async fn handle_request(
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     req: Request<Body>,
 ) -> Response<Body> {
+    if let Some(route) = fork_door::classify_request(&app, &req) {
+        if route == fork_door::HostRoute::Door {
+            let egress_ctx = egress::EgressContext::for_app(&app);
+            return egress::scope_context(egress_ctx, async move {
+                fork_door::serve_door(&app, conn, req).await
+            })
+            .await;
+        }
+        return fork_door::not_found_response();
+    }
     let egress_ctx = egress::EgressContext::for_app(&app);
     // Extract optional additive session-lineage header (never exempts a tainted token; malformed
     // values fail closed when any taint exists).
@@ -1738,6 +1755,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if door {
         return novie_door::serve(&app, req).await;
+    }
+    if fork_door::is_main_host_door_route(&app, &req) {
+        return fork_door::serve_main_host_endpoint(&app, req).await;
     }
     if let Some(creds) = mail_connect::knock(&app, &req) {
         return mail_connect::serve(&app, creds, req).await;
@@ -2588,6 +2608,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                         reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
                     });
             novie_tab::page_may_hear(&app, &creds, &mut res).await;
+            fork_door::allow_form_action_on_html(&app, &mut res);
             res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
