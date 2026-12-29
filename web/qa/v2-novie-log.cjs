@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+'use strict';
+// Her live log, in a real browser and against the made-up door only: where it stands (beside the talk, or in its place from the bar to the message box), that her question comes first,
+// that what he reads stays while new lines come, that the talk is where he left it, and that nothing is cut or runs. 393 in the light, 320 in German, a phone on its side, a narrow
+// window of a computer (900) and 1280.
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
+
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(ROOT, 'qa-out', 'v2-novie-log'));
+const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+let passed = 0, failed = 0;
+const check = (ok, label, detail = '') => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${detail ? `: ${detail}` : ''}`); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitUp(base) {
+  for (let i = 0; i < 120; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return; } catch { /* not yet */ } await wait(100); }
+  throw new Error('stub server did not start');
+}
+const DE = { locale: 'de-DE', phone: true };
+const SIZES = { '320-de': { w: 320, h: 568, ...DE }, '393-light': { w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, 'sideways-de': { w: 568, h: 320, ...DE }, 900: { w: 900, h: 700, locale: 'en-GB' }, 1280: { w: 1280, h: 800, locale: 'en-GB' } };
+
+/** Whether he sees this one whole and a press on it lands there. */
+const inReach = (page, what) => page.evaluate((sel) => {
+  const all = [...document.querySelectorAll(sel)].filter((b) => b.getClientRects().length), b = all[0];
+  if (all.length !== 1) return `there ${all.length} times`;
+  if (getComputedStyle(b).opacity !== '1') return 'not to be seen';
+  const r = b.getBoundingClientRect();
+  if (r.top < 0 || r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) return `at ${Math.round(r.left)} ${Math.round(r.top)} ${Math.round(r.right)} ${Math.round(r.bottom)}`;
+  const hit = [r.left + 6, (r.left + r.right) / 2, r.right - 6].map((x) => document.elementFromPoint(x, (r.top + r.bottom) / 2));
+  return hit.every((h) => b.contains(h)) ? '' : `under ${hit.find((h) => !b.contains(h))?.className || 'something'}`;
+}, what);
+
+async function one(browser, name, how, run) {
+  const port = takePort(), base = `http://localhost:${port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
+  const door = async (set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}) })).json();
+  let ctx, page;
+  const shot = async (n) => { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `${name}-${n}.png`) }); };
+  try {
+    await waitUp(base);
+    await door({ history: TALK, log: LOG(how) });
+    ctx = await browser.newContext({ viewport: { width: how.w, height: how.h }, isMobile: !!how.phone, hasTouch: !!how.phone, colorScheme: how.light ? 'light' : 'dark', locale: how.locale, reducedMotion: 'reduce', deviceScaleFactor: 2 });
+    if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
+    await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
+    await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+    let engine = null;
+    await ctx.route('**/api/engine/devices', (r) => (engine ? r.fulfill({ json: { measuredAt: new Date().toISOString(), ...engine } }) : r.fulfill({ status: 404, json: {} })));
+    page = await ctx.newPage(); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+    const cdp = await ctx.newCDPSession(page), { key } = await door();
+    await cdp.send('WebAuthn.enable');
+    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+    await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+    await page.goto(`${base}/#/agents`);
+    await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
+    if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
+    await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 });
+    await run({ page, door, shot, engine: (e) => { engine = e; } });
+    const side = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); check(side <= 0, `${name}: nothing sideways`, String(side));
+    check(!errors.length, `${name}: no page error`, errors.join(' | '));
+  } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
+}
+const ago = (min) => new Date(Date.now() - min * 60000).toISOString().replace(/\.\d+/, '');
+const LONG = Array.from({ length: 14 }, (_, i) => `Part ${i + 1}. ${'A few more words about nothing at all. '.repeat(5)}`).join('\n\n');
+const said = (n, who, text) => ({ message: `m_${n}`, at: ago(20 - n), who, text, cut: false, pictures: 0 });
+const TALK = [said(1, 'him', 'First question'), said(2, 'novie', LONG), said(3, 'him', 'Ok'), said(4, 'novie', LONG)];
+const id = (n) => `e_${String(n).padStart(10, '0')}`, over = (seconds, end, line) => ({ seconds, ...(end ? { end } : {}), ...(line ? { line } : {}) });
+const WIDE = 'W'.repeat(80), EVIL = '<img src=x onerror="window.__bad=1"> **x** https://elsewhere.invalid/a';
+const DONE = [{ entry: id(20), kind: 'heartbeat', at: ago(30), ...over(40, 'done') }, { entry: id(19), kind: 'helper', at: ago(43), ...over(360, 'done', 'comparing seed prices') }, { entry: id(18), kind: 'job', at: ago(55), ...over(12, 'failed', 'Weather for the garden') },
+  { entry: id(17), kind: 'private', at: ago(70), ...over(1500) }, { entry: id(16), kind: 'chat', at: ago(90), ...over(540, 'stopped', EVIL) }, { entry: id(15), kind: 'heartbeat', at: ago(100), ...over(60, 'done', WIDE) },
+  ...Array.from({ length: 90 }, (_, i) => ({ entry: id(1000 - i), kind: i % 3 ? 'heartbeat' : 'chat', at: ago(120 + i * 40), ...over(35 + i, 'done', i % 4 ? undefined : `line ${i} of the garden and its beds`) }))];
+const RUNS = [{ entry: id(31), kind: 'chat', at: ago(2), open: true, line: 'planning the garden beds' }, { entry: id(30), kind: 'job', at: ago(18), open: true }];
+const LOG = () => ({ number: 5, entries: [...RUNS, ...DONE] });
+const GB = 1024 ** 3, ENGINE = (used) => ({ activity: [{ model: 'Model B', state: 'idle', tokensPerSecond: 41.2 }, { model: 'Model A', state: 'busy', tokensPerSecond: null }, { model: 'Model C', state: 'unknown' }], machines: [{ machineId: 'e', kind: 'engine', source: 'agent', devices: [{ id: 'g', kind: 'gpu', name: 'Card', inference: true, memTotalBytes: 32 * GB, memUsedBytes: used }] }] });
+
+const quiet = (page) => page.evaluate(() => new Promise((r) => { let n = 6; const f = () => { n -= 1; if (n) requestAnimationFrame(f); else r(); }; f(); }));
+const rect = (page, sel) => page.evaluate((s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: r.width, h: r.height } : null; }, sel);
+const BUTTON = '[data-novie-log-button]', PANE = '[data-novie-log]', BOX = '.nt-box .composer', DENY = '[data-novie-deny]';
+const again = (page) => page.evaluate(() => window.dispatchEvent(new Event('online')));
+/** The part that scrolls: the list, or on a low view all of it. */
+const inPane = (page, f, x) => page.evaluate(([src, y]) => { const list = document.querySelector('.nt-log-list'), el = getComputedStyle(list).overflowY === 'visible' ? list.parentElement : list; return new Function('el', 'x', `return (${src})(el, x)`)(el, y); }, [String(f), x]);
+
+const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how, async ({ page, door, shot, engine }) => {
+  const side = how.w >= 1200, close = side ? '[data-novie-log-close]' : BUTTON, press = (sel) => (how.phone ? page.locator(sel).tap() : page.locator(sel).click());
+  await page.locator(BUTTON).waitFor(); await page.locator('[data-novie-log-count]').waitFor(); await quiet(page); await shot('closed');
+  const no = await inReach(page, BUTTON), size = await rect(page, BUTTON); check(!no && size.w >= 44 && size.h >= 44, `${name}: the button is in reach and large enough`, `${no} ${JSON.stringify(size)}`);
+  check(await page.locator('[data-novie-log-count]').innerText() === '2', `${name}: it says that two run`);
+  const title = await page.evaluate(() => { const el = document.querySelector('.nt-bar b, .nt-bar h1'), r = document.createRange(); r.selectNodeContents(el); const t = r.getBoundingClientRect(); return { left: t.left, right: t.right, mid: (t.left + t.right) / 2 }; });
+  check(title.right <= size.left && (!how.phone || Math.abs(title.mid - how.w / 2) <= 2), `${name}: her name stays in the middle, clear of it`, JSON.stringify(title));
+
+  // Where he left the talk.
+  await page.evaluate(() => { const el = document.querySelector('.nt-scroll'); el.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); el.scrollTop = 260; }); await quiet(page); await page.waitForTimeout(200);
+  const was = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop);
+  engine(ENGINE(null)); await press(BUTTON); await page.locator(`${PANE} li`).first().waitFor(); await page.locator('[data-novie-log-engine]').waitFor({ timeout: 8000 }); await page.waitForTimeout(300); await shot('open');
+  const covers = async (when) => {
+    const pane = await rect(page, PANE), box = await rect(page, BOX), bar = await rect(page, how.phone ? '.top[data-mobile]' : 'header.nt-bar');
+    if (side) { const talk = await rect(page, '.nt-scroll'); check(pane.left >= talk.right - 1 && !(await inReach(page, '[data-novie-box]')), `${name}, ${when}: beside the talk, which stays usable`, JSON.stringify({ pane, talk })); return; }
+    check(pane.top >= bar.bottom - 1 && pane.top - bar.bottom < 16 && pane.bottom <= box.top + 1 && pane.h > 40, `${name}, ${when}: from the bar down to the message box`, JSON.stringify({ pane, box, bar }));
+    const reach = await inReach(page, '[data-novie-box]'); check(!reach, `${name}, ${when}: the message box is free`, reach);
+    const through = await page.evaluate((p) => [0.1, 0.5, 0.9].flatMap((x) => [0.05, 0.5, 0.95].map((y) => [p.left + p.w * x, p.top + p.h * y])).filter(([x, y]) => !document.elementFromPoint(x, y)?.closest('[data-novie-log]')).length, pane);
+    check(through === 0, `${name}, ${when}: nothing of the talk shows through or can be pressed`, String(through));
+  };
+  await covers('open');
+  check(await page.locator('[data-novie-log-now] li').count() === 2 && /2/.test(await page.locator('[data-novie-log-line]').innerText()), `${name}: two run, and the line says so`);
+  const cut = await page.evaluate(() => [...document.querySelectorAll('[data-novie-log] :is(li, li p, h2, h3, p:not(.sr-only), a)')].filter((x) => { const r = x.getBoundingClientRect(), p = document.querySelector('[data-novie-log]').getBoundingClientRect(); return x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline' || r.right > p.right + 1 || r.left < p.left - 1; }).map((x) => x.textContent.slice(0, 40)));
+  check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
+  check(await page.evaluate(() => window.__bad === undefined && !document.querySelector('[data-novie-log] :is(img, li a, li strong)')) && (await page.locator(PANE).textContent()).includes(EVIL), `${name}: her words are only text`);
+  check(await page.evaluate(() => document.activeElement?.matches('[data-novie-log] h2')), `${name}: the focus is on the title`);
+  check(await page.locator('[data-novie-log-memory="unknown"]').count() === 1 && await page.locator('.nt-log-bar').count() === 0, `${name}: unknown card memory has no bar`);
+  check((await page.locator('[data-novie-log-model]').evaluateAll((x) => x.map((m) => m.dataset.novieLogModel))).join() === 'busy,idle', `${name}: the busy model first, two at most`);
+  engine(ENGINE(18.4 * GB)); await page.locator('[data-novie-log-memory="known"]').waitFor({ timeout: 8000 }); check(await page.locator('.nt-log-bar').count() === 1, `${name}: known card memory has one`);
+
+  // Untouched, a new line just comes. While he reads, it is counted and nothing moves.
+  await door({ log: { number: 6, entries: [{ entry: id(40), kind: 'heartbeat', at: ago(0), open: true }, ...RUNS, ...DONE] } }); await again(page); await page.waitForFunction(() => document.querySelectorAll('[data-novie-log-now] li').length === 3, null, { timeout: 9000 });
+  check(await page.locator('[data-novie-log-new]').count() === 0, `${name}: at the top it just comes`);
+  await inPane(page, (el) => { el.scrollTop = 500; }); await quiet(page);
+  const first = await inPane(page, (el) => { const v = el.getBoundingClientRect().top; const li = [...el.querySelectorAll('[data-line]')].find((x) => x.getBoundingClientRect().top >= v + 60); return { id: li.dataset.line, top: li.getBoundingClientRect().top }; });
+  await door({ log: { number: 7, entries: [{ entry: id(42), kind: 'job', at: ago(0), ...over(3, 'done', 'a new one') }, { entry: id(41), kind: 'chat', at: ago(0), open: true }, { entry: id(40), kind: 'heartbeat', at: ago(0), ...over(20, 'done') }, ...RUNS, ...DONE] } }); await again(page);
+  await page.locator('[data-novie-log-new="2"]').waitFor({ timeout: 9000 }); await quiet(page); await shot('new');
+  const now = (await rect(page, `[data-line="${first.id}"]`)).top; check(Math.abs(now - first.top) <= 1, `${name}: what he reads stays`, `${first.top} ${now}`);
+  if (how.h > 400) { const up = await inReach(page, '[data-novie-log-new]'); check(!up, `${name}: the way up is in reach`, up); }
+  await page.locator('[data-novie-log-new]').evaluate((x) => x.click()); await quiet(page); check(await inPane(page, (el) => el.scrollTop) === 0 && await page.locator('[data-novie-log-new]').count() === 0, `${name}: one press leads up`);
+  const flat = await inPane(page, (el) => { el.scrollTop = el.scrollHeight; return el.scrollHeight - el.scrollTop - el.clientHeight; }); check(flat <= 1, `${name}: it scrolls to its end`, String(flat)); await inPane(page, (el) => { el.scrollTop = 0; });
+
+  // The keyboard: what is left of the page is still log and message box.
+  if (how.phone && how.h > 500) { await page.setViewportSize({ width: how.w, height: how.h - 260 }); await quiet(page); await page.waitForTimeout(250); await shot('keyboard'); await covers('with the keyboard'); await page.setViewportSize({ width: how.w, height: how.h }); await quiet(page); await page.waitForTimeout(250); }
+
+  // Closed: the talk is where he left it, the focus is on the button.
+  if (side) await page.keyboard.press('Escape'); else await press(close); await page.locator(PANE).waitFor({ state: 'detached' }); await quiet(page);
+  const back = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop); check(Math.abs(back - was) <= 1, `${name}: the talk stands where he left it`, `${was} ${back}`);
+  check(await page.evaluate((s) => !!document.activeElement?.matches(s), BUTTON), `${name}: the focus is back on the button`);
+
+  // She asks while it is open.
+  await page.locator('[data-novie-box]').fill('#steps #command'); await page.locator('[data-novie-send]').click(); await page.evaluate(() => document.activeElement?.blur()); await press(BUTTON); await page.locator(PANE).waitFor();
+  await page.locator('[data-novie-ask]').waitFor({ timeout: 15000 }); await page.waitForTimeout(700); await shot('asks');
+  const deny = await inReach(page, DENY); check(!deny, `${name}: her question can be answered at once`, deny);
+  check((await page.locator(PANE).count() === 1) === side, `${name}: ${side ? 'both stand beside each other' : 'the log has made room for it'}`);
+  if (!side) { check(await page.locator(BUTTON).getAttribute('aria-disabled') === 'true', `${name}: and its button rests`); await page.locator(BUTTON).click({ force: true }); await quiet(page); check(await page.locator(PANE).count() === 0, `${name}: pressed or not`); }
+  await page.locator(DENY).click(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 8000 }); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
+  if (!side) {
+    check(await page.locator(PANE).count() === 0, `${name}: it doesn't open by itself`);
+    await press(BUTTON); await page.locator(PANE).waitFor(); await page.locator('[data-novie-box]').fill('Hello'); await page.locator('[data-novie-send]').click(); await quiet(page); check(await page.locator(PANE).count() === 0, `${name}: sending closes it`);
+    await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
+  }
+  // An older door.
+  await door({ log: null }); await again(page); await page.locator(BUTTON).waitFor({ state: 'detached', timeout: 9000 }); check(await page.locator(PANE).count() === 0, `${name}: an older door, and there is no button`);
+}));
+
+(async () => {
+  if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error(`no build at ${DIST}`); process.exit(1); }
+  const browser = await pw.chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  try { const todo = [...CASES]; await Promise.all(Array.from({ length: 5 }, async () => { while (todo.length) await todo.shift()(browser); })); } finally { await browser.close(); }
+  console.log(`SUMMARY: ${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
+})();

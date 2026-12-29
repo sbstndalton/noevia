@@ -135,6 +135,14 @@ module.exports = (on, port, hears = false) => {
       await one({ do: 'add_key', ...b, ...(pass && !['wait', 'drop'].includes(step) ? { pass } : {}), ask: which }, (x) => said(200, x.options ? toSign('add-key', x) : x.state ? { state: x.state } : step === 'answer' ? { name: x.name, at: x.at, count: x.count } : { [step === 'refuse' ? 'refused' : 'noted']: true }));
       return;
     }
+    if (route === 'GET /log') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'log', pass, ...(query.get('before') ? { before: query.get('before') } : {}) });
+      if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
+      const bare = ({ event, ...x }) => x;
+      said(200, { running: bare(lines[0]), entries: lines.filter((l) => l.event === 'entry').map(bare), older: lines.at(-1).event === 'end' ? lines.at(-2).older : lines.at(-1).older });
+      return;
+    }
     if (route === 'GET /things') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'things', pass });
