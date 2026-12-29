@@ -449,7 +449,9 @@ function Shell() {
   const small = isMobile || isTablet;
 
   const { end: headerEnd, back: wayBack } = nav.header;
-  const { choose } = startMode;
+  // Kept aside: it is new on every render, and what every page reads must not be.
+  const choose = useRef(startMode.choose);
+  choose.current = startMode.choose;
   const shell: ShellState = useMemo(() => ({
     isMobile,
     isTablet,
@@ -463,8 +465,8 @@ function Shell() {
     setEngineDrawerOpen,
     toggleEngineDrawer,
     phoneMenu: phoneMenuOn ? { open: phoneMenuOpen, show: () => showPhoneMenu(true) } : undefined,
-    one: one ? { end: headerEnd, back: wayBack, onEnd: () => (headerEnd === 'back' ? choose(wayBack) : openSettingsPage()) } : undefined,
-  }), [one, headerEnd, wayBack, choose, isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
+    one: one ? { end: headerEnd, back: wayBack, onEnd: () => (headerEnd === 'back' ? choose.current(wayBack) : openSettingsPage()) } : undefined,
+  }), [one, headerEnd, wayBack, isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
 
   // Pressed again, a tab opens its menu. Novie's goes to the end of the talk instead: her menu has its button in the bar.
   const pickTab = (mode: ModeIntent, lit: boolean) => {
