@@ -655,6 +655,11 @@
 :root[data-ambient="vivid"][data-theme="light"] { --ambient-pct: 18%; }
 
 :root {
+  /* The new look has no outlines: things are told apart by tone (29 Dec 2026). Parts of the letters' colour in the page's, so they are steps on every theme, true black included.
+     1: large quiet grounds only; many screens show it as the page itself. 2: whatever can be pressed, and the message box (at least 1.27 against the page). 3: chosen, or pressed. */
+  --tone-1: color-mix(in srgb, var(--text) 7%, var(--bg));
+  --tone-2: color-mix(in srgb, var(--text) 14%, var(--bg));
+  --tone-3: color-mix(in srgb, var(--text) 21%, var(--bg));
   /* Radius (§2.2) */
   --radius-sm: 6px;
   --radius-md: 8px;
