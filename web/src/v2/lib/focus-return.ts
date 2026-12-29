@@ -1,28 +1,71 @@
 import { useRef } from 'react';
 
-// The last element focused outside any dialog or menu: where focus goes back to when a dialog that code opened
-// (no Radix trigger) closes, even if the dialog autofocused its own field or the opener was a menu item.
-let lastOutsideFocus: HTMLElement | null = null;
+// Where the focus goes when a window (a dialog, a question) that code opened closes again: to where he was when it opened. That can be inside another window: Settings and the phone's menu are
+// windows themselves. Only an entry of a small menu is never such a place: it is gone by then, and its button stands for it.
+const MENU = '[role=menu]', WINDOW = '[role=dialog],[role=alertdialog]', TYPES = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+/** What waits for his answer: while it is there nothing on the page may move because of the focus. */
+const ASKS = '[data-approval="open"],[data-novie-ask],[data-question]';
+/** Where he was last, and where he was last outside every window. */
+let last: HTMLElement | null = null, lastOutside: HTMLElement | null = null;
+const wasAt = (el: HTMLElement) => { if (el.closest(MENU)) return; last = el; if (!el.closest(WINDOW)) lastOutside = el; };
 if (typeof document !== 'undefined') {
-  document.addEventListener('focusin', (e) => {
-    const t = e.target;
-    if (t instanceof HTMLElement && !t.closest('[role=dialog],[role=alertdialog],[role=menu]')) lastOutsideFocus = t;
-  });
-  // Radix menu triggers cancel the mouse focus on pointerdown, so a mouse-opened menu never produces a focusin on its
-  // trigger: remember the pressed control itself, or a confirm opened from that menu has nowhere to hand focus back to.
+  document.addEventListener('focusin', (e) => { if (e.target instanceof HTMLElement) wasAt(e.target); });
+  // Radix menu triggers cancel the mouse focus on pointerdown, and Safari gives a pressed button none at all: remember the pressed control itself, or a question opened by it has nowhere to
+  // hand the focus back to.
   document.addEventListener('pointerdown', (e) => {
     const t = e.target instanceof Element ? e.target.closest<HTMLElement>('button,[role=button],a[href],[tabindex]') : null;
-    if (t && !t.closest('[role=dialog],[role=alertdialog],[role=menu]') && !t.hasAttribute('disabled')) lastOutsideFocus = t;
+    if (t && !t.hasAttribute('disabled')) wasAt(t);
   }, true);
 }
 
-/** The opener may have been re-created by a route change; find its twin by accessible name. */
-function refocus(el: HTMLElement | null) {
-  if (!el) return;
-  let target: HTMLElement | null = el.isConnected ? el : null;
+/** Whether all of it is in view: in the window, and in everything that scrolls around it. */
+function inView(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  if (r.top < 0 || r.left < 0 || r.bottom > window.innerHeight || r.right > window.innerWidth) return false;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (!/(auto|scroll|hidden|clip)/.test(getComputedStyle(p).overflowY)) continue;
+    const b = p.getBoundingClientRect();
+    if (r.top < b.top - 1 || r.bottom > b.bottom + 1) return false;
+  }
+  return true;
+}
+/** Puts the focus there, and says whether it took it: nothing hidden, switched off or behind an open window does. The page is only moved for a place that is out of view, and never while a question waits. */
+function take(el: HTMLElement | null | undefined): boolean {
+  if (!el?.isConnected || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+  el.focus({ preventScroll: inView(el) || !!document.querySelector(ASKS) });
+  return document.activeElement === el;
+}
+/** The opener may have been re-created by a route change; its twin has the same accessible name. The one in the same window first. */
+function twinOf(el: HTMLElement, win: Element | null): HTMLElement[] {
   const label = el.getAttribute('aria-label');
-  if (!target && label) target = document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`);
-  target?.focus();
+  if (el.isConnected || !label) return [];
+  const all = [...document.querySelectorAll<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)];
+  return [...all.filter((x) => win?.contains(x)), ...all.filter((x) => !win?.contains(x))];
+}
+/** The page itself, when nothing of where he was is left: its heading, or its main part. Tab goes on from there, not from the top of everything. */
+function takePage(): boolean {
+  const main = document.querySelector<HTMLElement>('main');
+  for (const el of [main?.querySelector<HTMLElement>('h1, h2'), main]) {
+    if (!el) continue;
+    const lent = !el.hasAttribute('tabindex');
+    if (lent) el.tabIndex = -1;
+    if (take(el)) { if (lent) el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true }); return true; }
+    if (lent) el.removeAttribute('tabindex');
+  }
+  return false;
+}
+interface Place { el: HTMLElement | null; win: HTMLElement | null; outside: HTMLElement | null }
+const giveBack = ({ el, win, outside }: Place): boolean => take(el) || (!!el && twinOf(el, win).some(take)) || take(win) || (outside !== el && take(outside)) || takePage();
+
+/** Where he is now, as a window opens. */
+function placeNow(): Place {
+  const a = document.activeElement instanceof HTMLElement && document.activeElement !== document.body && !document.activeElement.closest(MENU) ? document.activeElement : null;
+  // While he writes he is where he writes, whatever he pressed (a button that leaves him the keyboard). Otherwise the newest counts: with a finger that is the button he pressed.
+  let el = a?.matches(TYPES) ? a : last?.isConnected ? last : a ?? last;
+  const win = el?.closest<HTMLElement>(WINDOW) ?? null;
+  // Back in a text field of a window, a finger would bring the keyboard up.
+  if (win && el?.matches(TYPES) && window.matchMedia?.('(pointer: coarse)').matches) el = last && last !== el && !last.matches(TYPES) && win.contains(last) ? last : win;
+  return { el, win, outside: lastOutside };
 }
 
 /**
@@ -41,17 +84,21 @@ export function focusAfterRemoval(removed: Element | null, next: () => HTMLEleme
 type FocusEv = Event;
 /** Radix Content props that hand focus back to the opener on close. Pass the caller's own handlers to chain them. */
 export function useFocusReturn(onOpen?: (e: FocusEv) => void, onClose?: (e: FocusEv) => void) {
-  const opener = useRef<HTMLElement | null>(null);
+  const from = useRef<Place | null>(null);
   return {
     onOpenAutoFocus: (e: FocusEv) => {
-      const a = document.activeElement;
-      opener.current = a instanceof HTMLElement && a !== document.body && !a.closest('[role=dialog],[role=alertdialog],[role=menu]') ? a : lastOutsideFocus;
+      from.current = placeNow();
       onOpen?.(e);
     },
     onCloseAutoFocus: (e: FocusEv) => {
       onClose?.(e);
-      const back = opener.current ?? lastOutsideFocus;
-      if (!e.defaultPrevented && back) { e.preventDefault(); requestAnimationFrame(() => refocus(back)); }
+      if (e.defaultPrevented) return;
+      const back = from.current ?? { el: null, win: null, outside: lastOutside }, closed = e.target instanceof Node ? e.target : null;
+      /** He has gone on by himself, for example into a message he is writing: he stays there. The window around the opener takes the focus by itself for a moment; that is not he. */
+      const wentOn = () => { const at = document.activeElement; return !!at && at !== document.body && at !== back.win && !closed?.contains(at); };
+      e.preventDefault();
+      if (wentOn()) return;
+      requestAnimationFrame(() => { if (!wentOn()) giveBack(back); });
     },
   };
 }
