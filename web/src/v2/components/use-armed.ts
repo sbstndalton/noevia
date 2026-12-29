@@ -12,7 +12,8 @@ export function useArmed(kind: AnswerKind, question: string, onAnswer: ((e: Mous
   const look = () => {
     const b = button.current;
     const r = b?.getBoundingClientRect();
-    guard.current!.see(r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null, !!b && !b.disabled);
+    // Behind a window he can't press it: its time begins when that is gone, or the second tap of the one that closed it would count.
+    guard.current!.see(r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null, !!b && !b.disabled && !b.closest('[aria-hidden="true"], [inert]'));
   };
   useLayoutEffect(() => { guard.current!.reset(); began.current = null; }, [question]);
   useLayoutEffect(look);
