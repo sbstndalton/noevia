@@ -54,6 +54,8 @@
 
 .code-act { display: flex; flex-direction: column; gap: var(--sp-2) }
 .code-act .composer textarea { font-size: 1rem }
+/* A phone on its side with very large letters: while a task asks, what it asks about gets the height of the lower bar too. The menu in the head leads everywhere. */
+@media (min-width: 480px) and (max-height: 12rem) { .phone-page:has(.code-page[data-asks]) > .tabbar { display: none } }
 .code-box-note { margin: 0; color: var(--text-muted); font-size: 0.875rem; line-height: 1.3125rem }
 .code-box-note[data-warn] { color: var(--danger) }
 :is(.code-box-note, .code-box-busy) :is(a, button) { color: var(--text); text-decoration: underline; text-underline-offset: 3px }

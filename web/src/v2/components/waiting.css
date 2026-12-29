@@ -18,6 +18,8 @@
   .waiting-line > .waiting-go { display: none }
 }
 .waiting-line > span { min-width: 0 }
+/* On a small phone with very large letters it stays one line: three of them would take the room of what waits on the page itself. */
+@media (max-width: 18rem) { .waiting-line { font-size: min(.875rem, 20px); line-height: 1.4 } }
 .waiting-mark { flex: none; width: 18px; height: 18px; color: var(--warning) }
 .waiting-go { flex: none; width: 16px; height: 16px; margin-inline-start: auto; color: var(--text-subtle) }
 .waiting-line:focus-visible, .waiting-list a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
