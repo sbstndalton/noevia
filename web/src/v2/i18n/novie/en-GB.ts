@@ -275,5 +275,15 @@ export const EN_GB_NOVIE = {
   "novie.thing.itemGone": "No longer on the list: {items}",
   "novie.thing.badChars": "Hidden characters or line breaks aren’t allowed here.",
   "novie.thing.tooLong": "Keep items to 200 characters or fewer.",
+  "novie.thing.markHim": "Yours",
+  "novie.thing.markHer": "Novie’s",
+  "novie.thing.markUnknown": "Whose line isn’t known",
+  "novie.thing.whyHer": "Only Novie can tick this line.",
+  "novie.thing.whyUnknown": "This page doesn’t know whose line this is, so you can’t tick it here.",
+  "novie.thing.forWhom": "Who the new line is for",
+  "novie.thing.forBoth": "For both of us",
+  "novie.thing.forHim": "Only mine",
+  "novie.thing.notHis": "Not your line to tick any more, so your change wasn’t saved: {items}",
+  "novie.thing.refused": "That wasn’t accepted. Not saved: {change}",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

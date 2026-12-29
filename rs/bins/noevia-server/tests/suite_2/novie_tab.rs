@@ -1915,7 +1915,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 14, "{keys:?}");
+    assert_eq!(keys.len(), 15, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2884,4 +2884,75 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
     assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
     assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+}
+
+/// Whose line it is: told to the page, kept through his change, and nobody but her ticks one of hers. An older door loses nothing.
+#[tokio::test]
+async fn a_line_of_hers_is_never_ticked_by_him() {
+    let (_data, door, him) = tab().await;
+    let said = him.say("#list-whose").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    let tid = reply["things"][0]["thing"].as_str().unwrap().to_owned();
+    assert_eq!(him.get("/status").await.json()["whose"], true);
+    let marks = |snap: &Value| -> Vec<Value> {
+        let items = snap["values"]["items"].as_array().unwrap();
+        items.iter().map(|i| i["whose"].clone()).collect()
+    };
+    let snap = him.get(&format!("/thing?thing={tid}")).await.json();
+    assert_eq!(marks(&snap), [json!(null), json!("him"), json!("her"), json!(null)]);
+    let items = snap["values"]["items"].as_array().unwrap().clone();
+    assert!(!items[0].as_object().unwrap().contains_key("whose"));
+    let sets = || door.heard().iter().filter(|h| h["do"] == "thing-set").count();
+    let send = |base: u64, items: Vec<Value>| him.post("/thing", json!({"thing": tid, "base": base, "set": {"items": items}}));
+
+    // Hers ticked, also under another mark: refused here, and her door is never asked to save it.
+    for whose in [json!("her"), json!("him"), json!("both"), json!("unknown")] {
+        let mut his = items.clone();
+        his[2]["done"] = json!(true);
+        his[2]["whose"] = whose.clone();
+        assert_eq!(code(&send(1, his).await), (422, "bad_thing".into()), "{whose}");
+    }
+    assert_eq!(sets(), 0, "her door was asked to save a tick on hers");
+
+    // His own ticked, and one added only for him: saved, every mark in its place.
+    let mut his = items.clone();
+    his[1]["done"] = json!(true);
+    his.push(json!({"text": "Birthday card", "done": false, "whose": "him"}));
+    let saved = send(1, his).await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    let v2 = saved.json();
+    assert_eq!(marks(&v2), [json!(null), json!("him"), json!("her"), json!(null), json!("him")]);
+
+    // A word this server doesn't know: the list stays, that line can't be ticked, and it goes back to her door as it came.
+    door.set(json!({"herThingEdit": {"thing": tid, "values": {"items": [
+        {"text": "Sweep", "done": false, "whose": "the-neighbor"}, {"text": "Four posts", "done": false}
+    ]}}}));
+    let v3 = him.get(&format!("/thing?thing={tid}")).await;
+    assert!(!v3.text.contains("the-neighbor"), "{}", v3.text);
+    let v3 = v3.json();
+    assert_eq!(marks(&v3), [json!("unknown"), json!(null)]);
+    let mut odd = v3["values"]["items"].as_array().unwrap().clone();
+    odd[0]["done"] = json!(true);
+    assert_eq!(code(&send(3, odd.clone()).await), (422, "bad_thing".into()));
+    odd[0]["done"] = json!(false);
+    odd[1]["done"] = json!(true);
+    let v4 = send(3, odd).await;
+    assert_eq!(v4.status, 200, "{}", v4.text);
+    assert_eq!(marks(&v4.json()), [json!("unknown"), json!(null)]);
+    let heard = door.heard();
+    let last = heard.iter().rfind(|h| h["do"] == "thing-set").unwrap();
+    assert_eq!(last["set"]["items"][0]["whose"], "the-neighbor");
+
+    // One step back takes marks and ticks along, hers too.
+    let back = him.post("/thing", json!({"thing": tid, "base": 4, "back": true})).await;
+    assert_eq!(back.json()["values"], v3["values"]);
+
+    // The door from before the marks: nothing says it could, a list without marks works, and "only mine" is refused with nothing saved.
+    door.set(json!({"older": "unmarked", "openThing": {"id": "h_unmarked01", "title": "Errands", "values": {"items": [{"text": "Basil", "done": false}]}}}));
+    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("whose"));
+    let plain = |items: Value, base: u64| him.post("/thing", json!({"thing": "h_unmarked01", "base": base, "set": {"items": items}}));
+    let mine = json!([{"text": "Basil", "done": false}, {"text": "Card", "done": false, "whose": "him"}]);
+    assert_eq!(code(&plain(mine, 1).await), (422, "bad_thing".into()));
+    assert_eq!(him.get("/thing?thing=h_unmarked01").await.json()["rev"], 1);
+    assert_eq!(plain(json!([{"text": "Basil", "done": true}]), 1).await.status, 200);
 }
