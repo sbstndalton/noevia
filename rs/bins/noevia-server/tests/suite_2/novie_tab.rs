@@ -1082,7 +1082,10 @@ async fn once_by_a_tap_only_while_her_door_says_so() {
         (400, "bad_request".into())
     );
     // Another question, and other words under the same number.
-    for (key, other) in [("request", json!(format!("a_{}", "x".repeat(22)))), ("generation", json!(8))] {
+    for (key, other) in [
+        ("request", json!(format!("a_{}", "x".repeat(22)))),
+        ("generation", json!(8)),
+    ] {
         let mut wrong = once.clone();
         wrong[key] = other;
         assert_eq!(
@@ -1172,7 +1175,10 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
         ("no origin", but("origin", None)),
         ("an empty origin", but("origin", Some(""))),
         ("an origin that is hidden", but("origin", Some("null"))),
-        ("our address with another port", but("origin", Some("http://127.0.0.1:18022"))),
+        (
+            "our address with another port",
+            but("origin", Some("http://127.0.0.1:18022")),
+        ),
         ("neither origin nor site", silent),
         ("no token", but("x-csrf-token", None)),
         ("a form", form),
