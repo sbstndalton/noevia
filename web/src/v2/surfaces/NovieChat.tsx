@@ -24,6 +24,7 @@ import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
 import { previewTool } from './NoviePreview';
+import { BehindContext } from './NovieView';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
@@ -86,10 +87,12 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
   const covered = useNovieThings(tab.things).openId !== null && !side;
+  const asking = useKeys(tab.keys).asking !== null;
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+      <BehindContext.Provider value={at !== 'open' ? null : state.card ? 'question' : asking ? 'device' : null}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
@@ -105,6 +108,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         </section>
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <NewDevice keys={tab.keys} />}</div>} />}
       </div>
+      </BehindContext.Provider>
     </SurfaceLayout>
   );
 }
@@ -207,6 +211,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
+  const drawn = useRef<Drawn[]>([]);
+  const under = useMemo(() => (drawn.current = drawnUnder(drawn.current, lines)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
   /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
@@ -382,7 +388,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -484,6 +490,21 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
   );
 }
 
+/** What a line is drawn under. A message gets another id once the history has it: it is the same one all the same, and a window that he has opened from it stays. */
+type Drawn = { key: string; line: Line };
+export function drawnUnder(before: readonly Drawn[], lines: readonly Line[]): Drawn[] {
+  const had = new Map(before.map((d) => [d.line.id, d.key])), now = new Set(lines.map((l) => l.id));
+  const words = (l: Line) => (l.kind === 'said' ? JSON.stringify([l.who, l.text.trim(), (l.shown ?? []).map((p) => p.picture)]) : null);
+  const lost = before.filter((d) => !now.has(d.line.id) && d.line.kind === 'said'), used = new Set(lines.map((l) => had.get(l.id)).filter(Boolean));
+  return lines.map((line) => {
+    const same = had.get(line.id);
+    if (same) return { key: same, line };
+    const at = line.kind === 'said' ? lost.findIndex((d) => words(d.line) === words(line)) : -1;
+    const key = at === -1 ? line.id : lost.splice(at, 1)[0]!.key;
+    if (!used.has(key)) { used.add(key); return { key, line }; }
+    return { key: `${line.id} again`, line };
+  });
+}
 const isNext = (l: Line): boolean => l.kind === 'said' && !!l.next;
 const PAUSE = 30 * 60_000;
 /** "Yesterday, 7:50 PM", where a new day or a longer pause begins. */

@@ -4,13 +4,14 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { KeyRound, Plus } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Dialog } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import type { Asking, KeysState, KeyWhy, Mine, NovieKeys } from '../data/novie-keys';
 import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import '../i18n/novie';
 import { useT } from '../i18n';
+import { NovieView } from './NovieView';
 import { formatDay } from '../i18n/format';
 
 export const useKeys = (keys: NovieKeys): KeysState => useSyncExternalStore(keys.subscribe, keys.snapshot, keys.snapshot);
@@ -151,11 +152,7 @@ export function HerKeys({ keys }: { keys: NovieKeys }) {
   return (
     <Dialog open={listed && !!held} onOpenChange={keys.show}>
       {held && (
-        <DialogContent data-novie-keys="">
-          <DialogHeader>
-            <DialogTitle>{t('novie.keys.title')}</DialogTitle>
-            <DialogDescription>{t.plural('novie.keys.count', held.list.length)} {t('novie.keys.most', { most: held.most })}</DialogDescription>
-          </DialogHeader>
+        <NovieView data-novie-keys="" title={t('novie.keys.title')} about={<>{t.plural('novie.keys.count', held.list.length)} {t('novie.keys.most', { most: held.most })}</>} close={() => keys.show(false)}>
           <ul className="nt-keys">
             {held.list.map((k, i) => (
               <li key={k.ask ?? i}>
@@ -165,7 +162,7 @@ export function HerKeys({ keys }: { keys: NovieKeys }) {
             ))}
           </ul>
           <p className="nt-left">{t('novie.keys.remove')}</p>
-        </DialogContent>
+        </NovieView>
       )}
     </Dialog>
   );
