@@ -153,7 +153,6 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Ajouter un dossier",
   "projects.files.chooseFiles": "Choisir des fichiers à ajouter",
   "projects.files.chooseFolder": "Choisir un dossier à ajouter",
-  "projects.files.chooseToProject": "Choisir des fichiers à ajouter à ce projet",
   "projects.files.drop": "Déposez les fichiers ou le dossier pour les ajouter à ce projet.",
   "projects.files.dropHint": "Déposez ici des fichiers ou un dossier, ou choisissez-les. Les discussions de ce projet peuvent les lire.",
   "projects.files.folderResult": "Résultat de l’import du dossier",

@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { Shown } from '../data/novie-tab';
 import { buttonVariants } from '../components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Dialog } from '../components/ui/dialog';
 import '../i18n/novie';
 import { useT } from '../i18n';
+import { NovieView } from './NovieView';
 
 const from = (picture: string) => `/api/novie-tab/picture?picture=${encodeURIComponent(picture)}`;
 const ENDING: Record<Shown['type'], string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -21,11 +22,10 @@ export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; 
       {shown.map((p, i) => <One key={p.picture} picture={p.picture} name={shown.length > 1 ? t('novie.picture.nth', { name, n: String(i + 1), of: String(shown.length) }) : name} gone={gone} onOpen={() => setLarge(i)} />)}
       <Dialog open={!!open} onOpenChange={(o) => { if (!o) setLarge(null); }}>
         {open && (
-          <DialogContent aria-describedby={undefined} data-novie-large="" className="sm:max-w-4xl">
-            <DialogHeader><DialogTitle>{name}</DialogTitle></DialogHeader>
+          <NovieView data-novie-large="" className="sm:max-w-4xl" title={name} close={() => setLarge(null)}>
             <img src={from(open.picture)} alt={name} className="nt-large" />
             <a href={from(open.picture)} download={saveAs(open, large!)} className={buttonVariants({ variant: 'secondary' })}><Download aria-hidden className="size-4" /> {t('novie.picture.save')}</a>
-          </DialogContent>
+          </NovieView>
         )}
       </Dialog>
     </div>

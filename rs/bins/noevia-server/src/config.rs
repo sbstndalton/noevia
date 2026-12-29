@@ -265,6 +265,9 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
+    /// (novie_door.rs). Default off.
+    pub novie_door: Option<crate::novie_door::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
     /// (mail_connect.rs). Default off.
     pub mail_connect: Option<crate::mail_connect::Settings>,
@@ -1412,6 +1415,7 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let novie_door = crate::novie_door::Settings::read(&get)?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
@@ -1475,6 +1479,7 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            novie_door,
             mail_connect,
             live_status,
             provider_status_interval_secs,

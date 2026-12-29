@@ -153,7 +153,6 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Aggiungi una cartella",
   "projects.files.chooseFiles": "Scegli i file da aggiungere",
   "projects.files.chooseFolder": "Scegli una cartella da aggiungere",
-  "projects.files.chooseToProject": "Scegli i file da aggiungere a questo progetto",
   "projects.files.drop": "Rilascia i file o la cartella per aggiungerli a questo progetto.",
   "projects.files.dropHint": "Rilascia qui file o una cartella, oppure sceglili. Le chat di questo progetto possono leggerli.",
   "projects.files.folderResult": "Risultato dell’importazione della cartella",
