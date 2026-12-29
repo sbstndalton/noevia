@@ -50,14 +50,14 @@ test('the request gate reads and never writes', async (t) => {
   const id = digest(f.session);
   f.guard.exempt(() => f.auth.db.prepare('UPDATE sessions SET last_seen_at=? WHERE id_hash=?').run(Date.now() - 60_000, id));
   const seen = row(f.auth.db, 'SELECT last_seen_at FROM sessions WHERE id_hash=?', id).last_seen_at;
-  const authn = f.auth.authenticate(req(`cowork_session=${f.session}`));
+  const authn = f.auth.authenticate(req(`__Host-noevia_session=${f.session}`));
   assert.equal(authn.user.username, 'owner');
   assert.equal(row(f.auth.db, 'SELECT last_seen_at FROM sessions WHERE id_hash=?', id).last_seen_at, seen, 'last_seen_at is the front\'s to move');
   // A rejected session stays for the front to delete; Node still refuses it.
   f.guard.exempt(() => f.auth.db.prepare('UPDATE sessions SET expires_at=1 WHERE id_hash=?').run(id));
-  assert.equal(f.auth.authenticate(req(`cowork_session=${f.session}`)), null);
+  assert.equal(f.auth.authenticate(req(`__Host-noevia_session=${f.session}`)), null);
   assert.ok(row(f.auth.db, 'SELECT 1 AS x FROM sessions WHERE id_hash=?', id));
-  assert.equal(f.auth.authenticate(req('cowork_session=unknown-synthetic')), null);
+  assert.equal(f.auth.authenticate(req('__Host-noevia_session=unknown-synthetic')), null);
 });
 
 test('sign-in and account writers are gone, and any write to the account tables is refused with 503', async (t) => {

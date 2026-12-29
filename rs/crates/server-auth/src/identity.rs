@@ -385,6 +385,15 @@ impl Authenticator {
         Ok(None)
     }
 
+    /// The current address and the earlier ones, as they stand in the database.
+    pub(crate) fn stored_own_addresses(&self, r: &Reader<'_>) -> Result<Vec<String>, StoreError> {
+        let mut out = previous_origins(r)?;
+        if let CurrentOrigin::Exact(o) = self.current_origin(r)? {
+            out.push(o);
+        }
+        Ok(out)
+    }
+
     /// Returns `Set-Cookie` headers to issue missing `__Host-` cookies for an active legacy
     /// session (HTTPS only, using the session's remaining lifetime as `Max-Age`) or to clear
     /// legacy cookie names when `NOEVIA_OLD_COOKIE_NAMES=0`.
@@ -1023,7 +1032,7 @@ mod fetch_site_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod cookie_transition_tests {
     use super::*;
     use crate::config::parse_old_cookie_names;
@@ -1285,12 +1294,104 @@ mod cookie_transition_tests {
         assert_eq!(multi_store.read(|r| multi_auth.has_http_own_address(r)).unwrap(), Some("previous_origins"));
     }
 
+    fn from_env(pairs: &[(&str, &str)]) -> AuthConfig {
+        AuthConfig::from_lookup(|k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_owned()))
+            .unwrap()
+    }
+
+    #[test]
+    fn unset_switch_keeps_old_names_only_where_plain_http_or_no_address_is_known() {
+        const S: (&str, &str) = ("PUBLIC_ORIGIN", "https://noevia.example.test");
+        const P: (&str, &str) = ("ADDITIONAL_TRUSTED_ORIGINS", "http://192.0.2.11:8021");
+        assert!(!from_env(&[S]).old_cookie_names);
+        assert!(!from_env(&[S, ("NOEVIA_OLD_COOKIE_NAMES", "")]).old_cookie_names);
+        assert!(from_env(&[S, ("NOEVIA_OLD_COOKIE_NAMES", "1")]).old_cookie_names);
+        assert!(from_env(&[S, P]).old_cookie_names);
+        assert!(from_env(&[("PUBLIC_ORIGIN", "http://127.0.0.1:8021")]).old_cookie_names);
+        assert!(from_env(&[]).old_cookie_names);
+    }
+
+    #[test]
+    fn unset_switch_is_settled_with_the_stored_addresses() {
+        let settled = |dir: &tempfile::TempDir, pairs: &[(&str, &str)]| {
+            let mut c = from_env(pairs);
+            let get = |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_owned());
+            c.settle_old_cookie_names(get, dir.path());
+            c.old_cookie_names
+        };
+        // No address in the environment: the one chosen at set-up decides.
+        let (https, _s) = make_store("https://noevia.example.test");
+        assert!(!settled(&https, &[]));
+        assert!(settled(&https, &[("NOEVIA_OLD_COOKIE_NAMES", "1")]));
+        let (http, _s2) = make_store("http://127.0.0.1:8021");
+        assert!(settled(&http, &[]));
+        // An earlier plain-http address keeps the old names although the main one is https.
+        let db = Connection::open(server_store::db_path(https.path())).unwrap();
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('previous_origins','[\"http://192.0.2.11:8021\"]')",
+            [],
+        )
+        .unwrap();
+        assert!(settled(&https, &[]));
+        assert!(settled(
+            &https,
+            &[("PUBLIC_ORIGIN", "https://noevia.example.test")]
+        ));
+        // No database yet: the environment's answer stays.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!settled(
+            &empty,
+            &[("PUBLIC_ORIGIN", "https://noevia.example.test")]
+        ));
+    }
+
+    #[test]
+    fn https_install_with_the_switch_unset_takes_only_the_new_names() {
+        let (_d, store) = make_store("https://noevia.example.test");
+        let auth = Authenticator::new(from_env(&[(
+            "PUBLIC_ORIGIN",
+            "https://noevia.example.test",
+        )]));
+        let origin = Some("https://noevia.example.test");
+        let old = req(
+            "POST",
+            &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf"),
+            Some("old-csrf"),
+            origin,
+        );
+        assert!(auth.authenticate(&store, &old, NOW).unwrap().is_none());
+        let cleared = store
+            .read(|r| auth.transition_cookies(r, &old, None, NOW))
+            .unwrap();
+        assert_eq!(cleared.len(), 2, "{cleared:?}");
+        assert!(cleared
+            .iter()
+            .all(|c| c.contains("Max-Age=0") && c.starts_with("cowork_")));
+
+        let new = req(
+            "POST",
+            &format!("{SESSION_COOKIE}=new-sess; {CSRF_COOKIE}=new-csrf"),
+            Some("new-csrf"),
+            origin,
+        );
+        let id = auth.authenticate(&store, &new, NOW).unwrap().unwrap();
+        assert!(auth.csrf_valid(&new, &id));
+        // The new session cookie does not make the old CSRF name count.
+        let old_csrf = req(
+            "POST",
+            &format!("{SESSION_COOKIE}=new-sess; {LEGACY_CSRF_COOKIE}=new-csrf"),
+            Some("new-csrf"),
+            origin,
+        );
+        assert!(!auth.csrf_valid(&old_csrf, &id));
+    }
+
     #[test]
     fn release_b_refuses_and_clears_old_cookie_names_and_rejects_http_origins() {
-        assert_eq!(parse_old_cookie_names(None), Ok(true));
-        assert_eq!(parse_old_cookie_names(Some("")), Ok(true));
-        assert_eq!(parse_old_cookie_names(Some("1")), Ok(true));
-        assert_eq!(parse_old_cookie_names(Some("0")), Ok(false));
+        assert_eq!(parse_old_cookie_names(None), Ok(None));
+        assert_eq!(parse_old_cookie_names(Some("")), Ok(None));
+        assert_eq!(parse_old_cookie_names(Some("1")), Ok(Some(true)));
+        assert_eq!(parse_old_cookie_names(Some("0")), Ok(Some(false)));
         assert!(parse_old_cookie_names(Some("false")).is_err());
         assert!(parse_old_cookie_names(Some("2")).is_err());
 
