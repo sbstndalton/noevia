@@ -107,6 +107,8 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-middle > .nt-ask { width: 100%; text-align: start }
 .nt .nt-why { color: var(--danger); font-size: 14px }
 .nt-why:empty { display: none }
+/* On her card it is only out of sight: a screen reader hears what comes into a line that it knows. */
+.nt-foot > .nt-why:empty { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 
 .nt-reason { color: var(--text-muted); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere }
 .nt-reason bdi { color: var(--text) }

@@ -37,6 +37,7 @@ for (const [name, [draw, many]] of Object.entries(CARDS)) {
     await card(draw, async (d, w) => {
       assert.equal(w.allow().length, many);
       assert.ok(w.allow().every((x) => x.disabled), 'nobody has looked yet');
+      const heard = () => d.q('[role="status"][data-can-allow]').textContent;
       assert.equal(w.way(), null, 'and nothing is said yet');
       await w.look(false);
       assert.ok(w.allow().every((x) => x.disabled && x.getAttribute('aria-describedby') === w.way().id), 'off, and the way there is named');
@@ -48,6 +49,7 @@ for (const [name, [draw, many]] of Object.entries(CARDS)) {
       assert.equal(d.w.document.activeElement, d.q('[data-approval="open"]'), 'the focus stays with the card');
       await w.look(true, '[data-request-end]');
       assert.ok(w.allow().every((x) => x.disabled), 'its end alone');
+      assert.equal(heard(), '', 'not before both were');
       assert.equal(w.way().textContent, 'It begins further up');
       let up = 0; d.w.HTMLElement.prototype.scrollIntoView = function () { if (this.hasAttribute('data-request-start')) up += 1; };
       await d.click(w.way());
@@ -55,11 +57,20 @@ for (const [name, [draw, many]] of Object.entries(CARDS)) {
       await w.look(true);
       assert.ok(w.allow().every((x) => !x.disabled));
       assert.equal(w.way(), null);
+      assert.equal(heard(), 'You have seen all of it. You can allow it now.', 'who hears the page learns it too');
       await d.click(w.allow()[0]); await d.click(w.no());
       assert.deepEqual(w.got, [['a1', 'approve'], ['a1', 'deny']]);
     });
   });
 }
+
+test('a request that is there whole from the first moment: nobody is told that he can allow now', async () => {
+  await card(CARDS['Chat, a tool'][0], async (d, w) => {
+    await w.look(true);
+    assert.ok(w.allow().every((x) => !x.disabled));
+    assert.equal(d.q('[role="status"][data-can-allow]').textContent, '');
+  });
+});
 
 test('a folded part: opened, the end is asked for anew', async () => {
   await card(chat({ name: 'write_file', args: JSON.stringify({ content: `one${'\n'.repeat(300)}last` }) }), async (d, w) => {

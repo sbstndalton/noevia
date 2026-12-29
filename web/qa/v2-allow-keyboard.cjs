@@ -14,6 +14,9 @@ const check = (ok, label, seen) => { if (!ok) failed += 1; console.log(`${ok ? '
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const DRAFT = 'Half a thought';
 
+/** For who hears the page: the empty line for a press is there and out of sight, it makes nothing scroll, and once all was seen the page says that he can allow. */
+const HEARD = (card) => { const line = card.querySelector('[role="alert"]'), r = line.getBoundingClientRect(), root = document.documentElement; return { display: getComputedStyle(line).display, empty: !line.textContent, size: [Math.round(r.width), Math.round(r.height)], over: [root.scrollWidth - root.clientWidth, root.scrollHeight - root.clientHeight], says: card.querySelector('[data-can-allow]')?.textContent ?? null }; };
+const hears = (h, says) => h.display !== 'none' && h.empty && h.size[0] <= 1 && h.size[1] <= 1 && h.over[0] <= 0 && h.over[1] <= 0 && (says ? /can allow it now/.test(h.says) : h.says === '');
 async function one(browser, touch) {
   const at = touch ? 'a finger' : 'the mouse', port = takePort(), base = `http://localhost:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
@@ -84,14 +87,16 @@ async function one(browser, touch) {
     }
     // The way to a working "Allow" while he writes: by the line that leads on, again and again, and then Allow.
     {
-      const from = await asks('#long'), more = page.locator('[data-novie-more]'), lost = []; let times = 0;
+      const from = await asks('#long'), more = page.locator('[data-novie-more]'), lost = []; let times = 0, h = await card.evaluate(HEARD);
+      check(hears(h, false), `${at}: her card, for who hears it: the empty line is there, out of sight, and nothing is said yet`, h);
       for (; times < 8 && await allow.isDisabled(); times += 1) {
         if (!(await more.count())) { await wait(300); continue; }
         const did = await press(more), [down, click] = [did.find((d) => d[0] === 'pointerdown'), did.find((d) => d[0] === 'click')]; await wait(450);
         if (!down || !click || down[1] === null || down[1] !== click[1] || !(await his()).focus) lost.push({ did, his: await his() });
       }
       check(times > 0 && !lost.length, `${at}: each press on the line that leads on lands there, and the keyboard stays`, { times, lost });
-      check(await allow.isEnabled(), `${at}: and it leads to where he can allow, while he writes`, { times });
+      check(await allow.isEnabled(), `${at}: and it leads to where he can allow, while he writes`, { times }); h = await card.evaluate(HEARD);
+      check(hears(h, true), `${at}: and that he can allow now is said`, h);
       if (await allow.isEnabled()) { await wait(800); await press(allow); }
       const away = await gone(); check(away && await answers(from) === 'once' && (await his()).focus && (await his()).draft === DRAFT, `${at}: then one press allows it, once, and he goes on writing`, { away, got: await answers(from), his: await his() });
       if (!away) { await wait(800); await deny.click(); await gone(); }
@@ -154,6 +159,7 @@ async function chat(browser, touch) {
     const lost = []; let times = 0;
     for (; times < 8 && await allow.isDisabled(); times += 1) { if (!(await more.count())) { await wait(300); continue; } await more.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); await wait(200); did = await press(more); now = await his(); if (!now.focus) lost.push({ did, now }); }
     check(!lost.length && await allow.isEnabled(), `${at}: the line that leads on brings him to where he can allow, and he goes on writing`, { times, lost });
+    const h = await card.evaluate(HEARD); check(hears(h, true), `${at}: for who hears it: the empty line is there, out of sight, and it says that he can allow now`, h);
     if (await allow.isEnabled()) { await allow.scrollIntoViewIfNeeded(); await wait(800); did = await press(allow); now = await his(); }
     check(answers.join() === 'approve' && now.focus && now.draft === DRAFT, `${at}: and one press is one answer`, { answers, did, now });
   } catch (e) { check(false, `${at}: ${String(e.message).split('\n')[0]}`); } finally { await ctx?.close().catch(() => {}); child.kill(); }
