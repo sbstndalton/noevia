@@ -185,7 +185,11 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         await g.shot('begin');
         // Its end alone: a narrower page asks for both anew while he stands there, and a lower one doesn't make up for the beginning.
         await g.put(120); check(await g.on(), `${at} then its end: on`);
-        await g.p.setViewportSize({ width: size.width - 24, height: size.height }); await g.put(120); await g.p.waitForTimeout(300); await g.p.setViewportSize({ width: size.width - 24, height: size.height - 80 }); await g.put(120); const now = await g.live();
+        await g.p.setViewportSize({ width: size.width - 24, height: size.height }); await g.put(120); await g.p.waitForTimeout(300);
+        // The page takes its new height a frame later, and a busy computer draws that frame late: the end is put in its place only then, or it slides under "Jump to latest".
+        const { high } = await g.where(); await g.p.setViewportSize({ width: size.width - 24, height: size.height - 80 });
+        for (let i = 0; i < 100 && (await g.where()).high > high - 60; i += 1) await g.p.waitForTimeout(50);
+        await g.put(120); const now = await g.live();
         check(now.inside && now.over.length === 0 && (await g.where()).start < 0 && !(await g.on(1200)), `${at} at its end, free and at rest, the beginning not seen: off`, now);
         const way = g.card.locator('[data-question-more]');
         check(await way.textContent() === 'It begins further up' && await g.allow.getAttribute('aria-describedby') === await way.getAttribute('id'), `${at} and it says so, with the button`);
