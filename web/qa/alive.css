@@ -1,0 +1,5 @@
+/* With qa/alive-mount.tsx: the empty place the Diary will keep beside its title. */
+.diary-head-t { position: relative }
+.diary-sky { --sky: 64px; position: absolute; inset: -2px 0 auto auto; width: var(--sky); height: var(--sky); pointer-events: none }
+.diary-head-t > .diary-sky ~ :is(span, h1) { width: fit-content; max-width: calc(100% - 76px) }
+@media (min-width: 768px) { .diary-sky { --sky: 72px } .diary-head-t > .diary-sky ~ :is(span, h1) { max-width: calc(100% - 88px) } }

@@ -1,0 +1,11 @@
+/* The dust behind the page (dust/DustLayer.tsx). Under everything in its column and above the page's own black; it takes no height and is never in the way of a finger. A
+   layer of its own for the browser too: what scrolls above it doesn't make it be painted again. */
+/* Only while there is something to see: a page without a background may have things of its own that rise above the whole app (her screen at full size). */
+main:has(> .dust) { position: relative }
+main:has(> .dust[data-on]) { isolation: isolate }
+.dust { z-index: -1; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; will-change: transform }
+.dust:not([data-on]) { visibility: hidden }
+/* The planet goes down behind the writing box itself, not at an edge nobody sees. Nothing scrolls under this part of the page. */
+main:has(> .dust[data-on]) .dock { background: transparent }
+/* Colours the person chose for the whole system are for reading: nothing behind the words then. */
+@media (forced-colors: active) { .dust { display: none } }
