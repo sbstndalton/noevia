@@ -12,8 +12,12 @@
 @media (pointer: coarse) { .question-more { min-height: 44px; margin-top: 0 } }
 .question-answers { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; margin: var(--sp-2) 0 0 calc(-1 * var(--sp-2)) }
 .question-answers button { min-height: 44px; padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; font-weight: 500; text-align: start }
-.question-answers button[data-answer="approve"] { min-height: 44px; margin-inline-start: auto; padding: var(--sp-1) var(--sp-4); background: var(--ask); color: var(--ask-fg); font-weight: 600 }
-.question-answers button:disabled { opacity: .55 }
+.question-answers button[data-answer="approve"] { min-height: 44px; padding: var(--sp-1) var(--sp-4); background: var(--ask); color: var(--ask-fg); font-weight: 600 }
+.question-answers > [data-answer-around="approve"] { margin-inline-start: auto }
+/* A press on what is off goes to what lies around it, which says why. */
+.question-answers button:disabled { opacity: .55; pointer-events: none }
+.question-said { grid-column: 2; margin: var(--sp-1) 0 0; color: var(--ask); font-size: 14px }
+.question-said:empty { display: none }
 .question-answers button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px }
 @media (hover: hover) and (pointer: fine) {
   .question-answers button { min-height: 40px; font-size: 14px }

@@ -65,7 +65,7 @@ function app(t, { svc = service(), dir, user = 'user-a', authn = { user: { id: u
   const never = (name) => () => { throw new Error(`${name} must not be used for the Diary`); };
   const { handleChat, resumeDiaryNotes } = createChatHandler({
     fetch: svc.fetch, fs, path, crypto: require('node:crypto'), DIARY_BASE: 'http://diary.invalid', diaryHeaders: () => ({}), diaryStorageRetry: (send) => send(false),
-    currentWorkspace: () => ({ userId: user, dir: own }), requestScope: { getStore: () => ({ authn }) }, authService: { diaryEnabled: () => diaryOn, audit() {} },
+    currentWorkspace: () => ({ userId: user, dir: own }), requestScope: { getStore: () => ({ authn }) }, authService: { diaryEnabled: () => (typeof diaryOn === 'object' ? diaryOn.on : diaryOn), audit() {}, ...(typeof diaryOn === 'object' ? { listUsers: () => diaryOn.users } : {}) },
     modelManager: { listModels: async () => ({ ok: true, body: { data: [{ id: 'made-up' }] } }) }, diaryExtras: require('./diary-extras.cjs'),
     json: (res, status, body) => { res.refused = { status, body }; res.end(); },
     getProvider: never('getProvider'), getProject: never('getProject'), autoRoles: never('autoRoles'), resolveTools: never('resolveTools'), classifyFastOrSmart: never('classifyFastOrSmart'),
@@ -252,7 +252,7 @@ test('what is not a message is refused before anything is written', async (t) =>
 test('the model is shown the day so far from the records: answered messages, whole, the last eight', async (t) => {
   const a = app(t);
   for (let n = 1; n <= 3; n++) { if (n === 2) a.svc.answer = () => json({}, 502); else a.svc.answer = `Answer ${n}, long enough to be cut in pieces.`; await a.ask({ exchangeId: ID(n), message: `message ${n}`, history: [{ role: 'user', content: 'made up by the page' }] }); await later(); }
-  const [, body] = a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1);
+  const [, body] = a.svc.calls.find(([r, b]) => r === '/api/entries/answer' && b.id === ID(3)); // the second one, which got no answer, is made up for right after
   assert.deepEqual([body.talk, body.history], [[{ id: ID(1), day: DAY, user: 'message 1', assistant: 'Answer 1, long enough to be cut in pieces.' }], undefined], 'with their ids: the service holds them against the file');
 });
 
@@ -286,7 +286,7 @@ test('the whole answer lies in diary-conversations/ and in no other file and no 
   a.svc.answer = half({ type: 'error', code: 'modelFailed', reason: 'chat_timeout', text: whole }); await a.ask({ exchangeId: ID(4) }); // failed
   a.svc.answer = whole; a.svc.summary = () => json({ error: whole }, 502); await a.ask({ exchangeId: ID(5) }); // no note
   a.svc.summary = null; await a.ask({ exchangeId: ID(5) }); // and made again
-  assert.deepEqual([1, 2, 3, 4, 5].map((n) => a.row(n).answer.state), ['complete', 'stopped', 'failed', 'failed', 'complete']); assert.equal(a.row(5).summary.state, 'saved');
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => a.row(n).answer.state), ['complete', 'stopped', 'waiting', 'waiting', 'complete']); assert.equal(a.row(5).summary.state, 'saved');
   const inside = path.join(a.dir, 'diary-conversations') + path.sep; const piece = 'by the quiet canal';
   assert.ok(written.some(([file, data]) => file.startsWith(inside) && data.includes(piece)));
   assert.deepEqual(written.filter(([file, data]) => !file.startsWith(inside) && data.includes(piece)).map(([file]) => file), []);
@@ -560,4 +560,12 @@ test('a busy model is said to be busy while he waits, and the answer comes', asy
   a.svc.answer = say({ type: 'status', text: 'Generating companion response…' }, { type: 'status', code: 'busyModel', text: 'Just a moment, the model is busy.' }, { type: 'status', code: 'x y', text: 'z' }, { type: 'delta', text: ANSWER }, { type: 'diary', reply: ANSWER, truncated: false }, { type: 'done' });
   const r = await a.done({}); assert.deepEqual(r.events.filter((e) => e.type === 'status').map((e) => e.code), [undefined, 'busyModel', undefined, 'thinking']);
   assert.deepEqual([shape(r).at(-1), a.rows()[0].answer.state], ['done', 'complete']);
+});
+
+for (const [how, change] of [['the Diary is off', (h) => { h.on = false; }], ['the account is locked', (h) => { h.users = [{ id: 'user-a', disabled: true }]; }], ['the account is gone', (h) => { h.users = []; }], ['nothing changed', () => {}]]) test(`an answer that begins by itself asks first: ${how}`, async (t) => {
+  const has = { on: true, users: [{ id: 'user-a', disabled: false }] }; const a = app(t, { diaryOn: has }); let go; a.svc.held = new Promise((r) => { go = r; });
+  const one = a.send({}); await until(() => one.events.some((e) => e.type === 'delta')); await a.ask({ exchangeId: ID(2) }); assert.equal(a.row(2).answer.state, 'waiting');
+  change(has); a.svc.held = null; go(); await one.over; const goes = how === 'nothing changed';
+  if (goes) await until(() => a.row(2).answer.state === 'complete'); else await new Promise((r) => { setTimeout(r, 60); });
+  assert.deepEqual([a.svc.asked('answer'), a.row(2).answer.state], goes ? [2, 'complete'] : [1, 'waiting']);
 });
