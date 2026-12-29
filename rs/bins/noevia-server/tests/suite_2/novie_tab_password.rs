@@ -342,10 +342,7 @@ async fn known_is_said_for_the_ones_that_are_named() {
     for device in ["d_madeUpDevice0000000001", "d_madeUpDevice0000000002"] {
         let mut body = open(WORD);
         body["device"] = json!(device);
-        assert_eq!(
-            stranger(him.at).post("/password", body).await.status,
-            200
-        );
+        assert_eq!(stranger(him.at).post("/password", body).await.status, 200);
     }
     let news = |list: &Value| -> Vec<Value> {
         let all = list["list"].as_array().unwrap().iter();
