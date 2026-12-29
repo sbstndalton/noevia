@@ -5,7 +5,8 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import { useT } from '../i18n';
 import { Button } from './ui/button';
-import { isWriting, keepWriting, keepWritingOnButtons, useArmed } from './use-armed';
+import { CanAllow } from './CanAllow';
+import { keepWriting, keepWritingOnButtons, mayTakeFocus, useArmed } from './use-armed';
 import { showEnd, showStart, useSeen } from './use-seen';
 
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
@@ -66,9 +67,9 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
   const seen = useSeen(reads && folded === 0 ? `${asks} ${times}` : '', end, false, own);
   const goesOn = reads && folded === 0 && (seen === 'below' || seen === 'above');
   const card = useRef<HTMLElement>(null);
-  const [said, setSaid] = useState<{ which: string; why: Missed } | null>(null);
+  const [said, setSaid] = useState<{ which: string; why: Missed; times: number } | null>(null);
   const tell = (why: Missed) => {
-    setSaid((was) => (why === 'counted' ? null : why === 'read' ? (was?.why === 'unread' ? null : was) : { which, why }));
+    setSaid((was) => (why === 'counted' ? null : why === 'read' ? (was?.why === 'unread' ? null : was) : { which, why, times: (was?.times ?? 0) + 1 }));
     if (why === 'unread') setLeads((n) => n + 1);
   };
   // Once the line that says so is drawn: it takes room.
@@ -83,7 +84,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
   const says = open && said?.which === which ? said.why : null;
   return (
     <Tell.Provider value={onMissed ?? tell}><Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
-    <Tag ref={card} {...rest} onMouseDown={keepWritingOnButtons} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
+    <Tag ref={card} {...rest} onMouseDown={keepWritingOnButtons} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('relative flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
       {(reads || start) && <span ref={start ?? own} data-request-start="" aria-hidden="true" className="-mb-3 block h-px" />}
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
@@ -92,9 +93,11 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
       {children}
       {reads && <span ref={end} data-request-end="" aria-hidden="true" className="-mt-3 block h-px" />}
       {/* The way there goes away once the end was seen: the focus stays with the card, not nowhere. */}
-      {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { if (!isWriting()) e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(own.current, end.current); else showEnd(end.current, own.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}
+      {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { if (mayTakeFocus(e)) e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(own.current, end.current); else showEnd(end.current, own.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
-      {actions && !onMissed && <p role="alert" data-approval-said={says ?? undefined} className="text-sm text-warning empty:hidden">{says === 'moved' ? t('common.pressMoved') : says === 'unread' && folded === 0 ? t('common.readFirst') : ''}</p>}
+      {/* Empty it is only out of sight: a screen reader hears what comes into a line that it knows. The same words once more are a new element, or it would say nothing the second time. */}
+      {actions && !onMissed && <p role="alert" data-approval-said={says ?? undefined} className="text-sm text-warning empty:sr-only">{says === 'moved' || (says === 'unread' && folded === 0) ? <span key={said!.times}>{t(says === 'moved' ? 'common.pressMoved' : 'common.readFirst')}</span> : ''}</p>}
+      {reads && <CanAllow question={asks} waits={goesOn} on={seen === 'seen'} />}
       {open && folded > 0 && <p data-approval-folded="" className="text-xs text-fg-muted">{t('common.foldedFirst')}</p>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}
     </Tag>

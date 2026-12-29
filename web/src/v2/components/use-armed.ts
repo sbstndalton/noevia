@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { AnswerGuard, pressedAgo, type AnswerKind } from '../lib/answer-guard';
 
-/** A press on an answer leaves the focus where he is writing: or a phone's keyboard goes, the page moves with it, and the button isn't under his finger any more. Only `mousedown` moves
- *  the focus, also after a touch; the touch itself stays as it is, so that a finger can scroll from here. */
+/** A press on an answer leaves the focus where he is writing, or a phone's keyboard goes and the page moves. Only `mousedown` moves the focus, also after a touch; the touch itself stays as it
+ *  is, so that a finger can scroll from here. */
 export function keepWriting(e: { preventDefault: () => void }) { if (isWriting()) e.preventDefault(); }
 /** Whether a text field has the focus. What would put it somewhere else after a press asks first. */
 export const isWriting = (): boolean => !!document.activeElement?.matches('textarea, input:not([type="button"], [type="submit"], [type="checkbox"], [type="radio"], [type="range"]), [contenteditable]:not([contenteditable="false"])');
-/** The same for a whole card: every button in it, also one that is off. That one hears nothing, and the press goes to what lies under it: so it is found by its place. */
+/** Whether a press may put the focus on the card. Not while he writes; but a press without a pointer (a screen reader's, a key) does, or nobody tells him that something happened. */
+export const mayTakeFocus = (e: { detail: number }): boolean => e.detail === 0 || !isWriting();
+/** The same for a whole card: every button in it, a part that folds out, and also a button that is off. That one hears nothing, and the press goes to what lies under it: so it is found by its place. */
 export function keepWritingOnButtons(e: MouseEvent<HTMLElement>) {
   const over = (b: Element) => { const r = b.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
-  if ((e.target as Element).closest('button') || [...e.currentTarget.querySelectorAll('button:disabled')].some(over)) keepWriting(e);
+  if ((e.target as Element).closest('button, summary') || [...e.currentTarget.querySelectorAll('button:disabled')].some(over)) keepWriting(e);
 }
 
 /** What a button that answers a permission question needs, so that only a press meant for it counts (lib/answer-guard.ts). `question`: which one it answers; another
