@@ -8,7 +8,7 @@ import { safeLocal } from '../../shared/safe-storage';
 import type { Code } from './novie-tab';
 
 /** Why her door, or our server for `noevia`, doesn't take a password. */
-export type Weak = 'short' | 'long' | 'common' | 'noevia' | 'any';
+export type Weak = 'short' | 'long' | 'common' | 'leaked' | 'noevia' | 'any';
 export interface PasswordWhy { code: Code | 'differ'; weak: Weak | null }
 /** One open session, as her door says it. `name` and `from` are what a device or the server called it. */
 export interface Session { session: string; with: 'passkey' | 'password'; here: boolean; opened: string; last: string; name: string | null; from: string | null; new: boolean }
@@ -269,7 +269,7 @@ export class NoviePassword {
   }
   private whyOf(e: unknown): { code: Code; retryAfter: number | null; weak: Weak | null } {
     const r = e as { code?: unknown; retryAfter?: number | null; weak?: string | null } | null, code = typeof r?.code === 'string' ? r.code as Code : 'lost';
-    return { code, retryAfter: r?.retryAfter ?? null, weak: code !== 'weak' ? null : r?.weak === 'short' || r?.weak === 'long' || r?.weak === 'common' || r?.weak === 'noevia' ? r.weak : 'any' };
+    return { code, retryAfter: r?.retryAfter ?? null, weak: code !== 'weak' ? null : r?.weak === 'short' || r?.weak === 'long' || r?.weak === 'common' || r?.weak === 'leaked' || r?.weak === 'noevia' ? r.weak : 'any' };
   }
 
   // ── She is open ───────────────────────────────────────────────────────────────────────────

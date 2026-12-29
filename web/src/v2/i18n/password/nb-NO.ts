@@ -40,6 +40,7 @@ export const NB_NO_PASSWORD: Record<PasswordKey, string> = {
   "password.set.removeYes": "Ja, fjern det",
   "password.weak.short": "For kort. Det trenger minst 12 tegn.",
   "password.weak.long": "For langt. Høyst 200 tegn.",
+  "password.weak.leaked": "Dette passordet står i en liste over lekkede passord. Velg et annet.",
   "password.weak.common": "Dette er lett å gjette. Velg et annet.",
   "password.weak.noevia": "Det er Noevia-passordet ditt. Velg et annet, bare for Novie.",
   "password.weak.any": "Døren til Novie tar ikke dette passordet. Velg et annet.",

@@ -42,7 +42,7 @@ export function FreshPassword({ fresh, what, of, door, ends, held = false, code 
       </div>
     );
   }
-  const isCode = mine.kind === 'code', off = busy || held || left > 0;
+  const isCode = mine.kind === 'code', off = busy || held || (!isCode && left > 0);
   const enter = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (off) return;
@@ -57,7 +57,7 @@ export function FreshPassword({ fresh, what, of, door, ends, held = false, code 
       {!isCode && <Whose />}
       <Word words={fresh} box="fresh" label={t(isCode ? 'password.fresh.code.label' : `password.fresh.${what as Exclude<FreshFor, 'key'>}.label`)} fill={isCode ? 'off' : 'current-password'} describedBy={why ? `${whyId} ${aboutId}` : aboutId} invalid={why === 'wrong'} focus />
       <p id={whyId} role="alert" className="nt-why" data-novie-fresh-why={why ?? undefined}>{why ? t(why === 'wrong' ? (isCode ? 'password.fresh.code.wrong' : 'password.fresh.wrong') : why === 'too_many' ? 'password.tooMany' : why === 'long' ? 'password.weak.long' : why === 'lost' ? 'password.fresh.lost' : 'password.fresh.not') : ''}</p>
-      <Pause ends={ends} left={left} />
+      {!isCode && <Pause ends={ends} left={left} />}
       <div className="np-acts">
         <Button type="submit" variant="brand" className={TOUCH} data-novie-fresh-send="" disabled={off}>{t(busy ? 'password.fresh.busy' : `password.fresh.${what}.do`)}</Button>
         <Button type="button" variant="ghost" className={TOUCH} disabled={busy} data-novie-fresh-cancel="" onClick={fresh.close}>{t('common.cancel')}</Button>

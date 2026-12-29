@@ -40,6 +40,7 @@ export const SV_SE_PASSWORD: Record<PasswordKey, string> = {
   "password.set.removeYes": "Ja, ta bort det",
   "password.weak.short": "För kort. Det behöver minst 12 tecken.",
   "password.weak.long": "För långt. Högst 200 tecken.",
+  "password.weak.leaked": "Det här lösenordet finns i en lista över läckta lösenord. Välj ett annat.",
   "password.weak.common": "Det här är lätt att gissa. Välj ett annat.",
   "password.weak.noevia": "Det är ditt Noevia-lösenord. Välj ett annat, bara för Novie.",
   "password.weak.any": "Novies dörr tar inte det här lösenordet. Välj ett annat.",

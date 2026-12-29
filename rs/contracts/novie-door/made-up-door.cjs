@@ -50,8 +50,9 @@ const SHAPES = {
     [{ step: is('wait', 'drop'), ask: anId }], [{ step: is('begin'), ask: anId, number: (v) => typeof v === 'string' && /^[0-9]{6}$/.test(v) }, pass],
     [{ step: is('answer'), ask: anId, challenge_id: anId, credential }, pass], [{ step: is('refuse', 'noted'), ask: anId }, pass]],
   // Section 18: he can open her with a password where no passkey works, and sees what is open.
-  password: [[{ step: is('open'), password: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0) }],
-    [{ step: is('set'), password: text(4096), ...pass }], [{ step: is('remove'), ...pass }], [{ step: is('does') }]],
+  password: [[{ step: is('open'), password: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0), sender: text(64) }],
+    [{ step: is('open'), recovery: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0), sender: text(64) }],
+    [{ step: is('set'), password: text(4096), ...pass }, { old: text(4096), sender: text(64) }], [{ step: is('remove'), ...pass }], [{ step: is('does') }]],
   sessions: [[{ ...pass }], [{ step: is('close', 'not_me'), session: anId, ...pass }], [{ step: is('close_all', 'seen'), ...pass }],
     [{ step: is('seen'), sessions: (v) => Array.isArray(v) && v.length > 0 && v.length <= 50 && v.every(anId), ...pass }]], // names: only with `seenNames`, as her door has them together with `openings`
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
@@ -465,6 +466,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     },
     password(body) {
       if (body.step === 'does') { if (!door.does) throw new Problem('bad_request'); return [{ event: 'password', does: door.does }]; }
+      if (!door.does && ['sender', 'old', 'recovery'].some((k) => k in body)) throw new Problem('bad_request'); // an older door
+      const plainCode = (v) => v.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+      if (body.step === 'open' && 'recovery' in body) {
+        if (!door.recovery || plainCode(body.recovery) !== plainCode(door.recovery)) throw new Problem('wrong');
+        misses = 0; paused = 0;
+        const fresh = !known.has(body.device); known.add(body.device); if (fresh) signins += 1;
+        return [newPass('password', { name: plainName(body.name), from: plainName(body.from), new: fresh })];
+      }
       if (body.step === 'open') {
         if (paused > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((paused - Date.now()) / 1000) });
         if (misses >= 50) throw new Problem('too_many');
@@ -482,7 +491,11 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         return [{ ...newPass('password', { name: plainName(body.name), from: plainName(body.from), new: fresh }), ...door.falsely?.unlocked }];
       }
       needPass(body);
-      if (body.step === 'set' || !door.seenNames) needTouch(body); // to take it away only makes less open
+      if (body.step === 'set' && 'old' in body && withPassword(body)) {
+        if (paused > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((paused - Date.now()) / 1000) });
+        if (!door.does.includes('change')) throw new Problem('need_passkey');
+        if (!secret || !crypto.timingSafeEqual(hashOf(body.old, secret.salt), secret.hash)) { misses += 1; throw new Problem('wrong'); }
+      } else if (body.step === 'set' || !door.seenNames) needTouch(body); // to take it away only makes less open
       if (body.step === 'set') {
         const why = weakness(body.password);
         if (why) throw new Problem('weak', { why });
@@ -781,7 +794,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'keepsOpenings', 'countsOpened', 'does']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'keepsOpenings', 'countsOpened', 'does', 'recovery']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if (what.pastMs) for (const o of records) { o.opened -= what.pastMs; o.until -= what.pastMs; if (o.ended) o.ended -= what.pastMs; }

@@ -20,6 +20,7 @@ pub mod hear;
 mod key;
 pub mod made;
 mod password;
+mod sender;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -108,6 +109,8 @@ pub struct Settings {
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
     made: Arc<Semaphore>,
+    /// Whether her door takes `sender`.
+    pub(super) knows: Arc<sender::Knows>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -157,6 +160,7 @@ impl Settings {
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
             made: Arc::new(Semaphore::new(MADE)),
+            knows: Arc::default(),
         }))
     }
 
@@ -560,7 +564,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         },
         ("POST", "/password") => (
             "password",
-            password::serve(app, &settings, &him, pass, &parts, body).await,
+            password::serve(app, &settings, &him, &creds, pass, &parts, body).await,
         ),
         ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
         ("POST", "/approval") => (
@@ -1167,7 +1171,7 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
 }
 
 /// Whether the browser names the app's own address as where this comes from. Anything unclear is a no.
-async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
+pub(super) async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
     let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
     let asked = tokio::task::spawn_blocking(move || layer.says_own_origin_blocking(&creds)).await;
     matches!(asked, Ok(Ok(true)))

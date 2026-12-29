@@ -40,6 +40,7 @@ export const NL_NL_PASSWORD: Record<PasswordKey, string> = {
   "password.set.removeYes": "Ja, verwijderen",
   "password.weak.short": "Te kort. Het heeft minstens 12 tekens nodig.",
   "password.weak.long": "Te lang. Hoogstens 200 tekens.",
+  "password.weak.leaked": "Dit wachtwoord staat in een lijst met gelekte wachtwoorden. Neem een ander.",
   "password.weak.common": "Dit is makkelijk te raden. Kies een ander.",
   "password.weak.noevia": "Dat is je Noevia-wachtwoord. Kies een ander, alleen voor Novie.",
   "password.weak.any": "Novies deur neemt dit wachtwoord niet aan. Kies een ander.",

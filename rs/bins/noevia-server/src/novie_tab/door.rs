@@ -385,6 +385,12 @@ pub struct HasPassword {
     does: Option<Vec<Does>>,
 }
 
+impl HasPassword {
+    pub fn does(&self, what: Does) -> bool {
+        self.does.as_ref().is_some_and(|all| all.contains(&what))
+    }
+}
+
 /// One place where the door takes her password in the passkey's stead.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -464,6 +470,8 @@ pub enum Weakness {
     Short,
     Long,
     Common,
+    /// It stands in the list of leaked ones at her machine.
+    Leaked,
     #[serde(skip_deserializing)]
     Noevia,
 }
@@ -1270,13 +1278,23 @@ impl Ask {
 
     /// The same with his password in it. It is written into the line here and stands in no [`Value`] on the way; the
     /// line has its room from the start, so it never moves and leaves nothing behind.
-    pub fn with_password(what: &'static str, fields: Value, password: &str) -> Option<Self> {
+    pub fn with_secrets(
+        what: &'static str,
+        fields: Value,
+        secrets: &[(&'static str, &str)],
+    ) -> Option<Self> {
         let Ask { id, line } = Ask::new(what, fields);
         let start = line.strip_suffix(b"}\n")?;
-        let mut whole = Zeroizing::new(Vec::with_capacity(line.len() + 32 + password.len() * 6));
+        // Room for all of it from the start: a buffer that grows would leave a copy behind.
+        let room: usize = secrets.iter().map(|(k, s)| k.len() + 32 + s.len() * 6).sum();
+        let mut whole = Zeroizing::new(Vec::with_capacity(line.len() + room));
         whole.extend_from_slice(start);
-        whole.extend_from_slice(b",\"password\":");
-        serde_json::to_writer(&mut *whole, password).ok()?;
+        for (name, secret) in secrets {
+            whole.extend_from_slice(b",\"");
+            whole.extend_from_slice(name.as_bytes());
+            whole.extend_from_slice(b"\":");
+            serde_json::to_writer(&mut *whole, secret).ok()?;
+        }
         whole.extend_from_slice(b"}\n");
         Some(Ask { id, line: whole })
     }

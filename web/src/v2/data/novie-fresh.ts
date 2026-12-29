@@ -74,7 +74,8 @@ export class Fresh {
     this.waits();
     if (this.state.why) this.set({ why: null });
   };
-  paused(): boolean { return this.deps.ends() > this.deps.now(); }
+  /** Her door never pauses the recovery code: nobody can guess it, and nobody can lock him out of it. */
+  paused(): boolean { return this.state.at?.kind !== 'code' && this.deps.ends() > this.deps.now(); }
 
   /** Sends it with the one thing it is for. True only when `send` has come back, and that it does only when her door has said that it is done. */
   async enter(send: (word: string, kind: FreshKind) => Promise<void>): Promise<boolean> {
@@ -87,11 +88,12 @@ export class Fresh {
     this.set({ busy: true, why: null });
     try {
       await send(word, at.kind);
+      if (at.kind === 'code') this.deps.pause(null); // with it her door forgets the wrong tries
       if (turn === this.turn) this.close();
       return true;
     } catch (e) {
       const r = e as { code?: unknown; retryAfter?: number | null } | null, code = typeof r?.code === 'string' ? r.code as Code : 'lost';
-      if (code === 'wrong' || code === 'too_many') this.deps.pause(r?.retryAfter ?? null); // it counts for every place, also when this box has gone
+      if (at.kind === 'password' && (code === 'wrong' || code === 'too_many')) this.deps.pause(r?.retryAfter ?? null); // it counts for every place, also when this box has gone
       if (turn !== this.turn) return false;
       if (code === 'locked') { this.close(); this.deps.locked(); return false; }
       this.set({ busy: false, why: UNKNOWN.has(code) ? 'lost' : code });

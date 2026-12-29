@@ -39,6 +39,7 @@ export const EN_GB_PASSWORD = {
   "password.set.removeYes": "Yes, remove it",
   "password.weak.short": "Too short. It needs at least 12 characters.",
   "password.weak.long": "Too long. 200 characters at most.",
+  "password.weak.leaked": "This password is in a list of leaked ones. Take another.",
   "password.weak.common": "This one is easy to guess. Take another.",
   "password.weak.noevia": "That is your Noevia password. Take another one, only for Novie.",
   "password.weak.any": "Novie’s door doesn’t take this password. Take another.",

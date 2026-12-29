@@ -135,6 +135,24 @@ test('9: a wrong one says that nothing was done, and its pause holds in every pl
   assert.equal(p.it.sent.length, 2);
 }));
 
+test('9: the recovery code is never paused, a wrong one leaves the pause as it is, and the right one ends it', () => withDom(server, {}, async (d) => {
+  const p = await place(d, { code: true });
+  p.it.answer = refuse('wrong', 30);
+  await p.open(); await p.type(); await p.enter();
+  const until = p.it.ends;
+  assert.ok(until > Date.now());
+  await d.click(d.q('[data-novie-fresh-cancel]'));
+  await p.open('code');
+  assert.equal(!!d.q('[data-novie-pause]'), false, 'no pause for this one');
+  p.it.answer = refuse('wrong');
+  await p.type(CODE); await p.enter();
+  assert.deepEqual([p.it.sent.length, p.it.sent[1].kind, p.it.ends], [2, 'code', until], 'sent, and the password still waits');
+  assert.equal(d.q('[role="alert"]').textContent, 'That isn’t the recovery code. Nothing was done.');
+  p.it.answer = async () => {};
+  await p.type(CODE); await p.enter();
+  assert.deepEqual([p.it.sent.length, p.it.ends, !!p.box()], [3, 0, false]);
+}));
+
 test('all: when nobody can say whether it was done, the page looks, says so, and sends nothing again', () => withDom(server, {}, async (d) => {
   const p = await place(d);
   for (const [i, code] of ['lost', 'away', 'door_failed', 'update', undefined].entries()) {

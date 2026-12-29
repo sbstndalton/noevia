@@ -501,8 +501,15 @@ async fn what_the_door_takes_a_typed_password_for() {
     // An older door doesn't know the question.
     assert_eq!(
         new.post("/password", ask.clone()).await.json(),
-        json!({"does": []})
+        json!({"does": null})
     );
+    door.set(json!({"does": []}));
+    assert_eq!(
+        new.post("/password", ask.clone()).await.json(),
+        json!({"does": []}),
+        "a new door that can do nothing of it just now"
+    );
+    door.set(json!({"does": null}));
     assert!(him.get("/status").await.json()["password"].get("does").is_none());
     // A word this version doesn't know is left out, and hides none of the others.
     door.set(json!({"does": ["diary", "moonwalk", "sessions", 7]}));
@@ -523,6 +530,118 @@ async fn what_the_door_takes_a_typed_password_for() {
     let odd = json!({"step": "does", "password": WORD});
     assert_eq!(new.post("/password", odd).await.status, 400);
     assert_eq!(door.heard().len(), before);
+}
+
+/// Row 6: from a page that the password has opened, a new one needs the one of now, typed again; and that page closes with it.
+#[tokio::test]
+async fn changing_it_without_a_passkey_needs_the_old_one() {
+    let (data, door, him) = tab().await;
+    noevias(data.path());
+    door.set(json!({"password": WORD}));
+    let there = opened(him.at).await;
+    let next = "seven slow lemon boats";
+    let with = |old: &str| json!({"step": "set", "password": next, "old": old});
+    // An older door, and one that doesn't do this: as ever.
+    for does in [Value::Null, json!(["diary"])] {
+        door.set(json!({"does": does}));
+        let said = there.post("/password", with(WORD)).await;
+        assert_eq!(code(&said), (403, "need_passkey".into()));
+    }
+    door.set(json!({"does": ["change"]}));
+    let without = there.post("/password", set(next)).await;
+    assert_eq!(code(&without), (403, "need_passkey".into()));
+    let wrong = there.post("/password", with("not the one of now")).await;
+    assert_eq!(code(&wrong), (403, "wrong".into()));
+    let noevias = json!({"step": "set", "password": NOEVIAS, "old": WORD});
+    assert_eq!(code(&there.post("/password", noevias).await).0, 422);
+    let done = there.post("/password", with(WORD)).await;
+    assert_eq!(done.json(), json!({"set": true}), "{}", done.text);
+    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    let heard = heard(&door, "set");
+    let last = heard.last().unwrap();
+    assert_eq!((&last["old"], &last["password"]), (&json!(WORD), &json!(next)));
+}
+
+/// The recovery code opens her as the password does, also when nothing else of it is to be had.
+#[tokio::test]
+async fn the_recovery_code_opens_her() {
+    let (_data, door, him) = tab().await;
+    let by = |code: &str| {
+        let mut body = open(WORD);
+        let o = body.as_object_mut().unwrap();
+        o.remove("password");
+        o.insert("recovery".into(), json!(code));
+        body
+    };
+    door.set(json!({"does": [], "recovery": "4K7M-PQ2R-MADE-0000"}));
+    let new = stranger(him.at);
+    let wrong = new.post("/password", by("4K7M-PQ2R-MADE-0001")).await;
+    assert_eq!(code(&wrong), (403, "wrong".into()));
+    let said = new.post("/password", by("4k7m pq2r made oooo")).await;
+    assert_eq!((said.status, said.cookies().len()), (200, 2), "{}", said.text);
+    // One way at a time.
+    let mut both = by("4K7M-PQ2R-MADE-0000");
+    both["password"] = json!(WORD);
+    assert_eq!(new.post("/password", both).await.status, 400);
+}
+
+/// What is typed is taken only from a page that says it is the app's own.
+#[tokio::test]
+async fn what_is_typed_comes_from_the_apps_own_page() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"password": WORD, "does": ["change"]}));
+    let new = stranger(him.at);
+    let before = heard(&door, "open").len();
+    // Everything as it should be, only the word of where it comes from is missing.
+    let headers = [
+        ("cookie", new.cookie.as_str()),
+        ("x-csrf-token", "csrf"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let body = open(WORD).to_string();
+    let said = call(him.at, "POST", "/api/novie-tab/password", &headers, &body).await;
+    assert_ne!(said.status, 200, "{}", said.text);
+    assert!(said.cookies().is_empty());
+    assert_eq!(heard(&door, "open").len(), before);
+}
+
+/// Who typed it goes along as a hash, only behind a trusted proxy and only to a door that takes it.
+#[tokio::test]
+async fn the_door_hears_who_typed_it_and_no_address() {
+    let (data, door, him) = tab().await;
+    door.set(json!({"password": WORD}));
+    let mut env = environment(data.path(), Some(&door));
+    env.insert("TRUST_PROXY", "true".into());
+    let at = front_of(env).await;
+    let new = stranger(at);
+    let from = |address: &'static str| {
+        let headers = [
+            ("cookie", new.cookie.clone()),
+            ("origin", OURS.to_owned()),
+            ("x-csrf-token", "csrf".to_owned()),
+            ("x-forwarded-for", address.to_owned()),
+        ];
+        async move {
+            let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let body = open(WORD).to_string();
+            call(at, "POST", "/api/novie-tab/password", &headers, &body).await
+        }
+    };
+    let last = || heard(&door, "open").last().unwrap().clone();
+    // An older door would refuse the whole request for it.
+    assert_eq!(from("198.51.100.7").await.status, 200);
+    assert!(last().get("sender").is_none());
+    door.set(json!({"does": []}));
+    assert_eq!(from("198.51.100.7").await.status, 200);
+    let one = last()["sender"].as_str().unwrap().to_owned();
+    assert!(one.len() == 43 && !last().to_string().contains("198.51"), "{one}");
+    from("198.51.100.8").await;
+    assert_ne!(last()["sender"], json!(one));
+    from("198.51.100.7").await;
+    assert_eq!(last()["sender"], json!(one));
+    // Without a trusted proxy everybody would be the same one: then nobody is named.
+    assert_eq!(stranger(him.at).post("/password", open(WORD)).await.status, 200);
+    assert!(last().get("sender").is_none());
 }
 
 /// What is not in the format doesn't reach the door, and nobody from elsewhere gets here.

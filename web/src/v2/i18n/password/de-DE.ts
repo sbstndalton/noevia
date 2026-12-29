@@ -40,6 +40,7 @@ export const DE_DE_PASSWORD: Record<PasswordKey, string> = {
   "password.set.removeYes": "Ja, entfernen",
   "password.weak.short": "Zu kurz. Es braucht mindestens 12 Zeichen.",
   "password.weak.long": "Zu lang. Höchstens 200 Zeichen.",
+  "password.weak.leaked": "Dieses Passwort steht in einer Liste gestohlener Passwörter. Nimm ein anderes.",
   "password.weak.common": "Das ist leicht zu erraten. Nimm ein anderes.",
   "password.weak.noevia": "Das ist dein Noevia-Passwort. Nimm ein anderes, nur für Novie.",
   "password.weak.any": "Novies Tür nimmt dieses Passwort nicht. Nimm ein anderes.",

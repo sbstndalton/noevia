@@ -6,24 +6,30 @@
 //!   file or log.
 //! - Her door keeps it, counts the tries, sets the pauses and decides what a session may do. This side adds no second
 //!   count and passes on what the door says.
+//! - A typed password or recovery code is taken only from a page that says it is the app's own: no touch binds it to our
+//!   address, as a passkey's does. Who typed it goes along as a hash, so that the door can slow a stranger down alone.
 //! - The one thing the door can't know is his Noevia password. Setting that one is refused here, only after the door has
 //!   said that the unlock is a passkey's, and only as often as a sign-in may be tried.
 
-use super::door::{self, Ask, Code, Event, Id, Weakness, With, Words};
-use super::{bad_request, body_of, need, ok, only, place, put_cookie, Him, Pass, Refusal};
+use super::door::{self, Ask, Code, Does, Event, Id, Weakness, With, Words};
+use super::{bad_request, body_of, need, ok, only, place, put_cookie, says_own_origin, sender};
+use super::{Him, Pass, Refusal};
 use super::{Reply, Settings};
+use crate::serve::Conn;
 use crate::{identity, reply, App};
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{request::Parts, HeaderMap, StatusCode};
 use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use server_auth::Creds;
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
-/// 200 letters of any kind, a device's id and its name.
-const BODY: usize = 4 * 1024;
+/// Two passwords of 200 letters of any kind, a device's id and its name.
+const BODY: usize = 6 * 1024;
 /// More new devices at once than anybody has.
 const NAMES: usize = 50;
 /// The door ends a session that the password has opened after four hours.
@@ -105,6 +111,12 @@ struct Said<'a> {
     step: Step,
     #[serde(borrow, default)]
     password: Option<&'a RawValue>,
+    /// The password of now, where one is changed without a passkey.
+    #[serde(borrow, default)]
+    old: Option<&'a RawValue>,
+    /// The recovery code. It opens her as the password does.
+    #[serde(borrow, default)]
+    recovery: Option<&'a RawValue>,
     device: Option<Device>,
     name: Option<String>,
 }
@@ -131,6 +143,7 @@ pub async fn serve(
     app: &Arc<App>,
     settings: &Settings,
     him: &Him,
+    creds: &Creds,
     pass: Option<Pass>,
     parts: &Parts,
     body: Body,
@@ -138,28 +151,39 @@ pub async fn serve(
     let bytes = bytes_of(body).await?;
     // serde's own message can quote the input, so it goes no further than here.
     let said: Said = serde_json::from_slice(&bytes).map_err(|_| bad_request())?;
-    let secret = match said.password {
-        Some(raw) => Some(Secret::read(raw).ok_or_else(bad_request)?),
-        None => None,
+    let read = |raw: Option<&RawValue>| match raw {
+        Some(raw) => Secret::read(raw).map(Some).ok_or_else(bad_request),
+        None => Ok(None),
     };
+    let (password, old, recovery) = (read(said.password)?, read(said.old)?, read(said.recovery)?);
     let (step, device, name) = (said.step, said.device, said.name);
     drop(bytes);
-    match (step, secret, device, name) {
-        (Step::Can, None, None, None) => can(settings).await,
-        (Step::Does, None, None, None) => does(settings).await,
-        (Step::Open, Some(secret), Some(device), Some(name)) => {
-            open(
-                settings,
-                him,
-                secret,
-                device,
-                name,
-                place_of(&parts.headers),
-            )
-            .await
+    let typed = password.is_some() || old.is_some() || recovery.is_some();
+    if typed && !says_own_origin(app, creds).await {
+        return Err(bad_request());
+    }
+    match (step, password, old, recovery, device, name) {
+        (Step::Can, None, None, None, None, None) => can(settings).await,
+        (Step::Does, None, None, None, None, None) => ok(json!({"does": does(settings).await?})),
+        (Step::Open, password, None, recovery, Some(device), Some(name)) => {
+            let secret = match (password, recovery) {
+                (Some(secret), None) => ("password", secret),
+                (None, Some(secret)) => ("recovery", secret),
+                _ => return Err(bad_request()),
+            };
+            let from = place_of(&parts.headers);
+            let sender = sender_of(app, settings, parts).await;
+            open(settings, him, secret, device, name, from, sender).await
         }
-        (Step::Set, Some(secret), None, None) => set(app, settings, need(pass)?, secret).await,
-        (Step::Remove, None, None, None) => {
+        (Step::Set, Some(secret), old, None, None, None) => {
+            let pass = need(pass)?;
+            let sender = match old {
+                Some(_) => sender_of(app, settings, parts).await,
+                None => None,
+            };
+            set(app, settings, pass, secret, old, sender).await
+        }
+        (Step::Remove, None, None, None, None, None) => {
             let fields = json!({"step": "remove", "pass": need(pass)?.secret()});
             has(settings, Ask::new("password", fields), false).await
         }
@@ -184,43 +208,63 @@ async fn can(settings: &Settings) -> Reply {
     }
 }
 
-/// An older door doesn't know the question: then it does none of it, and the page says what it always said.
-async fn does(settings: &Settings) -> Reply {
+/// Null: an older door, which doesn't know the question. A new one can do nothing of it just now and still knows the
+/// recovery code, so an empty list is something else.
+async fn does(settings: &Settings) -> Result<Option<Vec<Does>>, Refusal> {
     let _place = place(&settings.shorts).await?;
     let ask = Ask::new("password", json!({"step": "does"}));
     match door::once(settings, ask).await {
         Err(Refusal::Door {
             code: Code::BadRequest,
             ..
-        }) => ok(json!({"does": []})),
+        }) => {
+            settings.knows.has_said(false);
+            Ok(None)
+        }
         Err(why) => Err(why),
         Ok(events) => match only(events)? {
             Event::Password {
                 set: None,
                 does: Some(does),
-            } => ok(json!({"does": does})),
+            } => {
+                settings.knows.has_said(true);
+                Ok(Some(does))
+            }
             _ => Err(Refusal::Odd),
         },
     }
 }
 
+/// Who typed it, for a door that takes that. Asked first when nobody has asked since the start: an older door refuses
+/// the whole request for a field it doesn't know.
+async fn sender_of(app: &App, settings: &Settings, parts: &Parts) -> Option<String> {
+    let ConnectInfo(conn) = parts.extensions.get::<ConnectInfo<Conn>>()?;
+    let sender = sender::of(app.config.trust_proxy, conn.peer.ip(), &parts.headers)?;
+    if !settings.knows.it() {
+        does(settings).await.ok()?;
+    }
+    settings.knows.it().then_some(sender)
+}
+
 async fn open(
     settings: &Settings,
     him: &Him,
-    secret: Secret,
+    (kind, secret): (&'static str, Secret),
     device: Device,
     name: String,
     from: Option<String>,
+    sender: Option<String>,
 ) -> Reply {
     let name = String::from(Words::<60>::from(name));
     if name.trim().is_empty() {
         return Err(bad_request());
     }
     let mut fields = json!({"step": "open", "device": device, "name": name});
-    if let (Some(from), Some(o)) = (from, fields.as_object_mut()) {
-        o.insert("from".into(), json!(from));
+    if let Some(o) = fields.as_object_mut() {
+        o.extend(from.map(|v| ("from".into(), json!(v))));
+        o.extend(sender.map(|v| ("sender".into(), json!(v))));
     }
-    let ask = Ask::with_password("password", fields, &secret.0).ok_or(Refusal::Odd)?;
+    let ask = Ask::with_secrets("password", fields, &[(kind, &secret.0)]).ok_or(Refusal::Odd)?;
     drop(secret);
     let _place = place(&settings.shorts).await?;
     let Event::Unlocked {
@@ -238,7 +282,14 @@ async fn open(
     Ok(res)
 }
 
-async fn set(app: &Arc<App>, settings: &Settings, pass: Pass, secret: Secret) -> Reply {
+async fn set(
+    app: &Arc<App>,
+    settings: &Settings,
+    pass: Pass,
+    secret: Secret,
+    old: Option<Secret>,
+    sender: Option<String>,
+) -> Reply {
     // Somebody who has only his session could make an unlock up, and learn here what his Noevia password is not. So the
     // door says first whether this one is good and a passkey's.
     let state = {
@@ -255,6 +306,12 @@ async fn set(app: &Arc<App>, settings: &Settings, pass: Pass, secret: Secret) ->
             password: Some(_),
             ..
         } => {}
+        // With the old one typed again, where her door takes that.
+        Event::State {
+            with: Some(With::Password),
+            password: Some(has),
+            ..
+        } if old.is_some() && has.does(Does::Change) => {}
         Event::State {
             with: Some(With::Password),
             ..
@@ -285,9 +342,15 @@ async fn set(app: &Arc<App>, settings: &Settings, pass: Pass, secret: Secret) ->
             })
         }
     }
-    let fields = json!({"step": "set", "pass": pass.secret()});
-    let ask = Ask::with_password("password", fields, &secret.0).ok_or(Refusal::Odd)?;
-    drop(secret);
+    let mut fields = json!({"step": "set", "pass": pass.secret()});
+    if let Some(o) = fields.as_object_mut() {
+        o.extend(sender.map(|v| ("sender".into(), json!(v))));
+    }
+    let mut secrets = vec![("password", secret.0.as_str())];
+    secrets.extend(old.as_ref().map(|old| ("old", old.0.as_str())));
+    let ask = Ask::with_secrets("password", fields, &secrets).ok_or(Refusal::Odd)?;
+    drop(secrets);
+    drop((secret, old));
     has(settings, ask, true).await
 }
 
@@ -410,7 +473,8 @@ mod tests {
     fn it_stands_in_the_line_to_the_door_as_any_other_field() {
         for word in ["\"\\ \u{1} \u{fc}\u{1f511}", "plain"] {
             let ask =
-                Ask::with_password("password", json!({"step": "set", "pass": "p"}), word).unwrap();
+                Ask::with_secrets("password", json!({"step": "set", "pass": "p"}), &[("password", word)])
+                    .unwrap();
             let want = json!({"v": 1, "id": ask.id, "do": "password", "step": "set", "pass": "p", "password": word});
             assert_eq!(ask.body(), want);
         }
