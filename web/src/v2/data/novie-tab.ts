@@ -75,6 +75,12 @@ const HEAR_WHY: Record<string, HearWhy> = { too_long: 'too_long', bad_request: '
 const PAGE = 50;
 /** How long a message waits for the level he has just chosen. */
 const LEVEL_MS = 5000;
+/** And how long for what became of a broken answer. Then the box is his again. */
+const HOLD_MS = 5000;
+/** The server gives up on her door after 30 seconds. A request whose answer hasn't begun by then has none: a line can hang without breaking. */
+const ASK_MS = 45_000;
+/** What has begun may take its time: a long stretch of the talk is 4 MB at most, and a phone on the road is slow. */
+const BODY_MS = 300_000;
 /** How many pages are fetched to join new messages to the ones he has loaded. */
 const BETWEEN = 4;
 /** How far back the way to earlier messages is looked for after a restart of her door, in pages of 100. */
@@ -440,19 +446,27 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.level.close(); this.chats.close(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.level.close(); this.chats.close(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
-    let res: Response;
+    let res: Response, answer: unknown;
+    const stop = new AbortController();
     try {
-      res = await this.deps.fetch(BASE + path, method === 'GET' ? { cache: 'no-store' } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(keepalive ? { keepalive } : {}) });
+      res = await this.within(ASK_MS, stop, () => this.deps.fetch(BASE + path, method === 'GET' ? { cache: 'no-store', signal: stop.signal } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: stop.signal, ...(keepalive ? { keepalive } : {}) }));
+      answer = await this.within(BODY_MS, stop, () => res.json().catch(() => null) as Promise<unknown>);
     } catch { throw new Refused('lost'); }
     this.setClock(res);
-    const answer: unknown = await res.json().catch(() => null);
     if (!res.ok) throw refusedBy(answer);
     if (answer === null) throw new Refused('lost');
     return answer as T;
+  }
+  /** Not longer than that. Then it counts as a broken line, whatever the browser still waits for. */
+  private async within<T>(ms: number, stop: AbortController, work: () => Promise<T>): Promise<T> {
+    let off = () => {};
+    const over = new Promise<never>((_, no) => { off = this.deps.later(() => { stop.abort(); no(new Refused('lost')); }, ms); });
+    over.catch(() => undefined);
+    try { return await Promise.race([work(), over]); } finally { off(); }
   }
   private setClock(res: Response): void {
     const at = Date.parse(res.headers.get('date') ?? '');
@@ -774,6 +788,7 @@ export class NovieTab {
     this.keys.locked();
     this.level.forget();
     this.chats.forget();
+    this.lastOut = null;
     for (const [chat, p] of this.parked) this.parked.set(chat, { ...p, known: [], lines: [], deep: false, older: null, begins: false });
     this.things.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
@@ -1104,9 +1119,11 @@ export class NovieTab {
     if (this.state.live?.lost && (this.state.draft.trim() || this.files.count)) {
       // First what became of the answer that broke off; then his next words, in their order. If she is still at it, they wait in the box.
       this.set({ holding: true });
-      await this.refresh(true);
+      let off = () => {};
+      const over = await Promise.race([this.refresh(true).then(() => false), new Promise<boolean>((r) => { off = this.deps.later(() => r(true), HOLD_MS); })]);
+      off();
       if (elsewhere()) return;
-      if (this.state.live?.lost) { this.set({ note: { code: 'lost', cameBack: false, retryAfter: null } }); return; }
+      if (over || this.state.live?.lost) { this.set({ note: { code: 'lost', cameBack: false, retryAfter: null } }); return; }
     }
     out();
     const text = pressed, whole = this.state.draft.trim(), rest = whole === text ? '' : this.state.draft.trimStart().slice(text.length);
@@ -1162,7 +1179,7 @@ export class NovieTab {
     let failure: Refused | null = null, ended = false;
     let late: Talk | null = null as Talk | null;
     try {
-      const res = await this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: id, text, while: 'steer', run, ...(hint.chat ? { chat: hint.chat } : {}) }), signal: hint.stream!.signal });
+      const res = await this.within(QUIET_MS, hint.stream!, () => this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: id, text, while: 'steer', run, ...(hint.chat ? { chat: hint.chat } : {}) }), signal: hint.stream!.signal }));
       this.setClock(res);
       if (!res.ok || !res.body) throw refusedBy(await res.json().catch(() => null));
       await this.read(res.body, hint.stream!, (e) => {
@@ -1309,7 +1326,8 @@ export class NovieTab {
     const stream = talk.stream = new AbortController();
     let failure: Refused | null = null, ended = false;
     try {
-      const res = await this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: talk.id, text: talk.text, ...(talk.chat ? { chat: talk.chat } : {}), ...(talk.files.length ? { files: talk.files.map((f) => f.id) } : {}) }), signal: stream.signal });
+      this.lastOut = null;
+      const res = await this.within(QUIET_MS, stream, () => this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: talk.id, text: talk.text, ...(talk.chat ? { chat: talk.chat } : {}), ...(talk.files.length ? { files: talk.files.map((f) => f.id) } : {}) }), signal: stream.signal }));
       this.setClock(res);
       if (!res.ok || !res.body) throw refusedBy(await res.json().catch(() => null));
       await this.read(res.body, stream, (e) => {
