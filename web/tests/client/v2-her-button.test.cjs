@@ -17,6 +17,7 @@ const NEW_LOOK = /^(?:shell\/(?:HeaderEnd|OneNav)|surfaces\/(?:NovieTask|NovieOv
 const STILL_OLD = {
   'shell/MenuButton.tsx': 'today\'s look has its own menu button until the old navigation goes',
   'surfaces/NovieChat.tsx': 'her question: Allow and Deny keep their own guarded parts',
+  'surfaces/NovieMade.tsx': 'the file cards stand in today\'s talk too, and keep its buttons until the old look goes',
 };
 /** What makes a button of one's own in a file of the new look. */
 function ownButtons(src) {
@@ -42,6 +43,7 @@ test('no page of the new look has a button of its own', () => {
     if (name === 'components/HerButton.tsx' || !(NEW_LOOK.test(name) || /from '[^']*\/HerButton'/.test(src))) continue;
     if (!STILL_OLD[name]) assert.deepEqual(ownButtons(src), [], `${name}: use HerButton (or data-row on a row that opens something)`);
   }
+  for (const name of Object.keys(STILL_OLD)) assert.ok(ownButtons(fs.readFileSync(path.join(V2, name), 'utf8')).length > 0, `${name} has no older button any more: take it off the list`);
   for (const p of files(V2, '.css')) if (named(p) !== 'components/her-button.css') assert.doesNotMatch(fs.readFileSync(p, 'utf8'), /\.hb\b|\.hb-/, `${named(p)} styles HerButton: only her-button.css does`);
 });
 
