@@ -5,7 +5,6 @@ import { useT } from './i18n';
 import { MathSpan } from './MathSpan';
 import { Icon } from './icons/Icon';
 import { classifyImageSrc, imageHost } from './markdown-image';
-import { dropHidden } from './visible-controls';
 
 // The Markdown renderer shared by every surface (chat replies, the Diary, Space pages, research reports).
 // It was part of components/DiaryModal.tsx; the modal itself is classic-only.
@@ -28,7 +27,7 @@ function CodeBlock({ code, lang, tools }: { code: string; lang: string; tools?: 
         <button
           type="button"
           onClick={() => {
-            void navigator.clipboard?.writeText(dropHidden(code)).then(
+            void navigator.clipboard?.writeText(code).then(
               () => { setCopied(true); setTimeout(() => setCopied(false), 1200); },
               () => undefined,
             );
