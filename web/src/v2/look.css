@@ -1,5 +1,6 @@
 /* Every value of the new look, and the only place for one: tones, sizes, corners, spaces, speeds (UI lead, 29 Dec 2026). The look grows in a loop of its own; taking a portion of it over
    means changing values here. No page and no part of the new look holds a value itself (tests/client/v2-her-button.test.cjs). Sizes are in rem, colours come from the theme.
+   Shapes are today's (his words, 29 Dec 2026, 5:30 PM: "the ui on the current build is much sleeker still"): the app's corners, bare signs, solid grounds.
    Each part has its own section; a value two parts share stands at the top. */
 :root {
   /* Tones. There are no outlines: things are told apart by tone. Parts of the letters' colour in the page's, so they are steps on every theme, true black included.
@@ -14,6 +15,8 @@
 
   /* The five buttons (components/HerButton.tsx) */
   --look-button: var(--tone-2);
+  --look-button-round: transparent;
+  --look-button-round-fg: var(--text-muted);
   --look-button-over: var(--tone-3);
   --look-button-go: var(--accent);
   --look-button-go-fg: var(--accent-fg);
@@ -23,9 +26,10 @@
   --look-button-weight: 600;
   --look-button-line: 1.25;
   --look-button-gap: .5rem;
-  --look-button-pad: .375rem 1.125rem;
+  --look-button-pad: .375rem 1rem;
   --look-button-off: .5;
   --look-button-over-go: .9;
   --look-button-under: .25rem;
-  --radius-look-button: var(--radius-full);
+  --radius-look-button: var(--radius-lg);
+  --radius-look-button-alone: var(--radius-full);
 }
