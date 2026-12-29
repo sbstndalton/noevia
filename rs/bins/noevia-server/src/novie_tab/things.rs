@@ -8,7 +8,7 @@
 
 use super::door::{self, Ask, Code, Event, Id, Pass, Refusal, Time, Words};
 use super::{bad_request, need, ok, only, place, Reply, Settings};
-use crate::reply;
+use crate::{egress, reply};
 use axum::body::Body;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -646,10 +646,21 @@ pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
         return Err(Refusal::code(Code::TooLarge));
     }
     let action = parse_post(&read.bytes)?;
-    let _place = place(&settings.shorts).await?;
+    let permit = place(&settings.shorts).await?;
+    // Its own task: hyper drops a request's future with its connection, and a tick made just before the app was closed
+    // would be lost between the reading and the saving.
+    let settings = settings.clone();
+    let task = egress::spawn_in_context(async move {
+        let _place = permit;
+        save(&settings, &pass, action).await
+    });
+    task.await.unwrap_or(Err(Refusal::Lost))
+}
+
+async fn save(settings: &Settings, pass: &Pass, action: ThingAction) -> Reply {
     let (req_id, base, is_back, ask) = match action {
         ThingAction::Set { thing, base, set } => {
-            let now = present(settings, &pass, &thing).await?;
+            let now = present(settings, pass, &thing).await?;
             if now.rev != base {
                 return Ok(changed(&now));
             }

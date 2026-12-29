@@ -531,9 +531,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
           if (!plain(item) || !fits(item, { text: (x) => oneLine(x, 200), done: (x) => typeof x === 'boolean' }, lacks('whose') ? {} : { whose: () => true })) throw new Problem('bad_thing');
           const kept = prev[i], mark = item.whose === 'both' ? undefined : item.whose;
           // On a line that is there he changes neither its words nor its mark (nothing said of it: it stays), and ticks it only when it is his or
-          // theirs together. One he adds is his or theirs together, and one that is only his doesn't start ticked.
+          // theirs together. One he adds is his or theirs together, ticked or not.
           if (kept ? item.text !== kept.text || (mark !== undefined && JSON.stringify(mark) !== JSON.stringify(kept.whose)) || (item.done !== kept.done && ![undefined, 'him'].includes(kept.whose))
-            : ![undefined, 'him'].includes(mark) || (mark === 'him' && item.done)) throw new Problem('bad_thing');
+            : ![undefined, 'him'].includes(mark)) throw new Problem('bad_thing');
         }
         nextValues[name] = next.map(({ text: t, done: d, whose }, i) => { const mark = prev[i] ? prev[i].whose : whose === 'both' ? undefined : whose; return { text: t, done: d, ...(mark === undefined ? {} : { whose: mark }) }; });
       }
@@ -618,6 +618,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what === 'file') return takeFile(rest, out, done, fail);
+      // A door that takes a moment: only then can a page be closed in between.
+      if (what === 'thing' && door.slowThing) { setTimeout(() => { try { for (const a of answers.thing(rest)) out(a); out({ event: 'end' }); done(); } catch (e) { fail(e); } }, door.slowThing); return; }
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
       needPass(rest);
       if (Buffer.byteLength(rest.text) > 65536) throw new Problem('too_large');
@@ -667,7 +669,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'slowThing']) if (k in what) door[k] = what[k];
     if (what.forget) door.passes.clear();
     if (what.forgetPages) pages.clear();
     if (what.forgetFiles) files.clear();

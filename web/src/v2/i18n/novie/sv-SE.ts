@@ -281,6 +281,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Bara min",
   "novie.thing.notHis": "Du kan inte längre bocka av den här raden. Sparades inte: {items}",
   "novie.thing.refused": "Det godtogs inte. Sparades inte: {change}",
+  "novie.thing.unsent": "Anslutningen bröts. Sparades inte: {change}",
   "novie.steps.count.one": "{count} steg",
   "novie.steps.count.other": "{count} steg",
   "novie.steps.none": "Inga steg: hon bara svarade.",

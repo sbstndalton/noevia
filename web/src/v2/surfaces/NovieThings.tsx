@@ -359,8 +359,8 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
                     t(
                       conflict.kind === 'uncertain'
                         ? 'novie.thing.uncertain'
-                        : conflict.kind === 'refused'
-                          ? 'novie.thing.refused'
+                        : conflict.kind === 'refused' || conflict.kind === 'unsent'
+                          ? conflict.kind === 'refused' ? 'novie.thing.refused' : 'novie.thing.unsent'
                           : conflict.by === 'him'
                             ? 'novie.thing.changedHim'
                             : 'novie.thing.changed',

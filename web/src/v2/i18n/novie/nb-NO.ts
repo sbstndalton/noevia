@@ -281,6 +281,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Bare min",
   "novie.thing.notHis": "Du kan ikke lenger krysse av denne linjen. Ikke lagret: {items}",
   "novie.thing.refused": "Det ble ikke godtatt. Ikke lagret: {change}",
+  "novie.thing.unsent": "Forbindelsen ble brutt. Ikke lagret: {change}",
   "novie.steps.count.one": "{count} steg",
   "novie.steps.count.other": "{count} steg",
   "novie.steps.none": "Ingen steg: hun bare svarte.",

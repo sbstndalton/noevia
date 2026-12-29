@@ -1274,6 +1274,8 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
         })];
         const curDoor = () => versions[versions.length - 1];
         const everSavedAdds = new Set();
+        /** Lines that he himself has added and that were saved: each stands there once. */
+        const hisSaved = new Set();
         const hisAdds = new Set();
         const uncertainAdds = new Map();
         /** Every tick and untick he has asked for, as "text:state" (for the "touch only what he asked for" check). */
@@ -1438,8 +1440,9 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
                     if (nextItems[i]?.text !== it.text) untouched.push(`"${it.text}" was rewritten or moved in rev ${cur.rev}`);
                     else if (nextItems[i].done !== it.done && !hisTicks.has(`${it.text}:${nextItems[i].done}`)) untouched.push(`"${it.text}" was set to ${nextItems[i].done} in rev ${cur.rev}, which he never asked for`);
                   });
+                  for (const it of nextItems.slice(cur.values.items.length)) if (hisSaved.has(it.text) && cur.values.items.some((x) => x.text === it.text)) untouched.push(`"${it.text}" stands there already and was added again in rev ${cur.rev}`);
+                  for (const it of nextItems.slice(cur.values.items.length)) hisSaved.add(it.text);
                   for (const it of nextItems.slice(cur.values.items.length)) if (!hisAdds.has(it.text)) untouched.push(`"${it.text}" came back, and he didn't add it`);
-                  for (const it of nextItems.slice(cur.values.items.length)) if (it.whose === 'him' && it.done) untouched.push(`"${it.text}" is new and only his, and started ticked`);
                   for (const it of nextItems.slice(cur.values.items.length)) if (hisAdds.has(it.text) && it.whose !== (hisMine.get(it.text) ? 'him' : undefined)) untouched.push(`"${it.text}" lost its mark, or got one`);
                   for (const it of nextItems) {
                     if (hisAdds.has(it.text)) everSavedAdds.add(it.text);
@@ -1526,7 +1529,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
           } else if (action === 6) {
             const c = store.snapshot().conflicts.h_q7m2x9k4ta;
             if (c?.canRepeat) {
-              const prevOps = c.ops;
+              const prevOps = c.ops, before = new Map(lastWantedTick);
               store.repeatConflict('h_q7m2x9k4ta');
               const afterC = store.snapshot().conflicts.h_q7m2x9k4ta;
               // What can't be made again stays as it was: gone from the list, or not his line any more.
@@ -1539,11 +1542,12 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
                     lastWantedTick.set(op.text, {
                       want,
                       askedAtRev: curDoor().rev,
-                      savedAfter: false,
+                      // Saved already, and only the answer was lost: then making it again changes nothing.
+                      savedAfter: before.get(op.text)?.want === want && before.get(op.text).uncertainAtRev !== null && before.get(op.text).savedAfter,
                       dismissed: false,
                       undidSelf: false,
                       undoneByBack: false,
-                      uncertainAtRev: null,
+                      uncertainAtRev: before.get(op.text)?.want === want ? before.get(op.text).uncertainAtRev : null,
                     });
                   }
                 }
@@ -1790,7 +1794,7 @@ test('REVIEW-3 #2 (R2_PROBE2A & R2_PROBE2B): uncertain confirmation checks added
     await d.settle(30);
     const c = store.snapshot().conflicts.h_q7m2x9k4ta;
     assert.ok(c, 'must NOT clear uncertain [add Soil, tick Soil] when server only has unticked Soil');
-    assert.equal(c.kind, 'uncertain');
+    assert.equal(c.kind, 'unsent', 'his tick never went out; the line itself stands there');
     assert.ok(c.ops.some((o) => o.kind === 'tick' && o.text === 'Soil'));
     store.dispose();
   });
@@ -2077,7 +2081,7 @@ test('whose: "only mine" is offered only where her side keeps it, starts at "for
     await d.settle(40);
     assert.deepEqual(at.now.values.items.slice(-2), [{ text: 'Paint', done: false }, { text: 'Present', done: false, whose: 'him' }], 'the next one starts at "for both"');
 
-    // Added and ticked in one go: the line is saved first, then his tick.
+    // Added and ticked in one go, behind another one: in one save.
     const sent = at.posts.length;
     hold = new Promise((r) => { go = r; });
     await d.act(async () => {
@@ -2088,7 +2092,7 @@ test('whose: "only mine" is offered only where her side keeps it, starts at "for
       go(); hold = null;
     });
     await d.settle(60);
-    assert.deepEqual(at.posts.slice(sent).map((b) => { const x = b.set.items.at(-1); return `${x.text} ${x.done}`; }), ['Glue false', 'Tape false', 'Tape true']);
+    assert.deepEqual(at.posts.slice(sent).map((b) => { const x = b.set.items.at(-1); return `${x.text} ${x.done}`; }), ['Glue false', 'Tape true']);
     assert.deepEqual([at.now.values.items.at(-1), store.snapshot().conflicts[T]], [{ text: 'Tape', done: true, whose: 'him' }, undefined]);
 
     // Refused: his words and his choice are back in the box, and the list shows nothing that wasn't saved.
@@ -2220,6 +2224,81 @@ test('the sheet takes its own height back when the keyboard goes, also after the
     } finally { proto.getBoundingClientRect = rect; }
     await d.act(async () => { store.closeThing(); });
     await d.settle(50);
+    store.dispose();
+  });
+});
+
+// ── After the review of #4972 ─────────────────────────────────────────────────────────────
+
+test('his line is saved but its answer is lost, and his tick on it had not gone out: made again, the line is there once, and ticked', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    for (const mine of [false, true]) {
+      let go, n = 0;
+      const { store, at, items } = await withList(d, makeSnap(), async (b, now) => {
+        if (b.base !== now.now.rev) return jsonRes({ changed: true, ...now.now }, 409);
+        if ((n += 1) > 1) return b.set.items;
+        await new Promise((r) => { go = r; });
+        now.now = { ...now.now, rev: 2, by: 'him', back: true, values: { items: b.set.items } };
+        return new Error('line broke');
+      });
+      await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+      await d.act(async () => { store.setMine(T, 'items', mine); store.addItem(T, 'items', 'Card'); });
+      await d.act(async () => { store.toggle(T, 'items', items().length - 1); go(); });
+      await d.settle(40);
+      assert.equal(d.q('[data-novie-thing-conflict="unsent"] p').textContent, 'The connection broke. Not saved: ticked “Card”', 'the line stands there, only his tick is missing');
+      await d.act(async () => { store.repeatConflict(T); });
+      await d.settle(40);
+      assert.deepEqual(at.now.values.items.filter((x) => x.text === 'Card'), [{ text: 'Card', done: true, ...(mine ? { whose: 'him' } : {}) }]);
+      assert.equal(store.snapshot().conflicts[T], undefined);
+      store.dispose();
+    }
+  });
+});
+
+test('made again before the page has heard that it was saved: the line is there once', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    let now = makeSnap(), posts = 0, held = null;
+    const store = new NovieThingsStore({ ...fakeClock(), fetch: async (url, init) => {
+      if (init?.method !== 'POST') { if (posts === 1) await new Promise((r) => { held = r; }); return jsonRes(now); }
+      const b = JSON.parse(init.body); posts += 1;
+      if (b.base !== now.rev) return jsonRes({ changed: true, ...now }, 409);
+      now = { ...now, rev: now.rev + 1, by: 'him', back: true, values: b.set };
+      if (posts === 1) throw new Error('line broke');
+      return jsonRes(now);
+    } });
+    store.openThing(T);
+    await d.settle(20);
+    store.addItem(T, 'items', 'Card');
+    await d.settle(20);
+    assert.equal(store.snapshot().conflicts[T].kind, 'uncertain');
+    store.repeatConflict(T); // the look at what is there is still under way
+    await d.settle(20);
+    held?.();
+    await d.settle(20);
+    assert.equal(store.snapshot().conflicts[T], undefined, 'it was saved after all, so there is nothing to make again');
+    store.repeatConflict(T);
+    await d.settle(20);
+    assert.equal(now.values.items.filter((x) => x.text === 'Card').length, 1);
+    store.dispose();
+  });
+});
+
+test('whose: the lock forgets the flag and his choice; what waited behind a refused change is called refused; a choice that can no longer be kept stays in view', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    let go;
+    const { store, items } = await withList(d, makeSnap(), async () => { await new Promise((r) => { go = r; }); return jsonRes({ event: 'error', code: 'bad_thing' }, 422); });
+    await d.mount(d.React.createElement(NovieThingHost, { store, side: true }));
+    await d.act(async () => { store.syncMarks(true); store.addItem(T, 'items', 'Card'); });
+    await d.act(async () => { store.toggle(T, 'items', 1); go(); });
+    await d.settle(30);
+    assert.deepEqual([store.snapshot().conflicts[T].kind, store.snapshot().conflicts[T].ops.map((o) => o.text), items()[1].done], ['refused', ['Screws, 5 x 60 mm'], false]);
+    await d.act(async () => { store.setMine(T, 'items', true); store.syncMarks(false); store.setInput(T, 'items', ''); });
+    assert.equal(d.qa('[data-novie-thing-for]').length, 2, 'he can still take it back');
+    await d.act(async () => { store.syncMarks(true); store.clear(); });
+    assert.deepEqual([store.snapshot().marks, store.snapshot().mine], [false, {}]);
     store.dispose();
   });
 });

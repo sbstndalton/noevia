@@ -3019,3 +3019,33 @@ async fn what_she_did_is_told_when_he_asks() {
     assert!(him.get("/history").await.json()["messages"][1]["steps"].is_null());
     assert_eq!(code(&him.get("/steps?message=m_1").await), (400, "bad_request".into()));
 }
+
+/// Two lists in one thing: what he doesn't send stays, hers too. And a tick made just before the app was closed is saved.
+#[tokio::test]
+async fn a_list_left_out_stays_and_a_closed_app_loses_no_tick() {
+    let (_data, door, him) = tab().await;
+    let hers = json!([{"text": "Paint", "done": true, "whose": "her"}, {"text": "Brush", "done": false}]);
+    door.set(json!({"openThing": {
+        "id": "h_twolists1", "title": "Shed",
+        "parts": [{"kind": "list", "name": "a"}, {"kind": "list", "name": "b"}],
+        "values": {"a": hers, "b": [{"text": "Nails", "done": false}]}
+    }}));
+    let saved = him
+        .post("/thing", json!({"thing": "h_twolists1", "base": 1, "set": {"b": [{"text": "Nails", "done": true}]}}))
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    assert_eq!(saved.json()["values"], json!({"a": hers, "b": [{"text": "Nails", "done": true}]}));
+
+    // Her door takes a moment to say what is there, and he closes the app in it.
+    door.set(json!({"slowThing": 400}));
+    let tick = him.post("/thing", json!({"thing": "h_twolists1", "base": 2, "set": {"b": [{"text": "Nails", "done": false}]}}));
+    assert!(tokio::time::timeout(Duration::from_millis(250), tick).await.is_err());
+    door.set(json!({"slowThing": 0}));
+    for _ in 0..50 {
+        if him.get("/thing?thing=h_twolists1").await.json()["rev"] == 3 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the tick is lost");
+}

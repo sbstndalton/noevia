@@ -280,6 +280,7 @@ export const EN_GB_NOVIE = {
   "novie.thing.forHim": "Only mine",
   "novie.thing.notHis": "Not your line to tick any more, so your change wasn’t saved: {items}",
   "novie.thing.refused": "That wasn’t accepted. Not saved: {change}",
+  "novie.thing.unsent": "The connection broke. Not saved: {change}",
   "novie.steps.count.one": "{count} step",
   "novie.steps.count.other": "{count} steps",
   "novie.steps.none": "No steps: she just answered.",

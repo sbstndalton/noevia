@@ -281,6 +281,7 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Rien que pour moi",
   "novie.thing.notHis": "Vous ne pouvez plus cocher cette ligne. Non enregistré : {items}",
   "novie.thing.refused": "Cela n’a pas été accepté. Non enregistré : {change}",
+  "novie.thing.unsent": "La connexion a été coupée. Non enregistré : {change}",
   "novie.steps.count.one": "{count} étape",
   "novie.steps.count.other": "{count} étapes",
   "novie.steps.none": "Aucune étape : elle a simplement répondu.",

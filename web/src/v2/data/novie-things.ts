@@ -53,8 +53,8 @@ export interface PendingOp {
 }
 
 export interface ThingConflict {
-  /** `refused`: the change was turned down as it was, and nobody else had to do with it. */
-  kind: 'changed' | 'uncertain' | 'refused';
+  /** `refused`: the change was turned down as it was, and nobody else had to do with it. `unsent`: the line broke on another change, and this one never went out. */
+  kind: 'changed' | 'uncertain' | 'refused' | 'unsent';
   /** Who saved the newer version when kind === 'changed' ('her' or 'him' from another device). */
   by?: 'him' | 'her';
   baseRev: number;
@@ -150,6 +150,8 @@ interface MyChange {
   conflictBy?: 'him' | 'her';
   blocked?: BlockReason;
   sentBaseRev?: number;
+  /** It went out against this version and no answer came, so it may be saved, also after he has made it again. */
+  maybeSince?: number;
 }
 
 interface ListCore {
@@ -304,54 +306,12 @@ function applyChanges(changes: MyChange[], baseValues: Record<string, ListItem[]
   return { values, meta, addedAt, blocked };
 }
 
-/** True when every uncertain non-back change in `batch` is already confirmed in a newer snapshot `snap`. */
-function uncertainBatchConfirmed(
-  batch: MyChange[],
-  sentBaseRev: number,
-  baseValues: Record<string, ListItem[]> | undefined,
-  snap: ThingSnapshot,
-): boolean {
-  if (snap.rev <= sentBaseRev) return false;
-  // Fast exact path: single rev advance matches the exact values we sent for all touched parts.
-  if (baseValues && snap.rev === sentBaseRev + 1) {
-    const applied = applyChanges(batch, baseValues, sentBaseRev);
-    const touched: Record<string, ListItem[]> = {};
-    for (const c of batch) if (c.part && applied.values[c.part]) touched[c.part] = applied.values[c.part]!;
-    if (Object.keys(touched).length > 0 && partsMatch(snap.values, touched)) return true;
-  }
-  // General path (another change may have landed right after ours): check each added item and each base tick.
-  const added = new Map<number, { part: string; text: string; done: boolean; mine: boolean }>();
-  for (const c of batch) {
-    if (c.kind === 'add') added.set(c.id, { part: c.part, text: c.text, done: false, mine: !!c.mine });
-    else if ((c.kind === 'tick' || c.kind === 'untick') && c.addedChangeId !== undefined) {
-      const entry = added.get(c.addedChangeId);
-      if (!entry) return false;
-      entry.done = c.kind === 'tick';
-    }
-  }
-  for (const want of added.values()) {
-    // Only his must stand there as his. One for both counts under any mark: she may have taken it over since.
-    const same = (it: { text: string; done: boolean }, mine: boolean) => it.text === want.text && it.done === want.done && (!want.mine || mine);
-    const need = [...added.values()].filter((e) => e.part === want.part && same(e, e.mine)).length;
-    const standing = (list: ListItem[] | undefined) => (list ?? []).filter((it) => same(it, it.whose === 'him')).length;
-    if (standing(snap.values[want.part]) < standing(baseValues?.[want.part]) + need) return false;
-  }
-  // Check the LAST desired state for each base item tick/untick (so [tick, untick] does not stay stuck uncertain).
-  const lastBaseTick = new Map<string, MyChange>();
-  for (const c of batch) {
-    if ((c.kind !== 'tick' && c.kind !== 'untick') || c.addedChangeId !== undefined) continue;
-    const key = `${c.part}\0${c.origIndex ?? ''}\0${c.text}`;
-    lastBaseTick.set(key, c);
-  }
-  if (added.size === 0 && lastBaseTick.size === 0) return false;
-  for (const c of lastBaseTick.values()) {
-    const curList = snap.values[c.part];
-    if (!curList) return false;
-    const idx = resolveTickIndex(c.text, c.origIndex, c.origBaseTexts ?? [], curList.map((it) => it.text));
-    if (typeof idx !== 'number') return false;
-    if (curList[idx]!.done !== (c.kind === 'tick')) return false;
-  }
-  return true;
+/** True when `snap` is exactly what was sent, and nothing came in between: then the whole batch is saved, also where two lines have the same words. */
+function isWhatWasSent(batch: MyChange[], base: number, baseValues: Record<string, ListItem[]> | undefined, snap: ThingSnapshot): boolean {
+  if (!baseValues || snap.rev !== base + 1) return false;
+  const applied = applyChanges(batch, baseValues, base);
+  if (applied.blocked.size > 0) return false;
+  return batch.every((c) => listsEqual(snap.values[c.part], applied.values[c.part]));
 }
 
 /** Derives the UI conflict object purely from the `'unsaved'` changes still in `core.mine`. */
@@ -371,7 +331,8 @@ function deriveConflict(core: ListCore): ThingConflict | undefined {
   const full = unsaved.some((c) => c.blocked === 'full');
   const canRepeat = unsaved.some((c) => c.kind !== 'back' && !c.blocked);
   const lastWithReason = [...unsaved].reverse().find((c) => c.reason);
-  const kind: UnsavedReason = lastWithReason?.reason ?? 'changed';
+  // What may be saved is never called unsaved.
+  const kind: UnsavedReason = unsaved.some((c) => c.reason === 'uncertain') ? 'uncertain' : lastWithReason?.reason ?? 'changed';
   const by = kind === 'changed' ? lastWithReason?.conflictBy : undefined;
   const baseRev = unsaved[0]!.sentBaseRev ?? unsaved[0]!.builtAtRev;
   return {
@@ -638,6 +599,7 @@ export class NovieThingsStore {
       const pinned = new Set<number>([core.server.rev]);
       for (const c of core.mine) {
         pinned.add(c.builtAtRev);
+        if (c.maybeSince !== undefined) pinned.add(c.maybeSince);
         if (c.sentBaseRev !== undefined) pinned.add(c.sentBaseRev);
       }
       const evictable = [...core.knownValues.keys()].filter((r) => !pinned.has(r)).sort((a, b) => a - b);
@@ -700,9 +662,28 @@ export class NovieThingsStore {
     }
   }
 
+  /** His line stands there after all: a tick on it that hasn't gone out belongs to that line now, not to one that is still to be added. */
+  private placeTicks(core: ListCore, snap: ThingSnapshot, confirmed: Set<number>): void {
+    const below = new Map<string, number>();
+    for (const add of core.mine.filter((c) => c.kind === 'add' && confirmed.has(c.id)).reverse()) {
+      const list = snap.values[add.part] ?? [];
+      let at = (below.get(add.part) ?? list.length) - 1;
+      while (at >= 0 && list[at]!.text !== add.text) at -= 1;
+      if (at < 0) continue;
+      below.set(add.part, at);
+      for (const c of core.mine) {
+        if (c.addedChangeId !== add.id) continue;
+        c.addedChangeId = undefined;
+        c.origBaseRev = snap.rev;
+        c.origIndex = at;
+        c.origBaseTexts = list.map((it) => it.text);
+      }
+    }
+  }
+
   /** Resolves uncertain changes in `core.mine` once a newer snapshot proves they really landed on the door. */
   private reconcileUncertain(core: ListCore, snap: ThingSnapshot): void {
-    const uncertain = core.mine.filter((c) => c.status === 'unsaved' && c.reason === 'uncertain');
+    const uncertain = core.mine.filter((c) => c.status === 'unsaved' && (c.reason === 'uncertain' || c.maybeSince !== undefined));
     if (uncertain.length === 0) return;
 
     const confirmedIds = new Set<number>();
@@ -714,19 +695,30 @@ export class NovieThingsStore {
         confirmedIds.add(c.id);
       }
     }
-    // Check uncertain non-back edits grouped by their sentBaseRev.
-    const groups = new Map<number, MyChange[]>();
-    for (const c of uncertain) {
-      if (c.kind === 'back') continue;
-      const base = c.sentBaseRev ?? c.builtAtRev;
-      const arr = groups.get(base) ?? [];
-      arr.push(c);
-      groups.set(base, arr);
+    const since = (c: MyChange) => c.maybeSince ?? c.sentBaseRev ?? c.builtAtRev;
+    const open = uncertain.filter((c) => c.kind !== 'back' && snap.rev > since(c));
+    for (const base of new Set(open.filter((c) => c.maybeSince === undefined).map(since))) {
+      const batch = open.filter((c) => c.maybeSince === undefined && since(c) === base);
+      if (isWhatWasSent(batch, base, core.knownValues.get(base), snap)) for (const c of batch) confirmedIds.add(c.id);
     }
-    for (const [baseRev, batch] of groups) {
-      if (uncertainBatchConfirmed(batch, baseRev, core.knownValues.get(baseRev), snap)) {
-        for (const c of batch) confirmedIds.add(c.id);
-      }
+    // Otherwise each by itself. First his lines: one that stands there is saved, whatever became of his tick on it, and must not be added again. Only his must stand there as
+    // his; one for both counts under any mark, she may have taken it over since.
+    const counted: MyChange[] = open.filter((c) => c.kind === 'add' && confirmedIds.has(c.id));
+    for (const add of open) {
+      if (add.kind !== 'add' || confirmedIds.has(add.id)) continue;
+      const standing = (list: ListItem[] | undefined) => (list ?? []).filter((it) => it.text === add.text && (!add.mine || it.whose === 'him')).length;
+      const others = counted.filter((c) => c.part === add.part && c.text === add.text && (!add.mine || c.mine)).length;
+      if (standing(snap.values[add.part]) - standing(core.knownValues.get(since(add))?.[add.part]) <= others) continue;
+      counted.push(add);
+      confirmedIds.add(add.id);
+    }
+    this.placeTicks(core, snap, confirmedIds);
+    // Then his ticks: what counts for each line is the last state he wanted there.
+    const lineOf = (c: MyChange) => resolveTickIndex(c.text, c.origIndex, c.origBaseTexts ?? [], (snap.values[c.part] ?? []).map((it) => it.text));
+    const ticks = open.filter((c) => c.kind !== 'add' && c.addedChangeId === undefined && !confirmedIds.has(c.id)).map((c) => ({ c, at: lineOf(c) }));
+    for (const { c, at } of ticks) {
+      const wanted = ticks.filter((x) => x.c.part === c.part && x.at === at).at(-1)!.c.kind === 'tick';
+      if (typeof at === 'number' && snap.values[c.part]![at]!.done === wanted) confirmedIds.add(c.id);
     }
     if (confirmedIds.size > 0) {
       core.mine = core.mine.filter((c) => !confirmedIds.has(c.id));
@@ -959,8 +951,10 @@ export class NovieThingsStore {
   repeatConflict(thingId: string): void {
     const core = this.cores.get(thingId);
     if (!core) return;
+    // The version that has it already can have come while it was still on its way.
+    this.reconcileUncertain(core, core.server);
     const candidates = core.mine.filter((c) => c.status === 'unsaved' && c.kind !== 'back' && !c.blocked);
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) { this.syncDerived(); return; }
 
     const applied = applyChanges(candidates, core.server.values, core.server.rev);
     const requeued: MyChange[] = [];
@@ -970,6 +964,7 @@ export class NovieThingsStore {
         c.blocked = reason;
       } else {
         c.status = 'queued';
+        if (c.reason === 'uncertain') c.maybeSince ??= c.sentBaseRev ?? c.builtAtRev;
         c.builtAtRev = core.server.rev;
         c.reason = undefined;
         c.conflictBy = undefined;
@@ -1105,8 +1100,6 @@ export class NovieThingsStore {
         for (let i = firstIdx; i < core.mine.length; i += 1) {
           const c = core.mine[i]!;
           if (c.status !== 'queued' || c.kind === 'back' || c.builtAtRev !== baseRev) break;
-          // A new line that is only his never starts ticked: his tick on it follows once the line is saved.
-          if (c.addedChangeId !== undefined && batch.some((b) => b.id === c.addedChangeId && b.mine)) break;
           batch.push(c);
         }
         const baseValues = core.knownValues.get(baseRev) ?? core.server.values;
@@ -1275,8 +1268,9 @@ export class NovieThingsStore {
   private markActiveUnsaved(core: ListCore, reason: UnsavedReason, conflictBy: 'him' | 'her' | undefined, baseRev: number): void {
     for (const c of core.mine) {
       if (c.status === 'sending' || c.status === 'queued') {
+        // The line broke before this one went out: that is known.
+        c.reason = reason === 'uncertain' && c.status === 'queued' ? 'unsent' : reason;
         c.status = 'unsaved';
-        c.reason = reason;
         c.conflictBy = conflictBy;
         c.sentBaseRev = baseRev;
       }

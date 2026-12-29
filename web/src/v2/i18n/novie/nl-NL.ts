@@ -281,6 +281,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Alleen van mij",
   "novie.thing.notHis": "Je kunt deze regel niet meer aanvinken. Niet opgeslagen: {items}",
   "novie.thing.refused": "Dat is niet aangenomen. Niet opgeslagen: {change}",
+  "novie.thing.unsent": "De verbinding viel weg. Niet opgeslagen: {change}",
   "novie.steps.count.one": "{count} stap",
   "novie.steps.count.other": "{count} stappen",
   "novie.steps.none": "Geen stappen: ze gaf gewoon antwoord.",
