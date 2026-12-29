@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { AnswerGuard, pressedAgo, type AnswerKind } from '../lib/answer-guard';
 
-/** A press on an answer leaves the focus where he is writing: or a phone's keyboard goes, the page moves with it, and the button isn't under his finger any more. Only `mousedown` moves
- *  the focus, also after a touch; the touch itself stays as it is, so that a finger can scroll from here. */
+/** A press on an answer leaves the focus where he is writing, or a phone's keyboard goes and the page moves. Only `mousedown` moves the focus, also after a touch; the touch itself stays as it
+ *  is, so that a finger can scroll from here. */
 export function keepWriting(e: { preventDefault: () => void }) { if (isWriting()) e.preventDefault(); }
 /** Whether a text field has the focus. What would put it somewhere else after a press asks first. */
 export const isWriting = (): boolean => !!document.activeElement?.matches('textarea, input:not([type="button"], [type="submit"], [type="checkbox"], [type="radio"], [type="range"]), [contenteditable]:not([contenteditable="false"])');

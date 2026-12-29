@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
-// He is writing to Novie, the keyboard is open, and she asks. A press on an answer must leave the focus in his box: or the keyboard goes, the page moves, and the button isn't where his
-// finger is (use-armed.ts). What he was writing stays; the keyboard's own way, a screen reader's click and a finger that scrolls from the button on work as before. The phone's keyboard is
-// imitated: it takes room as long as his box has the focus. What a real one does, and when, only a real phone shows. Chromium, or QA_ENGINE=webkit. The made-up door only.
+// He is writing to Novie, the keyboard is open, and she asks. A press on a button of her card must leave the focus in his box, or the keyboard goes (use-armed.ts). What he was writing stays; the
+// keyboard's own way, a screen reader's click and a finger that scrolls from the button on work as before. The phone's keyboard is imitated: the visible part is smaller while his box has the focus,
+// and 250 ms after it has lost it the page is told, through its own public/viewport.js. (Told in the same moment, the page moved under the finger and presses were lost that no phone would lose.)
+// What a real keyboard does, and when, only a real phone shows. Chromium, or QA_ENGINE=webkit. The made-up door only.
 //   npm run build && node qa/v2-allow-keyboard.cjs
 const path = require('node:path'), crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -45,11 +46,12 @@ async function one(browser, touch) {
       window.PublicKeyCredential ??= function PublicKeyCredential() {};
       const get = async (o) => { const [said, data, sig] = await window.qaSign(text(o.publicKey.challenge)); return { id, rawId: bytes(id), type: 'public-key', authenticatorAttachment: 'platform', getClientExtensionResults: () => ({}), response: { clientDataJSON: bytes(said), authenticatorData: bytes(data), signature: bytes(sig), userHandle: null } }; };
       Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get } });
-      // The keyboard: there while the box has the focus.
-      const real = window.visualViewport; let left = 0;
-      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (left ? new Proxy(real, { get: (v, k) => (k === 'height' ? left : typeof v[k] === 'function' ? v[k].bind(v) : v[k]) }) : real) });
-      const keys = (px) => { left = px; document.documentElement.toggleAttribute('data-short-viewport', (px || innerHeight) <= 550); real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport')); };
-      document.addEventListener('focusin', (e) => { if (e.target.matches('[data-novie-box]')) keys(520); }); document.addEventListener('focusout', (e) => { if (e.target.matches('[data-novie-box]')) keys(0); });
+      // The keyboard: there while the box has the focus, and gone a quarter of a second after.
+      const real = window.visualViewport; let left = 0, going = 0;
+      const seen = new Proxy(real, { get: (v, k) => (k === 'height' && left ? left : typeof v[k] === 'function' ? v[k].bind(v) : v[k]) });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => seen });
+      const keys = (px) => { left = px; real.dispatchEvent(new Event('resize')); };
+      document.addEventListener('focusin', (e) => { if (e.target.matches('[data-novie-box]')) { clearTimeout(going); keys(520); } }); document.addEventListener('focusout', (e) => { if (e.target.matches('[data-novie-box]')) going = setTimeout(() => keys(0), 250); });
       // Where the button stood when the finger came down, and when the click came.
       window.qaPress = []; for (const type of ['pointerdown', 'click']) document.addEventListener(type, (e) => { const b = e.target.closest?.('button'); window.qaPress.push([type, b && Math.round(b.getBoundingClientRect().y), document.activeElement?.matches('[data-novie-box]') ?? false]); }, true);
       // The passkey window stands open for as long as the test says.
