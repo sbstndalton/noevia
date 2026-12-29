@@ -111,19 +111,23 @@ const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringi
 const stepOf = (v: unknown, i: number): { text: string; doneWhen: string } => (isObject(v) && typeof v.do === 'string' && (v.done_when === undefined || typeof v.done_when === 'string') && (v.n === undefined || v.n === i + 1) && Object.keys(v).every((k) => ['n', 'do', 'done_when'].includes(k))
   ? { text: v.do, doneWhen: v.done_when ?? '' } : { text: asText(v), doneWhen: '' });
 
+const isPlanField = (name: string): boolean => (PLAN_FIELDS as readonly string[]).includes(name);
+/** Nothing, as it came: `[]`, `{}`, `""` or `null`. */
+const emptyText = (v: unknown): string => JSON.stringify(v) ?? 'null';
 function fieldsOf(plan: unknown): [string, unknown][] {
   if (!isObject(plan)) return [];
   // A record around the plan (`{ plan, planHash }`): the plan's own fields first, then what else it says.
   const { plan: inner, ...around } = plan;
   return isObject(inner) ? [...Object.entries(inner), ...Object.entries(around)] : Object.entries(plan);
 }
-/** A plan, field by field. Every field that is not empty is here, also an unknown one or one of another shape: he approves nothing that he cannot read. */
+/** A plan, field by field. Every field that is not empty is here, also an unknown one or one of another shape; an unknown one also when it is empty, for its name can say something: he approves
+ *  nothing that he cannot read. */
 export function planParts(plan: unknown): PlanPart[] {
   const fields = fieldsOf(plan);
   const known = (k: string) => { const at = (PLAN_FIELDS as readonly string[]).indexOf(k); return at < 0 ? PLAN_FIELDS.length : at; };
-  return fields.filter(([, v]) => !isEmpty(v)).sort(([a], [b]) => known(a) - known(b)).map(([k, v]) => ({
-    field: known(k) < PLAN_FIELDS.length ? (k as PlanField) : null, name: k, list: Array.isArray(v),
-    items: Array.isArray(v) ? v.map((x, i) => (k === 'steps' ? stepOf(x, i) : { text: asText(x), doneWhen: '' })) : [{ text: asText(v), doneWhen: '' }],
+  return fields.filter(([k, v]) => !isEmpty(v) || !isPlanField(k)).sort(([a], [b]) => known(a) - known(b)).map(([k, v]) => ({
+    field: known(k) < PLAN_FIELDS.length ? (k as PlanField) : null, name: k, list: Array.isArray(v) && v.length > 0,
+    items: Array.isArray(v) && v.length > 0 ? v.map((x, i) => (k === 'steps' ? stepOf(x, i) : { text: asText(x), doneWhen: '' })) : [{ text: isEmpty(v) ? emptyText(v) : asText(v), doneWhen: '' }],
   }));
 }
 /** What makes it a plan at all: something it is for, or something to do. */
@@ -131,26 +135,39 @@ export const isPlan = (plan: unknown): boolean => planParts(plan).some((p) => p.
 
 /** `planHashOf` (code-pipeline brief.rs): a sha256. */
 const HASH = /^[0-9a-f]{64}$/;
-/** What else the request for a plan carries. `open`: what the plan above it doesn't say, each under its name, to be read like the plan itself. `repeats`: what may stay folded. */
-export interface BesidePlan { open: [string, string][]; repeats: unknown }
-/** The rule of the task card and of the Code tab (Security, Dec 29, 2026): what he allows is never folded away. Only what is exactly in the plan that he reads counts as a repeat: a field
- *  with the same value, the titles of the steps as the server lists them (all of them, in their order), and the plan's own hash. In any doubt it stands open: another order, another shape, a
- *  name the plan doesn't have. */
+/** One thing that a plan's request says and the plan doesn't, or not in the same way. `steps`: its lines, when they are nothing but plain texts. */
+export interface Beside { name: string; text: string; steps: string[] | null }
+/** What else the request for a plan carries. `open`: to be read like the plan itself. `repeats`: what may stay folded. */
+export interface BesidePlan { open: Beside[]; repeats: unknown }
+const PLAN_TITLE = 'Approve the plan'; // the server's (pipeline.rs `plan_card`)
+/** The only fields of the request that may be left out: whose it is, what the card shows in a place of its own, and what only helps to show a path. Everything else stands open, known to this
+ *  page or not. */
+const LEFT_OUT = ['id', 'taskId', 'action', 'kind', 'plan', 'arguments', 'reason', 'asleep', 'workspace', 'placed'];
+/** And what the server sends empty with every plan: a plan runs nothing and changes no file. With anything in it, it stands open. */
+const EMPTY_TODAY = ['command', 'paths', 'diff'];
+const beside = (name: string, v: unknown): Beside => ({
+  name, text: isEmpty(v) ? emptyText(v) : asText(v),
+  // A text that a list would show as another one (a space at its end, a line break) stays as it came.
+  steps: name === 'steps' && Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && x !== '' && x === x.trim() && !/[\r\n\t]/.test(x)) ? (v as string[]) : null,
+});
+/** The rule of the task card and of the Code tab (Security, Dec 29, 2026): what he allows is never folded away or left out. Only what is exactly in the plan that he reads counts as a repeat: a
+ *  field with the same value, the titles of the steps as the server lists them (all of them, in their order), and the plan's own hash. In any doubt it stands open: another order, another
+ *  shape, a name the plan doesn't have, a field of the request that this page doesn't know. */
 export function besidePlan(a: CodeApproval): BesidePlan {
+  const open = Object.entries(a).filter(([k, v]) => !LEFT_OUT.includes(k) && !(k === 'title' && v === PLAN_TITLE) && !(EMPTY_TODAY.includes(k) && isEmpty(v)))
+    .map(([k, v]) => beside(k, v));
+  const call = a.arguments;
   // Without a plan the call itself is drawn in its place, and nothing can be allowed.
-  if (!isPlan(a.plan)) return { open: [], repeats: a.arguments };
+  if (!isPlan(a.plan)) return { open, repeats: call };
   const drawn = fieldsOf(a.plan), same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
   const says = (name: string, v: unknown): boolean => {
-    if (name === 'planHash') return typeof v === 'string' && HASH.test(v);
     const own = drawn.filter(([k]) => k === name).map(([, x]) => x);
+    if (name === 'planHash') return typeof v === 'string' && HASH.test(v) && own.every((x) => x === v);
     if (own.some((x) => same(x, v))) return true;
-    if (isEmpty(v)) return (PLAN_FIELDS as readonly string[]).includes(name) && own.every(isEmpty);
+    if (isEmpty(v)) return isPlanField(name) && own.every(isEmpty);
     return name === 'steps' && Array.isArray(v) && own.some((x) => Array.isArray(x) && x.length === v.length && x.every((s, i) => isObject(s) && typeof s.do === 'string' && s.do === v[i]));
   };
-  // A plan runs nothing and changes no file: if its request names a command, a change or a path all the same, it is said.
-  const open: [string, string][] = ([['command', a.command], ['diff', a.diff], ['changes', a.changes], ['notes', a.notes], ['paths', a.paths]] as [string, unknown][]).filter(([, v]) => !isEmpty(v)).map(([k, v]) => [k, asText(v)]);
-  const call = a.arguments;
-  if (!isObject(call)) return { open: isEmpty(call) ? open : [...open, ['arguments', asText(call)]], repeats: null };
+  if (!isObject(call)) return { open: isEmpty(call) ? open : [...open, beside('arguments', call)], repeats: null };
   const all = Object.entries(call), rest = all.filter(([k, v]) => !says(k, v));
-  return { open: [...open, ...rest.map(([k, v]): [string, string] => [k, isEmpty(v) ? JSON.stringify(v) ?? String(v) : asText(v)])], repeats: rest.length ? Object.fromEntries(all.filter(([k, v]) => says(k, v))) : call };
+  return { open: [...open, ...rest.map(([k, v]) => beside(k, v))], repeats: rest.length ? Object.fromEntries(all.filter(([k, v]) => says(k, v))) : call };
 }

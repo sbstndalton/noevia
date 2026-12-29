@@ -91,11 +91,11 @@ export function PlanBody({ parts }: { parts: readonly PlanPart[] }) {
   const shown = (part: PlanPart, text: string) => showDirectionControls(part.field === 'capabilities' && KNOWN_ACTIONS.has(text as CodeAction) ? actionLabel(text as CodeAction) : text);
   return (
     <>
-      {parts.map((p) => {
+      {parts.map((p, at) => {
         const name = p.field ? t(PLAN_NAME[p.field]) : showDirectionControls(p.name);
         const items = p.items.map((x, i) => <li key={i} className="whitespace-pre-wrap break-words">{shown(p, x.text)}{x.doneWhen && <span className="block text-xs text-fg-muted">{t('projects.pipe.doneWhen', { text: showDirectionControls(x.doneWhen) })}</span>}</li>);
         return (
-          <div key={p.name} data-plan-field={p.name} className="flex min-w-0 flex-col gap-0.5">
+          <div key={`${at} ${p.name}`} data-plan-field={p.name} className="flex min-w-0 flex-col gap-0.5">
             {p.list ? <><p className="font-medium">{name}</p>{p.field === 'steps' ? <ol className="flex list-decimal flex-col gap-1 pl-5">{items}</ol> : <ul className="flex list-disc flex-col gap-0.5 pl-5">{items}</ul>}</>
               : <p className="whitespace-pre-wrap break-words"><strong className="font-medium">{name}</strong> {p.items.map((x) => shown(p, x.text)).join('')}</p>}
           </div>

@@ -48,17 +48,19 @@ export function PlanApproval({ approval }: { approval: CodeApproval }) {
   // Without the plan itself the call names a part of it: shown, but not to be approved (`isWhole`).
   const parts = isPlan(approval.plan) ? planParts(approval.plan) : planParts(approval.arguments);
   const { open } = besidePlan(approval);
-  if (!parts.length) return null;
+  if (!parts.length && !open.length) return null;
   return (
     <>
-      <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>
+      {parts.length > 0 && <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>}
       {open.length > 0 && (
         <div data-plan-beside="" className="flex min-w-0 flex-col gap-2">
           <p data-beside-says="" className="text-sm font-medium text-warning">{t('projects.approval.besidePlan')}</p>
           <div className="code-parts">
-            {open.map(([field, text], i) => {
+            {open.map(({ name: field, text, steps }, i) => {
               const known = planFieldName(field), name = known ? t(known) : field;
-              return <section key={`${i} ${field}`} data-beside={field}><CodeHead name={name} /><CodeLines plain label={name} rows={plainRows(text)} /></section>;
+              return <section key={`${i} ${field}`} data-beside={field}><CodeHead name={name} />
+                {steps ? <ol aria-label={name} className="flex list-decimal flex-col gap-1 pl-5 text-sm text-fg">{steps.map((x, n) => <li key={n} className="whitespace-pre-wrap break-words">{showDirectionControls(x)}</li>)}</ol> : <CodeLines plain label={name} rows={plainRows(text)} />}
+              </section>;
             })}
           </div>
         </div>

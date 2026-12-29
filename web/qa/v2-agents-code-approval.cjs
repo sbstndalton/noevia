@@ -87,7 +87,7 @@ CASES.planMore = { ...CASES.plan, arguments: { ...CASES.plan.arguments, goal: 'F
       check((await card.locator('[data-plan-beside]').count()) === 0 && (await card.locator('details').count()) === 1, `${at} plan: its request only repeats it, and that is folded`);
       await open('planMore'); await shot('plan-more');
       const beside = card.locator('[data-plan-beside] [data-beside]');
-      check(JSON.stringify(await beside.evaluateAll((all) => all.map((x) => x.dataset.beside))) === '["goal","steps","budget"]' && (await card.locator('[data-beside="budget"] [data-line]').count()) === 120 && (await card.locator('details [data-beside]').count()) === 0, `${at} more than the plan: it stands open under it, every line`);
+      check(JSON.stringify(await beside.evaluateAll((all) => all.map((x) => x.dataset.beside))) === '["goal","steps","budget"]' && (await card.locator('[data-beside="budget"] [data-line]').count()) === 120 && (await card.locator('details [data-beside]').count()) === 0 && (await card.locator('[data-beside="steps"] ol li').count()) === 2, `${at} more than the plan: it stands open under it, every line, and the steps as a list`);
       await card.locator('[data-request-start]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(700);
       check(await allows.first().isDisabled(), `${at} more than the plan: from its start it cannot be approved`);
       await card.locator('[data-plan-beside]').evaluate((e) => e.scrollIntoView({ block: 'start' })); await p.waitForTimeout(500); await shot('plan-more-beside');
