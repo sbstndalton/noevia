@@ -325,5 +325,7 @@ export const EN_GB_NOVIE = {
   "novie.talks.back": "Back to that one",
   "novie.why.otherChat": "Another talk is open now. Nothing was sent.",
   "novie.why.changed": "You changed your words before they went out, so nothing was sent.",
+  "novie.talks.went": "Your last message went into this talk.",
+  "novie.file.leftOut": "That file was not added, because another talk was just opening. Add it again.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

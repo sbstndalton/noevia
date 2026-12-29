@@ -326,4 +326,6 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.talks.back": "Y revenir",
   "novie.why.otherChat": "Une autre conversation est ouverte. Rien n’a été envoyé.",
   "novie.why.changed": "Vous avez modifié vos mots avant leur départ, rien n’a donc été envoyé.",
+  "novie.talks.went": "Votre dernier message est allé dans cette conversation.",
+  "novie.file.leftOut": "Ce fichier n’a pas été ajouté, car une autre conversation s’ouvrait. Ajoutez-le de nouveau.",
 };

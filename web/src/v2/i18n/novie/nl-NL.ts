@@ -326,4 +326,6 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.talks.back": "Daarheen terug",
   "novie.why.otherChat": "Er is nu een ander gesprek open. Er is niets verstuurd.",
   "novie.why.changed": "Je hebt je woorden veranderd voordat ze weggingen, dus er is niets verstuurd.",
+  "novie.talks.went": "Je laatste bericht ging naar dit gesprek.",
+  "novie.file.leftOut": "Dat bestand is niet toegevoegd, omdat er net een ander gesprek openging. Voeg het opnieuw toe.",
 };

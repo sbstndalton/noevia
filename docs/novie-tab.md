@@ -193,8 +193,9 @@ open, on every page of his. `chat` in `status` names it, and the page goes by th
 - **Nothing is broken off for another talk.** While she answers, while a message of his waits, while she asks something, and while he is speaking into the box, the talk stays, and the page says why. Her door says the
   same (`busy`) when she is at something this page doesn't know of.
 - **His words and his choices go into the talk he saw when he pressed, or nowhere.** The page names it (`chat` in `POST /send`, also for a hint, and in `POST /choose`). A door with `chat_check` in `status` looks itself which
-  one is open; for an older one the server asks `status` right before, which leaves a small gap. Is it another one, the answer is `other_chat` and nothing was sent: his words stay with the talk he wrote them in, the page goes
-  along, says which talk is open now and where his words are, and one press leads back. A send that waits (for a level on its way, for what became of a broken answer) takes the words of the press and nothing else.
+  one is open; for an older one the server asks `status` right before, which leaves a small gap: a talk that another device opens in that very moment gets his message. The page says so when that talk's history proves it (his words, from the time they were under way, with the answer
+  this page has read), and never as a guess. Is it another one, the answer is `other_chat` and nothing was sent: his words stay with the talk he wrote them in, the page goes
+  along, says which talk is open now and where his words are, and one press leads back. A send that waits (for a level on its way, for what became of a broken answer) takes the words of the press and nothing else, and a second press meanwhile is the same message.
 - **While another talk is on its way** nothing can be typed, sent or said, and the page says so.
 - **What isn't sent belongs to its talk:** the words in the box with their number, files, and what he took back. It is there again when he is back, also after a reload, and the list says where something stands.
   A file still on its way stops and goes on when he is back.

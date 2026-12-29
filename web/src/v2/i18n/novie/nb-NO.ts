@@ -326,4 +326,6 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.talks.back": "Tilbake dit",
   "novie.why.otherChat": "En annen samtale er åpen nå. Ingenting ble sendt.",
   "novie.why.changed": "Du endret ordene dine før de gikk ut, så ingenting ble sendt.",
+  "novie.talks.went": "Den siste meldingen din gikk inn i denne samtalen.",
+  "novie.file.leftOut": "Filen ble ikke lagt til, fordi en annen samtale holdt på å åpnes. Legg den til igjen.",
 };
