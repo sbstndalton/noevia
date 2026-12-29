@@ -196,7 +196,7 @@ async function walk(browser, size, scheme) {
     const words = await page.evaluate(() => [localStorage, sessionStorage].map((s) => JSON.stringify(s)).join('') + document.title + location.href + document.cookie);
     check(!words.includes(WORD) && !words.includes('lemon') && !words.includes('noevia_novie_pass'), `${at}: nothing of it in the browser's stores`);
     await page.reload();
-    await page.locator('[data-novie-now]', { hasText: /^Answering · \d+:\d\d$/ }).waitFor({ timeout: 15000 });
+    await page.getByText('Still answering.').waitFor({ timeout: 15000 });
     check(await page.locator('[data-novie-him]').count() === 6, `${at}: a reload finds the chat and the running answer again`, await page.locator('[data-novie-him]').count());
     await page.locator('[data-novie-stop]').click();
     await answered(6);

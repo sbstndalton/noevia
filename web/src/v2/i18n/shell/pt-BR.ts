@@ -250,7 +250,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionFallback": "Sem título",
   "shell.workspaces.noviesPlace.loading": "Carregando captura…",
   "shell.workspaces.noviesPlace.empty": "Ainda não há nenhuma página dela aqui.",
-  "shell.workspaces.noviesPlace.invalid": "A última captura não pôde ser exibida com segurança.",
+  "shell.workspaces.noviesPlace.invalid": "A página mais recente dela não pode ser exibida com segurança.",
   "shell.workspaces.noviesPlace.stale": "A captura tem {age}",
   "shell.workspaces.noviesPlace.ageJustNow": "agora mesmo",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "há {count} min",

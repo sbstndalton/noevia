@@ -50,7 +50,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.began.said": "Novie har skrevet til deg.",
   "novie.why.noOlder": "De tidligere meldingene kom ikke. Prøv igjen senere.",
   "novie.sending": "Sender…",
-  "novie.thinking": "Hun har meldingen din.",
+  "novie.thinking": "Hun har meldingen din",
   "novie.waitsForYou": "Venter på svaret ditt",
   "novie.stillAnswering": "Svarer fortsatt. Det kommer her når hun er ferdig.",
   "novie.keptUntil": "Hun sover. Hun finner dette klokken {time}.",

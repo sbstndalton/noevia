@@ -50,7 +50,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.began.said": "Novie heeft je geschreven.",
   "novie.why.noOlder": "De eerdere berichten zijn niet binnengekomen. Probeer het later opnieuw.",
   "novie.sending": "Versturen…",
-  "novie.thinking": "Ze heeft je bericht.",
+  "novie.thinking": "Ze heeft je bericht",
   "novie.waitsForYou": "Wacht op je antwoord",
   "novie.stillAnswering": "Antwoordt nog. Het verschijnt hier als ze klaar is.",
   "novie.keptUntil": "Ze slaapt. Ze vindt dit om {time}.",

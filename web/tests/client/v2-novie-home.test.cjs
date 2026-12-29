@@ -549,7 +549,7 @@ test('the moment itself: once per load, on her page, ended by another page, the 
 
 test("without a page of hers there is no entry to it, in no menu and not in the list of apps; an old link says so, with the way back", async () => {
   const flags = { agents: true, novieTab: true, workspaceNoviesPlace: true, workspaceNovieComputer: true };
-  for (const phone of [true, false]) for (const pageState of ['missing', 'invalid', 'moonlit']) await app({ flags, phone, pageState }, async (d) => {
+  for (const phone of [true, false]) for (const pageState of ['missing', 'moonlit']) await app({ flags, phone, pageState }, async (d) => {
     if (phone) { await d.waitFor(() => d.q('main [data-menu-button]')); await d.click(d.q('main [data-menu-button]')); }
     await d.waitFor(() => d.byText('button', "Novie's computer"), { what: 'her computer' }); await d.settle(300);
     assert.doesNotMatch(d.text(), /Novie's Place/, `${phone} ${pageState}`);
@@ -563,6 +563,14 @@ test("without a page of hers there is no entry to it, in no menu and not in the 
     await d.waitFor(() => d.q('[data-snapshot-state="missing"]'), { what: 'its own place' });
     assert.match(d.text(), /There is no page of hers here yet\./); assert.equal(d.w.location.hash, '#/workspace/novies-place');
     await d.click(d.q('[data-novies-place-back]')); assert.equal(d.w.location.hash, '#/agents');
+  });
+});
+
+test('a page of hers that can not be shown keeps its entry, and her place says so', async () => {
+  const flags = { agents: true, novieTab: true, workspaceNoviesPlace: true, workspaceNovieComputer: true };
+  await app({ flags, phone: false, pageState: 'invalid' }, async (d) => {
+    await d.click(await d.waitFor(() => d.byText('button', "Novie's Place"), { what: 'the entry' }));
+    await d.waitFor(() => d.q('[data-snapshot-state="invalid"]'), { what: 'her place' }); assert.match(d.text(), /Her newest page can’t be shown safely\./); assert.ok(d.q('[data-novies-place-back]'));
   });
 });
 

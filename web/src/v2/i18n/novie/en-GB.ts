@@ -49,7 +49,7 @@ export const EN_GB_NOVIE = {
   "novie.began.said": "Novie has written to you.",
   "novie.why.noOlder": "The earlier messages didn’t come. Try again later.",
   "novie.sending": "Sending…",
-  "novie.thinking": "She has your message.",
+  "novie.thinking": "She has your message",
   "novie.waitsForYou": "Waiting for your answer",
   "novie.stillAnswering": "Still answering. It appears here when she is done.",
   "novie.keptUntil": "She’s asleep. She’ll find this at {time}.",

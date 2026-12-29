@@ -250,7 +250,7 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionFallback": "Ohne Titel",
   "shell.workspaces.noviesPlace.loading": "Momentaufnahme wird geladen…",
   "shell.workspaces.noviesPlace.empty": "Hier gibt es noch keine Seite von ihr.",
-  "shell.workspaces.noviesPlace.invalid": "Die neueste Momentaufnahme konnte nicht sicher angezeigt werden.",
+  "shell.workspaces.noviesPlace.invalid": "Ihre neueste Seite lässt sich nicht sicher anzeigen.",
   "shell.workspaces.noviesPlace.stale": "Momentaufnahme ist {age} alt",
   "shell.workspaces.noviesPlace.ageJustNow": "gerade eben",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "vor {count} Min.",

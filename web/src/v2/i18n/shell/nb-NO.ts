@@ -250,7 +250,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionFallback": "Uten tittel",
   "shell.workspaces.noviesPlace.loading": "Laster øyeblikksbilde…",
   "shell.workspaces.noviesPlace.empty": "Det er ingen side fra henne her ennå.",
-  "shell.workspaces.noviesPlace.invalid": "Det nyeste øyeblikksbildet kunne ikke vises trygt.",
+  "shell.workspaces.noviesPlace.invalid": "Den nyeste siden hennes kan ikke vises trygt.",
   "shell.workspaces.noviesPlace.stale": "Øyeblikksbildet er {age} gammelt",
   "shell.workspaces.noviesPlace.ageJustNow": "akkurat nå",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "for {count} min siden",

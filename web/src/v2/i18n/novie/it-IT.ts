@@ -50,7 +50,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.began.said": "Novie ti ha scritto.",
   "novie.why.noOlder": "I messaggi precedenti non sono arrivati. Riprova più tardi.",
   "novie.sending": "Invio…",
-  "novie.thinking": "Ha il tuo messaggio.",
+  "novie.thinking": "Ha il tuo messaggio",
   "novie.waitsForYou": "Aspetta la tua risposta",
   "novie.stillAnswering": "Sta ancora rispondendo. Apparirà qui quando avrà finito.",
   "novie.keptUntil": "Sta dormendo. Lo troverà alle {time}.",

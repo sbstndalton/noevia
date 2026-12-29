@@ -50,7 +50,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.began.said": "Novie har skrivit till dig.",
   "novie.why.noOlder": "De tidigare meddelandena kom inte. Försök igen senare.",
   "novie.sending": "Skickar…",
-  "novie.thinking": "Hon har ditt meddelande.",
+  "novie.thinking": "Hon har ditt meddelande",
   "novie.waitsForYou": "Väntar på ditt svar",
   "novie.stillAnswering": "Svarar fortfarande. Det visas här när hon är klar.",
   "novie.keptUntil": "Hon sover. Hon hittar det här klockan {time}.",

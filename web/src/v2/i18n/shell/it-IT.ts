@@ -250,7 +250,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionFallback": "Senza titolo",
   "shell.workspaces.noviesPlace.loading": "Caricamento istantanea…",
   "shell.workspaces.noviesPlace.empty": "Qui non c’è ancora nessuna sua pagina.",
-  "shell.workspaces.noviesPlace.invalid": "Impossibile mostrare in sicurezza l’ultima istantanea.",
+  "shell.workspaces.noviesPlace.invalid": "La sua pagina più recente non può essere mostrata in sicurezza.",
   "shell.workspaces.noviesPlace.stale": "L’istantanea ha {age}",
   "shell.workspaces.noviesPlace.ageJustNow": "adesso",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "{count} min fa",

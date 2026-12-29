@@ -2,7 +2,7 @@
 // Browser check and pictures of Novie's cleared menu and of the line that says what she is doing, on the stub server's made-up door.
 // - her menu: the talk, her computer, the rest; no "Earlier tasks" (their way is Settings > Agent), and "Novie's Place" only while there is a page of hers
 // - an old link to that page says that there is none, with the way back to the talk; her first page brings the entry without a reload
-// - the line under his message names her step and how long it runs; after a reload it says what the server tells: a step, only the time, or neither
+// - the line under his message names her step and how long it runs; after a reload it says that she still answers, without a time or a step: today's server lets neither through
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,8 +16,8 @@ let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 const P = { phone: true }, SIZES = [{ w: 393, h: 852, l: 'en-GB', ...P }, { w: 320, h: 640, l: 'de-DE', ...P }, { w: 320, h: 640, l: 'en-GB', ...P }, { w: 393, h: 852, l: 'de-DE', ...P }, { w: 1280, h: 800, l: 'en-GB' }];
 const WORDS = {
-  'en-GB': { talk: 'Our talk', earlier: 'Earlier tasks', none: 'There is no page of hers here yet.', runs: /^Running a command · 0:\d\d$/, told: /^Answering · 1:\d\d · reading a web page$/, time: /^Answering · 1:\d\d$/, still: /^Still answering\. It appears here when she is done\.$/ },
-  'de-DE': { talk: 'Unser Gespräch', earlier: 'Frühere Aufgaben', none: 'Hier gibt es noch keine Seite von ihr.', runs: /^Führt einen Befehl aus · 0:\d\d$/, told: /^Antwortet · 1:\d\d · liest eine Webseite$/, time: /^Antwortet · 1:\d\d$/, still: /^Antwortet noch\./ },
+  'en-GB': { talk: 'Our talk', earlier: 'Earlier tasks', none: 'There is no page of hers here yet.', has: /^She has your message · 0:\d\d$/, runs: /^Running a command · 0:\d\d$/, still: /^Still answering\. It appears here when she is done\.$/ },
+  'de-DE': { talk: 'Unser Gespräch', earlier: 'Frühere Aufgaben', none: 'Hier gibt es noch keine Seite von ihr.', has: /^Sie hat deine Nachricht · 0:\d\d$/, runs: /^Führt einen Befehl aus · 0:\d\d$/, still: /^Antwortet noch\./ },
 };
 
 async function walk(browser, { w, h, l, phone }) {
@@ -64,22 +64,23 @@ async function walk(browser, { w, h, l, phone }) {
     await post('/api/qa-novies-place', { state: 'ok' }); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await has("Novie's Place"); await page.waitForTimeout(300); now = await rows(); const place = now.findIndex((r) => r.includes("Novie's Place")), pc = now.findIndex((r) => r.includes("Novie's computer"));
     check(pc >= 0 && pc < place, `${at}: her first page brings the entry without a reload, below her computer`, now); await shot('3-menu-with-page');
+    await post('/api/qa-novies-place', { state: 'invalid' }); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await page.waitForTimeout(800); check((await rows()).some((r) => r.includes("Novie's Place")), `${at}: a page of hers that can't be shown keeps its entry`); await post('/api/qa-novies-place', { state: 'ok' });
     if (phone) { await page.locator('[data-menu-close]').evaluate((b) => b.click()); /* only for a screen reader: a finger taps beside the menu */ await page.waitForTimeout(700); }
 
     // What she is doing.
+    await page.locator('[data-novie-box]').fill('#thinks Which pot is the right one for the fern?'); await page.locator('[data-novie-send]').click();
+    if (await line(words.has)) check(true, `${at}: until she has begun: she has it, with the time`); await fits('she has it'); await shot('4-has-it');
+    await until('her answer', () => !document.querySelector('[data-novie-live]') && document.querySelectorAll('[data-novie-said]').length > 0);
     await page.locator('[data-novie-box]').fill('#tillstop Please look after the ferns.'); await page.locator('[data-novie-send]').click();
     await line(words.runs); const first = await page.locator('[data-novie-now]').innerText(); await page.waitForTimeout(2300); const later = await page.locator('[data-novie-now]').innerText();
-    check(first !== later && words.runs.test(later), `${at}: her step, and the time goes on`, [first, later]); check(!/\d/.test(await page.locator('[data-novie-now-said]').innerText()), `${at}: a screen reader does not hear the seconds`); await fits('her step'); await shot('4-step');
-    const here = { kind: 'here', words: null, done: null, of: null, step: null, where: null, thread: null };
-    for (const [name, doing, want] of [['5-told', { ...here, since: Date.now() - 65000, step: 'browsing' }, words.told], ['6-time', { ...here, since: Date.now() - 65000 }, words.time], ['7-neither', { ...here, since: null }, words.still]]) {
-      await door({ doing }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });
-      if (await line(want)) check(true, `${at}: after a reload: ${name.slice(2)}`); await fits(name); await shot(name);
-    }
+    check(first !== later && words.runs.test(later), `${at}: her step, and the time goes on`, [first, later]); check(!/\d/.test(await page.locator('[data-novie-now-said]').innerText()), `${at}: a screen reader does not hear the seconds`); await fits('her step'); await shot('5-step');
+    await door({ doing: { kind: 'here', since: Date.now() - 65000, words: null, done: null, of: null, step: 'browsing', where: null, thread: null } }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });
+    if (await line(words.still)) check(true, `${at}: after a reload she still answers, and no time and no step is made up`); await fits('after a reload'); await shot('6-reload');
     await door({ doing: null });
 
     // The tasks of Noevia's own agents have their way in Settings.
-    await page.goto(`${base}/#/settings/agents-automation#agent`); const way = page.locator('[data-agent-earlier]'); await way.waitFor({ timeout: 20000 }); await way.scrollIntoViewIfNeeded(); await page.waitForTimeout(400); await fits('Settings'); await shot('8-settings');
-    await way.click(); check(await until('the earlier tasks', () => location.hash === '#/agents/tasks'), `${at}: the earlier tasks are reached from Settings`); await page.waitForTimeout(800); await shot('9-earlier');
+    await page.goto(`${base}/#/settings/agents-automation#agent`); const way = page.locator('[data-agent-earlier]'); await way.waitFor({ timeout: 20000 }); await way.scrollIntoViewIfNeeded(); await page.waitForTimeout(400); await fits('Settings'); await shot('7-settings');
+    await way.click(); check(await until('the earlier tasks', () => location.hash === '#/agents/tasks'), `${at}: the earlier tasks are reached from Settings`); await page.waitForTimeout(800); await shot('8-earlier');
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
 }
 

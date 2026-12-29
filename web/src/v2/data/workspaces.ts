@@ -58,7 +58,8 @@ type Fetcher = (input: string, init: { credentials: 'same-origin'; cache: 'no-st
 export const SHELL_MARKER = 'name="noevia-shell"';
 /** The header a gateway may send to name the app that answered; when it names this app the check needs nothing more. */
 export const WORKSPACE_HEADER = 'x-noevia-workspace';
-/** What our own server says about Novie's page, beside its answer: `ok` or `stale` when there is one, `missing` or `invalid` when there is none to show. */
+/** What our own server says about Novie's page, beside its answer: `ok` or `stale` when there is one, `invalid` when there is one that can't be shown (her
+ *  place says so, otherwise nobody would ever hear of it), `missing` when there is none. */
 export const PAGE_HEADER = 'x-noevia-snapshot-state';
 
 /** Whether there is a page of Novie's. `unknown`: no answer, or one that doesn't say it; that is not the same as none. */
@@ -66,7 +67,7 @@ export async function probePage(fetcher: Fetcher = fetch as unknown as Fetcher, 
   let state: string | null = null;
   const w = WORKSPACES.find((x) => x.id === 'novies-place')!;
   const up = await probeWorkspace(w, async (url, init) => { const res = await fetcher(url, init); state = res.headers?.get(PAGE_HEADER) ?? null; return res; }, timeoutMs);
-  return !up || state === null ? 'unknown' : state === 'ok' || state === 'stale' ? 'page' : state === 'missing' || state === 'invalid' ? 'none' : 'unknown';
+  return !up || state === null ? 'unknown' : state === 'ok' || state === 'stale' || state === 'invalid' ? 'page' : state === 'missing' ? 'none' : 'unknown';
 }
 
 /**

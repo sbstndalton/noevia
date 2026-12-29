@@ -532,10 +532,13 @@ function doingNow(state: NovieState, now: number, t: ReturnType<typeof useT>): {
   if (live.asleepUntil) return { words: t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) }), still: true };
   if (state.card) return { words: t('novie.waitsForYou'), still: true };
   if (!live.run) return live.left !== null && now - live.left >= STILL_MS ? { words: t('novie.doing.noSign'), since: live.left } : { words: t('novie.sending') };
+  if (state.mood === 'away') return { words: t('novie.away'), still: true };
+  // Another message can be before it, from another device too: until her first sign only this is known.
+  if (live.began === false) return { words: t('novie.thinking'), since: live.since };
   const step = live.steps.at(-1);
   if (step && STEPS.has(step.kind)) return { words: upper(t(`novie.doing.${step.kind as NonNullable<Doing['step']>}`)), since: step.since };
   if (!live.attached && live.since === null) return { words: t('novie.stillAnswering') };
-  if (live.attached && !step && now - live.quiet < STILL_MS && (live.text || !live.began)) return live.text ? null : { words: t('novie.thinking') };
+  if (live.attached && !step && live.text && now - live.quiet < STILL_MS) return null;
   const told = !live.attached && state.doing?.kind === 'here' && state.doing.step;
   return { words: t('novie.doing.answering'), since: live.since, at: told && STEPS.has(told) ? t(`novie.doing.${told}`) : undefined };
 }
