@@ -15,6 +15,7 @@ export const FR_FR_PASSWORD: Record<PasswordKey, string> = {
   "password.now": "Vous pouvez réessayer maintenant.",
   "password.shut": "Pour l’instant, le mot de passe ne l’ouvre pas. Ouvrez Novie une fois avec une clé d’accès, il pourra alors resservir.",
   "password.code": "La porte de Novie demande une deuxième étape que ce Noevia ne connaît pas encore. Utilisez une clé d’accès.",
+  "password.https": "Ouvrez Noevia par son adresse https pour utiliser un mot de passe ici.",
   "password.show": "Afficher le mot de passe",
   "password.hide": "Masquer le mot de passe",
   "password.set.title": "Mot de passe",

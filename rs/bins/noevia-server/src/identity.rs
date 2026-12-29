@@ -190,6 +190,34 @@ impl IdentityLayer {
             .map_err(|_| Rejection::Unavailable)
     }
 
+    /// Whether what somebody types on the page behind this request travels unreadable: over https, or without leaving their
+    /// own computer. A POST of a page names its address, and the browser writes that itself; one that only says from which
+    /// site it comes says it on such pages alone. Otherwise the trusted proxy's word counts, and nobody else's.
+    pub fn typed_unread(&self, creds: &Creds) -> bool {
+        match creds.origin.as_deref().filter(|o| !o.is_empty()) {
+            Some(origin) => {
+                let origin = origin.to_ascii_lowercase();
+                if origin.starts_with("https://") {
+                    return true;
+                }
+                let at = origin.strip_prefix("http://").unwrap_or_default();
+                let host = match at.strip_prefix('[') {
+                    Some(v6) => v6.split(']').next().unwrap_or_default(),
+                    None => at.split(':').next().unwrap_or_default(),
+                };
+                let ip = host.parse::<std::net::IpAddr>();
+                host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+            }
+            None if creds.sec_fetch_site.is_some() => true,
+            None => {
+                let trusts = self.auth.as_ref().is_ok_and(|a| a.config().trust_proxy);
+                let proto = creds.x_forwarded_proto.as_deref().unwrap_or_default();
+                let last = proto.rsplit(',').map(str::trim).find(|p| !p.is_empty());
+                trusts && last.is_some_and(|p| p.eq_ignore_ascii_case("https"))
+            }
+        }
+    }
+
     /// Checks whether an `/api/` request satisfies [`api_read_policy`] for `method` and `path`.
     /// Fails closed (returns `Ok(false)` -> 403) when origin or fetch-site is disallowed.
     pub fn api_origin_allowed_blocking(

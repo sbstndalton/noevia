@@ -372,6 +372,63 @@ async fn known_is_said_for_the_ones_that_are_named() {
     assert!(news(&left).is_empty());
 }
 
+/// A password is taken where it travels unreadable, and nowhere else: then it doesn't reach the door either.
+#[tokio::test]
+async fn a_password_needs_https_or_this_very_computer() {
+    let (data, door, _him) = tab().await;
+    door.set(json!({"password": WORD}));
+    let body = open(WORD).to_string();
+    let same = ("sec-fetch-site", "same-origin");
+    let (http, https) = (("x-forwarded-proto", "http"), ("x-forwarded-proto", "https"));
+    let cases = [
+        ("https://app.example", vec![], true),
+        // A proxy in between that says http doesn't lock out a page that came over https.
+        ("https://app.example", vec![http], true),
+        ("http://localhost:8021", vec![same], true),
+        ("http://127.0.0.1:8021", vec![same], true),
+        ("http://[::1]:8021", vec![same], true),
+        ("http://192.0.2.10:8021", vec![], false),
+        ("http://192.0.2.10:8021", vec![https], false),
+        ("http://localhost.example", vec![], false),
+        // No page's address: a browser that says from where, or the trusted proxy's word.
+        ("", vec![same], true),
+        ("", vec![https], true),
+        ("", vec![("x-forwarded-proto", "https, http")], false),
+        ("", vec![], false),
+    ];
+    for (origin, more, good) in cases {
+        for trusts in [true, false] {
+            let mut env = environment(data.path(), Some(&door));
+            env.insert("PUBLIC_ORIGIN", if origin.is_empty() { OURS } else { origin }.into());
+            env.insert("TRUST_PROXY", trusts.to_string());
+            let at = front_of(env).await;
+            let cookie = stranger(at).cookie;
+            let mut headers = vec![("cookie", cookie.as_str()), ("x-csrf-token", "csrf")];
+            headers.extend(more.iter().copied());
+            if !origin.is_empty() {
+                headers.push(("origin", origin));
+            }
+            // Without a trusted proxy its word is anybody's.
+            let good = good && (trusts || !origin.is_empty() || more.contains(&same));
+            let before = heard(&door, "open").len();
+            let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
+            let what = format!("{origin} {more:?} {trusts}: {}", said.text);
+            if good {
+                assert_eq!(said.status, 200, "{what}");
+            } else {
+                assert_eq!(code(&said), (403, "need_https".into()), "{what}");
+                assert!(said.cookies().is_empty() && !said.text.contains("kettles"));
+            }
+            let reached = heard(&door, "open").len() - before;
+            assert_eq!(reached, usize::from(good), "{what}");
+            // Without a password nothing changes: whether the door knows them, taking it away.
+            let can = json!({"step": "can"}).to_string();
+            let said = call(at, "POST", "/api/novie-tab/password", &headers, &can).await;
+            assert_eq!(said.status, 200, "{what}");
+        }
+    }
+}
+
 /// What is not in the format doesn't reach the door, and nobody from elsewhere gets here.
 #[tokio::test]
 async fn nothing_else_gets_through() {

@@ -15,6 +15,7 @@ export const NB_NO_PASSWORD: Record<PasswordKey, string> = {
   "password.now": "Du kan prøve igjen nå.",
   "password.shut": "Passordet åpner henne ikke akkurat nå. Åpne Novie én gang med en tilgangsnøkkel, så kan det virke igjen.",
   "password.code": "Døren til Novie ber om et trinn til som dette Noevia ikke kjenner ennå. Bruk en tilgangsnøkkel.",
+  "password.https": "Åpne Noevia med https-adressen for å bruke et passord her.",
   "password.show": "Vis passordet",
   "password.hide": "Skjul passordet",
   "password.set.title": "Passord",
