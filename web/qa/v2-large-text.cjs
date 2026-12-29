@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
 // 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
-// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it), and "Add a model" with one result open. A real browser over the stub server, made-up content only.
+// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it; and with marks of whose line it is), a picture in its window while she asks behind it, and "Add a model" with one result open. A real browser over the stub server, made-up content only.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size; ONLY=chat,ask: only these)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -12,7 +12,7 @@ let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
 const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
 /** What asks him something on top of an open list: each with a Novie of its own, or it would stand on the other pages too. */
-const OVER = [['ask', '#/agents'], ['key', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key'];
+const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view'];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -113,8 +113,30 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
               check(room >= 33, `${at} list: its items have room (${room} % of the screen)`);
             }
           }
+          const until = async (what, n = 60) => { for (let i = 0; i < n && !await p.locator(what).count(); i += 1) { await p.clock.runFor(300); await wait(100); } return p.locator(what).count(); };
+          const say = async (words) => { await p.locator('.nt textarea').fill(words); await p.locator('[data-novie-send]').click(); };
+          const door = async (set) => (await ctx.request.post(`${base}/api/qa-novie-tab`, { data: set ? { set } : {} })).json();
+          if (name === 'whose') {
+            await say('#list Garden shed'); await until('[data-novie-thing-card]'); await p.clock.runFor(1500); await wait(300);
+            await door({ herThingEdit: { thing: await p.locator('[data-novie-thing-card]').first().getAttribute('data-novie-thing-card'), values: { items: [{ text: 'Four posts', done: false }, { text: 'Farbe aussuchen', done: false, whose: 'him' }, { text: 'Nachsehen, wann die Farbe trocken ist', done: false, whose: 'her' }] } } });
+            await p.locator('[data-novie-thing-card]').first().click(); check(await until('[data-novie-thing-whose]') === 2, `${at} whose: his line and hers are marked`);
+            await p.locator('[data-novie-thing-add]').first().fill('Geburtstagskarte kaufen'); check(await until('[data-novie-thing-for]') === 2, `${at} whose: "for both" and "only mine" are there`); await p.clock.runFor(600); await wait(300);
+            // As a browser does it when he taps the field. In a very small sheet the list and the field scroll together: then the list needs no room of its own beside it.
+            const [room, low] = await p.evaluate(() => {
+              const item = document.querySelector('[data-novie-thing-item]'), add = document.querySelector('[data-novie-thing-add]'), sheet = document.querySelector('.nt-thing-sheet'); add.scrollIntoView({ block: 'center' });
+              let q = item.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement;
+              return [q === sheet ? 'all of it scrolls' : Math.round(q.clientHeight / item.getBoundingClientRect().height * 10) / 10, [add, ...document.querySelectorAll('[data-novie-thing-for]')].some((e) => { const r = e.getBoundingClientRect(); return r.top < 0 || r.bottom > innerHeight + 0.5; })];
+            });
+            check((room === 'all of it scrolls' || room >= 1) && !low, `${at} whose: while he writes, his field and both choices are in view together, and the list has room (${room})`);
+          }
+          if (name === 'view') {
+            await say('#draw'); check(await until('[data-novie-picture]') === 1, `${at} view: she sent a picture`); for (let i = 0; i < 40 && await p.locator('[data-novie-stop]').count(); i += 1) { await p.clock.runFor(300); await wait(100); }
+            await say('#steps #command'); await p.locator('[data-novie-picture]').first().click(); await p.locator('[data-novie-large]').waitFor({ timeout: 10000 });
+            check(await until('[data-novie-behind]') === 1, `${at} view: the window says that she asks`); await p.clock.runFor(1000); await wait(300);
+            const seen = await p.evaluate(() => { const b = document.querySelector('[data-novie-behind]'), r = b.getBoundingClientRect(), w = document.querySelector('[data-novie-large]').getBoundingClientRect(), h = b.closest('[data-slot=dialog-header]').getBoundingClientRect(), x = document.querySelector('[data-novie-large] [data-slot=dialog-close], [data-novie-large] button:not([data-novie-behind])')?.getBoundingClientRect(); return { whole: r.left >= w.left && r.right <= w.right + 0.5 && r.top >= 0 && r.bottom <= innerHeight && b.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)), head: Math.round(h.height / innerHeight * 100), clear: !x || x.bottom <= r.top || x.top >= r.bottom || x.left >= r.right || x.right <= r.left }; });
+            check(seen.whole && seen.clear && seen.head <= 60, `${at} view: the line is whole, clear of the cross, and the head leaves the picture room (${JSON.stringify(seen)})`);
+          }
           if (name === 'ask' || name === 'key') {
-            const until = async (what, n = 60) => { for (let i = 0; i < n && !await p.locator(what).count(); i += 1) { await p.clock.runFor(300); await wait(100); } return p.locator(what).count(); };
             // She is at some steps, he opens her list, and then she asks. Or: another device of his asks to be added.
             await p.locator('.nt textarea').fill(name === 'ask' ? '#list Made up: Wochenendeinkauf' : '#list Garden shed'); await p.locator('[data-novie-send]').click(); await until('[data-novie-thing-card]'); await p.clock.runFor(1500); await wait(300);
             if (name === 'ask') { await p.locator('.nt textarea').fill('#steps #command'); await p.locator('[data-novie-send]').click(); }
