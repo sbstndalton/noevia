@@ -92,7 +92,7 @@ async function novie(browser, base, view) {
       const at = `${view.at}, Novie's card${inList ? ' inside an open list' : ''}`; await quiet();
       await say(inList ? '#steps #command' : '#command');
       if (inList) { await page.locator('[data-novie-thing-card]').first().click(); await page.locator('[data-novie-thing-pane]').waitFor({ timeout: 8000 }); }
-      const allow = page.locator(inList ? '[data-novie-thing-pane] [data-novie-allow], .nt-over-list [data-novie-allow]' : '[data-novie-allow]').first(), card = page.locator('[data-novie-ask]').first();
+      const allow = page.locator('[data-novie-allow]:visible').first() /* beside a list that covers nothing it stays in the talk */, card = page.locator('[data-novie-ask]').first();
       await ready(page, allow); const request = await card.getAttribute('data-novie-ask'), from = (await door()).heard.length;
       // What the page made of it, if it made nothing of it.
       await page.evaluate(() => { const w = window.qaTold = []; for (const type of ['pointerdown', 'pointercancel', 'click', 'scroll']) document.addEventListener(type, (e) => { if (window.qaTold === w && w.length < 30) w.push(`${type} ${e.target?.closest?.('button')?.textContent ?? e.target?.className ?? ''}`.trim().slice(0, 60)); }, true); });
