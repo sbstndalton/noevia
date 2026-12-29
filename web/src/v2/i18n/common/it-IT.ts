@@ -32,7 +32,7 @@ export const IT_IT_COMMON: Record<CommonKey, string> = {
   "common.foldedFirst": "Una parte del testo non è ancora mostrata. Prima mostrala tutta.",
   "common.pressMoved": "Questa pressione non è valsa: il pulsante era appena comparso o si era spostato. Non è stato permesso nulla. Premilo ancora una volta.",
   "common.readFirst": "Prima leggi fino in fondo.",
-  "common.canAllow": "Hai visto tutto. Ora puoi permetterlo.",
+  "common.canAllow": "Ora puoi permetterlo.",
   "common.goesOnBelow": "Continua sotto",
   "common.beginsAbove": "Comincia più su",
   "common.showAll": "Mostra tutto",

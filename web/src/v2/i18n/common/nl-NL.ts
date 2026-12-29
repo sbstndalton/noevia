@@ -32,7 +32,7 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.foldedFirst": "Een deel van de tekst wordt nog niet getoond. Toon eerst alles.",
   "common.pressMoved": "Die druk telde niet: de knop was net verschenen of verschoven. Er is niets toegestaan. Druk nog een keer.",
   "common.readFirst": "Lees het eerst tot het einde.",
-  "common.canAllow": "Je hebt alles gezien. Je kunt het nu toestaan.",
+  "common.canAllow": "Je kunt het nu toestaan.",
   "common.goesOnBelow": "Het gaat hieronder verder",
   "common.beginsAbove": "Het begint verder naar boven",
   "common.showAll": "Alles tonen",

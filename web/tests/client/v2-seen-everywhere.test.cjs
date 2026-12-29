@@ -57,7 +57,7 @@ for (const [name, [draw, many]] of Object.entries(CARDS)) {
       await w.look(true);
       assert.ok(w.allow().every((x) => !x.disabled));
       assert.equal(w.way(), null);
-      assert.equal(heard(), 'You have seen all of it. You can allow it now.', 'who hears the page learns it too');
+      assert.equal(heard(), 'You can allow it now.', 'who hears the page learns it too');
       await d.click(w.allow()[0]); await d.click(w.no());
       assert.deepEqual(w.got, [['a1', 'approve'], ['a1', 'deny']]);
     });

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import '../i18n/common';
 import { useT } from '../i18n';
 
-/** Heard, not seen: a request that went on has been before him from its beginning to its end, so what allows is on now. Somebody who sees the page sees the button come on; VoiceOver would say
+/** Heard, not seen: what allows was off, because the request went on, and is on now. It says no more than that: nobody knows what he has read or heard. Somebody who sees the page sees the button come on; VoiceOver would say
  *  nothing. A request that was there whole from the first moment never had it off for him, and nothing is said. `question`: another one starts anew. */
 export function CanAllow({ question, waits, on }: { question: string; /** It goes on, and a line says so. */ waits: boolean; on: boolean }) {
   const t = useT();

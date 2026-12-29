@@ -32,7 +32,7 @@ export const FR_FR_COMMON: Record<CommonKey, string> = {
   "common.foldedFirst": "Une partie du texte n'est pas encore affichée. Affichez d'abord tout.",
   "common.pressMoved": "Cet appui n’a pas compté : le bouton venait d’apparaître ou de bouger. Rien n’a été autorisé. Appuyez encore une fois.",
   "common.readFirst": "Lisez d’abord jusqu’au bout.",
-  "common.canAllow": "Vous avez tout vu. Vous pouvez l’autoriser maintenant.",
+  "common.canAllow": "Vous pouvez l’autoriser maintenant.",
   "common.goesOnBelow": "La suite est plus bas",
   "common.beginsAbove": "Le début est plus haut",
   "common.showAll": "Tout afficher",

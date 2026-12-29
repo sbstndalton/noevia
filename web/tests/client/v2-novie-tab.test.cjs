@@ -1759,7 +1759,27 @@ test('her card, for who hears it: a second press says it again, the way on takes
     await press(0); assert.ok(d.w.document.activeElement === d.q('[data-novie-ask]'), 'a screen reader');
     assert.equal(heard(), '');
     await d.act(async () => ends()[0].fn([{ isIntersecting: true }])); await comesOn(d);
-    assert.equal(heard(), 'You have seen all of it. You can allow it now.');
+    assert.equal(heard(), 'You can allow it now.');
+  });
+});
+
+test('"That press didn’t count" is said for a press, and not once more when "Allow once" goes off and comes on again without one', async () => {
+  await withDom(server, {}, async (d) => {
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'), was = ARM.ms;
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    const { ends } = await page(d, m), line = d.q('[data-novie-ask] .nt-why'), end = () => ends().at(-1), allow = () => d.q('[data-novie-allow]');
+    await d.act(async () => end().fn([{ isIntersecting: true }])); await comesOn(d);
+    ARM.ms = 60000; // whatever he presses now comes too early
+    try { await d.click(allow()); } finally { ARM.ms = was; }
+    const said = line.firstElementChild;
+    assert.match(line.textContent, /^That press didn’t count/);
+    // Its words run another way for a moment: off, and on again once they were in view.
+    await d.act(async () => end().fn([{ isIntersecting: false }]));
+    d.w.innerWidth += 200; await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize')));
+    await d.waitFor(() => allow().disabled, { what: '"Allow once" going off' });
+    await d.act(async () => end().fn([{ isIntersecting: true }])); await comesOn(d);
+    assert.ok(line.firstElementChild === said, 'the same element: nothing new was said');
+    assert.match(line.textContent, /^That press didn’t count/, 'and it still stands there');
   });
 });
 
