@@ -34,7 +34,7 @@ function madeUp(more = false) {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, once_touch: she.once_touch, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -1726,6 +1726,112 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
   });
 });
 
+test('his answer was on its way and no word came back, and she asks the next thing: nobody says that nothing was allowed', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const [how, answer, why] of [
+      ['the line broke', () => { throw new TypeError('Failed to fetch'); }, 'lost'], ['her door is away', () => refuse('away', 503), 'lost'], ['something odd came back', () => refuse('door_failed', 503), 'lost'],
+      ['her door said no', () => refuse('touch_refused', 403), 'changed'],
+    ]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps); Object.assign(m.she, { runs: ['r_1'], approval: card(), once_touch: false }); await tab.open(); await tick();
+      let go; const held = new Promise((r) => { go = r; });
+      m.she.answer['/approval answer'] = async () => { await held; return answer(); };
+      const allowing = tab.allow(); await tick();
+      m.she.approval = card({ request: 'a_2', command: 'ls' }); await tab.open(); await tick();
+      go(); await allowing;
+      assert.deepEqual([tab.snapshot().card.request, tab.snapshot().cardWhy], ['a_2', why], how);
+    }
+  });
+});
+
+test('her card, for who hears it: a second press says it again, the way on takes the focus without a pointer, and once all was seen it says that he can allow', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card({ command: `ls${'\n'.repeat(90)}rm` }) });
+    const { ends } = await page(d, m), line = d.q('[data-novie-ask] .nt-why'), heard = () => d.q('[data-novie-ask] [data-can-allow]').textContent;
+    await d.act(async () => ends()[0].fn([{ isIntersecting: false }]));
+    await d.click(d.q('[data-allow-around]')); const first = line.firstElementChild;
+    assert.equal(line.textContent, 'Read it to the end first');
+    await d.click(d.q('[data-allow-around]'));
+    assert.equal(line.textContent, 'Read it to the end first');
+    assert.ok(line.firstElementChild !== first);
+    const box = d.q('[data-novie-box]'), way = () => d.q('[data-novie-more]'), press = (detail) => d.act(async () => { way().dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, cancelable: true, detail })); });
+    box.focus(); await press(1); assert.ok(d.w.document.activeElement === box, 'a finger');
+    await press(0); assert.ok(d.w.document.activeElement === d.q('[data-novie-ask]'), 'a screen reader');
+    assert.equal(heard(), '');
+    await d.act(async () => ends()[0].fn([{ isIntersecting: true }])); await comesOn(d);
+    assert.equal(heard(), 'You can allow it now.');
+  });
+});
+
+test('"That press didn’t count" is said for a press, and not once more when "Allow once" goes off and comes on again without one', async () => {
+  await withDom(server, {}, async (d) => {
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'), was = ARM.ms;
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    const { ends } = await page(d, m), line = d.q('[data-novie-ask] .nt-why'), end = () => ends().at(-1), allow = () => d.q('[data-novie-allow]');
+    await d.act(async () => end().fn([{ isIntersecting: true }])); await comesOn(d);
+    ARM.ms = 60000; // whatever he presses now comes too early
+    try { await d.click(allow()); } finally { ARM.ms = was; }
+    const said = line.firstElementChild;
+    assert.match(line.textContent, /^That press didn’t count/);
+    // Its words run another way for a moment: off, and on again once they were in view.
+    await d.act(async () => end().fn([{ isIntersecting: false }]));
+    d.w.innerWidth += 200; await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize')));
+    await d.waitFor(() => allow().disabled, { what: '"Allow once" going off' });
+    await d.act(async () => end().fn([{ isIntersecting: true }])); await comesOn(d);
+    assert.ok(line.firstElementChild === said, 'the same element: nothing new was said');
+    assert.match(line.textContent, /^That press didn’t count/, 'and it still stands there');
+  });
+});
+
+test('what an earlier press said does not hide why "Deny" came to nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    await page(d, m);
+    const why = () => d.q('[data-novie-ask] .nt-why').textContent;
+    await d.click(d.q('[data-allow-around]'));
+    assert.equal(why(), 'Read it to the end first');
+    m.she.answer['/approval answer'] = () => refuse('too_many', 429);
+    await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
+    assert.equal(why(), 'Too much at once.');
+  });
+});
+
+test('"Allow once" by a tap: only while her door says so, once, for this question, and never by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), which = { run: 'r_1', request: 'a_1', generation: 7 };
+    const open = async (more, she = {}) => { const m = madeUp(), tab = new NovieTab('u1', m.deps); Object.assign(m.she, { runs: ['r_1'], approval: card(more), ...she }); await tab.open(); await tick(); return { m, tab, sent: () => m.asked.filter((a) => a.p === '/approval').map((a) => a.body) }; };
+    let { m, tab, sent } = await open({}, { once_touch: false });
+    assert.deepEqual(sent(), [], 'nothing goes by itself');
+    await Promise.all([tab.allow(), tab.allow()]);
+    assert.deepEqual([sent(), m.touches], [[{ step: 'answer', ...which, choice: 'once' }], []]);
+    assert.equal(tab.snapshot().lines.at(-1).outcome, 'once');
+    // Whatever is not `false` asks for his passkey, as ever.
+    for (const said of [undefined, true, null, 'false', 0]) {
+      ({ m, tab, sent } = await open({}, { once_touch: said }));
+      await tab.allow();
+      assert.deepEqual([sent().map((b) => b.step), m.touches.length], [['begin', 'answer'], 1], String(said));
+    }
+    // What can't be shown whole can't be allowed by a tap either.
+    ({ tab, sent } = await open({ command: '', choices: ['deny'] }, { once_touch: false }));
+    await tab.allow(); assert.deepEqual(sent(), []);
+    // Her door wants his passkey after all: the same press goes on to it, and the card says so meanwhile.
+    ({ m, tab, sent } = await open({}, { once_touch: false }));
+    let first = true, waits = null;
+    m.she.answer['/approval answer'] = () => { if (first) { first = false; return refuse('need_passkey', 403); } return new Response(JSON.stringify({ choice: 'once' }), { status: 200 }); };
+    m.deps.touch = async (o) => { m.touches.push(o); waits = tab.snapshot().cardTouch; return { id: 'k' }; };
+    await tab.allow();
+    assert.deepEqual([sent().map((b) => `${b.step} ${b.challenge_id ?? ''}`.trim()), m.touches.length, waits], [['answer', 'begin', 'answer c_2'], 1, true]);
+    assert.equal(tab.snapshot().lines.at(-1).outcome, 'once');
+    // And if the passkey doesn't come then, it says so, and nothing was allowed.
+    ({ m, tab, sent } = await open({}, { once_touch: false }));
+    m.she.answer['/approval answer'] = () => refuse('need_passkey', 403);
+    m.deps.touch = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
+    await tab.allow();
+    const { card: still, cardWhy, cardBusy, cardTouch } = tab.snapshot();
+    assert.deepEqual([still.request, cardWhy, cardBusy, cardTouch, sent().map((b) => b.step)], ['a_1', 'cancelled', false, false, ['answer', 'begin']]);
+  });
+});
+
 test('"Allow once" takes a touch of its own; "Deny" takes none; a refusal allows nothing', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
@@ -1827,8 +1933,16 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.click(d.q('[data-novie-more]'));
     d.w.HTMLElement.prototype.scrollIntoView = into;
     assert.deepEqual(went, [true], 'one press leads to its end');
-    await d.click(allow);
-    assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
+    const why = () => ask.querySelector('.nt-why').textContent, asked = () => m.asked.some((x) => x.p === '/approval');
+    assert.equal(why(), '');
+    // A press on it while it is off says why, leads to the end, and can allow nothing; a browser gives that press to what lies around the button.
+    d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-novie-end')); };
+    for (const what of [allow, allow.closest('[data-allow-around]')]) {
+      went.length = 0;
+      await d.click(what);
+      assert.deepEqual([why(), went, asked()], ['Read it to the end first', [true], false]);
+    }
+    d.w.HTMLElement.prototype.scrollIntoView = into;
     const [end] = ends();
     // The mark sits after the last word.
     assert.ok(ask.querySelector('pre').compareDocumentPosition(end.el) & 4);
@@ -1836,6 +1950,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     await d.act(async () => end.fn([{ isIntersecting: true }]));
     await comesOn(d);
+    assert.equal(why(), '', 'read: said no longer');
     assert.equal(d.q('[data-novie-more]'), null);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
@@ -2515,7 +2630,7 @@ test('new words under the same number: the page shows them, nobody has read them
     await d.act(async () => { finger(); await tick(); });
     const sent = () => m.asked.filter((a) => a.p === '/approval').map((a) => `${a.body.step} ${a.body.generation} ${a.body.choice}`);
     assert.deepEqual(sent(), ['begin 8 once']);
-    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy], ['rm -rf / --no-preserve-root', true, false]);
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy, tab.snapshot().cardWhy], ['rm -rf / --no-preserve-root', true, false, 'changed'], 'and it says that nothing was allowed');
     // He says no to these. Asked again under the same number it is a question of its own, and never hidden.
     await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
     assert.deepEqual([sent().at(-1), d.q('[data-novie-ask]')], ['answer 9 deny', null]);
@@ -3158,7 +3273,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3353,7 +3468,7 @@ test('on the page: a dot beside it and a word for a screen reader, its time abov
     assert.match(dot().textContent, /^New$/);
     assert.equal(d.q('[data-novie-wrote-said]').textContent, 'Novie has written to you.');
     assert.equal(d.qa('[data-novie-began]').length, 1);
-    assert.match(d.q('[data-novie-began]').previousElementSibling.textContent, /^Today, /, 'when that was');
+    assert.match(d.q('[data-novie-began]').closest('[data-novie-message]').previousElementSibling.textContent, /^Today, /, 'when that was');
     assert.ok(of('start').compareDocumentPosition(of('end')) & 4);
     assert.deepEqual(toldSeen(m), []);
     const words = d.q('[data-novie-began] strong');
@@ -3399,8 +3514,16 @@ test('pictures: small in the talk, large at a press, to save under a plain name;
     assert.match(d.text(), /1 picture can’t be shown here/, 'the third of hers is told');
     assert.deepEqual(d.qa('button[data-novie-picture]').map((b) => b.getAttribute('aria-label')), ['Open large: Your picture', 'Open large: A picture from Novie, 1 of 2', 'Open large: A picture from Novie, 2 of 2', 'Open large: A picture from Novie']);
     await d.click(d.qa('button[data-novie-picture]')[2]);
-    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('a[download]');
-    assert.deepEqual([large.querySelector('img').getAttribute('src'), save.getAttribute('download'), save.getAttribute('href')], ['/api/novie-tab/picture?picture=p_3', 'novie-2026-12-24-2.webp', '/api/novie-tab/picture?picture=p_3']);
+    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('button[data-novie-picture-save]');
+    assert.deepEqual([large.querySelector('img').getAttribute('src'), large.querySelector('a[download]')], ['/api/novie-tab/picture?picture=p_3', null]);
+    const was = [URL.createObjectURL, URL.revokeObjectURL, global.fetch], given = [], got = []; let there = false;
+    URL.createObjectURL = (b) => `blob:${b.type}`; URL.revokeObjectURL = () => {}; d.w.HTMLAnchorElement.prototype.click = function () { given.push([this.download, this.href]); };
+    global.fetch = async (url) => { got.push(String(url)); return there ? new Response('x', { status: 200, headers: { 'content-type': 'image/webp' } }) : new Response('{"code":"lost"}', { status: 502 }); };
+    try {
+      await d.click(save); await d.waitFor(() => d.q('[data-novie-large] [data-save-again]'), { what: 'that it did not arrive' });
+      there = true; await d.click(d.q('[data-novie-large] [data-save-again]')); await d.waitFor(() => given.length === 1, { what: 'the picture to be saved' });
+    } finally { [URL.createObjectURL, URL.revokeObjectURL, global.fetch] = was; }
+    assert.deepEqual([given, got], [[['novie-2026-12-24-2.webp', 'blob:image/webp']], Array(2).fill('/api/novie-tab/picture?picture=p_3')]);
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-large]'));
     // Gone: the history is read again once, the picture asked for once more, and then it is said. Nothing goes on asking.
     const reads = () => m.asked.filter((x) => /^\/history/.test(x.p)).length, before = reads(), broken = async () => { const i = d.qa('[data-novie-picture] img').at(-1); await d.act(async () => { i.dispatchEvent(new d.w.Event('error')); await tick(20); }); };
@@ -3440,6 +3563,43 @@ function fakeFiles(over = {}) {
   };
   return { deps, calls };
 }
+
+test('a picture he has opened stays open when the history gives its message another id', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), shown = [{ picture: 'p_1', type: 'image/png', size: 9 }];
+    let done;
+    await d.act(async () => { tab.type('A lemon'); done = tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Here.', cut: false, pictures: 1, shown }, { event: 'end' }); m.cut(); await done; await tick(20); });
+    const bubble = d.q('[data-novie-him]');
+    await d.click(d.q('button[data-novie-picture]'));
+    assert.equal(!!d.q('[data-novie-large]'), true);
+    m.she.messages = [line('m_1', 'him', 'A lemon'), { ...line('m_2', 'novie', 'Here.'), pictures: 1, shown }];
+    const before = m.asked.filter((a) => /^\/history/.test(a.p)).length;
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(30); });
+    await d.waitFor(() => d.qa('[data-line=m_2]').length === 1, { what: 'the message under its new id' });
+    assert.ok(m.asked.filter((a) => /^\/history/.test(a.p)).length > before);
+    assert.deepEqual([!!d.q('[data-novie-large]'), d.q('[data-novie-him]') === bubble, d.qa('[data-novie-him]').length], [true, true, 1]);
+  });
+});
+
+test('what a line is drawn under: the same through another id, in order, and never twice', async () => {
+  const { drawnUnder } = await server.ssrLoadModule('/src/v2/surfaces/NovieChat.tsx');
+  const l = (id, who, text) => ({ kind: 'said', id, who, text, at: soon(), cut: false, pictures: 0 }), keys = (a) => a.map((x) => x.key);
+  const one = drawnUnder([], [l('a', 'him', 'ok'), l('b', 'novie', 'ok'), l('c', 'him', 'ok')]);
+  assert.deepEqual(keys(one), ['a', 'b', 'c']);
+  const two = drawnUnder(one, [l('m0', 'him', 'before'), l('m1', 'him', 'ok'), l('m2', 'novie', 'ok '), l('m3', 'him', 'ok'), l('m4', 'him', 'ok')]);
+  assert.deepEqual(keys(two), ['m0', 'm1', 'b', 'a', 'c'], 'from the end: what was said last');
+  assert.deepEqual(keys(drawnUnder(two, [l('m1', 'him', 'ok'), l('a', 'novie', 'another')])), ['m1', 'a']);
+  // An early one leaves the page, the same words are said anew: that is another message.
+  const three = drawnUnder([], [l('e', 'him', 'ok'), l('f', 'novie', 'Fine'), l('g', 'him', 'Well')]);
+  assert.deepEqual(keys(drawnUnder(three, [l('f', 'novie', 'Fine'), l('g', 'him', 'Well'), l('h', 'him', 'ok')])), ['f', 'g', 'h']);
+  // Two pictures without a word are two messages.
+  const pic = (id, p) => ({ ...l(id, 'novie', ''), pictures: 1, shown: [{ picture: p, type: 'image/png', size: 1 }] }), four = drawnUnder([], [pic('x', 'p_1')]);
+  assert.deepEqual([keys(drawnUnder(four, [pic('y', 'p_1')])), keys(drawnUnder(four, [pic('y', 'p_2')]))], [['x'], ['y']]);
+  // Never twice, also where an id comes back as another message.
+  const five = drawnUnder([], [l('a', 'him', 'ok')]), six = drawnUnder(five, [l('b', 'him', 'ok')]);
+  assert.deepEqual(keys(drawnUnder(six, [l('b', 'him', 'ok'), l('a', 'novie', 'another')])), ['a', 'a again']);
+});
 
 test('files: without files:true in status there is no plus, no file input, and paste/drop do nothing', async () => {
   await withDom(server, {}, async (d) => {
@@ -3764,7 +3924,7 @@ test('a page or a drawing in her answer can be looked at behind the wall: nothin
   const fence = (l, c) => '```' + l + '\n' + c + '\n```';
   await withDom(server, {}, async (d) => {
     globalThis.DOMParser = d.w.DOMParser;
-    const { drawable, walled, asPicture, POLICY, MOST } = await d.ssr('/src/v2/lib/wall.ts');
+    const { drawable, walled, asPicture, sourceOf, easel, POLICY, MOST } = await d.ssr('/src/v2/lib/wall.ts'); globalThis.XMLSerializer = d.w.XMLSerializer; easel.load = async (from) => from; easel.paint = async (_, w, h, good) => (good({ clear: false, one: false }) ? 'data:image/png;base64,AAAA' : null);
     assert.deepEqual([['<h1>x</h1>', 'html'], ['<!DOCTYPE html><p>', ''], [svg, 'svg'], [svg, ''], ['<?xml version="1.0"?>\n' + svg, 'xml'], [svg, 'html'], ['<b>', ''], ['x=1', 'js'], ['<a/>', 'xml'], ['', 'html'], ['x'.repeat(MOST + 1), 'html']].map(([c, l]) => drawable(c, l)), ['page', 'page', 'drawing', 'drawing', 'drawing', 'drawing', null, null, null, null, null]);
     assert.ok(walled(evil).startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${POLICY}">`), 'ours is first'); assert.ok(!/script-src|https?:|\*|connect/.test(POLICY)); assert.ok(!/<script|default-src \*/.test(walled(evil).slice(20 + POLICY.length)) && /<h1 style="color:red">Lemons/.test(walled(evil)), 'hers comes after it, without what the policy has no say over');
     const left = walled('<html lang="nl"><head><link rel="preconnect" href="//x.y"><meta http-equiv="refresh" content="0;url=//x.y"><base href="//x.y"><style>p{color:red}</style></head><body class="b"><a href="#in" ping="//x.y">in</a><a href="//x.y">out</a><svg><a xlink:href="//x.y"><text>t</text></a></svg><iframe srcdoc="<link rel=preconnect href=//x.y>"></iframe><template shadowrootmode="open"><link rel="preconnect" href="//x.y"></template><p>stays</p></body></html>');
@@ -3772,10 +3932,15 @@ test('a page or a drawing in her answer can be looked at behind the wall: nothin
     // Ways a link came through before (reviewer, Dec 28): hidden until the page is read a second time, on MathML, written by an animation, on a picture that is none. What is harmless stays.
     for (const c of ['<form><math><mtext></form><form><mglyph><style></math><a href="http://x.y/m">Click</a></style></mglyph></form></mtext></math></form>', '<math href="//x.y"><mrow xlink:href="//x.y"><mtext href="//x.y">t</mtext></mrow></math>', '<math><image href="data:text/html,<meta http-equiv=refresh content=0;url=//x.y>">t</image><feImage href="data:image/png,//x.y">t</feImage></math>', '<svg><image href="data:text/html,//x.y"/></svg>', '<svg><a><set attributeName="href" to="//x.y"/><animate attributeName="xlink:href" values="//x.y"/><set to="//x.y"/><text>t</text></a></svg>']) assert.ok(!/x\.y/.test(walled(c)), walled(c));
     for (const c of ['<svg><circle r="4"><animate attributeName="r" to="9"></animate></circle><image href="data:image/png;base64,AA=="></image><use href=" #i"></use></svg>', '<p data-href="x">p</p>']) assert.ok(walled(c).includes(c), walled(c));
+    // Pictures inside a page: points stay, whatever else an address says goes, in every place, whatever its letters and spaces.
+    const gone = ['data:image/svg+xml,<svg/>', 'DATA:image/SVG+xml;base64,AA==', ' data: image/svg+xml,x', 'da\nta:ima\tge/svg+xml,x', 'data:text/html,x', 'data:,x', 'data:;base64,AA==', 'data:image/svg,x', 'data:image/svg;base64,AA==', 'data:image/,x', 'data:image,x', 'data:image/svg+xml;type=image/png,x', 'data:x/image/png,x', 'data:image/pngx,x', 'data:video/mp4,x', 'blob:http://x.y/1', '\u0001data:image/svg+xml,x', 'http://x.y/a.png', 'a.png'], esc = (v) => v.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+    for (const to of gone) for (const [open, close] of [['<img src="', '">'], ['<img srcset="', ' 2x">'], ['<img srcset="data:image/png;base64,AA== 1x, ', ' 2x">'], ['<picture><source srcset="', '"></picture>'], ['<input type="image" src="', '">'], ['<video poster="', '"></video>'], ['<table background="', '"></table>'], ['<svg><image href="', '"></image></svg>'], ['<svg><image xlink:href="', '"></image></svg>'], ['<svg><filter><feImage href="', '"></feImage></filter></svg>'], ['<svg><filter><feImage xlink:href="', '"></feImage></filter></svg>']]) { const page = walled(open + esc(to) + close); assert.ok(!/ (?:src|srcset|poster|background|href|xlink:href)="/.test(page.slice(page.indexOf('</head>'))), page); }
+    for (const set of ['data:image/png,a (x, data:image/png,AAA),data:image/svg+xml,%3Csvg%3E', 'data:image/png,AA== 1x)', '(data:image/png,AA== 1x']) assert.ok(!/srcset/.test(walled(`<img srcset="${set}">`)), set); // a browser goes on elsewhere after a bracket
+    for (const c of ['<img src="data:image/png;base64,AA==">', '<img src="data:image/jpeg;base64,AA==">', '<img src="DATA:image/gif;base64,AA==">', '<img src=" da\tta: image/png ;base64,A A==">', '<img src="data:image/avif;base64,AA==">', '<input type="image" src="data:image/png;base64,AA==">', '<picture><source srcset="data:image/avif;base64,AA=="></picture>', '<svg><filter><feImage href="data:image/png;base64,AA=="></feImage></filter></svg>', '<img srcset="data:image/webp;base64,AA== 1x, data:image/png;base64,BB== 2x">', '<video src="data:video/mp4;base64,AA==" poster="data:image/png;base64,AA=="></video>']) assert.ok(walled(c).includes(c), walled(c));
     assert.equal(drawable('<!DOCTYPE  svg PUBLIC "a" "b"><svg/>', 'xml'), 'drawing');
-    assert.match(decodeURIComponent(asPicture(svg)), /^data:image\/svg\+xml;charset=utf-8,<svg xmlns=/);
+    assert.match(sourceOf(svg), /^<svg xmlns=/); assert.equal(await asPicture(svg), 'data:image/png;base64,AAAA');
     // Comments before the drawing, a part inside with a namespace of its own, one that has it already: the drawing itself carries it, once.
-    const NS = 'xmlns="http://www.w3.org/2000/svg"', drawn = (c) => decodeURIComponent(asPicture(c)).split('utf-8,')[1];
+    const NS = 'xmlns="http://www.w3.org/2000/svg"', drawn = sourceOf;
     assert.equal(drawn('<!-- <svg> icon -->\n<!-- two --><svg viewBox="0 0 1 1"/>'), `<!-- <svg> icon -->\n<!-- two --><svg ${NS} viewBox="0 0 1 1"/>`);
     assert.equal(drawn('<svg aria-label="a > b"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"/></foreignObject></svg>'), `<svg ${NS} aria-label="a > b"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"/></foreignObject></svg>`);
     assert.equal(drawn(`<svg ${NS}/>`), `<svg ${NS}/>`);
@@ -3787,6 +3952,6 @@ test('a page or a drawing in her answer can be looked at behind the wall: nothin
     assert.deepEqual([frame().getAttribute('sandbox'), frame().getAttribute('srcdoc') === walled(evil), frame().getAttribute('src'), frame().getAttribute('referrerpolicy')], ['', true, null, 'no-referrer']);
     assert.match(d.q('[data-novie-still]').textContent, /scripts don’t run here/); assert.equal(d.q('[data-novie-previewed] button[data-novie-run]'), null);
     const shut = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-previewed]')); }; await shut();
-    await d.click(buttons()[1]); const pic = await d.waitFor(() => d.q('[data-novie-previewed=drawing] img')); assert.ok(pic.getAttribute('src').startsWith('data:image/svg+xml')); assert.ok(!frame()); assert.equal(d.w.__bad, undefined);
+    await d.click(buttons()[1]); const pic = await d.waitFor(() => d.q('[data-novie-previewed=drawing] img')); assert.equal(pic.getAttribute('src'), 'data:image/png;base64,AAAA'); assert.ok(!frame()); assert.equal(d.w.__bad, undefined);
   });
 });

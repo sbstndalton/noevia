@@ -153,7 +153,6 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Añadir una carpeta",
   "projects.files.chooseFiles": "Elegir archivos que añadir",
   "projects.files.chooseFolder": "Elegir una carpeta que añadir",
-  "projects.files.chooseToProject": "Elegir archivos que añadir a este proyecto",
   "projects.files.drop": "Suelta los archivos o la carpeta para añadirlos a este proyecto.",
   "projects.files.dropHint": "Suelta aquí archivos o una carpeta, o elígelos. Los chats de este proyecto pueden leerlos.",
   "projects.files.folderResult": "Resultado de la importación de carpeta",

@@ -1181,7 +1181,7 @@ test('composer: no Add menu anywhere; on a project page the paperclip adds files
     assert.equal(!!q('button[aria-label="Add"]'), false, 'no + menu');
     assert.equal(q('button[data-control="attach"]').getAttribute('aria-label'), 'Add files to this project');
     // The paperclip opens the file picker.
-    const picker = q('input[aria-label="Choose files to add to this project"]');
+    const picker = q('input[aria-label="Add files to this project"]');
     let opened = 0;
     picker.click = () => { opened += 1; };
     await click(q('button[data-control="attach"]'));

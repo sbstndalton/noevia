@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type DragEvent, type RefObject } from 'react';
-import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, HardDrive, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, HardDrive, Image as ImageIcon, Loader2, RefreshCw, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { uploadLimitsNote, deleteCopy, fileRows, folderLimitsNote, skipText, type FileRow } from '../lib/projects-model';
@@ -29,10 +29,12 @@ import { stripUnsafeNameChars } from '../lib/storage-picker-model';
 
 export { UploadList } from '../components/UploadList';
 import { UploadList } from '../components/UploadList';
+import { SaveSays, useSaveFile } from '../components/SaveFile';
 
 function FileLine({ row, onAsk, onView, busy, skill }: { row: FileRow; onAsk: (r: FileRow) => void; onView: (r: FileRow) => void; busy: boolean; skill?: boolean }) {
   const t = useT();
   const Icon = row.kind === 'image' ? ImageIcon : FileText;
+  const original = useSaveFile(), fetching = original.how.at === 'fetching';
   // A hidden word, not an aria-label: the button's name keeps the file's status.
   const words = (prefix?: string) => (
     <>
@@ -43,17 +45,22 @@ function FileLine({ row, onAsk, onView, busy, skill }: { row: FileRow; onAsk: (r
     </>
   );
   return (
-    <li className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
+    <li className="relative flex flex-wrap items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
       {row.imageSrc
         ? <img src={row.imageSrc} alt="" loading="lazy" className="size-8 shrink-0 rounded-sm object-cover bg-field" />
         : <Icon className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />}
       {canPreview(row)
         ? <button type="button" data-file-preview="" onClick={() => onView(row)} className="relative flex min-w-0 flex-1 flex-col justify-center rounded-sm text-left hover:bg-hover phone:min-h-touch">{words(t('projects.files.previewPrefix'))}</button>
         : <span className="flex min-w-0 flex-1 flex-col">{words()}</span>}
-      {row.originalHref && <Button asChild variant="ghost" size="icon-sm"><a href={row.originalHref} download aria-label={t('projects.files.download', { label: row.label })}><Download /></a></Button>}
+      {row.originalHref && (
+        <Button variant="ghost" size="icon-sm" data-save-original="" aria-disabled={fetching || undefined} aria-label={t('projects.files.download', { label: row.label })} onClick={() => void original.save(row.originalHref!, row.label)}>
+          {fetching ? <Loader2 className="motion-safe:animate-spin" /> : <Download />}
+        </Button>
+      )}
       {row.action !== 'none'
         ? <Button variant="ghost" size="sm" disabled={busy} aria-label={t(row.action === 'delete' ? 'projects.files.deleteLabel' : 'projects.files.removeLabel', { label: row.label })} onClick={() => onAsk(row)}>{row.action === 'delete' ? t('common.delete') : t('common.remove')}</Button>
         : <span className="text-xs text-fg-subtle">{t('projects.files.linked')}</span>}
+      {row.originalHref && <SaveSays saving={original} className="basis-full" />}
     </li>
   );
 }
@@ -378,15 +385,17 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
 }
 
 /** The composer's "Add files" for a chat that belongs to a project: the files go into the project, with the same
- *  progress and limits as the Files card. Renders the hidden picker and the progress lines; the menu item clicks the picker. */
-export function ProjectUploadStrip({ project, inputRef, api = realUploadApi }: { project: Project; inputRef: RefObject<HTMLInputElement | null>; api?: UploadApi }) {
-  const t = useT();
+ *  progress and limits as the Files card. Shows the progress lines; the file field is the composer's own, because this part may still be on its way when he
+ *  presses. `picks` counts his choices, `take` hands over what he chose for this project, once. */
+export function ProjectUploadStrip({ project, picks, take, api = realUploadApi }: { project: Project; picks: number; take: (projectId: string) => File[]; api?: UploadApi }) {
   const { refresh } = useWorkspace();
   const uploads = useProjectUploads(project, refresh, api);
-  return (
-    <>
-      <input ref={inputRef} type="file" multiple hidden aria-label={t('projects.files.chooseToProject')} onChange={(e) => { const chosen = Array.from(e.target.files || []); e.target.value = ''; void uploads.addFiles(chosen); }} />
-      <UploadList rows={uploads.rows} onClear={uploads.clear} />
-    </>
-  );
+  const add = useRef(uploads.addFiles); add.current = uploads.addFiles;
+  const { busy } = uploads;
+  useEffect(() => {
+    if (busy) return; // one upload at a time: what he chooses meanwhile waits its turn
+    const files = take(project.id);
+    if (files.length) void add.current(files);
+  }, [picks, project.id, take, busy]);
+  return <UploadList rows={uploads.rows} onClear={uploads.clear} />;
 }

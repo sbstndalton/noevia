@@ -2,8 +2,10 @@
 // she asks to run is shown as plain text, by this app, from the real command.
 import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
-import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
+import { ApprovalCard, ApproveButton, DenyButton, type Missed } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
+import { CanAllow } from '../components/CanAllow';
+import { mayTakeFocus } from '../components/use-armed';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
@@ -19,22 +21,31 @@ import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { Message, QuoteButton, quoteIntoBox } from './NovieWords';
 import { NoviePictures } from './NoviePictures';
+import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
+import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
+import { HerPassword, Notices, UsePassword, canPasskey, usePassword } from './NoviePassword';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
-import type { NovieThingsStore } from '../data/novie-things';
+import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
+import type { NovieMadeStore } from '../data/novie-made';
 import { previewTool } from './NoviePreview';
+import { BehindContext } from './NovieView';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatList, formatLongDay, formatMonthDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
+import '../i18n/password';
 import './novie-chat.css';
 
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
-  touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
+  touch_refused: 'novie.why.refused', need_passkey: 'password.need.this', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
+  busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', changed: 'novie.ask.changed',
+  wrong: 'password.wrong', weak: 'password.weak.any', code_needed: 'password.code',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
@@ -82,23 +93,37 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : !tab.sure() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
+  // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
+  const covered = useNovieThings(tab.things).openId !== null && !side;
+  const asking = useKeys(tab.keys).asking !== null;
+  // Her question waits until its time is over; from then on nothing in a window says that she asks, also before her door has been asked again.
+  const ends = state.card ? state.cardEnds : 0, [ended, setEnded] = useState(0), over = !!state.card && (ended === ends || ends <= Date.now());
+  useEffect(() => {
+    if (!ends) return undefined;
+    const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [ends]);
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+      <BehindContext.Provider value={at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
           <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
           <p role="status" className="sr-only">{line}</p>
+          {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
+          {at === 'open' && <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>}
           {at === 'checking' ? null
             : at === 'locked' ? <Locked state={state} tab={tab} />
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
-            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} />}
+            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
-        {at === 'open' && <NovieThingHost store={tab.things} side={side} />}
+        {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <Notices tab={tab} />}</div>} />}
       </div>
+      </BehindContext.Provider>
     </SurfaceLayout>
   );
 }
@@ -138,22 +163,31 @@ function usePhoneKey(): boolean {
 function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
-  const phone = usePhoneKey(), why = state.unlockWhy, stuck = !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  // A browser without passkeys: her password is the first way then, where her door has that.
+  const only = usePassword(tab.password).can === true && !canPasskey();
   return (
     <div className="nt-scroll">
       <Middle>
-        <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : 'novie.lock.body')}</p>
-        {first && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
-        <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
-          <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
-        </Button>
-        <p role="alert" className="nt-why">{why ? t(WHY[why]) : ''}</p>
-        {stuck && (
+        {/* While this device shows its number there is nothing to unlock with yet. */}
+        {!asks && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : only ? 'password.lock.body' : 'novie.lock.body')}</p>}
+        {first && !told && !only && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
+        {!asks && !only && (
+          <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
+            <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
+          </Button>
+        )}
+        <p role="alert" className="nt-why">{why && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
+        {!asks && <UsePassword password={tab.password} first={only} />}
+        {/* How adding this device went is the newest thing here: it comes before the older reason. */}
+        {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
+        {(stuck || only) && !adding && (
           <div className="nt-key" data-novie-key="">
-            <p>{t(why === 'no_passkey' ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
-            {phone && why !== 'no_passkey' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
+            <p>{t(why === 'no_passkey' || only ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
+            {phone && !only && why !== 'no_passkey' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
           </div>
         )}
+        {!told && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </Middle>
@@ -176,10 +210,12 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
   );
 }
 
+/** The last message of his that begins above what he sees now. */
+const hisBefore = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-novie-message][data-who="him"]')].reverse().find((m) => m.offsetTop < el.scrollTop - 1);
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
-function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean }) {
+function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean; /** A list lies over the page, with her question on it. */ covered: boolean }) {
   // What waits for her: on a low view one line in the box stands for the list, and he opens it from there. While she asks something, her question needs the room: the list folds.
   const listId = useId(), [opened, setListOpen] = useState(false), waitingFor = state.waiting.length + state.more, asking = !!state.card, listOpen = opened && waitingFor > 0 && !asking;
   useEffect(() => { if (!waitingFor || asking) setListOpen(false); }, [waitingFor, asking]);
@@ -195,8 +231,14 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
   const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
+  const drawn = useRef<Drawn[]>([]);
+  const under = useMemo(() => (drawn.current = drawnUnder(drawn.current, lines)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
+  // Further up: the way to his message before this place, and back to the end.
+  const [ways, setWays] = useState({ up: false, before: false });
+  const [metAgain, setMetAgain] = useState('');
+  const quote = useCallback((words: string) => quoteIntoBox(tab, words), [tab]);
   /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
   const asleep = live && !live.lost && live.began === false ? live.asleepUntil : null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
@@ -209,6 +251,11 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
   /** When he last had a finger, the wheel or a key on the talk. */
   const hand = useRef(-Infinity);
   const byHand = () => performance.now() - hand.current < 1000;
+  /** A jump to his message before that waits for the earlier ones. Whatever he does himself takes it back, by one rule: a hand on the talk, a way he presses, a message he sends, and
+   *  any place where the page has not put itself. */
+  const goesBack = useRef<{ first: string | undefined } | null>(null);
+  const byHim = () => { hand.current = performance.now(); goesBack.current = null; };
+  const movedAway = () => { const el = scroll.current; if (el && goesBack.current && Math.abs(el.scrollTop - top.current) > 1) goesBack.current = null; return !goesBack.current; };
   const shapeOf = (el: HTMLElement) => `${el.clientHeight} ${way.current?.parentElement?.offsetHeight}`;
   const lookBelow = useCallback(() => {
     const el = scroll.current;
@@ -223,7 +270,13 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
     // The line lies over the talk. Where the top of her question shows already, it stands right above that, never on a button of it.
     way.current?.style.setProperty('--shows', `${ask && ask.top > view.bottom - 48 ? Math.max(0, Math.ceil(view.bottom - ask.top)) : 0}px`);
     setBelow(hidden ? 'question' : fresh.current ? 'new' : null);
+    const up = stillBelow(el) >= 48, before = !!hisBefore(el);
+    setWays((was) => (was.up === up && was.before === before ? was : { up, before }));
   }, []);
+  useLayoutEffect(() => { movedAway(); });
+  // A new message of his. One that waited and is taken up or read by now was here before.
+  const his = useRef(new Set<string | null>());
+  useLayoutEffect(() => { for (const id of [sent, ...waiting.map((w) => w.id), ...told.map((h) => h.id)]) if (!his.current.has(id)) { his.current.add(id); goesBack.current = null; } }, [sent, waiting, told]);
   // He has moved up and the browser has not said so yet: her next word must not take him back. With another box or window than before it can also be the browser,
   // which cuts the place when the talk gets more room for a moment: then only his hand on it says that it was him.
   useLayoutEffect(() => {
@@ -251,6 +304,7 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
     metAt.current = el.scrollTop;
   }, []);
   const scrolled = (el: HTMLElement) => {
+    movedAway();
     // Or the box has changed since the page last looked, and the place was cut in between.
     const own = atEnd.current && ((put.current !== null && Math.abs(el.scrollTop - put.current) < 1) || (shapeOf(el) !== shape.current && !byHand()));
     put.current = null;
@@ -262,6 +316,7 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
+    if (card && covered) return; // it stands on the list; when that is closed, it is met here
     if (card) { // once for each question: he may be reading its end
       const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
       if (ask) metAt.current = null; // that was another question
@@ -287,13 +342,13 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
       return;
     }
     if (atEnd.current || justSent) { toEnd(el); atEnd.current = true; }
-  }, [newest, last, live, card, sent, waiting.length, unread, remember]); // the list above the box takes room from the talk
+  }, [newest, last, live, card, sent, waiting.length, unread, remember, covered]); // the list above the box takes room from the talk
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   // Further up, whatever is drawn leaves in its place what he reads.
   const asks = useRef(false);
   asks.current = !!card;
   const touched = useRef(-Infinity);
-  const touch = (e: { target: EventTarget }) => { hand.current = performance.now(); if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
+  const touch = (e: { target: EventTarget }) => { byHim(); if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
   const loads = useRef(false);
   const room = useRef(0);
   const edges = useRef<{ top: number; bottom: number } | null>(null);
@@ -349,10 +404,42 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
+    byHim();
     const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
     el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
-  const older = async () => {
+  const toHis = () => {
+    const el = scroll.current, his = el && hisBefore(el);
+    if (!el || !his) return false;
+    atEnd.current = false;
+    el.scrollTop = Math.max(0, his.offsetTop - 24);
+    setMetAgain((his.querySelector('.msg-u')?.textContent ?? '').slice(0, 120));
+    remember();
+    lookBelow();
+    return true;
+  };
+  // His message before may not be loaded yet: he gets there once, when the earlier ones are drawn (`goesBack`, above: unless he has moved the talk or sent something meanwhile).
+  useLayoutEffect(() => { if (goesBack.current && lines[0]?.id !== goesBack.current.first && !movedAway()) { goesBack.current = null; toHis(); } });
+  const back = () => {
+    if (toHis() || !state.older) return;
+    // Also while they are loading already: the newest press counts.
+    const goes = goesBack.current = { first: lines[0]?.id };
+    void older().finally(() => window.setTimeout(() => { if (goesBack.current === goes) goesBack.current = null; }, 300));
+  };
+  const backToEnd = () => { const el = scroll.current; if (!el) return; byHim(); toEnd(el); atEnd.current = true; setMetAgain(''); lookBelow(); remember(); };
+  /** He has tapped a message for its time and "Copy": that moves nothing, and what he asked for is in view. */
+  const tapped = useCallback((row: HTMLElement | null) => {
+    touched.current = performance.now();
+    const el = scroll.current, box = way.current?.getBoundingClientRect().top;
+    if (!el || !row || box === undefined) return;
+    // Where the way to his messages stands above the box, the row ends above that: "Copy" would lie under it.
+    const ways = way.current?.parentElement?.querySelector('[data-novie-ways][data-up]')?.getBoundingClientRect(), last = (row.querySelector('button') ?? row).getBoundingClientRect();
+    const low = ways && last.right > ways.left && last.left < ways.right ? Math.min(box, ways.top) : box, cut = Math.ceil(last.bottom - low);
+    if (cut > 0) el.scrollTop += cut;
+  }, []);
+  const loading = useRef<Promise<void> | null>(null);
+  const older = (): Promise<void> => (loading.current ??= loadOlder().finally(() => { loading.current = null; }));
+  const loadOlder = async () => {
     remember();
     loads.current = true;
     await tab.loadOlder();
@@ -364,18 +451,19 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
   return (
     <>
       <JustBefore look={stands} what={[lines, live, card, waiting]} />
-      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
+      <NovieMadeOpen store={tab.made} />
+      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={byHim} onTouchMove={byHim} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} made={tab.made} things={tab.things} side={side} tapped={tapped} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
             <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
-              {live.text && <div dir="auto" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
+              {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
               <Doing state={state} />
             </article>
           )}
@@ -387,19 +475,29 @@ function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: Novi
           ))}
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
-          {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
+          {card && !covered && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
       <div ref={foot} className="run-foot nt-foot-run"
-        onFocus={(e) => { held.current = e.target.closest('.nt-queue, .nt-waits') ? e.target : null; }}
+        onFocus={(e) => { held.current = e.target.closest('.nt-queue, .nt-waits, .nt-jump') ? e.target : null; }}
         onBlur={(e) => { const was = e.target; window.setTimeout(() => { if (was.isConnected && held.current === was) held.current = null; }, 0); }}>
       <p role="status" className="sr-only" data-novie-waits-said="">{waitingFor > 0 && t.plural('novie.waits.short', waitingFor)}</p>
       <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
+      {!card && (ways.up || ways.before || (state.older && lines.length > 0)) && (
+        <div className="nt-jump">
+          <div data-novie-ways="" data-up={ways.up ? '' : undefined}>
+            <button type="button" data-novie-jump="his" aria-label={t('novie.jump.his')} title={t('novie.jump.his')} aria-disabled={!ways.before && !state.older} onClick={back}><ArrowUp aria-hidden className="size-4" /></button>
+            <button type="button" data-novie-jump="end" aria-label={t('novie.jump.end')} title={t('novie.jump.end')} aria-disabled={!ways.up} onClick={backToEnd}><ArrowDown aria-hidden className="size-4" /></button>
+          </div>
+          <p role="status" className="sr-only" data-novie-met="">{metAgain}</p>
+        </div>
+      )}
+      {!card && <QuoteButton talk={scroll} foot={way} quote={quote} />}
       <NovieThingClosedNotice store={tab.things} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
-      <Box state={state} tab={tab} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
+      <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
     </>
   );
@@ -471,6 +569,26 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
   );
 }
 
+/** What a line is drawn under. A message gets another id once the history has it: it is the same one all the same, and a window that he has opened from it stays. */
+type Drawn = { key: string; line: Line };
+export function drawnUnder(before: readonly Drawn[], lines: readonly Line[]): Drawn[] {
+  const had = new Map(before.map((d) => [d.line.id, d.key])), now = new Set(lines.map((l) => l.id));
+  // Only in the same place: behind the same line that is still there. An "ok" that has left the page at its top is not the one he says now.
+  const words = (l: Line, behind: string) => (l.kind === 'said' ? JSON.stringify([behind, l.who, l.text.trim(), (l.shown ?? []).map((p) => p.picture)]) : null);
+  const places = (all: readonly Line[], stays: (id: string) => boolean) => { let behind = ''; return all.map((l) => { if (!stays(l.id)) return words(l, behind); behind = l.id; return null; }); };
+  const was = places(before.map((d) => d.line), (id) => now.has(id)), is = places(lines, (id) => had.has(id));
+  const lost = before.map((d, i) => ({ key: d.key, words: was[i]! })).filter((d) => d.words !== null), used = new Set(lines.map((l) => had.get(l.id)).filter(Boolean));
+  // From the end: what has just been said is what gets another id.
+  const keys = [...lines].map((l, i) => ({ l, words: is[i]! })).reverse().map(({ l, words: w }) => {
+    const same = had.get(l.id);
+    if (same) return same;
+    const at = w === null ? -1 : lost.map((d) => d.words).lastIndexOf(w), key = at === -1 ? l.id : lost.splice(at, 1)[0]!.key;
+    if (used.has(key)) return `${l.id} again`;
+    used.add(key);
+    return key;
+  }).reverse();
+  return lines.map((line, i) => ({ key: keys[i]!, line }));
+}
 const isNext = (l: Line): boolean => l.kind === 'said' && !!l.next;
 const PAUSE = 30 * 60_000;
 /** "Yesterday, 7:50 PM", where a new day or a longer pause begins. */
@@ -525,28 +643,32 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw, gone, things: thingsStore, side }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; things: NovieThingsStore; side: boolean }) {
+const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
-  const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
+  const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
-  const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />;
+  const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? <>{(line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)) && <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>}{went}{pictures}</>
+        ? (line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)
+          ? <><Message line={line} tapped={tapped}><div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div></Message>{went}{pictures}</>
+          : pictures ? <>{went}<Message line={line} tapped={tapped}>{pictures}</Message></> : <Message line={line} tapped={tapped}>{went}</Message>)
         : (
-          <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
-            {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{cards}{over}</Began> : <>{words}{pictures}{cards}</>}
-            {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
-            {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
-          </article>
+          <Message line={line} tapped={tapped} after={!line.began && over}>
+            <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
+              {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{made}{cards}{over}</Began> : <>{words}{pictures}{made}{cards}</>}
+              {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
+              {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
+            </article>
+          </Message>
         )}
       {next && <p className="nt-under" role="status" data-novie-next="">{t(TOLD.next)}</p>}
-      {!line.began && over}
+      {line.who === 'him' && over}
     </>
   );
 });
@@ -561,35 +683,56 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   // One rule for every question (use-seen.ts): its beginning and its end were before him, as they stand there now. That a press does nothing for the first half second
   // is the buttons' own (use-armed.ts).
-  const says = useSeen(questionOf(card), end, false, start), more = may(card) && (says === 'below' || says === 'above');
+  const says = useSeen(questionOf(card), end, false, start), byPassword = usePassword(tab.password).with === 'password' && !state.byTap, more = may(card) && (says === 'below' || says === 'above');
   const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
   useEffect(() => {
     const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
     return () => window.clearInterval(timer);
   }, [state.cardEnds]);
   const over = left === 0;
+  // A press on "Allow once" always says something, also when it allowed nothing.
+  const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = !state.byTap && typeof window.PublicKeyCredential !== 'function';
+  useEffect(() => setMissed(null), [questionOf(card)]); // other words under the same number: nobody has pressed on these yet
+  const lead = () => (says === 'above' ? showStart(start.current, end.current) : showEnd(end.current, start.current));
+  const miss = (what: Missed) => { setMissed((was) => (what === 'counted' ? null : what === 'read' ? (was === 'unread' ? null : was) : what)); /* Only a press is news. That it was read is none: the same words would be said once more. */ if (what === 'moved' || what === 'unread') setTimes((n) => n + 1); if (what === 'unread') setLeads((n) => n + 1); };
+  // Only once the line that says so is drawn: it makes the row with the answers higher, and that row would lie over the end he was just led to.
+  const [leads, setLeads] = useState(0), [times, setTimes] = useState(0);
+  useLayoutEffect(() => { if (leads) lead(); }, [leads]);
+  /** His passkey didn't come: maybe this device has none for her. */
+  const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
   return (
-    <ApprovalCard as="section" which={`${card.request} ${card.generation}`} start={start} tabIndex={-1} data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} className="nt-ask">
+    <ApprovalCard as="section" which={`${card.request} ${card.generation}`} start={start} tabIndex={-1} data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} onMissed={miss} className="nt-ask">
       {card.reason && <p className="nt-reason">{t('novie.ask.why')} <bdi>{showDirectionControls(card.reason)}</bdi></p>}
       {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
       {!may(card) && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
+      {may(card) && !locked && byPassword && <p className="nt-reason" data-novie-ask-less="">{t('password.need.allow')}</p>}
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
+      {/* Before he presses, and not in the row that stays in sight: on a small phone that would lie over the command. That there is no passkey for her here is something no browser tells. */}
+      {may(card) && (locked || (noKey && !byPassword)) && <p className="nt-reason" data-novie-ask-key={noKey ? 'cannot' : 'locked'}>{t(noKey ? 'novie.key.cannot' : 'novie.ask.unlock')}</p>}
       <div className="nt-foot">
         {/* The line goes away once he has been there: the focus stays with the question, not nowhere. */}
         {more && (
-          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); if (says === 'above') showStart(start.current, end.current); else showEnd(end.current, start.current); }}>
+          <button type="button" className="nt-more" data-novie-more={says} onClick={(e) => { if (mayTakeFocus(e)) e.currentTarget.closest<HTMLElement>('[data-novie-ask]')?.focus({ preventScroll: true }); lead(); }}>
             {says === 'above' ? <><ArrowUp aria-hidden className="size-4" /> {t('common.beginsAbove')}</> : <><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</>}
           </button>
         )}
         <div className="nt-acts">
-          {may(card) && !locked && <ApproveButton data-novie-allow="" disabled={says !== 'seen' || over || state.cardBusy} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          {may(card) && !locked && !byPassword && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
-        <p role="alert" className="nt-why">{state.cardWhy ? t(state.cardWhy === 'cancelled' ? 'novie.ask.cancelled' : WHY[state.cardWhy]) : ''}</p>
+        <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
+        <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
+        {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over} />}
+        {stuck && !noKey && !locked && !byPassword && may(card) && (
+          <div className="nt-key" data-novie-key="">
+            <p>{t('novie.ask.elsewhere')}</p>
+            {phone && <ApproveButton quiet data-novie-phone="" unread={says !== 'seen'} onClick={() => void tab.allow(true)}><Smartphone aria-hidden /> {t('novie.key.button')}</ApproveButton>}
+          </div>
+        )}
       </div>
     </ApprovalCard>
   );
@@ -623,7 +766,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab: NovieTab; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, covered = false, waits: list, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note, files } = state;
@@ -652,6 +795,8 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
   // Her answer has begun: its Stop needs the button.
   const answering = !!live && !live.lost;
   useEffect(() => { if (answering) hearing.hidden(); }, [answering, hearing]);
+  // Nor may it stay open where he can't see it: a list that lies over the page lies over its "Cancel" too. What he has said so far is written down.
+  useEffect(() => { if (covered) hearing.hidden(); }, [covered, hearing]);
   const listening = at === 'listening';
   // From the first moment there is a line that says so, and a way out beside it.
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');

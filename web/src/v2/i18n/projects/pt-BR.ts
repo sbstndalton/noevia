@@ -153,7 +153,6 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.files.addFolder": "Adicionar uma pasta",
   "projects.files.chooseFiles": "Escolher arquivos para adicionar",
   "projects.files.chooseFolder": "Escolher uma pasta para adicionar",
-  "projects.files.chooseToProject": "Escolher arquivos para adicionar a este projeto",
   "projects.files.drop": "Solte os arquivos ou a pasta para adicioná-los a este projeto.",
   "projects.files.dropHint": "Solte arquivos ou uma pasta aqui, ou escolha-os. Os chats deste projeto podem lê-los.",
   "projects.files.folderResult": "Resultado da importação da pasta",

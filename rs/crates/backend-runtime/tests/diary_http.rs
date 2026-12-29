@@ -114,6 +114,9 @@ fn original_editor_contract_and_revocation_fence() -> Result<(), Box<dyn std::er
         .get("cookie")
         .and_then(Value::as_str)
         .ok_or("cookie")?;
+    // Recorded under the old names; this install is https://.
+    let cookie = cookie.replace("cowork_", "__Host-noevia_");
+    let cookie = cookie.as_str();
     let csrf = input.get("csrf").and_then(Value::as_str).ok_or("csrf")?;
     let request_bytes = |method: &str, path: &str, query: &str, body: &[u8]| {
         let creds = server_auth::Creds::from_headers(

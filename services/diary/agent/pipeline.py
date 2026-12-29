@@ -40,6 +40,11 @@ class LogOutcome:
 MARKER_RE = re.compile(r"\[\s*log\b", re.I)
 NO_NOTE_RE = re.compile(r"^\W*(?:(?:log|skip(?:ped)?|ok(?:ay)?|none|null|nil|nothing|n/?a|no|yes|done|empty|undefined|"
                         r"no (?:note|summary|text|output)|not applicable|nichts|keine?r?|ja|nein)\W*)+$", re.I)
+# talk_summary: the wording's own word for "nothing here is worth a note" (talk-note.md). An answer, not a failure. Also with
+# a mark and more behind it ("No note. His own words say it."), and in capitals with anything behind it. "No note came from
+# Tilda" is a note, and so is "No note, only a picture". The same phrase in another language counts only when it is all there is.
+NONE_RE = re.compile(r"^\W*(?:(?i:no note)(?=\W*$|[\"'\u201d\u2019*_)\]]*\s*(?:[.:;!(\[\n\u2013\u2014]|-\s))|NO NOTE\b|"
+                     r"(?i:keine (?:notiz|anmerkung)|(?:pas de|aucune) note|(?:ninguna|sin) nota|nessuna nota|(?:nenhuma|sem) nota|geen notitie|ingen (?:notat|anteckning))\W*$)")
 # talk_summary: a note speaks about the person. "I" and "you" outside of quoted words mean that the answer was only said again.
 _QUOTED_RE = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
 _SPOKEN_TO_RE = re.compile(r"\bI(?:['\u2019]m|['\u2019]d|['\u2019]ll|['\u2019]ve)?\b|\b(?:[Yy]ou(?:rs?|rself)?|[Mm]y)\b")
@@ -126,7 +131,8 @@ class LoggingPipeline:
         that fails, a cut note or an empty one is an error, and the caller says so. A note that is none is asked for
         once more, with a hint. The whole answer is kept with the exchange and nowhere else, so its text said again
         is no note either, except for an answer of one or two sentences (SHORT_ANSWER) at the second try: there
-        is little left to shorten, and such an entry would never get one."""
+        is little left to shorten, and such an entry would never get one. "" when the model says that there is none:
+        that is an answer, and nothing is asked again."""
         budget, repeated, spoken, spoke = budget or ExchangeBudget(), False, None, False
         for hint in ("", NOTE_HINT):
             out = self._aux_call("talk_summary", THINKING_MODEL_HINT, budget=budget, hint=hint,
@@ -134,6 +140,8 @@ class LoggingPipeline:
                                  user_message=user_message, assistant_message=assistant_message)
             if getattr(out, "truncated", False):
                 raise RuntimeError("the note reached its length cap")
+            if NONE_RE.match(without_thoughts(strip_reasoning(out))):
+                return ""
             note, _ = LLMClient.strip_log_marker(without_thoughts(strip_reasoning(out)))
             if note.startswith('"') and note.endswith('"') and len(note) >= 2:
                 note = note[1:-1].strip()

@@ -8,11 +8,72 @@
 .nt-picture { min-width: var(--tap); min-height: var(--tap); max-width: 100%; overflow: hidden; border-radius: var(--radius-md); background: var(--surface); cursor: zoom-in }
 .nt-picture:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 .nt-picture img { display: block; max-width: 100%; max-height: 320px; min-width: var(--tap); min-height: var(--tap); object-fit: contain }
+/* Files she made: a card each, the way to look at it as wide as it is, Save at its end. */
+.nt-made { display: grid; gap: var(--sp-2); width: 100%; max-width: 440px; margin-top: var(--sp-2) }
+.nt-made > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-md); font-size: 14px }
+.nt-made-look { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; min-height: 56px; padding: var(--sp-2) var(--sp-3); color: var(--text); text-align: start }
+.nt-made-look > svg, .nt-made-save { color: var(--text-muted) }
+.nt-made-what { display: grid; min-width: 0 }
+.nt-made-what bdi { overflow-wrap: anywhere; font-weight: 500 }
+.nt-made-what small, .nt-made-says { color: var(--text-muted); font-size: 13px; line-height: 1.4 }
+.nt-made-save { display: grid; place-items: center; align-self: stretch; min-width: 52px; min-height: 44px }
+.nt-made button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.nt-made button[aria-disabled] { opacity: .5; cursor: default }
+@media (hover: hover) { .nt-made button:not([aria-disabled]):hover { background: var(--hover) } }
+.nt-made-says { grid-column: 1 / -1; padding: 0 var(--sp-3) var(--sp-2) }
+.nt-made-says:empty { display: none }
+/* Save stays in view below a tall picture. */
+[data-novie-made-open] > .nt-large { flex-shrink: 1; min-height: 120px }
+.nt-made-title { overflow-wrap: anywhere }
+.nt-made-words { min-height: 120px; flex-shrink: 1; overflow: auto; padding: var(--sp-3); border-radius: var(--radius-md); background: var(--field); font-family: var(--font-mono); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text }
+.nt-made-words:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 /* A preview stands on white, as a page does anywhere: what she wrote says for itself how it looks. It takes the room the words above it leave: the window itself doesn't scroll. */
 .nt-stage { display: block; width: 100%; height: 860px; min-height: 200px; flex-shrink: 1; border: 0; border-radius: var(--radius-md); background: white; color-scheme: light }
-.nt-drawing { object-fit: contain; padding: var(--sp-3) }
+.nt-drawing { padding: var(--sp-3) }
+.nt-drawing > img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; -webkit-touch-callout: none }
 .nt-large { width: 100%; max-height: min(72vh, 900px); object-fit: contain; border-radius: var(--radius-md); background: var(--field) }
 .nt-key { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); max-width: 44ch; color: var(--text-muted); font-size: 14px; line-height: 1.5; text-align: center }
+.nt-key p { text-wrap: pretty }
+/* A further device: its number on the new one, the card that asks for it above the talk on one that opens her. */
+.nt-adding { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); max-width: 44ch; color: var(--text-muted); font-size: 15px; line-height: 1.5; text-align: center }
+.nt-adding h2 { color: var(--text) }
+.nt-number { color: var(--text); font-size: calc(var(--text-display) * 1.4); font-weight: 600; line-height: 1.1; letter-spacing: .04em; font-variant-numeric: tabular-nums; white-space: nowrap }
+.nt-new-key { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--sp-2); width: 100%; max-width: var(--prose-max); min-height: 0; margin-inline: auto; padding: 0 var(--sp-3) var(--sp-2); overflow-y: auto; overscroll-behavior: contain }
+.nt-new-key > * { flex: none }
+/* On an open list (a phone): what asks him something comes first, and what is typed for the list waits, not lost, until it is answered. The list gives its room before the card does. */
+/* In a window that he has opened over the page: who asks him something behind it (NovieView.tsx). */
+.nt-behind { display: flex; align-items: center; gap: var(--sp-2); max-width: 100%; min-height: 36px; margin-top: var(--sp-2); padding: var(--sp-1) var(--sp-4); border-radius: var(--radius-full); background: var(--warning); color: var(--bg); font-size: 14px; font-weight: 600; text-align: start }
+.nt-behind:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+@media (pointer: coarse) { .nt-behind { min-height: var(--tap) } }
+.nt-over-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--sp-2); min-height: 0; padding: var(--sp-2) var(--sp-3); overflow-y: auto; overscroll-behavior: contain }
+.nt-over-list:not(:has(*)) { display: none }
+.nt-over-list > * { flex: none }
+.nt-over-list > .nt-new-key { padding: 0; overflow: visible }
+.nt-over-list .nt-why { color: var(--danger); font-size: 14px }
+.nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > .nt-thing-scroll { flex: 1 1000 auto }
+@media (max-height: 700px) {
+  .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > :is(.nt-thing-status, .nt-thing-scroll, .nt-thing-foot) { display: none }
+  .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > .nt-thing-head { border-bottom: 0 }
+}
+@media (max-height: 480px) { .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > .nt-thing-head { display: none } }
+/* The keyboard is open for the list: its field goes, and the keyboard with it. */
+:root[data-short-viewport] .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > :is(.nt-thing-status, .nt-thing-scroll, .nt-thing-foot) { display: none }
+/* A small phone: the card has the room of the quiet place, and all of it is in view. */
+@media (max-height: 700px) { .nt:has(.nt-digits) > .nt-sky { display: none } .nt-new-key > [data-novie-new-device] { gap: var(--sp-2); padding: var(--sp-3) } }
+.nt-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere }
+.nt-type { position: relative; display: flex; flex-direction: column; gap: var(--sp-2) }
+.nt-type .nt-digits { max-width: 12ch; min-height: 44px; font-size: 20px; letter-spacing: .08em; font-variant-numeric: tabular-nums }
+@media (max-height: 700px) { .nt-type { flex-flow: row wrap; align-items: center } .nt-type > label { flex: 1 1 0; min-width: 0 } .nt-type > .nt-digits { flex: none; width: 10ch }
+  /* What was wrong with the number stands beside the box, where its label was: the card grows no taller, and "No" stays wholly in view. A screen reader still has the label. */
+  .nt-type > .nt-why { order: -1; flex: 1 1 0; min-width: 0; line-height: 1.35 }
+  .nt-type:has(> .nt-why:not(:empty)) > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .nt-new-key > [data-novie-new-device] > p { line-height: 1.35 } }
+.nt-told { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.45 }
+.nt-told > :first-child { flex: 1 1 24ch; min-width: 0 }
+.nt-keys { display: flex; flex-direction: column; gap: var(--sp-3) }
+.nt-keys li { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0 }
+.nt-keys li > svg { flex: none; align-self: center; color: var(--text-muted) }
+.nt-keys li > div { min-width: 0 }
 .nt-bar { display: block; min-width: 0; text-align: center }
 .nt-bar :is(b, h1) { display: block; font-size: 17px; font-weight: 600; line-height: 1.2 }
 .nt-bar small { display: block; overflow: hidden; color: var(--text-muted); font-size: 13px; font-weight: 400; line-height: 1.3; letter-spacing: 0; text-overflow: ellipsis }
@@ -66,6 +127,8 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-middle > .nt-ask { width: 100%; text-align: start }
 .nt .nt-why { color: var(--danger); font-size: 14px }
 .nt-why:empty { display: none }
+/* On her card it is only out of sight: a screen reader hears what comes into a line that it knows. */
+.nt-foot > .nt-why:empty { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 
 .nt-reason { color: var(--text-muted); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere }
 .nt-reason bdi { color: var(--text) }
@@ -186,6 +249,9 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 :root[data-short-viewport] .nt-box .composer > textarea { max-height: 96px }
 :root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
 :root[data-short-viewport] .nt-queue { max-height: var(--list-h, 64px); padding-block: var(--sp-1) }
+/* A low view, or the keyboard is open for the number: the card gets the height for as long as it stands there, and the message box waits. Never by what has the focus: a press on
+   "Add" takes that from the number, and the box would come back under the finger. While she answers it stays, for its Stop, and while the microphone is open, for its Cancel. */
+:root[data-short-viewport] .nt:has(.nt-digits) > .nt-sky, :root[data-short-viewport] .nt:has(.nt-digits):not(:has([data-novie-stop], .nt-hear)) > .nt-foot-run { display: none }
 /* She answers while something waits, so nothing stands in the quiet place. */
 :root[data-short-viewport] .nt:has(.nt-waits) > .nt-sky { display: none }
 /* The open list lies where the way to what is new would be. */

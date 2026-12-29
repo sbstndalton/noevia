@@ -2331,8 +2331,7 @@ COWORK_SESSION=S; COWORK_CSRF=C; __HOST-NOEVIA_SESSION=NS; __HOST-NOEVIA_CSRF=NC
             header::COOKIE,
             HeaderValue::from_static("noevia_novie_pass=p1"),
         );
-        let kept = workspace_cookie_header(&h, false, None)
-            .expect("expected kept cookies");
+        let kept = workspace_cookie_header(&h, false, None).unwrap();
         assert_eq!(kept.to_str().unwrap(), "keep1=1; n8n-auth=keep2");
     }
 

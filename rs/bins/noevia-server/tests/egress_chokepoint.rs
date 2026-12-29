@@ -1056,6 +1056,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "bins/noevia-server/src/mail_connect/socket.rs",
+            (
+                &["UnixStream::connect"][..],
+                "Operator-configured absolute path of the isolated mail service's Unix socket (NOEVIA_MAIL_SOCKET); sends only accounts, connect (code/verifier/redirect), and disconnect JSON lines with strict size/time/schema bounds (no TCP/UDP/DNS/external egress)",
+            ),
+        ),
+        (
             "bins/noevia-server/src/novie_tab/door.rs",
             (
                 &["Command::new"][..],
@@ -1559,6 +1566,8 @@ fn bare_spawn_daemon_allowlist() -> HashSet<&'static str> {
         "workspace_proxy.rs",
         "node_presence.rs",
         "mcp_internal_server.rs",
+        // Novie's door: the accept loop and one task a connection; every request in it has its own EgressContext.
+        "novie_door.rs",
         "code_relay.rs",
         // Non-tenant background maintenance / local inference / admission / storage daemons
         "agents_tick.rs",
