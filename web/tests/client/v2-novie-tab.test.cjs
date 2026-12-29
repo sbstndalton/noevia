@@ -3158,7 +3158,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3353,7 +3353,7 @@ test('on the page: a dot beside it and a word for a screen reader, its time abov
     assert.match(dot().textContent, /^New$/);
     assert.equal(d.q('[data-novie-wrote-said]').textContent, 'Novie has written to you.');
     assert.equal(d.qa('[data-novie-began]').length, 1);
-    assert.match(d.q('[data-novie-began]').previousElementSibling.textContent, /^Today, /, 'when that was');
+    assert.match(d.q('[data-novie-began]').closest('[data-novie-message]').previousElementSibling.textContent, /^Today, /, 'when that was');
     assert.ok(of('start').compareDocumentPosition(of('end')) & 4);
     assert.deepEqual(toldSeen(m), []);
     const words = d.q('[data-novie-began] strong');
@@ -3465,8 +3465,17 @@ test('what a line is drawn under: the same through another id, in order, and nev
   const one = drawnUnder([], [l('a', 'him', 'ok'), l('b', 'novie', 'ok'), l('c', 'him', 'ok')]);
   assert.deepEqual(keys(one), ['a', 'b', 'c']);
   const two = drawnUnder(one, [l('m0', 'him', 'before'), l('m1', 'him', 'ok'), l('m2', 'novie', 'ok '), l('m3', 'him', 'ok'), l('m4', 'him', 'ok')]);
-  assert.deepEqual(keys(two), ['m0', 'a', 'b', 'c', 'm4']);
-  assert.deepEqual(keys(drawnUnder(two, [l('m1', 'him', 'ok'), l('a', 'novie', 'another')])), ['a', 'a again']);
+  assert.deepEqual(keys(two), ['m0', 'm1', 'b', 'a', 'c'], 'from the end: what was said last');
+  assert.deepEqual(keys(drawnUnder(two, [l('m1', 'him', 'ok'), l('a', 'novie', 'another')])), ['m1', 'a']);
+  // An early one leaves the page, the same words are said anew: that is another message.
+  const three = drawnUnder([], [l('e', 'him', 'ok'), l('f', 'novie', 'Fine'), l('g', 'him', 'Well')]);
+  assert.deepEqual(keys(drawnUnder(three, [l('f', 'novie', 'Fine'), l('g', 'him', 'Well'), l('h', 'him', 'ok')])), ['f', 'g', 'h']);
+  // Two pictures without a word are two messages.
+  const pic = (id, p) => ({ ...l(id, 'novie', ''), pictures: 1, shown: [{ picture: p, type: 'image/png', size: 1 }] }), four = drawnUnder([], [pic('x', 'p_1')]);
+  assert.deepEqual([keys(drawnUnder(four, [pic('y', 'p_1')])), keys(drawnUnder(four, [pic('y', 'p_2')]))], [['x'], ['y']]);
+  // Never twice, also where an id comes back as another message.
+  const five = drawnUnder([], [l('a', 'him', 'ok')]), six = drawnUnder(five, [l('b', 'him', 'ok')]);
+  assert.deepEqual(keys(drawnUnder(six, [l('b', 'him', 'ok'), l('a', 'novie', 'another')])), ['a', 'a again']);
 });
 
 test('files: without files:true in status there is no plus, no file input, and paste/drop do nothing', async () => {
