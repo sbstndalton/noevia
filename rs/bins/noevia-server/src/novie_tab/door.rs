@@ -5,6 +5,7 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
+use super::past::Step as PastStep;
 use super::things::{By, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -778,6 +779,9 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        /// How many steps that answer took. Not there: none, or nothing is told of them.
+        #[serde(default, deserialize_with = "if_good")]
+        steps: Option<u32>,
     },
     /// A live thing fetched, listed, or updated at her door; checked in `things.rs` (Section 15).
     Thing {
@@ -843,6 +847,9 @@ pub enum Event {
         /// Whether a line of a list can be marked as his or hers. Without it the page offers no such choice.
         #[serde(default, deserialize_with = "if_good")]
         whose: Option<bool>,
+        /// Whether what she did in an answer that is over can be asked for.
+        #[serde(default, deserialize_with = "if_good")]
+        steps: Option<bool>,
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
@@ -871,6 +878,11 @@ pub enum Event {
     },
     KeyNoted {
         ask: Id,
+    },
+    /// What she did in one answer that is over; checked in `past.rs` (section 19).
+    Steps {
+        private: bool,
+        list: Vec<PastStep>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
     Seen {
@@ -969,6 +981,7 @@ impl Event {
             | Event::Message { .. }
             | Event::Thing { .. }
             | Event::Changed { .. }
+            | Event::Steps { .. }
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }

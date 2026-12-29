@@ -1915,7 +1915,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 15, "{keys:?}");
+    assert_eq!(keys.len(), 16, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2955,4 +2955,67 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
     assert_eq!(code(&plain(mine, 1).await), (422, "bad_thing".into()));
     assert_eq!(him.get("/thing?thing=h_unmarked01").await.json()["rev"], 1);
     assert_eq!(plain(json!([{"text": "Basil", "done": true}]), 1).await.status, 200);
+}
+
+/// What she did in an answer that is over: only when he asks, only for his pass, and nothing of private time.
+#[tokio::test]
+async fn what_she_did_is_told_when_he_asks() {
+    let (data, door, him) = tab().await;
+    assert_eq!(him.get("/status").await.json()["steps"], true);
+    him.say("#past How is the lemon tree?").await;
+    him.say("#privately Hello").await;
+    let history = him.get("/history").await.json();
+    let ids: Vec<String> = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!history.to_string().contains("basil.txt"), "a tool's words are in the history");
+    assert!(!door.heard().iter().any(|h| h["do"] == "steps"), "nobody asked");
+
+    let got = him.get(&format!("/steps?message={}", ids[1])).await;
+    assert_eq!(got.status, 200, "{}", got.text);
+    let cache = got.headers.iter().find(|(k, _)| k == "cache-control").unwrap();
+    assert!(cache.1.starts_with("no-store"));
+    let got = got.json();
+    let list = got["list"].as_array().unwrap();
+    assert_eq!((&got["private"], list.len()), (&json!(false), 5));
+    assert_eq!((&list[0]["detail"], &list[0]["failed"]), (&json!("ls made-up"), &json!(false)));
+    assert_eq!((&list[2]["output"], &list[3]["failed"]), (&Value::Null, &json!(true)));
+    assert_eq!(
+        him.get(&format!("/steps?message={}", ids[3])).await.json(),
+        json!({"private": true, "list": []})
+    );
+    assert!(files_with(data.path().to_owned(), "basil.txt").is_empty());
+
+    // A door that says too much is not passed on.
+    for wrong in [
+        json!({"private": true, "list": [{"kind": "tool", "title": "Secretly"}]}),
+        json!({"list": [{"kind": "tool", "title": "T", "output": "x\n".repeat(13)}]}),
+    ] {
+        door.set(json!({"falsely": {"steps": wrong}}));
+        let said = him.get(&format!("/steps?message={}", ids[1])).await;
+        assert_eq!(code(&said), (503, "door_failed".into()));
+        assert!(!said.text.contains("Secretly"));
+    }
+    door.set(json!({"falsely": null}));
+
+    let heard = door.heard().len();
+    for bad in ["/steps", "/steps?message=../x", "/steps?message=m_1&x=1", "/steps?talk=m_1"] {
+        assert_eq!(code(&him.get(bad).await), (400, "bad_request".into()), "{bad}");
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/steps?message=m_1").await), (423, "locked".into()));
+    assert_eq!(door.heard().len(), heard);
+    assert_eq!(code(&him.get("/steps?message=m_1").await), (409, "not_found".into()));
+
+    // How many there were stands in the history, and nothing of the private one.
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!((&messages[1]["steps"], &messages[3]["steps"]), (&json!(5), &Value::Null));
+
+    door.set(json!({"older": "unpast"}));
+    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("steps"));
+    assert!(him.get("/history").await.json()["messages"][1]["steps"].is_null());
+    assert_eq!(code(&him.get("/steps?message=m_1").await), (400, "bad_request".into()));
 }

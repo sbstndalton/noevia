@@ -91,7 +91,7 @@ export const questionOf = (c: Card): string => JSON.stringify([c.run, c.request,
 /** A picture in this talk (server: novie_tab.rs, `picture`). What it is, its first bytes have said. */
 export interface Shown { picture: string; type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; size: number }
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** Those of them that can be fetched, by the ids her door gave them. */ shown?: Shown[]; /** Live things attached to her message (at most 4). */ things?: ThingRef[]; /** The names of what went with it, pictures left out. */ files?: string[]; /** His own pictures, small, until the history has them. */ previews?: string[]; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** Those of them that can be fetched, by the ids her door gave them. */ shown?: Shown[]; /** Live things attached to her message (at most 4). */ things?: ThingRef[]; /** The names of what went with it, pictures left out. */ files?: string[]; /** His own pictures, small, until the history has them. */ previews?: string[]; /** She began it herself: it answers nothing he wrote. */ began?: true; /** How many steps this answer took, where her door says it and there were any. */ did?: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
@@ -102,6 +102,18 @@ export interface Waiting { id: string; text: string; run: string | null; taking:
 /** Something he has told her in the middle of an answer. `step`: she reads it after the step she is at. `thought`: she is in one long thought, so it waits for the next
  *  step or the end. `asking`: the line broke, and it is being found out whether she has it. */
 export interface Told { id: string; text: string; how: 'going' | 'step' | 'thought' | 'read' | 'asking'; /** She has gone on since she read it. */ used: boolean; cut: boolean }
+
+/** One step of an answer that is over. `title` is English and only for a kind this page has no word for; `output` is foreign text, cut at her door. */
+export interface Step { kind: string; title: string; detail: string | null; output: string | null; more: boolean; failed: boolean }
+/** `private`: she kept that time to herself, so there are no steps to tell. */
+export interface Steps { private: boolean; list: Step[] }
+function readSteps(raw: unknown): Steps | null {
+  const { private: own, list } = (raw ?? {}) as { private?: unknown; list?: unknown };
+  if (typeof own !== 'boolean' || !Array.isArray(list)) return null;
+  if (own) return { private: true, list: [] };
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
+  return { private: false, list: (list as Record<string, unknown>[]).map((s) => ({ kind: String(s.kind), title: text(s.title) ?? '', detail: text(s.detail), output: text(s.output), more: s.more === true, failed: s.failed === true })) };
+}
 
 /** What she is up to. `own`: something of her own; what, only in her own words. `words` are hers, `step` is where she is now, `thread` his chat with her. An older door says less. */
 export interface Doing {
@@ -128,6 +140,8 @@ export interface NovieState {
   /** What goes with his next message, and whether her door takes files at all. */
   files: Attached[];
   takesFiles: boolean;
+  /** What she did in an answer that is over can be asked for. Not with an older door. */
+  tellsSteps: boolean;
   /** She can be told something in the middle of an answer. Not with an older door, and then there is no button for it. */
   steers: boolean;
   told: Told[];
@@ -223,7 +237,7 @@ interface Mine { id: string; text: string; since?: number; files?: string }
 interface Unsent { userId: string; draft: string; kept: Mine | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, tellsSteps: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -514,7 +528,7 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, tellsSteps: status.steps === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
@@ -698,6 +712,31 @@ export class NovieTab {
   }
 
   /** Her door wants a touch first. A question that waits stays: "Deny" and Stop work without one. */
+  /** What she did in one of her answers: asked for only when he wants to see it, and kept by nobody but the line that shows it. */
+  async stepsOf(line: string): Promise<Steps | 'gone' | 'lost'> {
+    try {
+      let id = line;
+      if (line.startsWith('reply-')) {
+        // Just said: only the history knows its number. The same words may stand there more than once, so it is counted from the end.
+        const hers = this.state.lines.filter((l): l is Said => l.kind === 'said' && l.who === 'novie'), at = hers.findIndex((l) => l.id === line);
+        if (at < 0) return 'gone';
+        const later = hers.slice(at + 1).filter((l) => l.text === hers[at]!.text).length;
+        const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`);
+        const same = page.messages.filter((m) => m.who === 'novie' && m.text === hers[at]!.text), told = same.filter((m) => didOf(m.steps).did);
+        // Of a private one the history tells no number; then it is only one with these words.
+        const found = told[told.length - 1 - later] ?? same[same.length - 1 - later];
+        if (!found) return 'gone';
+        id = found.message;
+      }
+      const got = readSteps(await this.ask<unknown>('GET', `/steps?message=${encodeURIComponent(id)}`));
+      return this.state.at === 'open' && got ? got : 'lost';
+    } catch (e) {
+      const code = e instanceof Refused ? e.code : 'lost';
+      if (code === 'locked') this.lock();
+      return code === 'not_found' ? 'gone' : 'lost';
+    }
+  }
+
   private lock(): void {
     this.hush();
     this.keys.locked();
@@ -1404,7 +1443,7 @@ export class NovieTab {
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
+interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; /** She tells what she did in an answer that is over. */ steps?: boolean; things?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }
@@ -1414,7 +1453,7 @@ const shownOf = (raw: unknown): { shown?: Shown[] } => {
   const shown = Array.isArray(raw) ? raw.filter((x): x is Shown => typeof x?.picture === 'string' && KINDS.has(x.type)) : [];
   return shown.length ? { shown } : {};
 };
-interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; files?: string[]; shown?: unknown; things?: unknown; began?: boolean }[]; older: string | null }
+interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; files?: string[]; shown?: unknown; things?: unknown; began?: boolean; steps?: number }[]; older: string | null }
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */
 function allAnswered(all: Said[], mine: Said): boolean {
   const history = all.filter((l) => !l.began), at = history.indexOf(mine);
@@ -1433,11 +1472,12 @@ const aTalk = (id: string, text: string, at: number, since: number): Talk => ({
   id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since, files: [], nth: (written += 1),
   run: null, posted: false, busy: false, stream: null, early: [], over: false, taking: false, toBox: true, unread: false, fresh: false, asked: false,
 });
+const didOf = (n: unknown): { did?: number } => (Number.isInteger(n) && Number(n) > 0 ? { did: Number(n) } : {});
 /** Her whole answer as a line. At her step limit she stopped by herself and summed up: that is her answer, not a fault. */
 function replyOf(e: Record<string, unknown>, now: number): Said {
   const limit = e.result === 'failed' && e.code === 'limit';
   const result = !limit ? e.result as 'completed' | 'stopped' | 'failed' : String(e.text).trim() ? 'completed' : 'stopped';
-  return { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(now).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, ...shownOf(e.shown), ...thingsOf(e.things), result, why: result === 'failed' ? failedBy(e.code) : undefined };
+  return { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(now).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, ...shownOf(e.shown), ...thingsOf(e.things), ...(String(e.text).trim() ? didOf(e.steps) : {}), result, why: result === 'failed' ? failedBy(e.code) : undefined };
 }
 /** Whether a line is this message of his. The history has its own id for it, and its clock is another one, so a minute is allowed for. */
 const isIt = (l: Line, mine: { id: string; text: string; since: number }): boolean =>
@@ -1445,7 +1485,7 @@ const isIt = (l: Line, mine: { id: string; text: string; since: number }): boole
 /** Where this message stands in the history. After a restart of her door it can have another id. */
 const indexOf = (history: Said[], one: Said): number => history.findIndex((l) => l.id === one.id || (l.at === one.at && l.who === one.who && l.text === one.text));
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
-const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, ...(Array.isArray(m.files) && m.files.length ? { files: m.files.filter((f): f is string => typeof f === 'string') } : {}), ...shownOf(m.shown), ...(m.who === 'novie' ? thingsOf(m.things) : {}), ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}) });
+const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, ...(Array.isArray(m.files) && m.files.length ? { files: m.files.filter((f): f is string => typeof f === 'string') } : {}), ...shownOf(m.shown), ...(m.who === 'novie' ? thingsOf(m.things) : {}), ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}), ...(m.who === 'novie' ? didOf(m.steps) : {}) });
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;

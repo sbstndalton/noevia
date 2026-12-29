@@ -18,6 +18,7 @@
 pub mod door;
 pub mod hear;
 mod key;
+pub mod past;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -514,6 +515,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/steps") => (
+            "steps",
+            past::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("GET", "/things") => (
             "things",
             things::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -699,6 +704,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         chat,
         things,
         whose,
+        steps,
         files,
         approval,
         keys,
@@ -724,6 +730,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
+    }
+    if let (Some(true), Some(state)) = (steps, state.as_object_mut()) {
+        state.insert("steps".into(), json!(true));
     }
     ok(state)
 }
@@ -775,6 +784,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 shown,
                 things,
                 began,
+                steps,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
@@ -784,6 +794,9 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                         m.as_object_mut(),
                     ) {
                         m.insert("things".into(), json!(things));
+                    }
+                    if let (Some(steps), Some(m)) = (steps, m.as_object_mut()) {
+                        m.insert("steps".into(), json!(steps));
                     }
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {

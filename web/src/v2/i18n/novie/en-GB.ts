@@ -280,5 +280,15 @@ export const EN_GB_NOVIE = {
   "novie.thing.forHim": "Only mine",
   "novie.thing.notHis": "Not your line to tick any more, so your change wasn’t saved: {items}",
   "novie.thing.refused": "That wasn’t accepted. Not saved: {change}",
+  "novie.steps.count.one": "{count} step",
+  "novie.steps.count.other": "{count} steps",
+  "novie.steps.none": "No steps: she just answered.",
+  "novie.steps.private": "Private time. There are no steps to show.",
+  "novie.steps.gone": "This answer isn’t there any more.",
+  "novie.steps.lost": "The steps couldn’t be fetched.",
+  "novie.steps.failed": "didn’t work",
+  "novie.steps.more": "There was more. This is the beginning.",
+  "novie.steps.diary": "reading the Diary",
+  "novie.steps.shortening": "shortening the talk",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

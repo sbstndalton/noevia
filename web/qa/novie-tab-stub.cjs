@@ -150,6 +150,16 @@ module.exports = (on, port, hears = false) => {
       await one({ do: 'add_key', ...b, ...(pass && !['wait', 'drop'].includes(step) ? { pass } : {}), ask: which }, (x) => said(200, x.options ? toSign('add-key', x) : x.state ? { state: x.state } : step === 'answer' ? { name: x.name, at: x.at, count: x.count } : { [step === 'refuse' ? 'refused' : 'noted']: true }));
       return;
     }
+    if (route === 'GET /steps') {
+      if (!pass) { locked(); return; }
+      if (!query.get('message')) { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
+      await one({ do: 'steps', pass, message: query.get('message') }, (x) => {
+        // As the front does (past.rs): private time has no steps, and what is over the limits is refused.
+        const odd = (x.private && x.list.length) || x.list.length > 200 || x.list.some((s) => s.output && ([...s.output].length > 1000 || s.output.split('\n').length > 12));
+        if (odd) refuse({ event: 'error', code: 'door_failed', retry_after: null }); else said(200, x);
+      });
+      return;
+    }
     if (route === 'GET /things') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'things', pass });
