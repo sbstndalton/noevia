@@ -858,7 +858,10 @@ impl Config {
         if get("UI_DATA_DIR").is_none_or(|v| v.is_empty()) {
             return Err("UI_DATA_DIR is required: the front owns sign-in, the account and the front read routes (#1071)".into());
         }
-        let auth = server_auth::AuthConfig::from_lookup(&get);
+        let mut auth = server_auth::AuthConfig::from_lookup(&get);
+        if let (Ok(auth), Some(dir)) = (&mut auth, get("UI_DATA_DIR")) {
+            auth.settle_old_cookie_names(&get, std::path::Path::new(&dir));
+        }
         if let Err(e) = &auth {
             return Err(format!(
                 "invalid native auth environment (the front owns sign-in, #1071): {e}"

@@ -1553,7 +1553,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     res
 }
 
-/// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
+/// Whether `headers` carry a browser session (its session cookie, never a device or service token) of `user`.
 /// Read as a GET on the browser turn path: Node's own gate checked the original request's Origin and CSRF.
 /// Enforces the admin-configured member thinking cap for CLI turns (#4202 MED-1, LOW-2).
 /// - Admins keep their requested effort untouched.
