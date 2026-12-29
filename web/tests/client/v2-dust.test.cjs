@@ -247,8 +247,8 @@ test('no way from the drawing to what is said: no words read, no chat, no reques
   for (const f of files) {
     const src = code(f);
     for (const no of [/textContent|innerText|innerHTML|outerHTML|nodeValue|(?<!=> \[p\.type, Number\(p)\.value\b|\.title\b|getSelection|TreeWalker/, /fetch\(|WebSocket|XMLHttp|safeLocal|safeSession|localStorage|toDataURL|toBlob|getImageData/, /setInterval/]) assert.doesNotMatch(src, no, f);
-    // One timer in all: for the moment something changes by itself.
-    assert.equal((src.match(/setTimeout/g) ?? []).length, f === path.join('shapes', 'whimsy.ts') ? 1 : 0, f);
+    // Two timers in all: for the moment something changes by itself, and for the quiet before the sky takes its room again.
+    assert.equal((src.match(/setTimeout/g) ?? []).length, [path.join('shapes', 'whimsy.ts'), 'SkyBand.tsx'].includes(f) ? 1 : 0, f);
     for (const [, from] of src.matchAll(/from '([^']+)'/g)) assert.match(from, /^(react|\.{1,2}\/(dust-(facts|world|engine|colors)|shape|rooms)|\.\/shapes\/[a-z]+|\.\/[a-z]+|\.\.\/lib\/(motion|use-keyboard-open)|\.\.\/shell\/(theme|glass))$/, f);
   }
 });
@@ -424,7 +424,16 @@ test('a question takes the room at once: no picture later, no grain, and nothing
   const css = fs.readFileSync(path.join(DIR, 'dust.css'), 'utf8');
   assert.match(css, /\.sky-band\[data-gone\] \{ height: 0 \}/); assert.doesNotMatch(css, /transition|animation/, 'its height never goes on a way');
   assert.match(css, /@media \(max-height: 38rem\) \{ \.sky-band \{ height: 0 \} \}/); assert.match(css, /:root\[data-short-viewport\] \.sky-band/);
-  await p.show({ asks: false }); assert.ok(p.dots.length > 500, 'there again');
+  await p.show({ asks: false }); await d.settle(2100); assert.ok(p.dots.length > 500, 'there again');
+}));
+
+test('one question answered and the next one there: the sky never comes between them', () => withDom(server, {}, async (d) => {
+  const p = await paged(d), high = [];
+  const seen = new d.w.MutationObserver(() => high.push(!d.q('[data-sky]').hasAttribute('data-gone')));
+  await p.show({ asks: true }); seen.observe(d.q('[data-sky]'), { attributes: true });
+  for (const wait of [0, 300, 900, 1500]) { await p.show({ asks: false }); await d.settle(wait); assert.ok(d.q('[data-sky]').hasAttribute('data-gone'), `${wait} ms after the answer`); await p.show({ asks: true }); await d.settle(200); }
+  assert.ok(!high.includes(true), 'not for a moment');
+  await p.show({ asks: false }); await d.settle(2100); assert.equal(d.q('[data-sky]').hasAttribute('data-gone'), false, 'after two quiet seconds it does'); seen.disconnect();
 }));
 
 test('the keyboard takes the room too', () => withDom(server, {}, async (d) => {
@@ -433,7 +442,8 @@ test('the keyboard takes the room too', () => withDom(server, {}, async (d) => {
   const p = await paged(d); await p.show(); assert.ok(p.dots.length > 500);
   const keyboard = async (height) => { await d.act(async () => { view.height = height; view.dispatchEvent(new d.w.Event('resize')); }); await d.settle(150); };
   await keyboard(400); assert.deepEqual([d.q('[data-sky]').hasAttribute('data-gone'), p.dots.length], [true, 0]);
-  await keyboard(760); assert.deepEqual([d.q('[data-sky]').hasAttribute('data-gone'), p.dots.length > 500], [false, true]);
+  await keyboard(760); assert.equal(d.q('[data-sky]').hasAttribute('data-gone'), true, 'not under the finger that has just closed it');
+  await d.settle(2100); assert.deepEqual([d.q('[data-sky]').hasAttribute('data-gone'), p.dots.length > 500], [false, true]);
 }));
 
 test('a page without a sky has not one grain; one that brings it late is waited for a second, and the grains travel from the last one', () => withDom(server, {}, async (d) => {

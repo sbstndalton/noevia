@@ -1,6 +1,8 @@
 /* The band of sky (SkyBand.tsx): no word is behind or before it. Its height goes at once, never on a way: something he may want to press stands below it. */
-.sky-band { flex: none; height: 124px; pointer-events: none }
-@media (min-width: 700px) { .sky-band { height: clamp(132px, 20vh, 190px) } }
+/* Its sizes go into look.css, the one file for the values of the new look, as soon as that is in main. They don't grow with the letters: larger letters need the room themselves. */
+:root { --look-sky-height: 124px; --look-sky-height-wide: clamp(132px, 20vh, 190px) }
+.sky-band { flex: none; height: var(--look-sky-height); pointer-events: none }
+@media (min-width: 700px) { .sky-band { height: var(--look-sky-height-wide) } }
 @media (max-height: 38rem) { .sky-band { height: 0 } }
 :root[data-short-viewport] .sky-band, .sky-band[data-gone] { height: 0 }
 /* The one canvas (DustLayer.tsx), laid over the band. Under everything in its column and above the page's own black; it takes no height and is never in the way of a finger. */
