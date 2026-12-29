@@ -245,6 +245,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.task.readFailed": "Oppgavestatusen er ikke tilgjengelig akkurat nå. Den prøver videre.",
   "projects.task.cancelFailed": "Oppgaven kunne ikke avbrytes. Prøv igjen.",
   "projects.approval.plan": "Den foreslåtte planen",
+  "projects.approval.besidePlan": "Dette er ikke likt i planen over:",
   "projects.approval.permission": "En tillatelse",
   "projects.approval.asking": "Oppgaven ber om tillatelse",
   "projects.approval.command": "Kommando",
