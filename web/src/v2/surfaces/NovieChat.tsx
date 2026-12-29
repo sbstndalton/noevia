@@ -88,11 +88,18 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
   const covered = useNovieThings(tab.things).openId !== null && !side;
   const asking = useKeys(tab.keys).asking !== null;
+  // Her question waits until its time is over; from then on nothing in a window says that she asks, also before her door has been asked again.
+  const ends = state.card ? state.cardEnds : 0, [ended, setEnded] = useState(0), over = !!state.card && (ended === ends || ends <= Date.now());
+  useEffect(() => {
+    if (!ends) return undefined;
+    const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [ends]);
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
-      <BehindContext.Provider value={at !== 'open' ? null : state.card ? 'question' : asking ? 'device' : null}>
+      <BehindContext.Provider value={at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
@@ -494,16 +501,21 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
 type Drawn = { key: string; line: Line };
 export function drawnUnder(before: readonly Drawn[], lines: readonly Line[]): Drawn[] {
   const had = new Map(before.map((d) => [d.line.id, d.key])), now = new Set(lines.map((l) => l.id));
-  const words = (l: Line) => (l.kind === 'said' ? JSON.stringify([l.who, l.text.trim(), (l.shown ?? []).map((p) => p.picture)]) : null);
-  const lost = before.filter((d) => !now.has(d.line.id) && d.line.kind === 'said'), used = new Set(lines.map((l) => had.get(l.id)).filter(Boolean));
-  return lines.map((line) => {
-    const same = had.get(line.id);
-    if (same) return { key: same, line };
-    const at = line.kind === 'said' ? lost.findIndex((d) => words(d.line) === words(line)) : -1;
-    const key = at === -1 ? line.id : lost.splice(at, 1)[0]!.key;
-    if (!used.has(key)) { used.add(key); return { key, line }; }
-    return { key: `${line.id} again`, line };
-  });
+  // Only in the same place: behind the same line that is still there. An "ok" that has left the page at its top is not the one he says now.
+  const words = (l: Line, behind: string) => (l.kind === 'said' ? JSON.stringify([behind, l.who, l.text.trim(), (l.shown ?? []).map((p) => p.picture)]) : null);
+  const places = (all: readonly Line[], stays: (id: string) => boolean) => { let behind = ''; return all.map((l) => { if (!stays(l.id)) return words(l, behind); behind = l.id; return null; }); };
+  const was = places(before.map((d) => d.line), (id) => now.has(id)), is = places(lines, (id) => had.has(id));
+  const lost = before.map((d, i) => ({ key: d.key, words: was[i]! })).filter((d) => d.words !== null), used = new Set(lines.map((l) => had.get(l.id)).filter(Boolean));
+  // From the end: what has just been said is what gets another id.
+  const keys = [...lines].map((l, i) => ({ l, words: is[i]! })).reverse().map(({ l, words: w }) => {
+    const same = had.get(l.id);
+    if (same) return same;
+    const at = w === null ? -1 : lost.map((d) => d.words).lastIndexOf(w), key = at === -1 ? l.id : lost.splice(at, 1)[0]!.key;
+    if (used.has(key)) return `${l.id} again`;
+    used.add(key);
+    return key;
+  }).reverse();
+  return lines.map((line, i) => ({ key: keys[i]!, line }));
 }
 const isNext = (l: Line): boolean => l.kind === 'said' && !!l.next;
 const PAUSE = 30 * 60_000;

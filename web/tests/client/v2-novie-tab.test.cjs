@@ -3465,8 +3465,17 @@ test('what a line is drawn under: the same through another id, in order, and nev
   const one = drawnUnder([], [l('a', 'him', 'ok'), l('b', 'novie', 'ok'), l('c', 'him', 'ok')]);
   assert.deepEqual(keys(one), ['a', 'b', 'c']);
   const two = drawnUnder(one, [l('m0', 'him', 'before'), l('m1', 'him', 'ok'), l('m2', 'novie', 'ok '), l('m3', 'him', 'ok'), l('m4', 'him', 'ok')]);
-  assert.deepEqual(keys(two), ['m0', 'a', 'b', 'c', 'm4']);
-  assert.deepEqual(keys(drawnUnder(two, [l('m1', 'him', 'ok'), l('a', 'novie', 'another')])), ['a', 'a again']);
+  assert.deepEqual(keys(two), ['m0', 'm1', 'b', 'a', 'c'], 'from the end: what was said last');
+  assert.deepEqual(keys(drawnUnder(two, [l('m1', 'him', 'ok'), l('a', 'novie', 'another')])), ['m1', 'a']);
+  // An early one leaves the page, the same words are said anew: that is another message.
+  const three = drawnUnder([], [l('e', 'him', 'ok'), l('f', 'novie', 'Fine'), l('g', 'him', 'Well')]);
+  assert.deepEqual(keys(drawnUnder(three, [l('f', 'novie', 'Fine'), l('g', 'him', 'Well'), l('h', 'him', 'ok')])), ['f', 'g', 'h']);
+  // Two pictures without a word are two messages.
+  const pic = (id, p) => ({ ...l(id, 'novie', ''), pictures: 1, shown: [{ picture: p, type: 'image/png', size: 1 }] }), four = drawnUnder([], [pic('x', 'p_1')]);
+  assert.deepEqual([keys(drawnUnder(four, [pic('y', 'p_1')])), keys(drawnUnder(four, [pic('y', 'p_2')]))], [['x'], ['y']]);
+  // Never twice, also where an id comes back as another message.
+  const five = drawnUnder([], [l('a', 'him', 'ok')]), six = drawnUnder(five, [l('b', 'him', 'ok')]);
+  assert.deepEqual(keys(drawnUnder(six, [l('b', 'him', 'ok'), l('a', 'novie', 'another')])), ['a', 'a again']);
 });
 
 test('files: without files:true in status there is no plus, no file input, and paste/drop do nothing', async () => {
