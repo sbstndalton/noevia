@@ -514,8 +514,21 @@ def test_any_error_at_any_step_is_not_deleted_yet_and_the_same_again_finishes_it
     nowhere(talk, SECRET)
 
 
+@pytest.fixture
+def pages_keep(monkeypatch):
+    """Some builds of SQLite overwrite what is deleted by themselves, others leave it between the pages. Here it stays, so
+    that only the rewriting can take it away."""
+    real = sqlite3.connect
+
+    def connect(*a, **k):
+        conn = real(*a, **k)
+        assert conn.execute("PRAGMA secure_delete = OFF").fetchone() == (0,)
+        return conn
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+
 @pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
-def test_no_word_and_no_vector_of_it_is_left_in_the_raw_bytes_of_any_file(talk, whole):
+def test_no_word_and_no_vector_of_it_is_left_in_the_raw_bytes_of_any_file(pages_keep, talk, whole):
     """Longer than a page of the database, so it lay in several; looked for word by word, and its vectors piece by piece."""
     words = [f"zq{n:04d}x" for n in range(1200)]
     stays, xid = say(talk, OTHER), say(talk, " ".join(words))
