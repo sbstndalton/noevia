@@ -186,6 +186,11 @@ test('a jump that waits for earlier messages is taken back by what he does meanw
     page.el.scrollTo = ({ top }) => { page.el.scrollTop = top; }; await d.click(d.q('[data-novie-below]')); const end = page.at(); assert.equal(end, 1400);
     await comes(); assert.equal(page.at(), 2200, 'at the end, where he went');
   });
+  // The same, and the browser has not begun to move yet when the earlier ones come.
+  await slow(async ({ d, page, comes }) => {
+    d.more = [line('m_5', 'novie', 'Something new.')]; await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(20); });
+    page.el.scrollTo = () => {}; await d.click(d.q('[data-novie-below]')); await comes(); assert.equal(page.at(), 800, 'not to a message of his');
+  });
   // The page moves without a key, a wheel or a finger on it (the bar at its side, a screen reader).
   await slow(async ({ page, comes }) => { await page.to(300); await comes(); assert.equal(page.at(), 1100); });
   // He sends something, now and while she answers.
@@ -204,8 +209,8 @@ test('a jump that waits for earlier messages is taken back by what he does meanw
   await withDom(server, {}, async (d) => {
     const p = await talk(d, { older: 'm_1' }), page = heights(d); d.stillOlder = 'm_1'; void p; await page.to(1000);
     for (let i = 0; i < 3; i += 1) await d.click(d.q('[data-novie-jump=his]'));
-    await d.act(() => new Promise((f) => { setTimeout(f, 350); })); await page.to(500); d.earlier = EARLIER; await d.click(d.q('.nt-older')); await d.act(() => tick(20));
-    assert.deepEqual([d.qa('[data-novie-message]').length, page.at()], [6, 1300]);
+    await d.act(() => new Promise((f) => { setTimeout(f, 350); })); d.earlier = EARLIER; await d.click(d.q('.nt-older')); await d.act(() => tick(20));
+    assert.deepEqual([d.qa('[data-novie-message]').length, page.at()], [6, 800]);
   });
 });
 
