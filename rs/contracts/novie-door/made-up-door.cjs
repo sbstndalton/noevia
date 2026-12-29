@@ -41,7 +41,7 @@ const SHAPES = {
   drop: [[{ files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId), ...pass }]],
   stop: [[{ run: anId }]],
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
-    [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
+    [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass], [{ step: is('answer'), choice: is('once'), ...which }, pass]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
   picture: [[{ picture: anId, ...pass }]],

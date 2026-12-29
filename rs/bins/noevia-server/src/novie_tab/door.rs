@@ -944,10 +944,9 @@ impl Event {
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
                 let mut v = json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
                     "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds});
-                if let (Some(things), Some(o)) = (
-                    things.as_ref().filter(|t| !t.is_empty()),
-                    v.as_object_mut(),
-                ) {
+                if let (Some(things), Some(o)) =
+                    (things.as_ref().filter(|t| !t.is_empty()), v.as_object_mut())
+                {
                     o.insert("things".into(), json!(things));
                 }
                 v

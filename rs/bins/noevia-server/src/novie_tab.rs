@@ -787,10 +787,9 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {
-                    if let (Some(things), Some(m)) = (
-                        things.as_ref().filter(|t| !t.is_empty()),
-                        m.as_object_mut(),
-                    ) {
+                    if let (Some(things), Some(m)) =
+                        (things.as_ref().filter(|t| !t.is_empty()), m.as_object_mut())
+                    {
                         m.insert("things".into(), json!(things));
                     }
                 }
