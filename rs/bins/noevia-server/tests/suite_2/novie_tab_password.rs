@@ -492,6 +492,39 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
     assert_eq!(code(&said), (403, "need_passkey".into()));
 }
 
+/// Where her door takes the password in the passkey's stead: said with an unlock and without one, never whether one is set.
+#[tokio::test]
+async fn what_the_door_takes_a_typed_password_for() {
+    let (_data, door, him) = tab().await;
+    let new = stranger(him.at);
+    let ask = json!({"step": "does"});
+    // An older door doesn't know the question.
+    assert_eq!(
+        new.post("/password", ask.clone()).await.json(),
+        json!({"does": []})
+    );
+    assert!(him.get("/status").await.json()["password"].get("does").is_none());
+    // A word this version doesn't know is left out, and hides none of the others.
+    door.set(json!({"does": ["diary", "moonwalk", "sessions", 7]}));
+    let mut said = vec![];
+    for password in [Value::Null, json!(WORD)] {
+        door.set(json!({"password": password}));
+        said.push(new.post("/password", ask.clone()).await.text);
+    }
+    assert_eq!(said[0], r#"{"does":["diary","sessions"]}"#);
+    assert_eq!(said[0], said[1], "whether one is set is not said");
+    let state = him.get("/status").await.json();
+    assert_eq!(
+        state["password"],
+        json!({"set": true, "does": ["diary", "sessions"]})
+    );
+    // Asked with anything beside it, it reaches no door.
+    let before = door.heard().len();
+    let odd = json!({"step": "does", "password": WORD});
+    assert_eq!(new.post("/password", odd).await.status, 400);
+    assert_eq!(door.heard().len(), before);
+}
+
 /// What is not in the format doesn't reach the door, and nobody from elsewhere gets here.
 #[tokio::test]
 async fn nothing_else_gets_through() {

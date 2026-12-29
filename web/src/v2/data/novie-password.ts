@@ -244,6 +244,8 @@ export class NoviePassword {
     this.looking = false;
   }
   show = (asked = true): void => { if (!asked) this.words.open = ''; this.set({ asked, why: null }); };
+  /** Her door counts the tries of every place together, so its pause holds here too (data/novie-fresh.ts). */
+  waits = (seconds: number | null): void => { this.set({ ends: seconds ? this.deps.now() + seconds * 1000 : 0 }); };
   /** Her door takes no try just now. */
   paused(): boolean { return this.state.ends > this.deps.now(); }
 

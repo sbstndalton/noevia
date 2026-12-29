@@ -91,6 +91,8 @@ impl From<Device> for String {
 enum Step {
     /// Whether her door has this at all.
     Can,
+    /// Where her door takes it in the passkey's stead, asked before he is in.
+    Does,
     Open,
     Set,
     Remove,
@@ -144,6 +146,7 @@ pub async fn serve(
     drop(bytes);
     match (step, secret, device, name) {
         (Step::Can, None, None, None) => can(settings).await,
+        (Step::Does, None, None, None) => does(settings).await,
         (Step::Open, Some(secret), Some(device), Some(name)) => {
             open(
                 settings,
@@ -178,6 +181,26 @@ async fn can(settings: &Settings) -> Reply {
         }) => ok(json!({"can": false})),
         Err(why) => Err(why),
         Ok(_) => Err(Refusal::Odd),
+    }
+}
+
+/// An older door doesn't know the question: then it does none of it, and the page says what it always said.
+async fn does(settings: &Settings) -> Reply {
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("password", json!({"step": "does"}));
+    match door::once(settings, ask).await {
+        Err(Refusal::Door {
+            code: Code::BadRequest,
+            ..
+        }) => ok(json!({"does": []})),
+        Err(why) => Err(why),
+        Ok(events) => match only(events)? {
+            Event::Password {
+                set: None,
+                does: Some(does),
+            } => ok(json!({"does": does})),
+            _ => Err(Refusal::Odd),
+        },
     }
 }
 
@@ -272,7 +295,7 @@ async fn set(app: &Arc<App>, settings: &Settings, pass: Pass, secret: Secret) ->
 async fn has(settings: &Settings, ask: Ask, want: bool) -> Reply {
     let _place = place(&settings.shorts).await?;
     match only(door::once(settings, ask).await?)? {
-        Event::Password { set } if set == want => ok(json!({"set": set})),
+        Event::Password { set: Some(set), .. } if set == want => ok(json!({"set": set})),
         _ => Err(Refusal::Odd),
     }
 }

@@ -376,6 +376,34 @@ pub struct HasPassword {
         skip_serializing_if = "Option::is_none"
     )]
     opened: Option<u64>,
+    /// Where a typed password does what one touch of a passkey does. Not there with an older door.
+    #[serde(
+        default,
+        deserialize_with = "known",
+        skip_serializing_if = "Option::is_none"
+    )]
+    does: Option<Vec<Does>>,
+}
+
+/// One place where the door takes her password in the passkey's stead.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Does {
+    Diary,
+    Change,
+    Key,
+    Sessions,
+}
+
+/// The ones this version knows. The page must offer nothing it has no words for, and one new word must not hide the others.
+fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Does>>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(all) => {
+            let read = all.into_iter().map(serde_json::from_value);
+            Some(read.filter_map(Result::ok).collect())
+        }
+        _ => None,
+    })
 }
 
 /// One open session of hers, as the door says it. `name` and `from` are foreign words.
@@ -806,7 +834,11 @@ pub enum Event {
     },
     /// Whether there is a password now.
     Password {
-        set: bool,
+        #[serde(default)]
+        set: Option<bool>,
+        /// The answer to `does`, which needs no unlock and says nothing of whether one is set.
+        #[serde(default, deserialize_with = "known")]
+        does: Option<Vec<Does>>,
     },
     /// Everything that is open, the newest first.
     /// The openings are not there with an older door. One that can't be read makes the whole answer unreadable: it could be
