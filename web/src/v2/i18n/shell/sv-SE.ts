@@ -342,4 +342,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-post",
   "rail.hers.keys": "Vad som öppnar henne",
   "rail.hers.newKey": "Ny nyckel",
+  "shell.one.tasks": "Uppgifter",
+  "shell.one.screen": "Skärm",
 };

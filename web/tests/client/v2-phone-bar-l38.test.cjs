@@ -249,7 +249,7 @@ test('source: the bottom bar has one definition, with no per-mode or per-preset 
   assert.match(src, /const PHONE_TABS = \[/);
   assert.doesNotMatch(src, /data-agent-tab|data-simple-tab="tasks"|MoreAgentStop|data-more-agent-stop/, 'no agent-mode tab branch, no simple-preset tab branch');
   assert.doesNotMatch(src, /moreOpen|data-more-|MoreHorizontal/, 'no More sheet');
-  assert.match(src, /\{!isMobile && <SlimMenu /, 'the slim menu is drawn only above the phone breakpoint');
+  assert.match(src, /\{!isMobile && !one && <SlimMenu /, 'the slim menu is drawn only above the phone breakpoint');
   assert.match(src, /\{!isMobile && hasMenu && \(/, 'and so is the second menu');
   assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'AgentStop.tsx'), 'utf8'), /MoreAgentStop/);
 });

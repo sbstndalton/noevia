@@ -342,4 +342,6 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-mail",
   "rail.hers.keys": "Ce qui l’ouvre",
   "rail.hers.newKey": "Nouvelle clé",
+  "shell.one.tasks": "Tâches",
+  "shell.one.screen": "Écran",
 };

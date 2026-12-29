@@ -958,4 +958,6 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Salva modifica",
   "settings.routingAllowed.errOff": "Le modalità di instradamento sono disattivate su questo server.",
   "settings.routingAllowed.errInvalid": "Scegli tra le modalità locale, ibrida e cloud.",
+  "settings.oneNav.title": "Prova la nuova navigazione",
+  "settings.oneNav.note": "Solo su questo dispositivo. Se la disattivi, tutto torna come prima.",
 };

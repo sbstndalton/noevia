@@ -78,7 +78,7 @@ export interface Nav {
     /** What stands at the header's end on every page: Settings, or in Code the way back. */
     end: 'settings' | 'back' | null;
     /** Where that way back leads. */
-    back: ModeIntent;
+    back: 'agent' | 'classic';
   };
 }
 
@@ -145,7 +145,7 @@ const LIST: Record<ModeIntent, RailMode> = { agent: 'agents', classic: 'chat', c
 
 function one(who: NavWho, at: NavAt, base: Base): Nav {
   const hers = who.novie;
-  const back: ModeIntent = hers ? 'agent' : 'classic';
+  const back = hers ? 'agent' : 'classic';
   // Whose bar it is isn't known: nothing stands in it, and its place is kept.
   if (!who.novieKnown) return { ...base, bar: at.wide ? null : [], round: null, menu: { on: false, first: [], list: null, diaryOpen: false, foot: [] }, header: { menu: false, end: at.page === 'settings' ? null : 'settings', back } };
   const inCode = at.page === 'code' && who.code;

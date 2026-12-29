@@ -958,4 +958,6 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Spara ändring",
   "settings.routingAllowed.errOff": "Routningslägen är avstängda på den här servern.",
   "settings.routingAllowed.errInvalid": "Välj bland lokalt, hybrid och moln.",
+  "settings.oneNav.title": "Prova den nya navigeringen",
+  "settings.oneNav.note": "Bara på den här enheten. Avstängd är allt som förut.",
 };

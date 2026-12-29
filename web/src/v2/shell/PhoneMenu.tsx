@@ -36,11 +36,13 @@ export interface PhonePlaces {
  * The phone's menu for the tab you are in, under the page (use-phone-menu.ts moves both). Its content is the computer's second menu for the same entry (Rail.tsx),
  * plus what a phone has nowhere else: Assistants, Make, Novie's Place and Stop all agents.
  */
-export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav, places, homeHref, onHome, onClose }: {
+export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav, places, homeHref, onHome, onClose, noList, below, line }: {
   panel: RefObject<HTMLDivElement | null>; mode: RailMode; surface: Surface | null; open: boolean; mounted: boolean;
   rail: RailEntry[]; agentNav: AgentNav; places: PhonePlaces; homeHref: string;
   /** A plain tap on the logo: true when it was dealt with here (an open app goes back to the page before it). */
   onHome: () => boolean; onClose: () => void;
+  /** The one navigation: no list while she is locked, and what stands under the list and at the foot. */
+  noList?: boolean; below?: ReactNode; line?: ReactNode;
 }) {
   const t = useT();
   const agentLabel = useAgentLabel();
@@ -79,14 +81,18 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
       </div>
       {mounted && (
         <>
+          {!noList && (
           <div className="phone-menu-top">
             {mode === 'chat' && <RailSearch onOpen={onClose} />}
             <RailPrimary mode={mode} collapsed={false} onNavigate={onClose} />
           </div>
+          )}
           <div className="phone-menu-scroll">
-            <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />
+            {!noList && <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />}
+            {below}
           </div>
-          {mode === 'agents' && <AgentStopSection collapsed={false} />}
+          {mode === 'agents' && !noList && <AgentStopSection collapsed={false} />}
+          {line}
         </>
       )}
       {/* For a screen reader and a keyboard: the page beside the menu, which a finger taps, is out of their reach while the menu is open. */}

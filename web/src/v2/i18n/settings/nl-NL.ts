@@ -958,4 +958,6 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Wijziging opslaan",
   "settings.routingAllowed.errOff": "Routeringsmodi zijn uitgeschakeld op deze server.",
   "settings.routingAllowed.errInvalid": "Kies uit lokaal, hybride en cloud.",
+  "settings.oneNav.title": "Probeer de nieuwe navigatie",
+  "settings.oneNav.note": "Alleen op dit apparaat. Uitgeschakeld is alles zoals eerst.",
 };
