@@ -166,6 +166,22 @@ test('an answer that comes after the lock or a sign-out is taken in by nobody: t
   }
 }));
 
+test('locked and unlocked again with nothing changed: older lines asked for before the lock are not taken in', () => withDom(server, {}, async (d) => {
+  const m = madeUp(Array.from({ length: 120 }, (_, i) => e(i + 10, 'job', i + 1, over()))), p = await bare(d, m); let go; const held = new Promise((r) => { go = r; }); let once = true;
+  m.she.special = async (x) => { if (once && x.startsWith('/log?')) { once = false; await held; return ok({ running: NONE, entries: [e(700, 'chat', 900, { line: 'LATEword' })], older: null }); } return null; };
+  const asks = p.tab.log.loadOlder(); await tick(20);
+  m.she.unlocked = false; await p.tab.open(); await tick(20); m.she.unlocked = true; await p.tab.open(); p.tab.log.show(); await tick(20); assert.equal(p.ids().length, 100);
+  go(); await Promise.race([asks, tick(60)]); await tick(30); assert.deepEqual([/LATEword/.test(JSON.stringify(p.log())), p.ids().length, p.log().loadingOlder], [false, 100, false]);
+}));
+
+test('never more than 500, also when that falls into the middle of a page', async () => {
+  const { NovieLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts'), all = Array.from({ length: 700 }, (_, i) => e(1000 - i, 'job', i, over()));
+  const log = new NovieLog({ page: async (before) => { const from = before ? all.findIndex((r) => r.entry === before) + 1 : 0; return { running: NONE, entries: all.slice(from, from + 90), older: from + 90 < all.length ? all[from + 89].entry : null }; }, status: async () => ({ unlocked: true, log: 1 }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false });
+  log.told(1); await tick(); log.show(); for (let i = 0; i < 7; i += 1) await log.loadOlder();
+  const now = () => { const x = log.snapshot(); return [x.rows.length, x.full, x.older, x.rows.at(-1).entry]; };
+  assert.deepEqual(now(), [500, true, null, id(501)]); log.told(2); await tick(30); assert.deepEqual(now(), [500, true, null, id(501)]);
+});
+
 test('the page’s own look at her fails: the log says that nobody knows, before its own next look', () => withDom(server, {}, async (d) => {
   const m = madeUp([e(1, 'chat', 3, { open: true })]), p = await page(d, m); await p.open(); assert.equal(d.qa('[data-runs]').length, 1);
   m.she.down = true; await p.look(); assert.deepEqual([!!d.q('[data-novie-log-lost]'), d.qa('[data-runs]').length], [true, 0]);
