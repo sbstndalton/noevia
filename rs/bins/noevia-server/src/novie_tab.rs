@@ -700,6 +700,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         things,
         whose,
         files,
+        once_touch,
         approval,
         keys,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
@@ -724,6 +725,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
+    }
+    if let (Some(false), Some(state)) = (once_touch, state.as_object_mut()) {
+        state.insert("once_touch".into(), json!(false));
     }
     ok(state)
 }
@@ -1116,7 +1120,24 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
     }
 }
 
-/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own.
+/// Whether her door says now that "once" needs no touch of its own. Asked anew for each such answer: what the page
+/// says about it counts for nothing. The door decides once more when the answer comes.
+async fn once_by_a_tap(settings: &Settings, pass: &Pass) -> Result<bool, Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("status", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::State {
+            unlocked: true,
+            once_touch,
+            ..
+        } => Ok(once_touch == Some(false)),
+        Event::State { .. } => Err(Refusal::code(Code::Locked)),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own, or in one when her door says that
+/// it needs none.
 async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let Approval {
         step,
@@ -1144,7 +1165,15 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
             o.insert("credential".into(), credential.0);
             &settings.shorts
         }
-        // A "deny" with a touch, a "once" without one, a "begin" for "deny".
+        (Step::Answer, Choice::Once, None, None) => {
+            let pass = need(pass)?;
+            if !once_by_a_tap(settings, &pass).await? {
+                return Err(bad_request());
+            }
+            o.insert("pass".into(), json!(pass.secret()));
+            &settings.shorts
+        }
+        // A "deny" with a touch, a "once" with half of one, a "begin" for "deny".
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;

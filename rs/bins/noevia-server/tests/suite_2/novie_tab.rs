@@ -990,7 +990,11 @@ async fn a_touch_opens_one_thing_once() {
     deny["choice"] = json!("deny");
     let mut begin = question(&card, "deny");
     begin["step"] = json!("begin");
-    let asked_before = door.heard().len();
+    let approvals = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "approval").count()
+    };
+    let asked_before = approvals();
     for body in [question(&card, "once"), without, deny, begin] {
         assert_eq!(
             code(&him.post("/approval", body).await),
@@ -1003,7 +1007,7 @@ async fn a_touch_opens_one_thing_once() {
         (423, "locked".into())
     );
     // None of them got as far as the door.
-    assert_eq!(door.heard().len(), asked_before);
+    assert_eq!(approvals(), asked_before);
     // Its own touch, made for this question: she goes on.
     assert_eq!(
         him.post("/approval", good.clone()).await.json(),
@@ -1026,6 +1030,69 @@ async fn a_touch_opens_one_thing_once() {
         code(&him.post("/approval", replay).await),
         (409, "challenge_over".into())
     );
+}
+
+/// Her door may say that "once" needs no touch of its own. Only then a tap is enough, with the pass, once, and for this
+/// one question.
+#[tokio::test]
+async fn once_by_a_tap_only_while_her_door_says_so() {
+    let (_data, door, him) = tab().await;
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let answers = || {
+        let heard = door.heard();
+        heard
+            .iter()
+            .filter(|h| h["do"] == "approval")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let says = || async { him.get("/status").await.json()["once_touch"].clone() };
+
+    // An older door, and anything that is not `false`.
+    for said in [json!({}), json!({"once_touch": true}), json!({"once_touch": null}), json!({"once_touch": "false"}), json!({"once_touch": 0})] {
+        door.set(json!({"falsely": {"state": said}}));
+        assert_eq!(says().await, Value::Null, "{said}");
+        let got = him.post("/approval", once.clone()).await;
+        assert_eq!(code(&got), (400, "bad_request".into()), "{said}");
+    }
+    assert!(answers().is_empty(), "nothing got as far as the door");
+
+    door.set(json!({"falsely": null, "byTap": true}));
+    assert_eq!(says().await, json!(false));
+    // Without the unlock it allows nothing, and half a touch is no request.
+    let fresh = Him::new(him.at);
+    assert_eq!(code(&fresh.post("/approval", once.clone()).await), (423, "locked".into()));
+    let mut half = once.clone();
+    half["challenge_id"] = json!("c_1");
+    assert_eq!(code(&him.post("/approval", half).await), (400, "bad_request".into()));
+    // Another question, and other words under the same number.
+    for (key, other) in [("request", json!("a_another")), ("generation", json!(8))] {
+        let mut wrong = once.clone();
+        wrong[key] = other;
+        assert_eq!(code(&him.post("/approval", wrong).await), (409, "approval_over".into()), "{key}");
+    }
+
+    let before = answers().len();
+    assert_eq!(him.post("/approval", once.clone()).await.json(), json!({"choice": "once"}));
+    let sent = answers().split_off(before);
+    assert_eq!(sent.len(), 1);
+    for (key, is) in [("step", "answer"), ("choice", "once")] {
+        assert_eq!(sent[0][key], is);
+    }
+    for key in ["run", "request", "generation"] {
+        assert_eq!(sent[0][key], once[key], "{key}");
+    }
+    assert!(sent[0].get("challenge_id").is_none() && sent[0].get("credential").is_none());
+    // Not a second time.
+    assert_eq!(code(&him.post("/approval", once.clone()).await), (409, "approval_over".into()));
+
+    // The door takes it back: from then on a touch, as ever.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    door.set(json!({"byTap": false}));
+    assert_eq!(code(&him.post("/approval", question(&next, "once")).await), (400, "bad_request".into()));
+    let (good, _) = him.once(&next, &door).await;
+    assert_eq!(him.post("/approval", good).await.json(), json!({"choice": "once"}));
 }
 
 /// A door that is not hers any more: whatever it sends, his touch is good for nothing else.

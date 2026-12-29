@@ -34,7 +34,7 @@ function madeUp(more = false) {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, once_touch: she.once_touch, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -1723,6 +1723,35 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
     const asked = m.asked.length;
     tab.close(); once.go(); await allowing;
     assert.deepEqual([m.touches, m.asked.length], [[], asked]);
+  });
+});
+
+test('"Allow once" by a tap: only while her door says so, once, for this question, and never by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), which = { run: 'r_1', request: 'a_1', generation: 7 };
+    const open = async (more, she = {}) => { const m = madeUp(), tab = new NovieTab('u1', m.deps); Object.assign(m.she, { runs: ['r_1'], approval: card(more), ...she }); await tab.open(); await tick(); return { m, tab, sent: () => m.asked.filter((a) => a.p === '/approval').map((a) => a.body) }; };
+    let { m, tab, sent } = await open({}, { once_touch: false });
+    assert.deepEqual(sent(), [], 'nothing goes by itself');
+    await Promise.all([tab.allow(), tab.allow()]);
+    assert.deepEqual([sent(), m.touches], [[{ step: 'answer', ...which, choice: 'once' }], []]);
+    assert.equal(tab.snapshot().lines.at(-1).outcome, 'once');
+    // Whatever is not `false` asks for his passkey, as ever.
+    for (const said of [undefined, true, null, 'false', 0]) {
+      ({ m, tab, sent } = await open({}, { once_touch: said }));
+      await tab.allow();
+      assert.deepEqual([sent().map((b) => b.step), m.touches.length], [['begin', 'answer'], 1], String(said));
+    }
+    // What can't be shown whole can't be allowed by a tap either.
+    ({ tab, sent } = await open({ command: '', choices: ['deny'] }, { once_touch: false }));
+    await tab.allow(); assert.deepEqual(sent(), []);
+    // Her door has changed its mind: nothing was allowed, and the next press asks for his passkey.
+    ({ m, tab, sent } = await open({}, { once_touch: false }));
+    m.she.answer['/approval answer'] = () => refuse('bad_request', 400);
+    await tab.allow();
+    assert.deepEqual([tab.snapshot().card.request, tab.snapshot().cardWhy, m.touches.length], ['a_1', 'bad_request', 0]);
+    delete m.she.answer['/approval answer'];
+    await tab.allow();
+    assert.deepEqual([sent().slice(1).map((b) => b.step), m.touches.length], [['begin', 'answer'], 1]);
   });
 });
 

@@ -146,6 +146,8 @@ export interface NovieState {
   cardBusy: boolean;
   /** His passkey is being asked for, for the card. */
   cardTouch: boolean;
+  /** Her door says that "Allow once" needs no passkey of its own. What isn't said is a no. */
+  byTap: boolean;
   cardWhy: Code | null;
   unlocking: boolean;
   unlockWhy: Code | null;
@@ -225,7 +227,7 @@ interface Mine { id: string; text: string; since?: number; files?: string }
 interface Unsent { userId: string; draft: string; kept: Mine | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -516,7 +518,7 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, takesFiles: status.files === true, steers: status.steer === true, byTap: status.once_touch === false, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
@@ -1379,7 +1381,7 @@ export class NovieTab {
     this.set({ lines: [...this.state.lines, { kind: 'answered', id: `answered-${request}${before ? `-${card.generation}` : ''}`, outcome }], ...(this.state.card?.request === request ? { card: null, cardBusy: false, cardTouch: false, cardWhy: null } : {}) });
   }
 
-  /** "Allow once": its own touch, for this question alone. `phone`: with a passkey on another device, as at the unlock. */
+  /** "Allow once", for this question alone: with its own touch, or by the tap when her door says so (the server asks it again). `phone`: with a passkey on another device, as at the unlock. */
   allow = (phone = false): Promise<void> => this.answer('once', phone);
   /** "Deny": one press, no touch. */
   deny = (): Promise<void> => this.answer('deny');
@@ -1388,9 +1390,10 @@ export class NovieTab {
     const card = this.state.card;
     if (!card || this.state.cardBusy || !card.choices.includes(choice)) return;
     const which = { run: card.run, request: card.request, generation: card.generation, choice };
-    this.set({ cardBusy: true, cardTouch: choice === 'once', cardWhy: null });
+    const byTap = choice === 'once' && this.state.byTap;
+    this.set({ cardBusy: true, cardTouch: choice === 'once' && !byTap, cardWhy: null });
     try {
-      const touch = choice === 'once' ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which }), phone) : {};
+      const touch = choice === 'once' && !byTap ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which }), phone) : {};
       // She asks something else by now: his yes was for the words he had read.
       if (this.state.card && !this.shows(card)) { this.set({ cardWhy: 'changed' }); return; }
       if (this.shows(card)) this.set({ cardTouch: false });
@@ -1401,13 +1404,14 @@ export class NovieTab {
       const { code } = codeOf(e);
       if (!this.shows(card)) { if (this.state.card) this.set({ cardWhy: 'changed' }); return; }
       if (code === 'approval_over' || code === 'not_found') { this.answered.set(card.request, questionOf(card)); this.set({ card: null, note: { code: 'approval_over', cameBack: false, retryAfter: null } }); return; }
-      this.set({ cardWhy: code });
+      // No longer by a tap: the next press asks for his passkey.
+      this.set({ cardWhy: code, ...(byTap && (code === 'bad_request' || code === 'touch_refused') ? { byTap: false } : {}) });
       if (code === 'locked') this.lock();
     } finally { if (this.shows(card)) this.set({ cardBusy: false, cardTouch: false }); }
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
+interface Status { /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }

@@ -27,7 +27,7 @@ const WORDS = {
 async function one(browser, view) {
   const port = takePort(), base = `http://localhost:${port}`, say = WORDS[view.locale], at = view.at, touch = !!view.touch;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
-  const door = async () => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+  const door = async (set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}) })).json();
   let ctx, page;
   const shot = async (name) => { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `${view.w}-${name}.png`) }); };
   try {
@@ -103,6 +103,14 @@ async function one(browser, view) {
     await shot('no-key'); await passkey(null);
     if (await phone.count()) { await press(phone); await allowed(id, was, '"Use my phone" asks once more, and allows it, once'); check((await page.evaluate(() => window.qaAsked.at(-1))).join() === 'hybrid', `${at}: and the browser was asked to begin with the phone`); }
     else { console.log(`NOTE ${at}: this browser offers no phone`); await press(allow); await allowed(id, was, 'once more, and it is allowed'); }
+
+    // Her door says that a tap is enough: read to its end as ever, then one tap, and no passkey window.
+    await door({ byTap: true }); await page.reload(); await unlocked();
+    ({ id, was } = await asks('#long')); const begins = async () => (await door()).heard.filter((h) => h.do === 'approval' && h.step === 'begin').length, begun = await begins();
+    check(await allow.isDisabled(), `${at}: by a tap: still off until it was read`);
+    await page.evaluate(() => { window.qaAsked.length = 0; }); await page.locator('[data-novie-more]').click(); await on(); await press(allow); await allowed(id, was, 'by a tap: read, then one tap allows it, once');
+    check(await begins() === begun && await page.evaluate(() => window.qaAsked.length) === 0, `${at}: by a tap: no passkey was asked for`);
+    await door({ byTap: false }); await page.reload(); await unlocked();
 
     // A browser without passkeys, for whatever reason: he reads it before he presses.
     await page.evaluate(() => { window.PublicKeyCredential = undefined; });

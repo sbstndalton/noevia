@@ -846,6 +846,9 @@ pub enum Event {
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
+        /// `false`: "once" needs no touch of its own just now. Not there, or anything else: it does.
+        #[serde(default, deserialize_with = "if_good")]
+        once_touch: Option<bool>,
         approval: Option<Box<Card>>,
         #[serde(default, deserialize_with = "if_good")]
         keys: Option<Box<Keys>>,

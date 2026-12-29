@@ -680,13 +680,13 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   }, [state.cardEnds]);
   const over = left === 0;
   // A press on "Allow once" always says something, also when it allowed nothing.
-  const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = typeof window.PublicKeyCredential !== 'function';
+  const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = !state.byTap && typeof window.PublicKeyCredential !== 'function';
   useEffect(() => setMissed(null), [questionOf(card)]); // other words under the same number: nobody has pressed on these yet
   const lead = () => (says === 'above' ? showStart(start.current, end.current) : showEnd(end.current, start.current));
   const miss = (what: Missed) => { setMissed((was) => (what === 'read' ? (was === 'unread' ? null : was) : what)); if (what === 'unread') lead(); };
   const allow = (byPhone: boolean) => { setMissed(null); void tab.allow(byPhone); };
   /** His passkey didn't come: maybe this device has none for her. */
-  const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  const stuck = !state.byTap && !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
