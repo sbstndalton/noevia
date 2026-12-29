@@ -151,8 +151,9 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
     await press(BUTTON); await page.locator(PANE).waitFor(); await page.locator('[data-novie-box]').fill('Hello'); await page.locator('[data-novie-send]').click(); await quiet(page); check(await page.locator(PANE).count() === 0, `${name}: sending closes it`);
     await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
   }
-  // An older door.
-  await door({ log: null }); await again(page); await page.locator(BUTTON).waitFor({ state: 'detached', timeout: 9000 }); check(await page.locator(PANE).count() === 0, `${name}: an older door, and there is no button`);
+  // An older door. Beside the talk the button is away while the log is open, so both have to go.
+  await door({ log: null }); await again(page); const gone = await page.waitForFunction((both) => !document.querySelector(both), `${BUTTON}, ${PANE}`, { timeout: 9000 }).then(() => true, () => false);
+  check(gone, `${name}: an older door, and there is neither button nor log`);
 }));
 
 (async () => {
