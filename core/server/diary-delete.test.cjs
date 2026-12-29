@@ -365,6 +365,26 @@ test('a note that is due is not made for a half deleted message, nor for any whi
   assert.deepEqual([notes(), d.row(1).summary.state], [[2], 'failed'], 'and none for the half deleted one');
 });
 
+test('a later note of an answer on another day is not made from a message that is half deleted, nor from one that is gone', async (t) => {
+  for (const half of [true, false]) {
+    const d = diary(t); const call = d.svc.call; let away = true; d.svc.call = (route, ...x) => (route.endsWith('/summary') && away ? json({}, 502) : call(route, ...x));
+    d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3, NEXT); d.svc.hold = false; d.svc.open.shift()(); await settle(); await d.later(60_000);
+    assert.deepEqual([d.row(3, NEXT).with, d.row(3, NEXT).summary.state], [[`${DAY}/${ID(2)}.json`], 'failed']);
+    if (half) d.svc.refuse = 'lost'; await d.delete(2); assert.equal(!!d.row(2)?.deleting, half);
+    away = false; await d.later(24 * 60 * 60_000);
+    const made = d.svc.calls.filter(([r, b]) => r === 'summary' && b.id === ID(3)); assert.ok(made.length > 0 && d.row(3, NEXT).summary.state === 'saved');
+    assert.deepEqual(made.map(([, b]) => JSON.stringify(b.waiting || []).includes('words 2')), made.map(() => false));
+  }
+});
+
+test('an answer that had nothing worth a note goes like any other, with one of its messages', async (t) => {
+  const d = diary(t); const call = d.svc.call; d.svc.call = (route, b, x) => (route.endsWith('/summary') ? json({ ok: true, xid: b.id, text: '', edited: false, none: true }) : call(route, b, x));
+  d.svc.hold = true; await d.send(1); await d.send(2); await d.send(3); d.svc.hold = false; d.svc.open.shift()(); await settle(); await d.later(60_000);
+  assert.deepEqual(d.row(3).summary, { state: 'saved', text: '', edited: false, none: true });
+  assert.equal((await d.delete(2)).deleted, true);
+  assert.deepEqual([d.row(2), d.row(3).summary, d.row(3).answer.code, d.svc.calls.at(-1)[1].notes], [null, { state: 'none' }, 'answerDeleted', [{ id: ID(3), text: '' }]]);
+});
+
 test('an answer that does not end in time: nothing is deleted, and nothing is marked', async (t) => {
   const d = diary(t, { endsMs: 30 }); d.svc.hold = true; d.svc.noAbort = true; await d.send(1);
   const said = await d.delete(1); assert.deepEqual([said.code, said.changed, d.row(1).deleting, d.svc.calls.some(([r]) => r === 'delete')], ['busy', false, undefined, false]);

@@ -178,6 +178,9 @@ test('lines that stay in the day\'s file, and a summary of his own that stays, a
   await diary(p, async (t) => { await opened(t, 2); await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]')); assert.match(t.q('[data-deleted]').textContent, /This day is deleted\. Some lines in this day’s file stay/); });
   const q = shared(); q.entry(id(3)).assistant = 'My own summary.';
   await diary(q, async (t) => { await opened(t, 3); await askMessage(t, 1); assert.match(words(t), /The summary you changed yourself stays\./); });
+  // There was nothing worth a note, and he wrote one himself.
+  const own = shared(); own.entry(id(3)).assistant = 'My own summary.'; own.st.records.get(id(3)).summary = { state: 'saved', text: '', edited: false, none: true };
+  await diary(own, async (t) => { await opened(t, 3); await askMessage(t, 1); assert.match(words(t), /The summary you changed yourself stays\./); });
   await diary(shared(), async (t) => { await opened(t, 3); await askMessage(t, 1); assert.doesNotMatch(words(t), /changed yourself/); });
 });
 

@@ -36,7 +36,7 @@ function service() {
   const s = { asked: [], notes: [], open: [], gone: new Set(), lost: new Set(), away: null, hold: false, reads: true };
   s.call = async (route, body, { signal } = {}) => {
     if (route.endsWith('/words')) return s.gone.has(body.id) ? json({ code: 'entryGone' }, 410) : json({ ok: true, xid: body.id, queued: false, hash: 'h' });
-    if (route.endsWith('/summary')) { s.notes.push(N(body.id)); return json({ ok: true, xid: body.id, text: 'A note.', edited: false }); }
+    if (route.endsWith('/summary')) { s.notes.push(N(body.id)); (s.noted ??= []).push(body); if (s.noNote) return json({ ok: true, xid: body.id, text: '', edited: false, none: true }); return json({ ok: true, xid: body.id, text: 'A note.', edited: false }); }
     const waiting = body.waiting || [];
     s.asked.push({ ids: [...waiting, body].map((m) => N(m.id)), body });
     const events = (list) => new Response(list.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''));
@@ -95,6 +95,32 @@ test('what he sends while she answers is saved at once, waits, and gets one answ
   assert.deepEqual(d.svc.notes, [1, 3], 'one note, under the last');
   const sent = d.svc.asked[1].body;
   assert.deepEqual(sent.waiting.map((m) => [m.text, m.entryDay]), [['message 2', DAY]]); assert.ok(sent.waiting[0].entryTime.startsWith(`${DAY}T22:00`));
+});
+
+test('the note is asked for with all messages of the answer, each with its time, also when it is made up for after a restart', async (t) => {
+  const d = diary(t); d.svc.hold = true; const call = d.svc.call; let away = true;
+  d.svc.call = async (route, body, o) => { if (route.endsWith('/summary') && away) { (d.svc.noted ??= []).push(body); return json({ code: 'summaryFailed' }, 502); } return call(route, body, o); };
+  await d.send(1); await d.send(2, { text: "mum called. it's back" }); await d.time.pass(5 * 60_000); await d.send(3, { text: 'I cleaned the kitchen. twice' });
+  await d.svc.speak(); await d.time.pass(21_000); await d.svc.speak();
+  const asked = () => d.svc.noted.filter((b) => N(b.id) === 3).at(-1), all = [{ id: ID(2), text: "mum called. it's back", entryDay: DAY, entryTime: d.row(2).entryTime }];
+  assert.deepEqual([d.row(3).with, d.row(3).summary.state, asked().waiting], [[`${DAY}/${ID(2)}.json`], 'failed', all], 'THE NOTE KNOWS ONLY THE NEWEST MESSAGE');
+  assert.equal('waiting' in d.svc.noted.find((b) => N(b.id) === 1), false, 'one alone is asked for as before');
+  away = false; const later = diary(t, { dir: d.dir, svc: d.svc, time: d.time }); d.time.timers.clear(); d.svc.noted.length = 0;
+  d.time.at += 24 * 60 * 60_000; await later.talk.resumeNotes(d.dir, d.svc.call); await settle();
+  assert.deepEqual([d.row(3).summary.state, asked().waiting, asked().later], ['saved', all, true]);
+  // One he deleted since is not told, and a record that is gone holds nobody up.
+  fs.rmSync(path.join(d.dir, 'diary-conversations', DAY, `${ID(2)}.json`)); atomicJson(path.join(d.dir, 'diary-conversations', DAY, `${ID(3)}.json`), { ...d.row(3), summary: { state: 'failed', tries: 1, at: 1 } });
+  await later.talk.resumeNotes(d.dir, d.svc.call); assert.deepEqual([d.row(3).summary.state, 'waiting' in asked()], ['saved', false]);
+});
+
+test('no note is a finished answer: kept, told once without a failure, and never asked for again, also after a restart', async (t) => {
+  const d = diary(t); d.svc.noNote = true;
+  const r = await d.send(1), end = r.events.find((e) => e.part === 'summary');
+  assert.deepEqual([types(r), end.text, d.row(1).summary, d.row(1).state], [['saved:words', 'answer', 'answered', 'saved:summary', 'done'], '', { state: 'saved', text: '', edited: false, none: true }, 'complete'], 'NO NOTE IS CALLED A FAILURE');
+  await d.time.pass(24 * 60 * 60_000); assert.deepEqual(d.svc.notes, [1], 'no later try');
+  const later = diary(t, { dir: d.dir, svc: d.svc, time: d.time }); await later.talk.resumeNotes(d.dir, d.svc.call); await later.time.pass(24 * 60 * 60_000);
+  const again = await later.send(1, { day: DAY, at: d.row(1).entryTime }), looks = await later.follow(1);
+  assert.deepEqual([d.svc.notes, d.asked(), types(again).filter((x) => x.includes('failed')), types(looks).includes('saved:summary')], [[1], [[1]], [], true], 'IT IS ASKED FOR AGAIN');
 });
 
 test('one that waits alone is answered right after, unless he is typing', async (t) => {

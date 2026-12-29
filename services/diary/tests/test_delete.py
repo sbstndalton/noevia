@@ -156,10 +156,11 @@ def test_a_note_goes_with_the_answer_it_was_made_of_and_the_words_above_it_stay(
     assert gone(talk, three, notes=[{"id": lead, "text": NOTE}]).status_code == 200 and "asked about the kettle" in talk.file()
 
 
-def test_a_note_of_a_deleted_answer_that_is_being_made_comes_too_late(talk, model):  # noqa: F811
+@pytest.mark.parametrize("note", [NOTE, "NO NOTE"])
+def test_a_note_of_a_deleted_answer_that_is_being_made_comes_too_late(talk, model, note):  # noqa: F811
     one, lead = say(talk, SECRET, note=False), say(talk, OTHER, note=False)
     writes, go, got = threading.Event(), threading.Event(), []
-    model.note = lambda body: (writes.set(), go.wait(10), NOTE)[2]
+    model.note = lambda body: (writes.set(), go.wait(10), note)[2]
     late = threading.Thread(target=lambda: got.append(talk.summary(lead)))
     late.start()
     assert writes.wait(10)

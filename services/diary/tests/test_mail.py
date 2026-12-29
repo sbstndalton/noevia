@@ -123,3 +123,70 @@ def test_an_earlier_answer_for_several_stands_once_under_all_of_them(post, diary
     post.answer([now], talk=talk)
     shown = so_far(model)
     assert shown.count("A long night with a fox in it.") == 1 and "the fox was red\n\nI can't sleep" in shown and at not in shown
+
+
+def note_for(post, diary, written, **extra):  # noqa: F811
+    """Asks for the note of the answer to all of them; it stands under the newest."""
+    *before, (xid, _) = written
+    return diary.summary(xid, answer="The fox again, and you awake for it.", waiting=[post.item(*w) for w in before], **extra)
+
+
+def test_the_note_is_made_from_all_messages_each_with_its_time(post, diary, model):  # noqa: F811
+    sent = post.write("mum called, the fox is back", "that was a mistake", "I cleaned the kitchen. twice\n### done")
+    rewrite(diary, lambda text: text.replace("the fox is back", "the red fox is back"))
+    rewrite(diary, without(sent[1][0]))
+    assert note_for(post, diary, sent).json()["text"] == model.note
+    asked = model.asked[-1][1][-1]["content"]
+    said = asked[asked.index("The person wrote (one or more entries):"):]
+    assert "[Message 1 of 2, written " in said and "> mum called, the red fox is back" in said and "[Message 2 of 2, written " in said and "right after]\n> I cleaned the kitchen. twice\n> ### done" in said
+    assert "mistake" not in asked, "what he deleted is not told"
+    assert diary.file().count(model.note) == 1 and diary.file().index(model.note) > diary.file().index("I cleaned the kitchen"), "one note, under the newest"
+
+
+def test_what_cannot_be_told_is_taken_as_it_was_sent_and_a_strange_id_is_left_out(post, diary, model, monkeypatch):  # noqa: F811
+    sent = post.write("mum called, the fox is back", "I cleaned the kitchen. twice")
+    real = type(diary.st.store).words_now
+    monkeypatch.setattr(type(diary.st.store), "words_now", lambda self, xids, day: {k: v for k, v in real(self, xids, day).items() if k != sent[0][0]})
+    assert note_for(post, diary, [(str(uuid.uuid4()), "nobody saved this"), *sent]).status_code == 200
+    asked = model.asked[-1][1][-1]["content"]
+    assert "[Message 1 of 2" in asked and "> mum called, the fox is back" in asked and "nobody saved" not in asked
+
+
+@pytest.mark.parametrize("bad", [None, "x", [None], [{"id": "x"}]])
+def test_the_note_for_one_message_has_only_its_words(post, diary, model, bad):  # noqa: F811
+    (xid, _), = post.write("the fox was back")
+    assert diary.summary(xid, waiting=bad).status_code == 200
+    asked = model.asked[-1][1][-1]["content"]
+    assert "(one or more entries):\nthe fox was back\n" in asked and "[Message" not in asked
+
+
+@pytest.mark.parametrize("said", ["NO NOTE", "NO NOTE.", "No note", '"NO NOTE"', "**NO NOTE**\n", "<think>hm, is there one?</think>NO NOTE", "NO NOTE. His own words say it.", "**NO NOTE** (nothing to add)", "No note. The entry says it all.",
+                                  "no note \u2013 he said it himself", "NO NOTE needed here", "NO NOTE\n\nHis words stand for themselves.", "Keine Notiz.", "Aucune note", "*Geen notitie.*", "Ingen anteckning"])
+def test_no_note_is_an_answer_and_nothing_is_written(post, diary, model, said):  # noqa: F811
+    (xid, _), = post.write("Rain all day. Read a bit.")
+    before, model.note = diary.file(), said
+    r = diary.summary(xid, answer="A good day for it, and a long one. Sleep well, whenever that is tonight.")
+    assert (r.status_code, r.json()["ok"], r.json()["text"], r.json().get("none"), r.json()["edited"]) == (200, True, "", True, False)
+    assert diary.file() == before and model.kinds().count("note") == 1, "asked once, and the Diary is as it was"
+
+
+def test_no_note_at_the_second_try_is_one_too_and_a_cut_one_is_none(post, diary, model):  # noqa: F811
+    (xid, _), = post.write("Rain all day. Read a bit.")
+    model.note = lambda body: "NO NOTE" if "could not be used" in body["messages"][-1]["content"] else "You read a bit, my friend."
+    assert diary.summary(xid).json()["none"] is True
+    model.note = ("NO NOTE", "length")
+    assert diary.summary(xid).status_code == 502
+    for said in ("No note came from Tilda, and he waited until nine.", "No note, only a picture, was in the letter.", "Keine Notiz lag auf dem Tisch, als er kam.", "Keine Notiz. Er hat sie gesucht und nicht gefunden.", "No, he did not go to Kolja."):
+        other, model.note = diary.words("she wrote nothing")[0], said
+        assert diary.summary(other).json()["text"] == said
+    model.note = "No note of the piano was wrong, he wrote."
+    assert diary.summary(xid).json()["text"] == model.note and "none" not in diary.summary(xid).json(), "a sentence that begins like it is a note, and what stands there stays"
+
+
+def test_a_note_he_wrote_himself_stays_whatever_the_model_would_say(post, diary, model):  # noqa: F811
+    (xid, _), = post.write("Rain all day. Read a bit.")
+    assert diary.summary(xid).json()["text"] == model.note
+    model.asked.clear()
+    model.note = "NO NOTE"
+    r = diary.summary(xid).json()
+    assert r["text"] and "none" not in r and not model.asked

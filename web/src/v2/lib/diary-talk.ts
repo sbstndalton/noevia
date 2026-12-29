@@ -178,7 +178,7 @@ const blank = (id: string, kind: Turn['kind'], time: string | null, words: strin
 function withExchange(turn: Turn, x: Exchange | undefined): Turn {
   if (!x) return turn;
   const answered = x.answer.state;
-  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, ownSummary: !!turn.summary && !!x.summary.text && !same(turn.summary, plainEntryText(x.summary.text)), answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
+  return { ...turn, old: x.words === null, recorded: true, deleting: x.deleting ?? null, answers: x.answers ?? 1, ownSummary: !!turn.summary && x.summary.state === 'saved' && !same(turn.summary, plainEntryText(x.summary.text)), answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, lead: x.answer.lead ?? null, again: x.answer.again === true, by: x.answer.by,
     summary: turn.summary || x.summary.text, summaryState: turn.summary ? 'saved' : x.summary.state === 'saved' ? 'none' : x.summary.state, edited: x.summary.edited };
 }
 
