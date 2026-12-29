@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // The browser's text size at 200 %, by its own setting: every letter is twice as large, and nothing lies on something else or runs off. Phone 320 (German) and 393, computer
 // 1280; chat, start, Novie (over the made-up door), Diary, Models, Settings, Appearance, the model picker, files
-// on their way to Novie, a tick list of hers (its card in the talk, and open), and "Add a model" with one result open. A real browser over the stub server, made-up content only.
-//   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size)
+// on their way to Novie, a tick list of hers (its card in the talk, and open; and with her question, and with the card of a new device on top of it), and "Add a model" with one result open. A real browser over the stub server, made-up content only.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-large-text.cjs       (SCALE=100: the same pages as they are, for pictures and a list of every place and size; ONLY=chat,ask: only these)
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
@@ -11,6 +11,8 @@ const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dis
 let failed = 0; const check = (ok, m) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852, lang: 'en-US', phone: true }, { w: 1280, h: 800, lang: 'en-US' }];
 const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
+/** What asks him something on top of an open list: each with a Novie of its own, or it would stand on the other pages too. */
+const OVER = [['ask', '#/agents'], ['key', '#/agents']], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key'];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -63,7 +65,7 @@ const measure = () => {
   return { side: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth, off: [...new Set([...cut.map((w) => `cut: ${w}`), ...top.filter(({ b }) => b.right > innerWidth + 1 || b.left < -1).map((t) => t.words)])], over: [...new Set(over)], tight: [...new Set(tight)], small: [...new Set([...small, ...still])].slice(0, 8), burst: [...new Set([...burst, ...marks])].slice(0, 12), seen: top.length, after };
 };
 
-async function view(browser, { w, h, lang, phone = false }) {
+async function view(browser, { w, h, lang, phone = false }, pages) {
   const port = takePort(), base = `http://localhost:${port}`, at = `${w}-${lang.slice(0, 2)}`;
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_DIARY_TALK: '1', QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
   try {
@@ -76,10 +78,10 @@ async function view(browser, { w, h, lang, phone = false }) {
       await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { days: { [DAY]: [{ xid: '00000001-0000-4000-8000-000000000000', time: '09:12', me: 'Made up: a morning with too little sleep and too many plans.', assistant: 'Took up the plans.' }] } } } });
       return ctx;
     };
-    await Promise.all(PAGES.map(async ([name, hash]) => {
+    await Promise.all(pages.map(async ([name, hash]) => {
       const ctx = await open(), p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${at} ${name}: page error ${e.message}`));
       try {
-        if (['novie', 'files', 'card', 'list'].includes(name)) {
+        if (HERS.includes(name)) {
           const { key } = await (await ctx.request.post(`${base}/api/qa-novie-tab`, { data: {} })).json(), cdp = await ctx.newCDPSession(p);
           await cdp.send('WebAuthn.enable');
           const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
@@ -90,7 +92,7 @@ async function view(browser, { w, h, lang, phone = false }) {
         // Until the page stands: its text stays the same and nothing is still being fetched for it. A fixed time is too short on a busy machine.
         for (let i = 0, was = '', same = 0; i < 100 && same < 4; i += 1) { await p.clock.runFor(300); await wait(250); const now = await p.evaluate(() => (document.querySelector('[data-lazy-loading]') ? '' : document.body.innerText)); same = now.length > 60 && now === was ? same + 1 : 0; was = now; }
         await p.addStyleTag({ content: '*, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important }' });
-        if (['novie', 'files', 'card', 'list'].includes(name)) {
+        if (HERS.includes(name)) {
           const unlock = p.locator('[data-novie-unlock]'); await unlock.click({ timeout: 5000 }).catch(() => { /* it is open already */ });
           await p.clock.runFor(3000); await p.locator('.nt textarea').waitFor({ timeout: 10000 });
           if (name === 'files') {
@@ -109,6 +111,30 @@ async function view(browser, { w, h, lang, phone = false }) {
               // Head and foot leave the items room: what scrolls them is at least a third of the screen.
               const room = await there.evaluate((e) => { let q = e.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; return Math.round(q.clientHeight / innerHeight * 100); });
               check(room >= 33, `${at} list: its items have room (${room} % of the screen)`);
+            }
+          }
+          if (name === 'ask' || name === 'key') {
+            const until = async (what, n = 60) => { for (let i = 0; i < n && !await p.locator(what).count(); i += 1) { await p.clock.runFor(300); await wait(100); } return p.locator(what).count(); };
+            // She is at some steps, he opens her list, and then she asks. Or: another device of his asks to be added.
+            await p.locator('.nt textarea').fill(name === 'ask' ? '#list Made up: Wochenendeinkauf' : '#list Garden shed'); await p.locator('[data-novie-send]').click(); await until('[data-novie-thing-card]'); await p.clock.runFor(1500); await wait(300);
+            if (name === 'ask') { await p.locator('.nt textarea').fill('#steps #command'); await p.locator('[data-novie-send]').click(); }
+            await p.locator('[data-novie-thing-card]').first().click(); await p.locator('[data-novie-thing-pane]').first().waitFor({ state: 'attached', timeout: 10000 }); // (her question may be there already, and the list has stepped aside)
+            if (name === 'key') {
+              const other = await (await open()).newPage(), wa = await other.context().newCDPSession(other); await wa.send('WebAuthn.enable');
+              await wa.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+              await other.goto(`${base}/ui-v2.html#/agents`); await other.locator('[data-novie-add], [data-novie-unlock]').first().waitFor({ timeout: 15000 }); if (!await other.locator('[data-novie-add]').count()) await other.locator('[data-novie-unlock]').click().catch(() => {});
+              await other.locator('[data-novie-add]').waitFor({ timeout: 15000 }); await other.locator('[data-novie-add]').click(); await other.locator('[data-novie-number]').waitFor({ timeout: 10000 });
+              await p.evaluate(() => window.dispatchEvent(new Event('online')));
+            }
+            const card = name === 'ask' ? '[data-novie-ask]' : '[data-novie-new-device]', no = name === 'ask' ? '[data-novie-deny]' : '[data-novie-new-no]';
+            check(await until(card) === 1, `${at} ${name}: it stands on the open list`); await p.clock.runFor(1500); await wait(300);
+            // "No" is there without looking for it, whole, and a press lands on it.
+            const there = await p.locator(no).evaluate((b) => { const q = b.getBoundingClientRect(), y = (q.top + q.bottom) / 2, hit = [q.left + 12, (q.left + q.right) / 2, q.right - 12].every((x) => b.contains(document.elementFromPoint(x, y))); return q.top >= 0 && q.bottom <= innerHeight + 0.5 && hit ? '' : `at ${Math.round(q.top)} to ${Math.round(q.bottom)} of ${innerHeight}${hit ? '' : ', under something'}`; });
+            // The card of a new device has much to say; with letters this large it may take one move to its end, but never beside a list that takes its room.
+            if (name === 'ask' || !there) check(!there, `${at} ${name}: "No" is before him ${there}`);
+            else {
+              const [room, end] = await p.locator(no).evaluate((b) => { let q = b.parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; const had = q.scrollTop; q.scrollTop = q.scrollHeight; const r = b.getBoundingClientRect(), o = q.getBoundingClientRect(), ok = r.top >= o.top && r.bottom <= Math.min(o.bottom, innerHeight) + 0.5 && b.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); q.scrollTop = had; return [Math.round(o.height / innerHeight * 100), ok]; });
+              check(end && room >= 60, `${at} ${name}: "No" is one move away (${end}), and the card has the sheet (${room} % of the screen)`);
             }
           }
           if (name === 'novie') { await p.locator('.nt textarea').fill('Made up: how was your night?'); await p.locator('[data-novie-send]').click(); await p.clock.runFor(4000); await wait(900); }
@@ -131,12 +157,13 @@ async function view(browser, { w, h, lang, phone = false }) {
         check(all.over.length === 0, `${at} ${name}: nothing lies on something else ${all.over.join(' | ')}`);
         check(all.tight.length === 0, `${at} ${name}: heads, bar and badges hold what stands in them ${all.tight.join(' | ')}`);
         check(all.burst.length === 0, `${at} ${name}: chips, buttons, fields and small marks hold their letters ${all.burst.join(' | ')}`);
-      } catch (e) { check(false, `${at} ${name}: ${e.message.split('\n').slice(0, 2).join(' ')}`); } finally { await ctx.close(); }
+      } catch (e) { check(false, `${at} ${name}: ${e.message.split('\n').slice(0, 3).join(' ')}`); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `broken-${SCALE}-${at}-${name}.png`) }).catch(() => {}); } finally { await ctx.close(); }
     }));
   } finally { server.kill(); }
 }
 (async () => {
   const browser = await chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args: SCALE === 100 ? [] : [`--blink-settings=defaultFontSize=${16 * SCALE / 100}`] });
-  try { await Promise.all(VIEWS.map((v) => view(browser, v))); } finally { await browser.close(); }
+  try { const only = (process.env.ONLY || '').split(',').filter(Boolean), of = (pages) => pages.filter(([n]) => !only.length || only.includes(n));
+    await Promise.all(VIEWS.map((v) => view(browser, v, of(PAGES)))); await Promise.all(VIEWS.flatMap((v) => of(OVER).map((o) => view(browser, v, [o])))); } finally { await browser.close(); }
   console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);
 })();
