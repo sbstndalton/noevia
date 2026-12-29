@@ -13,6 +13,7 @@ mod embedding_config_state;
 mod framing_suggest_native;
 mod inference_budget;
 mod load_advisor_replay;
+mod mail_connect;
 mod mcp_internal_server;
 mod model_state_reads;
 mod mods_describe;

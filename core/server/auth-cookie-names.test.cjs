@@ -30,13 +30,13 @@ function withEnv(value, fn) {
   }
 }
 
-function makeFixture(t, envVal) {
+function makeFixture(t, envVal, publicOrigin = ORIGIN) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-cookie-names-'));
   const warn = console.warn;
   console.warn = () => {};
   let auth;
   try {
-    auth = withEnv(envVal, () => createAuth({ dataDir: root, publicOrigin: ORIGIN }));
+    auth = withEnv(envVal, () => createAuth({ dataDir: root, publicOrigin }));
   } finally {
     console.warn = warn;
   }
@@ -122,8 +122,43 @@ test('Release B (NOEVIA_OLD_COOKIE_NAMES=0): old names are ignored by auth and d
     assert.equal(gate.csrfValid(withOld, gate.authenticate(withOld)), true);
     assert.equal(gate.authenticate(withNew), null);
   });
-  withEnv('1', () => {
-    const withOld = { headers: { authorization: `Bearer ${tokens.access}`, cookie: 'cowork_session=old-sess' } };
-    assert.equal(gate.authenticate(withOld), null);
-  });
+});
+
+test('unset switch on an https-only install: old names are ignored', (t) => {
+  const f = makeFixture(t, undefined);
+  const req = (cookie, csrf) => ({ headers: { cookie, ...(csrf !== undefined ? { 'x-csrf-token': csrf } : {}) } });
+  const newAuthn = f.auth.authenticate(req('__Host-noevia_session=new-sess'));
+  assert.ok(newAuthn);
+  // Together, so a run without the change shows every refusal.
+  assert.deepEqual({
+    oldCookieNames: f.auth.oldCookieNames,
+    oldSessionSignsIn: f.auth.authenticate(req('cowork_session=old-sess')) !== null,
+    oldCsrfCounts: !!f.auth.csrfValid(req('cowork_csrf=new-csrf', 'new-csrf'), newAuthn),
+    newCsrfCounts: !!f.auth.csrfValid(req('__Host-noevia_csrf=new-csrf', 'new-csrf'), newAuthn),
+  }, { oldCookieNames: false, oldSessionSignsIn: false, oldCsrfCounts: false, newCsrfCounts: true });
+});
+
+test('unset switch keeps the old names with a plain-http address or none', (t) => {
+  const old = { headers: { cookie: 'cowork_session=old-sess' } };
+  for (const origin of ['http://127.0.0.1:8021', '']) {
+    const f = makeFixture(t, undefined, origin);
+    assert.equal(f.auth.oldCookieNames, true, origin || 'no address');
+    assert.ok(f.auth.authenticate(old), origin || 'no address');
+  }
+  // An earlier or an additional plain-http address counts too, though the main one is https.
+  const f = makeFixture(t, undefined);
+  const warn = console.warn;
+  console.warn = () => {};
+  t.after(() => { console.warn = warn; });
+  const again = (opts) => withEnv(undefined, () => createAuth({ dataDir: f.root, publicOrigin: ORIGIN, ...opts }));
+  const extra = again({ additionalOrigins: ['http://192.0.2.11:8021'] });
+  assert.equal(extra.oldCookieNames, true);
+  extra.db.close();
+  const db = new Database(path.join(f.root, 'cowork.db'));
+  db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('previous_origins',?)").run('["http://192.0.2.11:8021"]');
+  db.close();
+  const moved = again({});
+  assert.equal(moved.oldCookieNames, true);
+  assert.ok(moved.authenticate(old));
+  moved.db.close();
 });

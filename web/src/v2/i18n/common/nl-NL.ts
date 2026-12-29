@@ -30,6 +30,8 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.approvalNeeded": "Goedkeuring nodig",
   "common.restNotShown": "De rest wordt niet getoond.",
   "common.foldedFirst": "Een deel van de tekst wordt nog niet getoond. Toon eerst alles.",
+  "common.pressMoved": "Die druk telde niet: de knop was net verschenen of verschoven. Er is niets toegestaan. Druk nog een keer.",
+  "common.readFirst": "Lees het eerst tot het einde.",
   "common.goesOnBelow": "Het gaat hieronder verder",
   "common.beginsAbove": "Het begint verder naar boven",
   "common.showAll": "Alles tonen",

@@ -207,7 +207,7 @@ async fn only_a_freshly_signed_in_browser_makes_keys_and_the_key_is_shown_once()
         let res = send(p.web, method, "/hermes/app-keys", &device, label).await;
         assert_eq!(res.status().as_u16(), 403, "device {method}");
     }
-    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}; __Host-noevia_csrf=c-{A}");
     let res = send(
         p.web,
         "POST",
@@ -296,7 +296,7 @@ async fn the_phone_listener_takes_an_app_key_and_nothing_else() {
     );
     let before = p.rig.a.seen().len();
 
-    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}; __Host-noevia_csrf=c-{A}");
     let instance_key = format!("Bearer {}", p.rig.a.key);
     let legacy = format!("Bearer {LEGACY}");
     let bearer = format!("Bearer {key}");
@@ -374,7 +374,7 @@ async fn the_hermes_host_is_refused_on_both_listeners() {
     let p = phone().await;
     let (_, key) = make_key(p.web, A).await;
     let bearer = format!("Bearer {key}");
-    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}; __Host-noevia_csrf=c-{A}");
     for (at, path, header) in [
         (p.app, "/v1/runs/run_a/approval", ("authorization", &bearer)),
         (p.web, "/hermes/v1/runs/run_a/approval", ("cookie", &cookie)),

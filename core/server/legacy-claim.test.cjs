@@ -111,7 +111,8 @@ test('workspace claim runs inside the same fresh admin auth database transaction
   t.after(() => auth.db.close());
   const admin = seedAccount(root, { username: 'claim-admin' });
   fs.writeFileSync(path.join(root, 'projects.json'), '{"projects":[]}');
-  const request = { headers: { cookie: admin.cookie }, socket: { remoteAddress: '127.0.0.1' } };
+  // The address is https://, so the session goes under the host-locked name.
+  const request = { headers: { cookie: `__Host-noevia_session=${admin.session}` }, socket: { remoteAddress: '127.0.0.1' } };
   const store = createWorkspaceStore(root, { id: 'default', label: 'Default', apiKey: '' }, null, { projectStore: createStubStore(root) });
   let transactionCalls = 0;
   const workspace = store.get(admin.id, {

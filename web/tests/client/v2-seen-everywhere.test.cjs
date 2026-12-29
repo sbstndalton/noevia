@@ -82,5 +82,11 @@ test('every card that asks has the rule: it says which question it is, or is one
   assert.deepEqual(own.sort(), ['NovieChat.tsx', 'TaskApproval.tsx']);
   assert.deepEqual(asks.sort(), ['AgentHome.tsx', 'Chat.tsx', 'EverythingFeed.tsx', 'NovieKeys.tsx', 'PageSaveCard.tsx', 'ProjectBrowser.tsx', 'RunDetail.tsx']);
   assert.match(fs.readFileSync(path.join(V2, 'components/TaskApproval.tsx'), 'utf8'), /useSeen\([^\n]*, end, false, start\)/);
-  assert.match(fs.readFileSync(path.join(V2, 'surfaces/NovieChat.tsx'), 'utf8'), /disabled=\{says !== 'seen' \|\|/);
+  // On those two every button that allows says that it wasn't read, and a button that says so is off.
+  for (const [file, many] of [['components/TaskApproval.tsx', 2], ['surfaces/NovieChat.tsx', 2]]) {
+    const buttons = fs.readFileSync(path.join(V2, file), 'utf8').match(/<(ApproveButton|AllowMoreButton)\b[^\n]*/g);
+    assert.equal(buttons.length, many, file);
+    for (const b of buttons) assert.match(b, / unread=\{(seen|says) !== 'seen'\}/, file);
+  }
+  assert.equal(fs.readFileSync(path.join(V2, 'components/ApprovalCard.tsx'), 'utf8').split('disabled={shut || unread || props.disabled}').length - 1, 2);
 });

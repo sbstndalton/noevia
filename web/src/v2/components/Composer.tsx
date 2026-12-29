@@ -42,6 +42,8 @@ interface Props {
   /** While a reply streams, Send becomes Stop (legacy ChatView parity). */
   streaming?: boolean;
   onStop?: () => void;
+  /** Sending goes on while a reply streams (the Diary: what he sends then is read next). Stop stays beside it. */
+  sendWhileStreaming?: boolean;
   /** Something else (a compaction) is working on the chat: sending waits. */
   busy?: boolean;
   /** The open chat's project: the model picker saves to it (free chats follow the routing default). */
@@ -72,7 +74,7 @@ interface Props {
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, draft, exact = false, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, sendWhileStreaming = false, busy = false, project = null, chatModel, attachments, draftKey, draft, exact = false, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
   const t = useT();
   const own = useDraft(draft ? undefined : draftKey);
   const { text, setText, clear: clearText } = draft ?? own;
@@ -99,12 +101,18 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
   const hasStagedAttachments = (attachments?.items.length ?? 0) > 0;
   const showSteerQueueActions = streaming && Boolean(onQueue || onSteer);
 
+  // Taken a moment ago, and the box is not drawn empty yet: a second press must not send it again.
+  const takenRef = useRef<string | null>(null);
+  if (takenRef.current !== text) takenRef.current = null;
+
   const send = () => {
     const message = text.trim();
+    if (takenRef.current === text) return;
     // web#369: a steer stops the reply before it sends, so the box looks idle meanwhile. A second Enter or click must not send it again.
-    if (!message || streaming || busy || attachments?.busy || steerQueueBusy || submittingRef.current.has(draftKey ?? '')) return;
+    if (!message || (streaming && !sendWhileStreaming) || busy || attachments?.busy || steerQueueBusy || submittingRef.current.has(draftKey ?? '')) return;
     const turn = attachments?.take();
     if (onSend?.(exact ? text : message, turn) === false) return; // not taken: the words stay in the box
+    takenRef.current = text;
     clearText();
   };
 
@@ -256,7 +264,8 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
                 <Square className="i s fill-current" strokeWidth={2} />
               </button>
             )
-          ) : (
+          ) : null}
+          {(!streaming || (sendWhileStreaming && typed)) && (
             <button type="button" data-control="send" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
               <ArrowUp className="i s" />
             </button>
