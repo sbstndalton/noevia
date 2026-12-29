@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import { Check, Copy, Quote as QuoteIcon } from 'lucide-react';
 import type { Line } from '../data/novie-tab';
 import { FloatingButton } from '../components/ui/floating-button';
+import { dropHidden } from '../../shared/visible-controls';
 import { useT } from '../i18n';
 import { formatLongDay, formatTime } from '../i18n/format';
 import '../i18n/common';
@@ -44,8 +45,8 @@ function Row({ line, ref }: { line: SaidLine; ref: RefObject<HTMLDivElement | nu
     return () => window.clearTimeout(timer);
   }, [copied]);
   const at = new Date(line.at);
-  // As it was written: his plain words, her Markdown.
-  const copy = async () => { try { await navigator.clipboard.writeText(line.text); setCopied('yes'); } catch { setCopied('no'); } };
+  // As it was written: his plain words, her Markdown. What nobody can see in it stays here.
+  const copy = async () => { try { await navigator.clipboard.writeText(dropHidden(line.text)); setCopied('yes'); } catch { setCopied('no'); } };
   return (
     <div ref={ref} className="nt-row" data-novie-row="" data-told={copied ?? undefined}>
       <time dateTime={line.at} title={`${formatLongDay(at, true)}, ${formatTime(at)}`}>{formatTime(at)}</time>
@@ -59,9 +60,19 @@ const BLOCK = /^(ADDRESS|ARTICLE|BLOCKQUOTE|DIV|DL|DT|DD|FIGURE|H[1-6]|HR|LI|OL|
 /** The page's own things among her words, which she hasn't written. A formula is there twice; the drawn one is left out. */
 const NOT_HERS = 'button, .md-code-bar, .sr-only, .katex-html, annotation, svg, [data-novie-row]';
 
-/** What is selected of these words, as text: one line for each block, code as it stands. */
+/** The number that stands before this line of a list, if the line is selected from its beginning. */
+function numberOf(item: Element, range: Range): string {
+  const list = item.parentElement;
+  if (list?.nodeName !== 'OL') return '';
+  const walk = item.ownerDocument.createTreeWalker(item, 4);
+  let first = walk.nextNode();
+  while (first && !first.nodeValue?.trim()) first = walk.nextNode();
+  if (!first || range.comparePoint(first, first.nodeValue!.search(/\S/)) !== 0) return '';
+  return `${(list as HTMLOListElement).start + [...list.children].filter((c) => c.nodeName === 'LI').indexOf(item)}. `;
+}
+/** What is selected of these words, as text: one line for each block, the numbers of a list with it, code as it stands. */
 export function wordsIn(range: Range, root: Node): string {
-  let out = '', gap = false;
+  let out = '', gap = false, number = '';
   const visit = (node: Node, code: boolean): void => {
     if (!range.intersectsNode(node)) return;
     if (node.nodeType === 3) {
@@ -70,19 +81,20 @@ export function wordsIn(range: Range, root: Node): string {
       if (!code) text = text.replace(/\s+/g, ' ');
       if (gap || !out) { if (!code) text = text.trimStart(); }
       if (!text) return;
-      out += (gap && out ? '\n' : '') + text;
-      gap = false;
+      out += (gap && out ? '\n' : '') + number + text;
+      gap = false; number = '';
       return;
     }
     if (node.nodeType !== 1 || (node as Element).matches(NOT_HERS)) return;
     const block = BLOCK.test(node.nodeName);
     if (block || node.nodeName === 'BR') gap = true;
+    if (node.nodeName === 'LI') number = numberOf(node as Element, range);
     else if (/^T[DH]$/.test(node.nodeName) && out && !gap) out += ' ';
     node.childNodes.forEach((c) => visit(c, code || node.nodeName === 'PRE'));
     if (block) gap = true;
   };
   visit(root, false);
-  return out.split('\n').map((l) => l.trimEnd()).join('\n').replace(/^\n+|\n+$/g, '');
+  return dropHidden(out).split('\n').map((l) => l.trimEnd()).join('\n').replace(/^\n+|\n+$/g, '');
 }
 
 /** The words selected in one answer of hers; '' for anything else. A triple click ends at the beginning of what follows: nothing of that is selected. */
@@ -143,7 +155,8 @@ export function QuoteButton({ talk, foot, quote }: { talk: RefObject<HTMLElement
     const onChange = () => soon(touch.current ? 250 : 60);
     const onKey = (e: globalThis.KeyboardEvent) => {
       const el = button.current;
-      if (!el || e.isComposing || e.defaultPrevented) return;
+      // Behind a window that he has opened, the keys are the window's.
+      if (!el || e.isComposing || e.defaultPrevented || el.closest('[aria-hidden="true"], [inert]')) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); window.getSelection()?.removeAllRanges(); if (document.activeElement === el) talk.current?.focus({ preventScroll: true }); setWords(''); return; }
       // It is drawn at the end of the page: from the words the next step is here.
       if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && document.activeElement !== el && !(document.activeElement instanceof HTMLTextAreaElement)) { e.preventDefault(); el.focus({ preventScroll: true }); }
