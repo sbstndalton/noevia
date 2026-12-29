@@ -38,7 +38,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
       if (she.down) throw new TypeError('Failed to fetch');
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (says[step]) return ok(await says[step](body));
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set, ...(she.names ? { seen_names: true } : {}) }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set, ...(she.names ? { seen_names: true } : {}), ...('ever' in she ? { opened: she.ever } : {}) }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_0', options: {} }); she.unlocked = true; she.how = 'passkey'; return ok({ until: soon() }); }
       if (step === '/key can') return ok({ can: true });
@@ -795,6 +795,24 @@ test('a device her door knows already says nothing in `status`: the openings are
   m.later(61000);
   await d.act(() => tab.open());
   await d.waitFor(() => told(d).length === 1, { what: 'the one that came back' });
+  // A door that counts them in `status`: fetched when the number has risen, at the next look, and not by the clock.
+  const n = keeps([], { ever: 4 }), his = await page(d, n), got = () => n.steps('/sessions list').length;
+  await d.settle(20);
+  assert.equal(got(), 1);
+  n.later(600000);
+  await d.act(() => his.open());
+  assert.equal(got(), 1, 'nobody was here');
+  n.she.ever = 5; n.she.openings = [opening('s_five')];
+  await d.act(() => his.open());
+  await d.waitFor(() => told(d).join() === 's_five', { what: 'the fifth' });
+  assert.equal(got(), 2);
+  n.she.ever = 6; n.says['/sessions list'] = () => refuse('away', {}, 503);
+  await d.act(() => his.open());
+  delete n.says['/sessions list']; n.she.openings = [opening('s_six'), ...n.she.openings];
+  await d.act(() => his.open());
+  await d.waitFor(() => told(d).length === 2, { what: 'the sixth, after a list that did not come' });
+  await d.mount(d.React.createElement((await d.ssr('/src/v2/surfaces/NovieChat.tsx')).NovieChat, { tab }));
+  await d.waitFor(() => told(d).join() === 's_back', { what: 'the first page again' });
   // An opening that can't be read could be the one he has to see: then nothing is called complete.
   m.she.openings = [{ session: 's_bad' }];
   await d.act(() => tab.password.list());

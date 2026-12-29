@@ -141,9 +141,9 @@ one that came back stands in the list like any other. The notice says that it ma
 **Every opening.** A door whose `password` in `status` has `"seen_names": true` keeps each opening with the password past its end, up to 100, with
 his answer (`openings`). Then the page tells of every one that nobody has answered for, open or over: from what, when, from where and how it ended;
 three at first, all of them at a press. An answer goes by name, 50 at a time, and only for what stands there; the door keeps it, so no other device
-asks again. "That wasn't me" also counts for one that is over. The list is fetched once a minute beside the looks at her, because of a device the
-door knows already `status` says nothing. A page the password has opened can't answer; there "OK, I know" only ends the telling in that browser. Its own
-openings are no news in a browser (`noevia.v2.novieTab.openings.`: their ids, those he has read there, and how many had to go). When older ones
+asks again. "That wasn't me" also counts for one that is over. The list is fetched when `opened` in `status` has risen (every
+opening there ever was). A door that doesn't count them says nothing of a device it knows already; then the list is fetched once a minute.
+A page the password has opened can't answer; there "OK, I know" only ends the telling in that browser. Its own openings are no news in a browser (`noevia.v2.novieTab.openings.`: their ids, those he has read there, and how many had to go). When older ones
 weren't kept (`openings_dropped`), the notice says how many until he has read it, also when there is no opening to show, and "What opens Novie" says
 it always. The count above is then left with what was there before the door kept any of this.
 

@@ -399,6 +399,13 @@ async fn every_opening_is_told_with_how_it_ended_and_what_he_said() {
     assert_eq!(openings[1]["name"], "Firefox, Windows");
     assert!(openings[1]["ended"].is_string() && openings[1].get("until").is_none());
 
+    // The door may count them, too; without that, no word of it.
+    let state = him.get("/status").await.json();
+    assert!(state["password"].get("opened").is_none(), "{state}");
+    door.set(json!({"countsOpened": true}));
+    let state = him.get("/status").await.json();
+    assert_eq!(state["password"]["opened"], 2, "also the one from a device it knew");
+
     // A bare `seen` answers for none of them, a name for one.
     let bare = him.post("/sessions", json!({"step": "seen"})).await.json();
     assert_eq!(bare["openings"][1]["said"], Value::Null);

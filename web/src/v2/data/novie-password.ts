@@ -77,7 +77,7 @@ export interface PasswordDeps {
 const OF_A_PRESS = new Set<unknown>(['through', 'still', 'more', 'some']);
 export const LEAST = 12, MOST_SIGNS = 200;
 const DEVICE = 'noevia.v2.novieTab.device', UNTIL = 'noevia.v2.novieTab.passwordUntil.', ANSWERED = 'noevia.v2.novieTab.signins.', HIDDEN = 'noevia.v2.novieTab.openings.';
-/** How often the openings are fetched beside the looks at her: of a device her door knows already, nothing in `status` says that it was here. */
+/** How often the openings are fetched beside the looks at her when her door doesn't count them in `status`: nothing there says that a device it knows already was here. */
 const EVERY = 60_000;
 /** So many her door takes at once. */
 const AT_ONCE = 50;
@@ -171,6 +171,8 @@ export class NoviePassword {
   private upTo = 0;
 
   private fetchedAt = -Infinity;
+  /** How many openings her door had counted when the list was fetched last. */
+  private counted = -1;
   /** What her door said last of the ones it had no room for. */
   private droppedThere = 0;
 
@@ -225,6 +227,7 @@ export class NoviePassword {
       this.judged = [];
       this.stale = false;
       this.fetchedAt = -Infinity;
+      this.counted = -1;
       this.signins = 0;
       this.wipe();
       this.set({ ...START, can: this.state.can, ended });
@@ -273,7 +276,8 @@ export class NoviePassword {
   told(s: { password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown }): void {
     if (this.closed) return;
     const set = (s.password as { set?: unknown } | null | undefined)?.set, how = s.with === 'passkey' || s.with === 'password' ? s.with : null;
-    const names = (s.password as { seen_names?: unknown } | null | undefined)?.seen_names === true;
+    const names = (s.password as { seen_names?: unknown } | null | undefined)?.seen_names === true, ever = (s.password as { opened?: unknown } | null | undefined)?.opened;
+    const count = Number.isInteger(ever) ? ever as number : null;
     const first = !this.open, was = { with: this.state.with, session: this.session };
     this.open = true;
     this.words.open = '';
@@ -291,7 +295,7 @@ export class NoviePassword {
     // Her door counts from the start again (its file is a new one): then nobody has answered for any of these.
     if (signins < this.answered().high) this.answer({ count: 0, high: signins, ids: [] });
     // While something is being closed its own answer brings the list; one that was asked for beside it could be older and come later.
-    if (this.state.closing) this.stale = true; else if (signins !== this.signins || this.stale || (names && this.deps.now() - this.fetchedAt >= EVERY)) void this.fetch(signins);
+    if (this.state.closing) this.stale = true; else if (signins !== this.signins || this.stale || (names && (count === null ? this.deps.now() - this.fetchedAt >= EVERY : count !== this.counted))) void this.fetch(signins, count ?? this.counted);
     if (this.state.unsure) this.settle();
   }
   /** The Diary has a lock of its own, and a password doesn't open that. An older door knows only passkeys. */
@@ -368,11 +372,12 @@ export class NoviePassword {
     if (!openings) this.answeredFor(list.filter((s) => s.here && s.new).map((s) => s.session));
     return list;
   }
-  private async fetch(signins = this.signins): Promise<void> {
+  private async fetch(signins = this.signins, count = this.counted): Promise<void> {
     const { turn } = this, n = this.asked + 1;
     try {
       await this.step({ step: 'list' });
       this.signins = signins;
+      this.counted = count;
       this.stale = false;
       this.fetchedAt = this.deps.now();
       this.tally(true);

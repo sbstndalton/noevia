@@ -369,6 +369,13 @@ pub struct HasPassword {
         skip_serializing_if = "Option::is_none"
     )]
     seen_names: Option<bool>,
+    /// How often the password has opened her, ever. It only rises.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    opened: Option<u64>,
 }
 
 /// One open session of hers, as the door says it. `name` and `from` are foreign words.
