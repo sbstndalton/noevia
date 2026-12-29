@@ -181,7 +181,8 @@ test('who writes goes on writing: a closing window takes the focus from no box, 
     await key(d, n.window_(), 'Escape'); await d.waitFor(() => !n.window_(), { what: 'the window to close' }); await n.comes('back in the box he wrote in', () => box);
     // It closes by itself while he is in the box already.
     box.blur(); await n.open(); const to = d.w.HTMLElement.prototype.focus, asked = [];
-    await d.act(async () => { n.set.win(false); box.focus(); }); d.w.HTMLElement.prototype.focus = function (...a) { asked.push(this.id || this.tagName); return to.apply(this, a); };
+    // Not before it is gone: an open window lets nobody out.
+    await d.act(async () => { n.set.win(false); }); assert.ok(!n.window_(), 'gone'); box.focus(); d.w.HTMLElement.prototype.focus = function (...a) { asked.push(this.id || this.tagName); return to.apply(this, a); };
     try { await d.settle(200); } finally { d.w.HTMLElement.prototype.focus = to; }
     assert.ok(at(d) === box, `still in the box, not ${at(d).outerHTML.slice(0, 60)}`); assert.deepEqual(asked.filter((x) => x !== 'box'), [], 'and nothing else was tried');
   });

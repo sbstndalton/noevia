@@ -30,9 +30,10 @@ async function open(browser, base, width, hash, chats = true) {
 }
 /** The question is there: closed by the keyboard, and he is where he was. */
 async function comesBack(p, at, opener, how = 'Escape') {
-  await p.locator(QUESTION).waitFor({ timeout: 5000 }); await wait(150);
+  const said = (what) => (e) => { throw new Error(`${at}, ${how}: ${what}: ${String(e.message).split('\n')[0]}`); };
+  await p.locator(QUESTION).waitFor({ timeout: 5000 }).catch(said('no question came')); await wait(150);
   if (how === 'Escape') await p.keyboard.press('Escape'); else { await p.locator(`${QUESTION} button`, { hasText: 'Cancel' }).focus(); await p.keyboard.press('Enter'); }
-  await p.locator(QUESTION).waitFor({ state: 'detached', timeout: 5000 }); await wait(350);
+  await p.locator(QUESTION).waitFor({ state: 'detached', timeout: 5000 }).catch(said('it did not close')); await wait(350);
   check(await opener.evaluate((e) => e === document.activeElement), `${at}, ${how}: the focus is back on its button`, await where(p));
 }
 async function menu(p) { const b = p.locator('main [data-menu-button]').first(); await b.waitFor({ timeout: 15000 }); await b.focus(); await p.keyboard.press('Enter'); await p.locator('[role="dialog"][data-phone-menu]').waitFor({ timeout: 5000 }); await wait(400); return b; }
@@ -49,10 +50,10 @@ const app = [
   }),
   async (browser, base) => { const p = await open(browser, base, 640, '#/agents'); await menu(p); const stop = p.locator('[data-phone-menu] button', { hasText: 'Stop all agents' }).first(); await stop.waitFor({ timeout: 8000 }); await stop.focus(); await p.keyboard.press('Enter'); await comesBack(p, "640, the phone's menu, Stop all agents", stop); await p.context().close(); },
   ...Object.entries(SETTINGS).flatMap(([group, names]) => ['its address', 'its button'].map((by) => async (browser, base) => {
-    const p = await open(browser, base, 1280, by === 'its button' ? '#/chat' : `#/settings/${group}`), at = `1280, Settings by ${by}, ${group}`; let gear = null;
-    if (by === 'its button') { gear = p.getByRole('button', { name: /^Settings/ }).or(p.getByRole('link', { name: /^Settings/ })).first(); await gear.waitFor({ timeout: 15000 }); await gear.focus(); await p.keyboard.press('Enter'); await p.locator('[data-settings-modal]').waitFor({ timeout: 8000 }); await p.evaluate((g) => { location.hash = `#/settings/${g}`; }, group); }
+    const at = `1280, Settings by ${by}, ${group}`, p = await open(browser, base, 1280, by === 'its button' ? '#/chat' : `#/settings/${group}`); let gear = null;
+    if (by === 'its button') { gear = p.getByRole('button', { name: /^Settings/ }).or(p.getByRole('link', { name: /^Settings/ })).first(); await gear.waitFor({ timeout: 15000 }); await gear.focus(); await p.keyboard.press('Enter'); await p.locator('[data-settings-modal]').waitFor({ timeout: 8000 }); await p.evaluate((g) => { location.replace(`#/settings/${g}`); }, group); /* as the app does it: one Back leaves Settings */ }
     for (const name of names) { const b = p.locator('[data-settings-modal]').getByRole('button', { name, exact: true }).first(); await b.waitFor({ timeout: 15000 }); await b.focus(); await p.keyboard.press('Enter'); await comesBack(p, `${at}, "${name}"`, b); }
-    await p.keyboard.press('Escape'); await p.locator('[data-settings-modal]').waitFor({ state: 'detached', timeout: 5000 }); await wait(400);
+    await p.keyboard.press('Escape'); await p.locator('[data-settings-modal]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => { throw new Error(`${at}: Settings did not close`); }); await wait(400);
     const to = await where(p); check(gear ? await gear.evaluate((e) => e === document.activeElement) : to !== 'nowhere' && !/can not be seen/.test(to), `${at}: Settings closed, ${gear ? 'back on its button' : 'and the focus is on the page, not nowhere'}`, to);
     if (!gear) { await p.keyboard.press('Tab'); check((await where(p)) !== 'nowhere', `${at}: and Tab goes on from there`, await where(p)); }
     await p.context().close();

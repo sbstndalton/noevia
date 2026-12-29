@@ -42,14 +42,18 @@ function twinOf(el: HTMLElement, win: Element | null): HTMLElement[] {
   const all = [...document.querySelectorAll<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)];
   return [...all.filter((x) => win?.contains(x)), ...all.filter((x) => !win?.contains(x))];
 }
+/** Somebody knows a better place for the time after something was removed (focusAfterRemoval): the page itself doesn't take the focus then. And what it took last, only lent. */
+let betterPlace = 0;
+let lentTo: HTMLElement | null = null;
 /** The page itself, when nothing of where he was is left: its heading, or its main part. Tab goes on from there, not from the top of everything. */
 function takePage(): boolean {
+  if (betterPlace > 0) return false;
   const main = document.querySelector<HTMLElement>('main');
   for (const el of [main?.querySelector<HTMLElement>('h1, h2'), main]) {
     if (!el) continue;
     const lent = !el.hasAttribute('tabindex');
     if (lent) el.tabIndex = -1;
-    if (take(el)) { if (lent) el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true }); return true; }
+    if (take(el)) { lentTo = el; if (lent) el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true }); return true; }
     if (lent) el.removeAttribute('tabindex');
   }
   return false;
@@ -74,9 +78,14 @@ function placeNow(): Place {
  */
 export function focusAfterRemoval(removed: Element | null, next: () => HTMLElement | null | undefined): void {
   let frames = 90;
+  betterPlace += 1;
   const look = () => {
-    if (removed?.isConnected || document.querySelector('[role=dialog],[role=alertdialog],[role=menu]')) { if (frames-- > 0) requestAnimationFrame(look); return; }
-    if (!document.activeElement || document.activeElement === document.body) next()?.focus();
+    if (removed?.isConnected || document.querySelector('[role=dialog],[role=alertdialog],[role=menu]')) { if (frames-- > 0) requestAnimationFrame(look); else betterPlace -= 1; return; }
+    betterPlace -= 1;
+    const at = document.activeElement;
+    if (at && at !== document.body && at !== lentTo) return;
+    const to = next();
+    if (to) to.focus(); else takePage();
   };
   requestAnimationFrame(look);
 }
