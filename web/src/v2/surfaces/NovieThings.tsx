@@ -2,12 +2,14 @@
 //
 // Security S1: EVERY string from a thing (title, label, item text, last changes) is rendered strictly as plain React
 // text nodes. Never MarkdownPreview, never autolink, never HTML, never links or images.
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, CheckSquare, Plus, RotateCcw, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
+import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import {
   countListProgress,
+  isHisToTick,
   isListPart,
   useActiveNovieThings,
   useNovieThings,
@@ -53,7 +55,7 @@ function describeOps(ops: PendingOp[], t: ReturnType<typeof useT>): ReactNode {
       ? t('novie.thing.opBack')
       : withBdi(
           t(op.kind === 'add' ? 'novie.thing.opAdd' : op.kind === 'tick' ? 'novie.thing.opTick' : 'novie.thing.opUntick', { text: BDI_MARK }),
-          op.text,
+          op.mine ? <>{op.text} ({t('novie.thing.markHim')})</> : op.text,
         );
     return <Fragment key={`${op.kind}-${idx}`}>{idx > 0 ? ', ' : null}{piece}</Fragment>;
   });
@@ -206,9 +208,14 @@ export function NovieThingHost({ store, side, top }: { store: NovieThingsStore; 
     const seen = window.visualViewport;
     if (!sheet || !seen) return undefined;
     // When the keyboard has gone, the drawer (vaul) nails the sheet to the height it had before. What has come onto it meanwhile would be cramped: it takes its own height again.
-    const free = () => { if (window.innerHeight - (window.visualViewport ?? seen).height < 60) document.querySelector<HTMLElement>('[data-novie-thing-pane="sheet"]')?.style.removeProperty('height'); };
+    // One frame later: after the window has changed its size the drawer listens anew, and would nail it again after this.
+    let frame = 0;
+    const free = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { if (window.innerHeight - (window.visualViewport ?? seen).height < 60) document.querySelector<HTMLElement>('[data-novie-thing-pane="sheet"]')?.style.removeProperty('height'); });
+    };
     seen.addEventListener('resize', free);
-    return () => seen.removeEventListener('resize', free);
+    return () => { cancelAnimationFrame(frame); seen.removeEventListener('resize', free); };
   }, [sheet]);
 
   if (!openId) return null;
@@ -295,6 +302,7 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
   const saving = !!state.saving[thingId];
   const conflict = state.conflicts[thingId];
   const notice = state.notices[thingId];
+  const whyId = useId();
   const ownBack = !!snap && state.ownBackRev[thingId] === snap.rev;
   const values = snap ? store.valuesFor(thingId) : {};
   const listParts = snap ? snap.look.parts.filter(isListPart) : [];
@@ -317,6 +325,11 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
       scrollRef.current?.querySelector<HTMLElement>('[data-fresh="her"]')?.scrollIntoView({ block: 'nearest' });
     }
   }, [snap, conflict]);
+  // The line he has just added himself, too: at once, not only when it is saved.
+  const [addedTo, setAddedTo] = useState<{ part: string } | null>(null);
+  useEffect(() => {
+    if (addedTo) [...(scrollRef.current?.querySelectorAll<HTMLElement>(`[data-novie-thing-list="${addedTo.part}"] [data-novie-thing-item]`) ?? [])].at(-1)?.scrollIntoView({ block: 'nearest' });
+  }, [addedTo]);
 
   return (
     <>
@@ -340,34 +353,27 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
         <div className="nt-thing-status">
           {conflict && (
             <div role="status" className="nt-thing-banner" data-novie-thing-conflict={conflict.kind}>
-              {conflict.ambiguous && !conflict.canRepeat ? (
-                <p>{t('novie.thing.ambiguous')}</p>
-              ) : conflict.missing?.length && !conflict.canRepeat ? (
-                <p>{withBdi(t('novie.thing.itemGone', { items: BDI_MARK }), joinBdi(conflict.missing))}</p>
-              ) : conflict.full && !conflict.canRepeat ? (
-                <p>{t('novie.thing.listFull')}</p>
-              ) : (
-                <>
-                  <p>
-                    {withBdi(
-                      t(
-                        conflict.kind === 'uncertain'
-                          ? 'novie.thing.uncertain'
+              {(conflict.canRepeat || !(conflict.ambiguous || conflict.missing || conflict.notHis || conflict.full)) && (
+                <p>
+                  {withBdi(
+                    t(
+                      conflict.kind === 'uncertain'
+                        ? 'novie.thing.uncertain'
+                        : conflict.kind === 'refused'
+                          ? 'novie.thing.refused'
                           : conflict.by === 'him'
                             ? 'novie.thing.changedHim'
                             : 'novie.thing.changed',
-                        { change: BDI_MARK },
-                      ),
-                      describeOps(conflict.ops, t),
-                    )}
-                  </p>
-                  {conflict.ambiguous && <p>{t('novie.thing.ambiguous')}</p>}
-                  {conflict.missing && conflict.missing.length > 0 && (
-                    <p>{withBdi(t('novie.thing.itemGone', { items: BDI_MARK }), joinBdi(conflict.missing))}</p>
+                      { change: BDI_MARK },
+                    ),
+                    describeOps(conflict.ops, t),
                   )}
-                  {conflict.full && <p>{t('novie.thing.listFull')}</p>}
-                </>
+                </p>
               )}
+              {conflict.ambiguous && <p>{t('novie.thing.ambiguous')}</p>}
+              {conflict.missing && <p>{withBdi(t('novie.thing.itemGone', { items: BDI_MARK }), joinBdi(conflict.missing))}</p>}
+              {conflict.notHis && <p data-novie-thing-not-his="">{withBdi(t('novie.thing.notHis', { items: BDI_MARK }), joinBdi(conflict.notHis))}</p>}
+              {conflict.full && <p>{t('novie.thing.listFull')}</p>}
               <div className="nt-thing-banner-acts">
                 {conflict.canRepeat && (
                   <Button type="button" variant="secondary" size="sm" data-novie-thing-repeat="" onClick={() => store.repeatConflict(thingId)}>
@@ -409,13 +415,18 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
                 <ul className="nt-thing-list" data-novie-thing-list={name}>
                   {items.map((item, i) => {
                     const note = notes.get(i);
+                    const his = isHisToTick(item);
+                    const why = his ? undefined : `${whyId}-${idx}-${i}`;
                     return (
                       <li key={`${name}-${i}`}>
                         <button
                           type="button"
                           role="checkbox"
                           aria-checked={item.done}
+                          aria-disabled={his ? undefined : true}
+                          aria-describedby={why}
                           className="nt-thing-row"
+                          data-whose={item.whose}
                           data-novie-thing-item={String(i)}
                           data-fresh={note?.freshHer ? 'her' : undefined}
                           onClick={() => store.toggle(thingId, name, i)}
@@ -425,9 +436,16 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
                           </span>
                           <span className="nt-thing-item-body">
                             <span className="nt-thing-item-text" dir="auto">{item.text}</span>
-                            {note && <span className="nt-thing-item-meta" data-novie-thing-item-meta="">{note.label}</span>}
+                            {(item.whose || note) && (
+                              <span className="nt-thing-item-meta">
+                                {item.whose && <span className="nt-thing-whose" data-novie-thing-whose={item.whose}>{t(item.whose === 'him' ? 'novie.thing.markHim' : item.whose === 'her' ? 'novie.thing.markHer' : 'novie.thing.markUnknown')}</span>}
+                                {item.whose && note && ' · '}
+                                {note && <span data-novie-thing-item-meta="">{note.label}</span>}
+                              </span>
+                            )}
                           </span>
                         </button>
+                        {why && <span id={why} hidden>{t(item.whose === 'her' ? 'novie.thing.whyHer' : 'novie.thing.whyUnknown')}</span>}
                       </li>
                     );
                   })}
@@ -439,6 +457,9 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
                   partName={name}
                   count={items.length}
                   value={state.inputs[thingId]?.[name] ?? ''}
+                  mine={state.mine[thingId]?.[name] ?? false}
+                  marks={state.marks}
+                  onAdded={() => setAddedTo({ part: name })}
                   store={store}
                 />
               )}
@@ -461,6 +482,9 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
               partName={singleList.name}
               count={(values[singleList.name] ?? []).length}
               value={state.inputs[thingId]?.[singleList.name] ?? ''}
+              mine={state.mine[thingId]?.[singleList.name] ?? false}
+              marks={state.marks}
+              onAdded={() => setAddedTo({ part: singleList.name })}
               store={store}
             />
           )}
@@ -486,7 +510,7 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
   );
 }
 
-function AddForm({ thingId, partName, count, value, store }: { thingId: string; partName: string; count: number; value: string; store: NovieThingsStore }) {
+function AddForm({ thingId, partName, count, value, mine, marks, onAdded, store }: { thingId: string; partName: string; count: number; value: string; mine: boolean; marks: boolean; onAdded: () => void; store: NovieThingsStore }) {
   const t = useT();
   const full = count >= 200;
   const check = validateNewItemText(value);
@@ -499,7 +523,7 @@ function AddForm({ thingId, partName, count, value, store }: { thingId: string; 
         className="nt-thing-add"
         onSubmit={(e) => {
           e.preventDefault();
-          store.addItem(thingId, partName, value);
+          if (store.addItem(thingId, partName, value)) onAdded();
         }}
       >
         <input
@@ -518,6 +542,23 @@ function AddForm({ thingId, partName, count, value, store }: { thingId: string; 
           </Button>
         )}
       </form>
+      {/* Only while he writes a line, and only where her side keeps it. What he has chosen stays to be seen, also when it was refused. */}
+      {(mine || (marks && value.trim() !== '')) && (
+        <RadioGroup
+          className="nt-thing-for"
+          orientation="horizontal"
+          aria-label={t('novie.thing.forWhom')}
+          value={mine ? 'him' : 'both'}
+          onValueChange={(v) => store.setMine(thingId, partName, v === 'him')}
+        >
+          {(['both', 'him'] as const).map((who) => (
+            <label key={who} className="nt-thing-for-one" data-novie-thing-for={who}>
+              <RadioGroupItem value={who} />
+              <span>{t(who === 'him' ? 'novie.thing.forHim' : 'novie.thing.forBoth')}</span>
+            </label>
+          ))}
+        </RadioGroup>
+      )}
       {errReason && (
         <p role="alert" className="nt-thing-input-err" data-novie-thing-input-error={errReason}>
           {t(errReason === 'too_long' ? 'novie.thing.tooLong' : 'novie.thing.badChars')}

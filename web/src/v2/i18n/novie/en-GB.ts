@@ -288,5 +288,15 @@ export const EN_GB_NOVIE = {
   "novie.made.large": "Too large to show here. You can save it.",
   "novie.made.start": "Only the beginning is shown here. Copy and Save take all of it.",
   "novie.made.notCopied": "Couldn’t copy it. Select it and copy it by hand.",
+  "novie.thing.markHim": "Yours",
+  "novie.thing.markHer": "Novie’s",
+  "novie.thing.markUnknown": "Whose line isn’t known",
+  "novie.thing.whyHer": "Only Novie can tick this line.",
+  "novie.thing.whyUnknown": "This page doesn’t know whose line this is, so you can’t tick it here.",
+  "novie.thing.forWhom": "Who the new line is for",
+  "novie.thing.forBoth": "For both of us",
+  "novie.thing.forHim": "Only mine",
+  "novie.thing.notHis": "Not your line to tick any more, so your change wasn’t saved: {items}",
+  "novie.thing.refused": "That wasn’t accepted. Not saved: {change}",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

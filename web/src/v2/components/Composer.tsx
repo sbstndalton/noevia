@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, CornerDownRight, Square, ListPlus, Paperclip } from 'lucide-react';
 import { useLoopAdapter, useLoopDepth } from '../data/loop-depth';
 import { activeModelName } from '../lib/active-model';
@@ -78,6 +78,12 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
   const { text, setText, clear: clearText } = draft ?? own;
   const { sendKey } = useAccountPreferences();
   const fileInput = useRef<HTMLInputElement>(null);
+  // The project's own upload comes in a part that is fetched later (ProjectUploadStrip). The file field stands here, so that a press opens the picker within the press itself
+  // (Safari opens none afterwards), and what he chooses before that part is there waits for it, for the project it was meant for.
+  const picked = useRef(new Map<string, File[]>());
+  const [picks, setPicks] = useState(0);
+  const pick = (files: File[]) => { if (!project || !files.length) return; picked.current.set(project.id, [...(picked.current.get(project.id) ?? []), ...files]); setPicks((n) => n + 1); };
+  const takePicked = useCallback((id: string): File[] => { const files = picked.current.get(id) ?? []; picked.current.delete(id); return files; }, []);
   // Chats with a queue or steer submit on its way, by draft key: this composer stays mounted when another chat opens.
   const submittingRef = useRef(new Set<string>());
   const textRef = useRef(text);
@@ -138,7 +144,12 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
       )}
       <div className="composer forced-outline @container">
         {inline}
-        {project && !attachments && <Later fallback={null}><ProjectUploadStrip project={project} inputRef={fileInput} /></Later>}
+        {project && !attachments && (
+          <>
+            <input ref={fileInput} type="file" multiple hidden aria-label={t('chat.composer.addToProject')} onChange={(e) => { const chosen = Array.from(e.target.files || []); e.target.value = ''; pick(chosen); }} />
+            <Later fallback={picked.current.has(project.id) ? undefined : null}><ProjectUploadStrip project={project} picks={picks} take={takePicked} /></Later>
+          </>
+        )}
         {attachments && (
           <>
             <input ref={fileInput} type="file" multiple hidden aria-label={t('chat.composer.chooseFiles')} onChange={(e) => { const chosen = Array.from(e.target.files || []); e.target.value = ''; void attachments.addFiles(chosen); }} />

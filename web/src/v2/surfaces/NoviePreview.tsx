@@ -2,10 +2,11 @@
 // Her scripts never run in it.
 import { useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Dialog } from '../components/ui/dialog';
 import { asPicture, drawable, walled, type Drawable } from '../lib/wall';
 import '../i18n/novie';
 import { useT } from '../i18n';
+import { NovieView } from './NovieView';
 
 export const previewTool = (code: string, lang: string) => { const as = drawable(code, lang); return as && <NoviePreview code={code} as={as} />; };
 
@@ -17,10 +18,9 @@ export function NoviePreview({ code, as }: { code: string; as: Drawable }) {
       <button type="button" data-novie-preview={as} onClick={() => setOpen(true)}><Eye aria-hidden className="inline size-3.5" /> {t('novie.preview.open')}</button>
       <Dialog open={open} onOpenChange={setOpen}>
         {open && (
-          <DialogContent data-novie-previewed={as} className="sm:max-w-5xl">
-            <DialogHeader><DialogTitle>{t('novie.preview.title')}</DialogTitle><DialogDescription>{t('novie.preview.walled')}</DialogDescription></DialogHeader>
+          <NovieView data-novie-previewed={as} className="sm:max-w-5xl" title={t('novie.preview.title')} about={t('novie.preview.walled')} close={() => setOpen(false)}>
             {as === 'drawing' ? <Drawing code={code} /> : <Page code={code} />}
-          </DialogContent>
+          </NovieView>
         )}
       </Dialog>
     </>

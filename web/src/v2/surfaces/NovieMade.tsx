@@ -3,11 +3,12 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
 import { Button } from '../components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Dialog } from '../components/ui/dialog';
 import { drawnFrom, LOOKS, type Made, type MadeState, type MadeType, type NovieMadeStore } from '../data/novie-made';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { Large } from './NoviePictures';
 import { Drawing, Page } from './NoviePreview';
+import { NovieView } from './NovieView';
 import '../i18n/common';
 import '../i18n/novie';
 import { useT } from '../i18n';
@@ -56,18 +57,14 @@ export function NovieMadeOpen({ store }: { store: NovieMadeStore }) {
   return (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) store.shut(); }}>
       {open && (
-        <DialogContent data-novie-made-open={open.how} className="sm:max-w-5xl">
-          <DialogHeader>
-            <DialogTitle className="nt-made-title"><bdi>{showDirectionControls(open.it.name)}</bdi></DialogTitle>
-            <DialogDescription>{t('novie.preview.title')} · {about(open.it)}</DialogDescription>
-          </DialogHeader>
+        <NovieView data-novie-made-open={open.how} className="sm:max-w-5xl" title={<bdi className="nt-made-title">{showDirectionControls(open.it.name)}</bdi>} about={<>{t('novie.preview.title')} · {about(open.it)}</>} close={() => store.shut()}>
           {open.got ? <Shown key={open.it.made} it={open.it} got={open.got} store={store} /> : (
             <>
               <p role={open.how === 'fetching' ? 'status' : 'alert'} className="text-sm text-fg-muted">{t(open.how === 'gone' ? 'novie.made.gone' : open.how === 'lost' ? 'novie.made.lost' : 'novie.made.fetching')}</p>
               {open.how === 'lost' && <div><Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button></div>}
             </>
           )}
-        </DialogContent>
+        </NovieView>
       )}
     </Dialog>
   );

@@ -25,7 +25,7 @@ function madeUp(files = [], more = {}) {
       const p = url.replace('/api/novie-tab', '');
       asked.push({ p, headers: init.headers, signal: init.signal });
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: she.approval ? ['r_9'] : [], waiting: [], approval: she.approval ?? null } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: she.messages, older: null });
       if (p === '/send') return new Response(new ReadableStream({ start(c) { line = c; } }), { status: 200 });
       if (p.startsWith('/made?made=')) {
@@ -115,7 +115,7 @@ test('one that is gone says so, one that didn\'t arrive can be asked for again, 
   await withDom(server, {}, async (d) => {
     const m = madeUp([file(1, 'plan.md', 'text/markdown', '# Plan'), file(2, 'seeds.bin', 'application/octet-stream', 'abc')]), tab = await page(d, m);
     m.she.answer = () => refuse('lost', 503);
-    let open = await look(d, 0); assert.match(open.querySelector('[role=alert]').textContent, /couldn’t be fetched/);
+    let open = await look(d, 0); assert.match(open.querySelector('p[role=alert]').textContent, /couldn’t be fetched/);
     // Not all of it is not her file either.
     m.she.answer = () => new Response('# Pl', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     await press(d, open.querySelector('[data-novie-made-again]')); assert.match(d.q('[data-novie-made-open=lost]').textContent, /couldn’t be fetched/); assert.equal(d.q('.nt-made-words'), null);
@@ -144,6 +144,17 @@ test('they come with her answer, and the open one stays when the history draws t
     m.she.messages = [...m.she.messages, { message: 'm_3', at: new Date().toISOString(), who: 'him', text: 'A plan, please', cut: false, pictures: 0 }, { message: 'm_4', at: new Date().toISOString(), who: 'novie', text: 'Here.', cut: false, pictures: 0, made: [entry] }];
     await d.act(async () => { await tab.refresh(true); await tick(20); });
     assert.ok(d.q('[data-line="m_4"] [data-novie-made]')); assert.equal(d.q('.nt-made-words')?.textContent, '# Plan');
+  });
+});
+
+test('a question of hers is never hidden behind an open file: a line in its window says so and leads there', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp([file(1, 'plan.md', 'text/markdown', '# Plan')]), tab = await page(d, m);
+    await look(d, 0); assert.equal(d.q('[data-novie-behind]'), null);
+    m.she.approval = { run: 'r_9', request: 'a_9', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
+    await d.act(async () => { await tab.refresh(true); await tick(20); });
+    const line = await d.waitFor(() => d.q('[data-novie-made-open] [data-novie-behind="question"]')); assert.equal(d.q('.nt-made-words').textContent, '# Plan', 'he reads on until he presses it');
+    await press(d, line); await d.waitFor(() => !d.q('[data-novie-made-open]')); await d.waitFor(() => d.w.document.activeElement?.hasAttribute('data-novie-ask'));
   });
 });
 

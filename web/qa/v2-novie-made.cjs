@@ -137,7 +137,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await open(11); check(await box.locator('iframe').count() === 0 && await box.locator('pre').textContent() === page5, `${name}: words called a web page are words`); await shut();
 
     // The line breaks in the middle; then it is there again; then the file is gone.
-    await doorApi(base, { falsely: 'breaks' }); await open(0); check(/nicht holen|couldn.t be fetched/.test(await box.locator('[role=alert]').innerText()), `${name}: a line that breaks is said`); await shot('6-broken');
+    await doorApi(base, { falsely: 'breaks' }); await open(0); check(/nicht holen|couldn.t be fetched/.test(await box.locator('p[role=alert]').innerText()), `${name}: a line that breaks is said`); await shot('6-broken');
     await doorApi(base, { falsely: null }); await box.locator('[data-novie-made-again]').click(); check(await box.locator('pre').waitFor({ timeout: 5000 }).then(() => true, () => false), `${name}: once more, and it is there`); await shut();
     await doorApi(base, { forgetMade: true }); await cards.nth(0).locator('[data-novie-made-save]').click(); check(await until(() => document.querySelector('[data-novie-made-file]')?.dataset.how === 'gone', null, 5000) && /nicht mehr da|is gone/.test(await cards.nth(0).innerText()), `${name}: one that is gone says so`);
     await open(1); check(/nicht mehr da|is gone/.test(await box.innerText()), `${name}: and in its window`); await shut(); await page.evaluate(() => document.querySelector('[data-line="m_2"]').scrollIntoView({ block: 'start' })); await wait(150); await shot('7-gone'); check(await side() <= 0, `${name}: still nothing sideways`);
@@ -145,6 +145,9 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     // They come with her answer; an older door names none.
     const say = async (words) => { await page.locator('[data-novie-tab] textarea').fill(words); await page.locator('[data-novie-tab] [data-novie-send]').click(); };
     await say('#files please'); check(await until(() => document.querySelectorAll('[data-novie-made-file]').length === 17, null, 15000), `${name}: five more come with her answer`); await cards.nth(12).locator('.nt-made-look').click(); check(await box.locator('pre').waitFor({ timeout: 8000 }).then(() => true, () => false), `${name}: and open at once`); await shut();
+    // Her question comes while a file is open: it is said there, all of the window is still in view, and one press leads to it.
+    await say('#command please'); await open(12); const asks = box.locator('[data-novie-behind=question]'); check(await asks.waitFor({ timeout: 8000 }).then(() => true, () => false), `${name}: her question is said on an open file`); await fits('with her question'); await shot('8-question');
+    await asks.click(); await box.waitFor({ state: 'detached', timeout: 5000 }); check(await page.locator('[data-novie-ask]').isVisible(), `${name}: and one press leads there`); await page.locator('[data-novie-deny]').click(); await wait(400);
     await doorApi(base, { older: 'made' }); await page.reload(); await page.locator('[data-novie-tab="open"] [data-line="m_2"]').waitFor({ timeout: 20000 }); check(await cards.count() === 0, `${name}: an older door names none, and the talk is there`);
     check(arrived.length === 0 && pages.length === 0 && page.url().startsWith(base), `${name}: to the end nothing arrived outside, no window, no dialog`, [...arrived, ...pages].join(' ')); check(errors.length === 0, `${name}: no page error of ours`, errors.join(' | ')); await ctx.close();
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); } finally { child.kill(); outside.close(); calls.close(); }

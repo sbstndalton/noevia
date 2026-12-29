@@ -3441,6 +3441,34 @@ function fakeFiles(over = {}) {
   return { deps, calls };
 }
 
+test('a picture he has opened stays open when the history gives its message another id', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), shown = [{ picture: 'p_1', type: 'image/png', size: 9 }];
+    let done;
+    await d.act(async () => { tab.type('A lemon'); done = tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Here.', cut: false, pictures: 1, shown }, { event: 'end' }); m.cut(); await done; await tick(20); });
+    const bubble = d.q('[data-novie-him]');
+    await d.click(d.q('button[data-novie-picture]'));
+    assert.equal(!!d.q('[data-novie-large]'), true);
+    m.she.messages = [line('m_1', 'him', 'A lemon'), { ...line('m_2', 'novie', 'Here.'), pictures: 1, shown }];
+    const before = m.asked.filter((a) => /^\/history/.test(a.p)).length;
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(30); });
+    await d.waitFor(() => d.qa('[data-line=m_2]').length === 1, { what: 'the message under its new id' });
+    assert.ok(m.asked.filter((a) => /^\/history/.test(a.p)).length > before);
+    assert.deepEqual([!!d.q('[data-novie-large]'), d.q('[data-novie-him]') === bubble, d.qa('[data-novie-him]').length], [true, true, 1]);
+  });
+});
+
+test('what a line is drawn under: the same through another id, in order, and never twice', async () => {
+  const { drawnUnder } = await server.ssrLoadModule('/src/v2/surfaces/NovieChat.tsx');
+  const l = (id, who, text) => ({ kind: 'said', id, who, text, at: soon(), cut: false, pictures: 0 }), keys = (a) => a.map((x) => x.key);
+  const one = drawnUnder([], [l('a', 'him', 'ok'), l('b', 'novie', 'ok'), l('c', 'him', 'ok')]);
+  assert.deepEqual(keys(one), ['a', 'b', 'c']);
+  const two = drawnUnder(one, [l('m0', 'him', 'before'), l('m1', 'him', 'ok'), l('m2', 'novie', 'ok '), l('m3', 'him', 'ok'), l('m4', 'him', 'ok')]);
+  assert.deepEqual(keys(two), ['m0', 'a', 'b', 'c', 'm4']);
+  assert.deepEqual(keys(drawnUnder(two, [l('m1', 'him', 'ok'), l('a', 'novie', 'another')])), ['a', 'a again']);
+});
+
 test('files: without files:true in status there is no plus, no file input, and paste/drop do nothing', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), ff = fakeFiles();

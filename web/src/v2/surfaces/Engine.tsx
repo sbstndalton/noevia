@@ -55,7 +55,6 @@ import { usePolled } from '../data/poll';
 import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
 import { holdInView } from '../lib/hold-in-view';
-import { scrollPaneTo } from '../lib/scroll-pane';
 import { useSlotsAvailable } from './SlotEditor';
 import { Later, lazyNamed } from '../shell/lazy';
 
@@ -820,12 +819,16 @@ function JumpNav({ admin, defaults, onOpenGet }: { admin: boolean; defaults: boo
     ['machines', 'engine.jump.services'],
     ['advanced', 'engine.jump.more'],
   ];
+  const held = useRef<() => void>(undefined);
+  useEffect(() => () => held.current?.(), []);
   const jump = (id: string) => {
+    held.current?.();
     if (id === 'get') { onOpenGet?.(); return; }
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
     if (!section) return;
-    scrollPaneTo(section, calm ? 'auto' : 'smooth');
+    // The parts above it may still be loading: it stays the one in view while they come.
+    held.current = holdInView(`[data-engine-section="${id}"]`, '[data-engine-unified]', 4000, calm ? 'auto' : 'smooth');
     section.tabIndex = -1;
     section.focus({ preventScroll: true });
   };
