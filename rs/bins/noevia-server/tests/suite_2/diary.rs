@@ -167,7 +167,7 @@ async fn call(app: &Arc<App>, method: &str, path: &str, signed_in: bool, body: &
         req = req
             .header(
                 "cookie",
-                format!("cowork_session={SESSION}; cowork_csrf={CSRF}"),
+                format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}"),
             )
             .header("x-csrf-token", CSRF)
             .header("origin", ORIGIN);
@@ -353,7 +353,7 @@ async fn the_gate_comes_first_and_the_addon_switch_second() {
     let req = Request::builder()
         .method("POST")
         .uri("/api/diary/storage-import")
-        .header("cookie", format!("cowork_session={SESSION}"))
+        .header("cookie", format!("__Host-noevia_session={SESSION}"))
         .header("origin", ORIGIN)
         .body(Body::from("{}"))
         .unwrap();
@@ -1165,7 +1165,7 @@ async fn call_with(
         .uri(path)
         .header(
             "cookie",
-            format!("cowork_session={SESSION}; cowork_csrf={CSRF}"),
+            format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}"),
         )
         .header("x-csrf-token", CSRF)
         .header("origin", ORIGIN);

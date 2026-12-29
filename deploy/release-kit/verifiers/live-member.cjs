@@ -94,14 +94,15 @@ if (require.main === module) {
         data: { username: env.QA_MEMBER_USER, password: env.QA_MEMBER_PASSWORD },
       });
       check(login.status() === 200, size + " member sign-in status=" + login.status());
-      const flags = (await (await ctx.request.get(B + "/api/features")).json()).flags || {};
+      const flags = (await (await ctx.request.get(B + "/api/features", { headers: { origin: B } })).json()).flags || {};
       check(
         flags.cliSignIn === true && !flags.nativeWorkflows && !flags.localSearch,
         size + " member /api/features cliSignIn=" + flags.cliSignIn + " nativeWorkflows=" + flags.nativeWorkflows + " localSearch=" + flags.localSearch
       );
       // Workflows refuses any non-administrator (403) before reading the switch.
       for (const [p, want] of [["/api/flows", 403]]) {
-        const st = (await ctx.request.get(B + p)).status();
+        // The origin matters here too: without it the app answers 403 as well, and this would pass for the wrong reason.
+        const st = (await ctx.request.get(B + p, { headers: { origin: B } })).status();
         check(st === want, size + " member GET " + p + " = " + st);
       }
       const page = await ctx.newPage();

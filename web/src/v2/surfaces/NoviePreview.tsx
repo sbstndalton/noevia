@@ -1,6 +1,6 @@
 // "Preview" beside a page or a drawing Novie wrote in her answer: drawn behind the wall (lib/wall.ts), large, with her words about it left where they are.
 // Her scripts never run in it.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
 import { Dialog } from '../components/ui/dialog';
 import { asPicture, drawable, walled, type Drawable } from '../lib/wall';
@@ -27,15 +27,17 @@ export function NoviePreview({ code, as }: { code: string; as: Drawable }) {
   );
 }
 
-function Drawing({ code }: { code: string }) {
+/** A photograph of it (lib/wall.ts), and only to be looked at: neither a menu nor a finger nor a drag finds it. To keep the drawing itself there is Save, or its code. */
+export function Drawing({ code }: { code: string }) {
   const t = useT();
-  const [bad, setBad] = useState(false);
-  if (bad) return <p role="alert" className="text-sm text-fg-muted">{t('novie.preview.bad')}</p>;
-  return <img src={asPicture(code)} alt={t('novie.preview.title')} className="nt-stage nt-drawing" onError={() => setBad(true)} />;
+  const [seen, setSeen] = useState<{ code: string; png: string | null } | null>(null), png = seen?.code === code ? seen.png : undefined;
+  useEffect(() => { let here = true; void asPicture(code).then((to) => { if (here) setSeen({ code, png: to }); }); return () => { here = false; }; }, [code]);
+  if (png === null) return <p role="alert" data-novie-undrawn="" className="text-sm text-fg-muted">{t('novie.preview.bad')}</p>;
+  return <div className="nt-stage nt-drawing" aria-busy={png === undefined} onContextMenu={(e) => e.preventDefault()}>{png && <img src={png} alt={t('novie.preview.title')} draggable={false} onError={() => setSeen({ code, png: null })} />}</div>;
 }
 
 /** Scripts never run here: a browser lets them out of a frame in ways no policy closes yet (Security, Dec 28). It says so where a page has some. */
-function Page({ code }: { code: string }) {
+export function Page({ code }: { code: string }) {
   const t = useT();
   const page = useMemo(() => walled(code), [code]);
   return (
