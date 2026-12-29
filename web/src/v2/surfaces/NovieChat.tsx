@@ -486,7 +486,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
-      {!card && (ways.up || ways.before || (state.older && lines.length > 0)) && (
+      {/* Not over the buttons of his last message while it gets other words. */}
+      {!card && !state.edit && (ways.up || ways.before || (state.older && lines.length > 0)) && (
         <div className="nt-jump">
           <div data-novie-ways="" data-up={ways.up ? '' : undefined}>
             <button type="button" data-novie-jump="his" aria-label={t('novie.jump.his')} title={t('novie.jump.his')} aria-disabled={!ways.before && !state.older} onClick={back}><ArrowUp aria-hidden className="size-4" /></button>

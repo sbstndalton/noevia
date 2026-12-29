@@ -82,6 +82,12 @@ async function walk(browser, size, scheme) {
     await edit.fill('And which pot for the lime?'); await page.waitForTimeout(150);
     check(new RegExp(de ? 'was sie dafür getan hat, bleibt getan' : 'what she did for it stays done').test(await page.locator('[data-novie-edit]').innerText()), `${at}: said before: what she did stays done`);
     await fits('changing it', '[data-novie-edit]'); await shot('2-change');
+    // A click of this script would bring a button into view by itself; he sees what is there.
+    const free = () => page.evaluate(() => ['[data-novie-edit-box]', '[data-novie-edit-drop]', '[data-novie-edit-send]'].filter((s) => { const b = document.querySelector(s), r = b.getBoundingClientRect(); return ![[.05, .5], [.95, .5], [.5, .1], [.5, .9], [.5, .5]].map(([x, y]) => [r.left + r.width * x, r.top + r.height * y]).every(([x, y]) => b.contains(document.elementFromPoint(x, y))); }));
+    let under = await free(); check(!under.length, `${at}: nothing lies over his words or the buttons below them`, under);
+    await edit.fill(Array.from({ length: 4 }, (_, i) => `Line ${i + 1} about the lime tree`).join('\n')); await page.waitForTimeout(200);
+    under = await free(); check(!under.length, `${at}: nor when he writes more`, under); await shot('2-longer');
+    await edit.fill('And which pot for the lime?'); await page.waitForTimeout(150);
     // A reload in the middle: his words are in the box.
     await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await box.waitFor(); await page.waitForTimeout(300);
     check(await box.inputValue() === 'my draft\n\nAnd which pot for the lime?', `${at}: after a reload they stand in the box`, await box.inputValue());

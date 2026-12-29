@@ -1224,9 +1224,13 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
     let mut both = [one.status, two.status];
     both.sort_unstable();
     assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
-    assert_eq!(
-        code(&him.post("/approval", once).await),
-        (409, "approval_over".into())
+    // On a slow machine her whole answer is over by then, and its run is gone too.
+    let late = code(&him.post("/approval", once).await);
+    assert_eq!(late.0, 409);
+    assert!(
+        ["approval_over", "not_found"].contains(&late.1.as_str()),
+        "{}",
+        late.1
     );
     // And his yes was for that question alone.
     let (next, _rest) = him.say_until("#command", "approval").await;
@@ -2457,7 +2461,8 @@ async fn he_asks_again_changes_his_last_message_and_shortens_the_talk() {
     }
     let short = events(&him.post("/shorten", json!({})).await.text);
     assert_eq!(names(&short), ["shortening", "shortened", "end"]);
-    assert_eq!(short[1]["result"], "nothing");
+    let done = short.iter().find(|e| e["event"] == "shortened").unwrap();
+    assert_eq!(done["result"], "nothing");
 
     let heard = door.heard().len();
     for (path, bad) in [

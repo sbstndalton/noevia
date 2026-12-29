@@ -110,7 +110,7 @@ function RailRows({ talks, state, onNavigate }: { talks: NovieTalks; state: Talk
       </button>
       <span id={keeps} hidden>{t('novie.talks.keeps')}</span>
       <Says state={state} />
-      {talks.short && <ShortenTalk short={talks.short} />}
+      {talks.short && <ShortenTalk short={talks.short} rail />}
       {rows.length > 0 && <p className="nt-talks-label">{t('novie.talks.others')}</p>}
       {shown.map((r) => <Row key={r.chat} row={r} going={going === r.chat} open={() => go(r.chat)} />)}
       {hidden > 0 && <button type="button" className="nt-talks-all" data-novie-talks-all="" onClick={() => setAll(true)}>{t('novie.talks.all', { count: rows.length })}</button>}

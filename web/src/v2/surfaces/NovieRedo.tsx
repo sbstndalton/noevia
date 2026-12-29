@@ -18,7 +18,16 @@ export interface Edit { text: string; was: string; files: boolean }
 export function EditLast({ edit, going, type, send, drop }: { edit: Edit; going: boolean; type: (text: string) => void; send: () => void; drop: () => void }) {
   const t = useT(), { sendKey } = useAccountPreferences(), says = useId();
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { const el = box.current; if (!el) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); el.scrollIntoView?.({ block: 'nearest' }); }, []);
+  useEffect(() => { const el = box.current; if (!el) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); }, []);
+  // In view down to its buttons, also when it grows and when a keyboard comes up; his words before the buttons when both have no room.
+  useEffect(() => {
+    const show = () => { const el = box.current; if (!el?.form?.contains(document.activeElement)) return; el.form.scrollIntoView?.({ block: 'nearest' }); el.scrollIntoView?.({ block: 'nearest' }); };
+    let frame = 0;
+    const later = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(show); };
+    show();
+    window.visualViewport?.addEventListener('resize', later);
+    return () => { cancelAnimationFrame(frame); window.visualViewport?.removeEventListener('resize', later); };
+  }, [edit.text]);
   return (
     <form className="nt-edit" data-novie-edit="" aria-label={t('novie.redo.changeLabel')} onSubmit={(e) => { e.preventDefault(); send(); }}
       onKeyDown={(e) => { if (e.key === 'Escape' && !going && edit.text === edit.was) { e.preventDefault(); e.stopPropagation(); drop(); } }}>
@@ -38,7 +47,7 @@ const useShort = (short: NovieShorten) => useSyncExternalStore(short.subscribe, 
 const WHY = { busy: 'novie.short.busy', away: 'novie.why.away', nothing: 'novie.short.nothing', failed: 'novie.short.failed' } as const satisfies Record<ShortWhy, string>;
 
 /** Where the talk's own things stand: the phone's sheet of talks, and the side list of a computer. One press asks, the second one does it. */
-export function ShortenTalk({ short, begun }: { short: NovieShorten; /** It has begun: a sheet can go. */ begun?: () => void }) {
+export function ShortenTalk({ short, begun, rail = false }: { short: NovieShorten; /** It has begun: a sheet can go. */ begun?: () => void; /** A row like the others of the side list. */ rail?: boolean }) {
   const t = useT(), { can, running, why, said } = useShort(short), id = useId();
   const [asks, setAsks] = useState(false);
   const first = useRef<HTMLButtonElement>(null), yes = useRef<HTMLButtonElement>(null), back = useRef(false);
@@ -48,7 +57,7 @@ export function ShortenTalk({ short, begun }: { short: NovieShorten; /** It has 
   return (
     <div className="nt-short" data-novie-short={running ? 'going' : asks ? 'asks' : ''}>
       {running ? <p role="status" className="nt-over">{t('novie.short.going')}</p>
-        : !asks ? can && <button ref={first} type="button" className="nt-short-open" data-novie-shorten="" onClick={() => { short.read(); setAsks(true); }}><FoldVertical aria-hidden className="size-4" /> {t('novie.short.open')}</button>
+        : !asks ? can && <button ref={first} type="button" className={rail ? 'nav-i' : 'nt-short-open'} data-novie-shorten="" onClick={() => { short.read(); setAsks(true); }}><FoldVertical aria-hidden className={rail ? 'i' : 'size-4'} strokeWidth={rail ? 1.6 : undefined} /><span>{t('novie.short.open')}</span></button>
           : (
             <div role="group" aria-labelledby={id} className="nt-short-asks" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); back.current = true; setAsks(false); } }}>
               <p id={id}>{t('novie.short.asks')}</p>
