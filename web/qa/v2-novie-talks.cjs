@@ -33,11 +33,13 @@ async function passkey(ctx, page, base) {
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
 }
-const ago = (m) => `${new Date(Date.now() - m * 60000).toISOString().slice(0, 19)}Z`, DAY = 1440;
+const ago = (m) => `${new Date(Date.now() - m * 60000).toISOString().slice(0, 19)}Z`, DAY = 1440, NOW = new Date();
+/** Minutes since noon of yesterday: also a run around midnight has a talk from yesterday. */
+const NOON = Math.round((NOW - new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - 1, 12)) / 60000);
 const talk = (id, from, ...texts) => texts.map((text, i) => ({ message: `m_${id}_${i}`, at: ago(from - i / 10), who: i % 2 ? 'novie' : 'him', text, cut: false, pictures: 0 }));
 const LONG = talk('now', 90, ...Array.from({ length: 24 }, (_, i) => (i % 2 ? `Answer ${i}. ${'The ferns like the corner by the wall, and the drip from the gutter does the rest. '.repeat(3)}` : `Question ${i} about the balcony`)));
 const TALKS = [
-  { chat: 't_garden', began: ago(DAY + 200), history: talk('garden', DAY + 190, 'What’s my lemon tree called?', 'Bertha, of course.') },
+  { chat: 't_garden', began: ago(NOON + 10), history: talk('garden', NOON, 'What’s my lemon tree called?', 'Bertha, of course.') },
   { chat: 't_trip', began: ago(5 * DAY), history: talk('trip', 5 * DAY - 9, 'Could you help me to put together a very small list for a long weekend by the sea with only one bag?', 'Gladly. One bag, two pairs of shoes.') },
   { chat: 't_diary', began: ago(20), diary: true, history: talk('diary', 10, 'DIARYWORD of mine', 'DIARYWORD of hers') },
 ];

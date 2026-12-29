@@ -384,7 +384,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
-          {!lines.length && !live && (state.opening ? <p role="status" className="nt-doing">{t('common.loading')}</p> : <><Hello name={name} /><FreshTalk talks={tab.chats} /></>)}
+          {!lines.length && !live && (state.opening ? <p role="status" className="nt-doing">{t('common.loading')}</p> : <Hello name={name} talks={tab.chats} />)}
           {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
@@ -423,12 +423,12 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
 }
 
 /** Nothing has been said yet. The page says so itself: words that she didn't say are not put in her mouth. */
-function Hello({ name }: { name: string }) {
+function Hello({ name, talks }: { name: string; talks: NovieTab['chats'] }) {
   const t = useT();
   return (
     <article className="nt-her" data-novie-hello="">
       <h2 className="font-display font-display-greeting nt-hello">{name ? t('novie.hello.title', { name }) : t('novie.hello.titleNoName')}</h2>
-      <p className="text-prose text-fg">{t('novie.hello.body')}</p>
+      <FreshTalk talks={talks} />
     </article>
   );
 }

@@ -221,7 +221,7 @@ test('something that comes into another talk is new there, until he has seen it'
   tab.type('And the basil?'); const sent = tab.send(); await tick(); await answers(door, 'Sunny side.'); await sent; await tick();
   await tab.chats.go('t_old');
   assert.deepEqual(rows(tab).map((r) => [r.chat, r.news]), [['t_now', false]], 'he had seen all of it');
-  door.at += 60_000;
+  door.at += 1000; // a moment after he left
   door.talks.t_now.lines.push(line('m_late', 'novie', 'I had it after all.', door.at));
   await tab.chats.look();
   assert.equal(row(tab, 't_now').news, true);

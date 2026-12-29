@@ -68,8 +68,7 @@ export class NovieTalks {
   private put(next: Partial<TalksState>): void {
     if (this.closed) return;
     const now = 'now' in next ? next.now : this.state.now, drafts = this.deps.drafts(), seen = this.deps.seen();
-    // Her door tells times to the second.
-    const rows = this.list.filter((t) => t.chat !== now).map((t) => { const upTo = seen.get(t.chat); return { ...t, words: this.words.get(t.chat), draft: drafts.has(t.chat), news: upTo !== undefined && Date.parse(t.last) > upTo + 999 }; });
+    const rows = this.list.filter((t) => t.chat !== now).map((t) => { const upTo = seen.get(t.chat); return { ...t, words: this.words.get(t.chat), draft: drafts.has(t.chat), news: upTo !== undefined && Date.parse(t.last) > upTo }; });
     this.state = { ...this.state, ...next, rows };
     for (const fn of [...this.listeners]) fn();
   }
@@ -137,6 +136,8 @@ export class NovieTalks {
     if (why === 'gone') void this.look();
     return why === null;
   }
+  /** When the last line of a talk came, by her door's clock. */
+  lastOf(chat: string): number | null { const at = Date.parse(this.list.find((t) => t.chat === chat)?.last ?? ''); return Number.isNaN(at) ? null : at; }
   /** What was said about the last press is read. */
   read(): void { if (this.state.why) this.put({ why: null }); }
 }

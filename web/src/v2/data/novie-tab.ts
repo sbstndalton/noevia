@@ -791,6 +791,12 @@ export class NovieTab {
     this.moving = true;
     let failed: StayWhy | null = null;
     try {
+      // How far he has seen the one he leaves, by her door's own clock: what comes a moment later is new there.
+      if (before && this.state.lines.length) {
+        await this.chats.look();
+        if (this.closed || (this.state.at as string) !== 'open') return null;
+        this.leftAt = this.chats.lastOf(before);
+      }
       const { chat } = await this.ask<{ chat: string }>('POST', to ? '/open-chat' : '/new-chat', to ? { chat: to } : {});
       if (this.closed) return null;
       if (chat === before) failed = to ? null : 'same'; else { this.enter(chat); this.set({ moved: false }); }
@@ -798,7 +804,7 @@ export class NovieTab {
       const { code } = codeOf(e);
       if (code === 'locked') { this.moving = false; this.lock(); return null; }
       failed = code === 'busy' ? 'answers' : code === 'not_found' ? 'gone' : 'failed';
-    } finally { this.moving = false; }
+    } finally { this.moving = false; this.leftAt = null; }
     // Also when nobody knows whether it worked: `status` names the one that is open.
     await this.refresh(true);
     if (this.talk !== before) this.set({ moved: false });
@@ -862,18 +868,19 @@ export class NovieTab {
     this.fileOf.clear();
   }
   /** How far he has seen this talk here: to its end, or to right before the first of hers that he hasn't had before him. */
+  private leftAt: number | null = null;
   private sawTalk(): void {
     if (!this.talk || this.state.at !== 'open' || !this.deps.visible() || !this.listeners.size) return;
     let upTo = 0, before = Infinity;
     const known = new Set(this.known.map((l) => l.id));
     for (const l of this.state.lines) {
       if (l.kind !== 'said') continue;
-      // What the page wrote down itself has this device's time.
-      const at = Date.parse(l.at) + (known.has(l.id) ? 0 : this.skew);
+      // What the page wrote down itself has this device's time, and that can be two seconds off.
+      const at = Date.parse(l.at) + (known.has(l.id) ? 0 : this.skew + 2000);
       if (this.state.unread.includes(l.id)) before = Math.min(before, at - 1000);
       upTo = Math.max(upTo, at);
     }
-    const seen = Math.min(upTo, before);
+    const seen = Math.min(this.leftAt ?? upTo, before);
     if (seen > 0) keepSeen(this.userId, this.talk, seen);
   }
 

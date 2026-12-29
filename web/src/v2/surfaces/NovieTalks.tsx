@@ -68,7 +68,7 @@ export function TalksButton({ talks }: { talks: NovieTalks }) {
       </DrawerTrigger>
       <DrawerContent className="nt-talks-sheet" data-novie-talks="">
         <div className="nt-talks-head">
-          <DrawerTitle>{t('novie.talks.title')}</DrawerTitle>
+          <DrawerTitle className="p-0">{t('novie.talks.title')}</DrawerTitle>
           <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={() => change(false)}><X aria-hidden className="i" /></button>
         </div>
         <button type="button" className="nt-talks-begin" data-novie-talk-begin="" aria-describedby="nt-talks-keeps" aria-busy={going === 'new' || undefined} onClick={() => void go(null)}>
@@ -114,10 +114,10 @@ function RailRows({ talks, state, onNavigate }: { talks: NovieTalks; state: Talk
   );
 }
 
-/** Nothing said here yet, and there are other talks: what a new one is. */
+/** Nothing has been said here yet: with other talks it says what a new one is, and otherwise what this page is. */
 export function FreshTalk({ talks }: { talks: NovieTalks }) {
-  const t = useT();
-  return useTalks(talks).rows.length > 0 ? <p className="nt-over" data-novie-fresh="">{t('novie.talks.fresh')}</p> : null;
+  const t = useT(), fresh = useTalks(talks).rows.length > 0;
+  return <p className="text-prose text-fg" data-novie-fresh={fresh ? '' : undefined}>{t(fresh ? 'novie.talks.fresh' : 'novie.hello.body')}</p>;
 }
 /** Another device of his opened this one while he was in another here. */
 export function TalkMoved({ moved }: { moved: boolean }) {

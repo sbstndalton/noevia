@@ -19,7 +19,8 @@
 .nt-talk-new { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--text); font-weight: 600 }
 .nt-talk-new::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
 @media (hover: hover) and (pointer: fine) { .nt-talk:hover, .nt-talks-all:hover { background: var(--hover) } }
-.nt-talks-rail { display: flex; flex-direction: column; min-width: 0 }
+.nt-talks-rail { display: flex; flex-direction: column; min-width: 0; padding-bottom: var(--sp-2) }
+.nt-talks-rail :is(.nt-talks-label, .nt-talks-why, .nt-talks-keeps, .nt-talks-all, .nt-talk) { padding-inline: var(--sp-3) }
 .nt-talks-rail .nt-talk { min-height: 44px; padding-block: var(--sp-1) }
 .nt-talks-rail .nt-talk-name { font-size: 14px }
 .nt-talks-all { min-height: 36px; padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 13px; text-align: start }
