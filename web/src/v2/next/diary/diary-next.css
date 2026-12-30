@@ -24,3 +24,8 @@
 [data-front="next"] [data-sky-on] :is(.thread, [data-column]) > [data-sky-stage] { margin-bottom: calc(-1 * var(--sp-6)) }
 [data-front="next"] [data-sky-on] [data-shell="desktop"] .thread > [data-sky-stage], [data-front="next"] [data-shell="desktop"] [data-sky-on] .thread > [data-sky-stage] { margin-bottom: calc(-1 * var(--sp-5)) }
 [data-front="next"] [data-diary-talk] .dt-hello { padding-block: 0 }
+/* A past day's way back to writing is the box it stands for. */
+[data-front="next"] .nx-box.dt-go-on { justify-content: center; min-height: 58px; color: var(--text) }
+[data-front="next"] .nd-yesterday { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: start; cursor: pointer }
+.nd-yesterday > b { font-weight: 600 }
+.nd-yesterday > small { display: -webkit-box; overflow: hidden; font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }

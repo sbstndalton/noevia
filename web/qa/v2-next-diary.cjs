@@ -56,6 +56,7 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
       });
       check(m.canvases === 1 && m.lit > 200 && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(m.grounds), `${at}: ${what}: one moon behind it (${m.canvases}, ${m.lit} lit, room ${m.room}, ${m.grounds})`);
     };
+    check(await p.locator('[data-diary-yesterday]').waitFor({ timeout: 5000 }).then(() => true, () => false), `${at}: yesterday in one line`);
     await moon('today');
     const front = await p.evaluate(() => { const b = document.querySelector('.nd-box').getBoundingClientRect(), n = document.querySelector('.top .nx-word'), says = document.querySelector('.top .nx-name p'); return { high: Math.round(b.height), left: Math.round(b.left), right: Math.round(innerWidth - b.right), name: n?.textContent, says: says?.textContent, apart: n && says ? Math.abs(n.getBoundingClientRect().left - says.getBoundingClientRect().left) : 0, days: document.querySelectorAll('.dt-day').length, calendars: document.querySelectorAll('[data-diary-calendar]').length }; });
     // On a phone's first screen: the words begin under the whole moon, all ways on in one row, the box just above the bar.
@@ -76,6 +77,8 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     await p.locator('[data-diary-earlier]').click(); await p.locator('[data-diary-on-this-day]').waitFor(); await shot('3-on-this-day'); await whole('on this day');
     await top(); await shot('4-top');
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText(ME.slice(0, 20)).waitFor(); await top(); await shot('5-yesterday'); await whole('yesterday');
+    if (w === 390) check(await p.evaluate(() => new Set([...document.querySelectorAll('[data-diary-top] nav button')].map((e) => Math.round(e.getBoundingClientRect().top))).size) === 1, `${at}: an older day has its ways on in one row too`);
+    { const g = await p.locator('[data-diary-go-on]').boundingBox(); check(g.x >= 0 && g.x + g.width <= w && g.height >= 44, `${at}: "Go on writing" is the box it stands for (${Math.round(g.width)} x ${Math.round(g.height)})`); }
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText('Beans planted').waitFor(); await p.locator('[data-diary-page]').click(); await place('day'); await shot('6-page'); await whole('the page of the day');
     await p.locator('[data-back-talk]').click(); await place('talk'); await top();
     await p.locator('[data-diary-top] [data-diary-calendar]').click(); await place('calendar'); await p.locator('.journal-days').waitFor(); await moon('calendar'); await shot('7-calendar'); await whole('calendar');

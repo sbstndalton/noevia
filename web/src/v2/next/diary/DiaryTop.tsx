@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { shiftDay } from '../../../shared/diary-data';
 import { useSharingHidden } from '../../data/diary-sharing';
@@ -42,8 +43,9 @@ export function DiaryTop({ place, day, today, talks, onDay, onBack, onCalendar, 
       {/* One row, as wide as a phone. The list stands beside the calendar on their own page (Diary.tsx). */}
       <nav className="nx-actions" aria-label={t('nextDiary.parts')}>
         {place === 'talk' ? <>
-          <Button className="nx-btn" data-day-before="" disabled={day <= '0001-01-01'} onClick={() => onDay(shiftDay(day, -1))}>{name(shiftDay(day, -1))}</Button>
-          {day < today && <Button className="nx-btn" data-day-after="" onClick={() => onDay(shiftDay(day, 1))}>{name(shiftDay(day, 1))}</Button>}
+          {/* On an older day both ways are arrows, named for who can't see them: with words there the row would break on a phone. */}
+          <Button className="nx-btn" data-day-before="" aria-label={name(shiftDay(day, -1))} title={name(shiftDay(day, -1))} disabled={day <= '0001-01-01'} onClick={() => onDay(shiftDay(day, -1))}>{day < today ? <ChevronLeft aria-hidden /> : name(shiftDay(day, -1))}</Button>
+          {day < today && <Button className="nx-btn" data-day-after="" aria-label={name(shiftDay(day, 1))} title={name(shiftDay(day, 1))} onClick={() => onDay(shiftDay(day, 1))}><ChevronRight aria-hidden /></Button>}
         </> : place === 'day' ? <Button className="nx-btn" data-back-talk="" onClick={onBack}>{t('diary.talk.back')}</Button>
           : (talks || inFiles) && <Button className="nx-btn" data-back-talk="" aria-label={t('nextDiary.today')} onClick={then(() => { if (talks) onDay(today); })}>{t('diary.cal.today')}</Button>}
         <Button className="nx-btn" data-diary-calendar="" aria-current={place === 'calendar' ? 'page' : undefined} onClick={then(onCalendar)}>{t('diary.cal.calendar')}</Button>
