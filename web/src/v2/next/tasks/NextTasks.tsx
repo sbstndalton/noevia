@@ -160,7 +160,7 @@ function Group({ name, rows, at, now, go, more }: { /** What isn't there yet of 
 }
 
 function Row({ row, here, now, t, go }: { row: TaskRow; here: boolean; now: number | null; t: Translate; go: (task: string) => void }) {
-  const next = nextOf(row, t);
+  const next = nextOf(row, t, now !== null);
   return (
     <button type="button" data-row="" className="nx-row nxt-row" data-task={row.task} data-state={row.state} aria-current={here || undefined} onClick={() => go(row.task)}>
       <Bar state={row.state} />
@@ -198,7 +198,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
   return (
     <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />

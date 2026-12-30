@@ -50,6 +50,8 @@ const CHOICES: usize = 8;
 const OLD: i64 = 50;
 /// Her door is asked at most so often about tasks nobody reads along with, and about one nobody could say more of.
 const AGAIN: Duration = Duration::from_secs(5);
+/// So long "a helper is still at it" is believed of a stopped task. She is asked more often than that.
+const HELPS: Duration = Duration::from_secs(30);
 const LATER_MS: i64 = 10 * 60_000;
 /// So long her door surely knows a number it once got. After that "not found" says nothing.
 const KNOWN_MS: i64 = 40 * 3_600_000;
@@ -212,6 +214,11 @@ struct Live {
     card: Option<Card>,
     /// The message whose answer was looked for in her talk again. Once is enough: what isn't there now won't come.
     looked: Option<i64>,
+    /// Stopped, and when her door last said that a helper she had sent out is still at it. Older than [`HELPS`] it says
+    /// nothing any more.
+    helps: Option<Instant>,
+    /// Stopped while she waited for an answer of his: whether a helper is still at it hasn't been asked yet.
+    asks_helps: bool,
 }
 
 /// The tasks, and what only this process knows about them.
@@ -295,6 +302,10 @@ impl Task {
     /// Her own work at it is over, and only a helper goes on: there is nothing to stop, and it is in no other's way.
     fn only_helpers(&self) -> bool {
         self.state == "working" && self.why.as_deref() == Some("helpers")
+    }
+    /// Stopped, and a helper was still at it when her door was last asked.
+    fn stopped_helped(&self) -> bool {
+        self.state == "stopped" && self.why.as_deref() == Some("helpers")
     }
     fn asks(&self) -> bool {
         self.state == "needs_you" && !self.with_her()
@@ -872,8 +883,11 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
         result = Some(s.text.chars().take(RESULT).collect()).filter(|r: &String| !r.is_empty());
         cut = *c || s.text.chars().count() > RESULT;
     });
+    // A Stop ends her turn, and no helper she has sent out. Whether one is still at it is said only while it is known.
+    let helps = tasks.live(&t.id, |l| l.helps.is_some_and(|at| at.elapsed() < HELPS));
+    let why = t.why.as_ref().filter(|_| !t.stopped_helped() || helps);
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
-    json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
+    json!({"task": t.id, "title": t.request, "state": t.state, "why": why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
         "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
         "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
@@ -943,7 +957,7 @@ pub async fn act(
             Some(pass) => let_in(settings, pass).await.is_ok(),
             None => false,
         };
-        stop(settings, tasks, &write, &task).await?;
+        stop(settings, tasks, pass.as_ref(), &write, &task).await?;
         let t = tasks
             .one(&settings.account, &task)
             .await?
@@ -1109,7 +1123,13 @@ async fn begin(
 }
 
 /// Never "stopped" before her door has said so. When it can't be told, nothing stays behind that would say it later.
-async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) -> Result<(), Not> {
+async fn stop(
+    settings: &Settings,
+    tasks: &Arc<Tasks>,
+    pass: Option<&Pass>,
+    write: &str,
+    id: &str,
+) -> Result<(), Not> {
     // An answer of his in the same moment is either there before this looks, and then its run is stopped, or it comes after
     // it and finds her question gone. Nothing is asked of her door while this is held.
     let one = tasks.begins.lock().await;
@@ -1127,6 +1147,7 @@ async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) ->
     });
     if t.asks() {
         tasks.put(&t.id, t.n, bare("stopped", None)).await?;
+        tasks.live(&t.id, |l| l.asks_helps = true);
         return Ok(marked.await?);
     }
     drop(one);
@@ -1146,7 +1167,18 @@ async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) ->
                 stop_run(settings, tasks, &t.id, &t.own, &run).await?;
             }
         }
-        None => return Err(Refusal::Lost.into()),
+        // Nobody read along when she took it, as after a restart: her door knows the run and is asked for it now, not later
+        // at a moment he has long forgotten. Without his unlock it can't be, and then he hears that it didn't get through.
+        None => {
+            let pass = pass.ok_or(Refusal::Lost)?;
+            let asked = settle(settings, tasks, pass, &t).await;
+            asked.map_err(|_| Refusal::Lost)?;
+            let now = tasks.one(&settings.account, id).await?;
+            let now = now.filter(|now| now.n == t.n && now.with_her());
+            let run = now.ok_or(Not::MovedOn)?.run;
+            let run = run.and_then(|r| Id::try_from(r).ok()).ok_or(Refusal::Lost)?;
+            stop_run(settings, tasks, &t.id, &t.own, &run).await?;
+        }
     }
     Ok(marked.await?)
 }
@@ -1302,6 +1334,9 @@ async fn follow(
                 diary |= said != Some(false);
                 let said = read(&text, cut, &tasks.his(id).await);
                 let now = helped(helpers, ended(&result, code, said, cut, diary));
+                if now.state == "stopped" && now.why.is_some() {
+                    tasks.live(id, |l| l.helps = Some(Instant::now()));
+                }
                 let _ = tasks.put(id, n, now).await;
                 return "ok";
             }
@@ -1375,8 +1410,15 @@ fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: boo
     Now { touched, ..now }
 }
 
-/// Her answer is over, and somebody she has sent out is still at it: then nothing is ready yet.
+/// Her answer is over, and somebody she has sent out is still at it: then nothing is ready yet. After a Stop it is over
+/// for her all the same, and only said.
 fn helped(helpers: Option<u32>, now: Now<'static>) -> Now<'static> {
+    if helpers.is_some_and(|n| n > 0) && now.state == "stopped" {
+        return Now {
+            why: Some("helpers"),
+            ..now
+        };
+    }
     if helpers.is_some_and(|n| n > 0) && now.state == "ready" {
         Now {
             touched: now.touched,
@@ -1418,6 +1460,15 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
                 return;
             }
         }
+        // Of a stopped one only whether a helper is still at it. When nobody can say, nothing is said.
+        let stopped = "t.state='stopped' ORDER BY t.updated_at DESC";
+        for t in tasks.all(&settings.account, stopped).await.unwrap_or_default() {
+            if (t.stopped_helped() || tasks.live(&t.id, |l| l.asks_helps))
+                && still_helped(&settings, &tasks, &pass, &t).await.is_err()
+            {
+                return;
+            }
+        }
         // Only after that, and the newest first: one that is still with her keeps every new one waiting.
         let said = "t.state IN ('needs_you','ready') ORDER BY t.updated_at DESC";
         for t in tasks.all(&settings.account, said).await.unwrap_or_default() {
@@ -1426,6 +1477,47 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
             }
         }
     });
+}
+
+/// Whether a helper she has sent out is still at a task that was stopped. Nothing else of it changes.
+async fn still_helped(
+    settings: &Settings,
+    tasks: &Arc<Tasks>,
+    pass: &Pass,
+    t: &Task,
+) -> Result<(), Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "own": t.own, "message_id": t.message_id});
+    let said = match door::once(settings, Ask::new("answer", fields)).await {
+        Ok(events) => only(events),
+        Err(why) => Err(why),
+    };
+    let helpers = match said {
+        Ok(Event::Answer { helpers, .. }) => helpers,
+        // She doesn't know the message any more: nobody will ever say.
+        Err(Refusal::Door {
+            code: Code::NotFound,
+            ..
+        }) => None,
+        other => {
+            if tasks.live(&t.id, |l| l.helps.take()).is_some() {
+                tasks.changed();
+            }
+            return Err(other.err().unwrap_or(Refusal::Odd));
+        }
+    };
+    let now = helped(helpers, bare("stopped", None));
+    let there = now.why.map(|_| Instant::now());
+    let fresh = tasks.live(&t.id, |l| {
+        l.asks_helps = false;
+        let was = std::mem::replace(&mut l.helps, there);
+        was.is_some_and(|at| at.elapsed() < HELPS)
+    });
+    put(tasks, t, now).await?;
+    if there.is_some() && !fresh {
+        tasks.changed();
+    }
+    Ok(())
 }
 
 /// Her question or her answer, read from her talk again: they stand in no file, and this process is newer than they are.
@@ -1555,7 +1647,13 @@ async fn settle(
             bare(if long { "unclear" } else { "checking" }, None)
         }
         Became::Failed => ended(&Ending::Failed, code, Said::default(), false, touched),
-        Became::Stopped | Became::TakenBack => bare("stopped", None),
+        Became::Stopped | Became::TakenBack => {
+            let now = helped(helpers, bare("stopped", None));
+            if now.why.is_some() {
+                tasks.live(&t.id, |l| l.helps = Some(Instant::now()));
+            }
+            now
+        }
         Became::NeverCame if on_its_way(t) => return Ok(()),
         Became::NeverCame => bare("failed", Some("not_sent")),
         Became::Answered | Became::Unknown => bare("unclear", None),
