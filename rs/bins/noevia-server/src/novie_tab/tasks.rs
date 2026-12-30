@@ -1207,11 +1207,7 @@ async fn stop_run(
 ) -> Result<(), Refusal> {
     let _place = place(&settings.urgent).await?;
     let ask = Ask::new("stop", json!({"own": own, "run": run}));
-    let said = match door::once(settings, ask).await {
-        Ok(events) => only(events),
-        Err(why) => Err(why),
-    };
-    match said {
+    match door::first(settings, ask).await {
         Ok(Event::Stopping { .. }) => tasks.stops(id, 2).await.map_err(|_| Refusal::Lost),
         // It was over already: how it ended is what whoever reads along writes down, or what is asked for next.
         Err(Refusal::Door {
