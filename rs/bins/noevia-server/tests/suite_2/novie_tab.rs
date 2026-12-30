@@ -2188,7 +2188,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 19, "{keys:?}");
+    assert_eq!(keys.len(), 20, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2431,7 +2431,10 @@ async fn all_she_made_is_one_list_for_him_alone() {
     assert_eq!(rest["older"], json!(null));
     let asked = door.heard();
     let last = asked.iter().rfind(|h| h["do"] == "made_all").unwrap();
-    assert_eq!((&last["limit"], &last["before"]), (&json!(50), &json!(older)));
+    assert_eq!(
+        (&last["limit"], &last["before"]),
+        (&json!(50), &json!(older))
+    );
     // The file is gone, its name stays; a place in the list that is gone says so, and the page begins again.
     door.set(json!({"forgetMade": true}));
     let gone = him.get("/made-all").await.json();
@@ -2452,10 +2455,7 @@ async fn all_she_made_is_one_list_for_him_alone() {
         assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
     }
     let locked = Him::new(him.at);
-    assert_eq!(
-        code(&locked.get("/made-all").await),
-        (423, "locked".into())
-    );
+    assert_eq!(code(&locked.get("/made-all").await), (423, "locked".into()));
     let path = "/api/novie-tab/made-all";
     let mut other = him.headers();
     other[0] = ("cookie", "cowork_session=other-admin-token");
