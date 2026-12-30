@@ -245,6 +245,6 @@ test('prefetchNextPages invokes all loaders safely without throwing on failures'
   assert.equal(keepPage.sameRoute({ pageKey: 'a', pageSurface: 'agents', hash: '#/agents' }, { pageKey: 'b', pageSurface: 'diary', hash: '#/diary' }), false);
   const shell = fs.readFileSync(path.join(V2, 'shell/AppShell.tsx'), 'utf8');
   assert.match(shell, /useNextPrefetch\(next\)/);
-  assert.match(shell, /useSettledRoute\(/);
+  assert.match(shell, /useSettledRoute\(\{[^}]*\},\s*next\s*&&\s*!overlaid\)/);
   assert.match(shell, /<Later fallback=\{next \? null : undefined\}>/);
 });
