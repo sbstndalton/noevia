@@ -4,17 +4,28 @@ html[data-front="next"] .her-screen:not([data-full]) { --edge-top: 0px; padding-
 html[data-front="next"] .nx-screen-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
 html[data-front="next"] .nxm-ground[data-sky-on] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { flex: 0 0 auto; padding-block-start: 0 }
 html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) { display: flex; flex-direction: column; overflow: hidden }
-html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) > [data-sky-stage] { display: none }
+html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) > :is([data-sky-stage], .nx-screen-under) { display: none }
+/* Below her screen while watching: working task card and recent talk lines in the same reading column. */
+html[data-front="next"] .nx-screen-under { padding: 0 max(16px, calc((100% - 680px) / 2)) var(--sp-5) }
+@media (min-width: 900px) {
+  html[data-front="next"] .nx-screen-under { padding-inline: max(24px, calc((100% - 860px) / 2)) }
+}
+html[data-front="next"] .nx-screen-under a.nx-row { text-decoration: none }
+html[data-front="next"] .nx-screen-talk { margin-top: 14px }
 :root[data-front="next"]:has(.her-screen[data-full]) :is([data-next-head], .nx-bar, .nx-side) { visibility: hidden }
 html[data-front="next"] .her-screen-act .her-screen-go { min-width: 0; padding: 0 14px; border: 0; border-radius: var(--nx-radius-chip); background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow); color: var(--text) }
-/* While he watches: her picture first, under it what it is, then the two ways on beside each other. Only a little rounded, because her panel and her clock sit in the corners. Taken over it is square
-   and has all the room there is, for his fingers. */
+/* While he watches: 20 px rounded frame with glass edge and drop shadow; picture inset 8 px so no clock or panel corner is clipped.
+   Taken over it is square and has all the room there is, for his fingers. */
 html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-room { order: -1 }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { padding-inline: max(16px, calc((100% - 680px) / 2)) }
 @media (min-width: 900px) {
   html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { padding-inline: max(24px, calc((100% - 860px) / 2)) }
 }
-html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { border-radius: var(--radius-md); box-shadow: var(--nx-edge), var(--nx-drop) }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { position: relative; padding: 8px; border-radius: var(--nx-radius-shot); background: var(--bg); box-shadow: var(--nx-drop) }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--nx-edge); pointer-events: none }
+@media (max-width: 767px) {
+  html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-line { align-items: center; min-height: 0 }
+}
 html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: stretch }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-act { justify-content: flex-start }
 /* Concept rule: no round dot in rows or status lines. */
