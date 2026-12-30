@@ -60,4 +60,5 @@ export const DE_DE_NEXT: Record<NextKey, string> = {
   "next.bar.back": "Zurück zu Noevia",
   "next.menu.allChannels": "Alle Kanäle",
   "next.bar.screen": "Monitor",
+  "next.screen.none": "Ihr Bildschirm lässt sich gerade nicht zeigen.",
 };

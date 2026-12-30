@@ -1,7 +1,6 @@
 // The frame of the next front end, after its concept: the header (the logo, which opens her menu, the page's name and what she is doing), the bar with its four places and the mark that slides
 // between them, and the side of a wide screen. What stands in the bar is decided in shell/nav-list.ts (`next`); the header itself is SurfaceLayout's, so every page keeps its own buttons.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { NoeviaMark } from '../components/NoeviaMark';
 import { useOptionalActiveTasks } from '../data/active-tasks';
 import { useHer, type Her } from '../data/novie-mood';
 import { useT, type Translate, type V2Key } from '../i18n';
@@ -15,6 +14,7 @@ import { useSurface } from '../shell/routes';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
 import { NextIcon, type NextIconName } from './icons';
+import { NextLogo } from './NextLogo';
 import './frame.css';
 
 const ICON: Partial<Record<PlaceId, NextIconName>> = { agent: 'chat', classic: 'chat', tasks: 'tasks', diary: 'diary', code: 'code', made: 'made', screen: 'screen' };
@@ -30,7 +30,7 @@ function Face({ place }: { place: NavPlace }) {
   if (id === 'back') return <NextIcon name="back" />;
   return (
     <>
-      {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NoeviaMark /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
+      {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NextLogo size={27} /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
       <span>{nameOf(id)}</span>
       {count > 0 && <><span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span><em aria-hidden="true">{formatCount(count)}</em></>}
     </>
@@ -66,7 +66,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
     const el = bar.current, around = el?.parentElement;
     if (!el || !around) return undefined;
     // The one that keeps the place and the real one are two elements; one that has left the page has no measure.
-    const say = () => { if (!el.isConnected) return; const c = getComputedStyle(el); around.style.setProperty('--nx-bar', `${Math.round(el.offsetHeight + parseFloat(c.marginTop) + parseFloat(c.marginBottom))}px`); };
+    const say = () => { if (!el.isConnected) return; const c = getComputedStyle(el), px = (v: string) => parseFloat(v) || 0; around.style.setProperty('--nx-bar', `${Math.round(el.offsetHeight + px(c.marginTop) + px(c.marginBottom))}px`); };
     say();
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(say);
     watch?.observe(el);
@@ -106,7 +106,7 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
   const t = useT();
   return (
     <nav className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <div className="nx-brand"><NoeviaMark className="nx-logo" />Noevia</div>
+      <div className="nx-brand"><NextLogo size={32} />Noevia</div>
       <Places places={nav.menu.first} onPick={onPick} />
       {!!nav.menu.second?.length && <><h2 className="nx-cat">Novie</h2><Places places={nav.menu.second} onPick={onPick} /></>}
       <HerLines {...lines} side />
@@ -117,7 +117,7 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
 /** The logo at the start of a phone's header. */
 export function NextMark({ open, onOpen }: { open: boolean; onOpen: () => void }) {
   const t = useT();
-  return <button type="button" className="nx-mark-button" data-menu-button="" aria-label={t('next.menu.open')} aria-haspopup="dialog" aria-expanded={open} onClick={onOpen}><NoeviaMark className="nx-logo" /></button>;
+  return <button type="button" className="nx-mark-button" data-menu-button="" aria-label={t('next.menu.open')} aria-haspopup="dialog" aria-expanded={open} onClick={onOpen}><NextLogo size={34} /></button>;
 }
 
 const STEPS = new Set(['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']);
