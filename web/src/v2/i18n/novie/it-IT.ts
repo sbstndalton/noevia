@@ -382,6 +382,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.task.g.waiting": "In attesa",
   "novie.task.s.waiting": "Ce l’ha, ma non ha ancora iniziato",
   "novie.task.r.behind": "Prima viene qualcos’altro.",
+  "novie.task.r.busy": "Era occupata e non l’ha presa. Riprova tra un momento.",
   "novie.task.r.helpers": "La sua risposta c’è, ma un aiutante ci sta ancora lavorando.",
   "novie.task.r.noWords": "Ha risposto, ma ora le sue parole non si trovano.",
   "novie.task.r.unclear": "Nessuno può dire come sia finita. Guarda la conversazione. Se riprovi, forse lo fa due volte.",

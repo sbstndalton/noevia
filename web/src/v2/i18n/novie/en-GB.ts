@@ -381,6 +381,7 @@ export const EN_GB_NOVIE = {
   "novie.task.g.waiting": "Waiting",
   "novie.task.s.waiting": "She has it, but hasn’t begun",
   "novie.task.r.behind": "Something else comes first.",
+  "novie.task.r.busy": "She was busy and didn’t take it. Try again in a moment.",
   "novie.task.r.helpers": "Her answer is there, but a helper is still at it.",
   "novie.task.r.noWords": "She has answered, but her words can’t be found right now.",
   "novie.task.r.unclear": "Nobody can say how this ended. Look at the talk. If you try again, she may do it twice.",

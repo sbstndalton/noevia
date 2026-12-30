@@ -1257,6 +1257,11 @@ async fn broke(tasks: &Arc<Tasks>, id: &str, n: i64, why: Refusal) -> &'static s
             }
             bare("checking", None)
         }
+        // Too much waits or runs with her already, also what a helper is at.
+        Refusal::Door {
+            code: Code::TooMany,
+            ..
+        } => bare("failed", Some("busy")),
         // Her door said no before she had it.
         Refusal::Door { code, .. } if *code != Code::DoorFailed => bare("failed", Some("not_sent")),
         _ => bare("checking", None),
@@ -1450,7 +1455,7 @@ async fn settle(
         Became::Answered | Became::Unknown => bare("unclear", None),
     };
     // While it goes on, or when she never had it, there is nothing to say about the Diary yet.
-    let over = !now.with_her() && now.why != Some("not_sent");
+    let over = !now.with_her() && !matches!(now.why, Some("not_sent" | "busy"));
     let now = Now {
         touched: over && touched,
         ..now

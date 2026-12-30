@@ -793,7 +793,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         out({ event: 'added', run: target.id, at: target.at });
         return () => { if (hint.gone) hint.gone(); else { there = false; clearInterval(alive); } };
       }
-      if (runs.size >= 5) throw new Problem('too_many', { retry_after: 10 });
+      if (door.full || runs.size >= 5) throw new Problem('too_many', { retry_after: 10 });
       return start(!!rest.while).leave;
     } catch (e) { fail(e); }
     return undefined;
@@ -808,7 +808,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'diary', 'noMessage', 'helpers']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'diary', 'noMessage', 'helpers', 'full']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if ('misses' in what) misses = what.misses;

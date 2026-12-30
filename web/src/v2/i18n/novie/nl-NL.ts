@@ -382,6 +382,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.g.waiting": "Wacht",
   "novie.task.s.waiting": "Ze heeft het, maar is nog niet begonnen",
   "novie.task.r.behind": "Er gaat iets anders voor.",
+  "novie.task.r.busy": "Ze was bezig en heeft het niet aangenomen. Probeer het zo nog eens.",
   "novie.task.r.helpers": "Haar antwoord is er, maar een helper is nog bezig.",
   "novie.task.r.noWords": "Ze heeft geantwoord, maar haar woorden zijn nu niet te vinden.",
   "novie.task.r.unclear": "Niemand kan zeggen hoe dit afliep. Kijk in het gesprek. Als je het opnieuw probeert, doet ze het misschien twee keer.",
