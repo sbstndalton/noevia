@@ -77,8 +77,8 @@ html[data-front="next"] .nx-page {
 html[data-front="next"] .nx-page-mask {
   --nx-mask-a: calc(100% - var(--nx-foot2, 72px) - 26px);
   --nx-mask-z: calc(100% - var(--nx-foot2, 72px) - 2px);
-  padding-bottom: calc(var(--foot, 150px) + 16px);
-  scroll-padding-bottom: var(--foot, 150px);
+  padding-bottom: calc(var(--nx-foot) + 16px);
+  scroll-padding-bottom: var(--nx-foot);
   -webkit-mask-image: linear-gradient(transparent, var(--nx-veil) var(--nx-mask-top), var(--nx-veil) var(--nx-mask-a), transparent var(--nx-mask-z));
   mask-image: linear-gradient(transparent, var(--nx-veil) var(--nx-mask-top), var(--nx-veil) var(--nx-mask-a), transparent var(--nx-mask-z));
 }
@@ -566,28 +566,7 @@ html[data-front="next"] .nx-bar-item[aria-current="page"] {
   color: var(--text);
   font-weight: 600;
 }
-@media (max-width: 899px) {
-  html[data-front="next"] .nx-bar::before {
-    content: "";
-    position: absolute;
-    top: 4px;
-    bottom: 4px;
-    inset-inline-start: 4px;
-    width: calc((100% - 8px) / 4);
-    border-radius: var(--nx-radius-bar-item);
-    background: var(--nx-on2-pane);
-    box-shadow: var(--nx-edge);
-    transform: translateX(calc(var(--nx-at, 0) * 100%));
-    transition: transform var(--nx-dur-menu) var(--nx-ease-menu), opacity var(--nx-dur-fade);
-    pointer-events: none;
-  }
-  html[data-front="next"] .nx-bar.nx-bar-away::before { opacity: 0; }
-  html[data-front="next"] .nx-bar[style*="--nx-at"] .nx-bar-item[aria-current="page"] {
-    background: transparent;
-    box-shadow: none;
-  }
-  html[data-front="next"] .nx-bar:not([style*="--nx-at"])::before { display: none; }
-}
+/* The mark that slides between the places is the frame's (next/frame.css). */
 html[data-front="next"] .nx-bar-badge {
   position: absolute;
   top: 3px;
@@ -633,7 +612,7 @@ html[data-front="next"] .nx-bar-badge {
 /* Menu & tray (positioning and deepest blur in tokens.css). */
 html[data-front="next"] .nx-menu {
   visibility: hidden;
-  transition: visibility 0s var(--nx-dur-menu);
+  transition: visibility var(--nx-dur-menu);
 }
 html[data-front="next"] .nx-menu[data-open="true"] {
   visibility: visible;
