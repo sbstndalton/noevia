@@ -55,7 +55,8 @@ fn asked_of_tasks(door: &Door) -> usize {
 async fn one_task_from_his_words_to_done() {
     let (_data, door, him) = with_tasks().await;
     assert_eq!(him.number().await, 0);
-    let none = json!({"needs_you": 0, "ready_unopened": 0, "failed_unopened": 0, "questions_outside": 0});
+    let none =
+        json!({"needs_you": 0, "ready_unopened": 0, "failed_unopened": 0, "questions_outside": 0});
     assert_eq!(
         him.get("/tasks").await.json(),
         json!({"tasks": [], "number": 0, "attention": none, "older": null})
@@ -107,7 +108,10 @@ async fn one_task_from_his_words_to_done() {
     door.set(json!({"hers": [{"do": "step", "task": id}, {"do": "asks", "task": id, "question": "Which one first?", "choices": ["Lemon", "Basil"]}]}));
     let list = him.get("/tasks").await.json();
     assert_eq!(
-        (&list["tasks"][0]["question"], &list["attention"]["needs_you"]),
+        (
+            &list["tasks"][0]["question"],
+            &list["attention"]["needs_you"]
+        ),
         (&json!("Which one first?"), &json!(1))
     );
     let whole = him.task(id).await;
@@ -571,8 +575,11 @@ async fn c3_a_task_comes_back_only_by_the_doors_own_field() {
             json!({"task": id, "turn": 1, "kind": "question", "question": entry, "choices": ["Lemon", "Basil"], "answer": null})
         ]
     );
-    him.does("answer", json!({"task": id, "question": entry, "choice": 1}))
-        .await;
+    him.does(
+        "answer",
+        json!({"task": id, "question": entry, "choice": 1}),
+    )
+    .await;
     assert_eq!(
         backs(&him.get("/history").await.json())[0]["answer"],
         "Basil",
@@ -621,8 +628,7 @@ async fn c4_files_of_a_task_come_only_through_the_same_door_as_all_of_hers() {
     assert_eq!(header(&got, "content-type"), "text/plain; charset=utf-8");
     assert!(header(&got, "content-disposition").starts_with("attachment"));
 
-    let made =
-        json!({"made": "a_q7m2x9k4ta", "name": "x.svg", "type": "image/svg+xml", "size": 3});
+    let made = json!({"made": "a_q7m2x9k4ta", "name": "x.svg", "type": "image/svg+xml", "size": 3});
     let mut more = made.clone();
     more["data"] = json!(DOORS_MARKER);
     more["path"] = json!("/somewhere");
@@ -739,7 +745,14 @@ async fn her_real_door_and_this_server_understand_each_other() {
     let list = list.json();
     let rows = list["tasks"].as_array().unwrap().clone();
     let states: BTreeSet<&str> = rows.iter().map(|r| r["state"].as_str().unwrap()).collect();
-    for want in ["needs_you", "ready", "failed", "done", "declined", "stopped"] {
+    for want in [
+        "needs_you",
+        "ready",
+        "failed",
+        "done",
+        "declined",
+        "stopped",
+    ] {
         assert!(states.contains(want), "{want}: {states:?}");
     }
     assert!(!states.contains("unknown"));
@@ -781,10 +794,7 @@ async fn her_real_door_and_this_server_understand_each_other() {
 
     let ready = whole.iter().find(|t| t["state"] == "ready").unwrap();
     let opened = json!({"task": ready["task"], "outcome": ready["outcome"]});
-    assert_eq!(
-        him.does("opened", opened).await["opened"],
-        ready["outcome"]
-    );
+    assert_eq!(him.does("opened", opened).await["opened"], ready["outcome"]);
     let done = him.does("done", json!({"task": ready["task"]})).await;
     assert_eq!(done["state"], "done");
     let failed = whole.iter().find(|t| t["state"] == "failed").unwrap();
