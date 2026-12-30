@@ -561,6 +561,27 @@ async fn an_app_that_goes_in_the_middle_finds_the_task_again() {
     drop(app);
 }
 
+/// Her door has said that she has it, and not a word of hers has come: she hasn't begun, and nobody says that she works.
+#[tokio::test]
+async fn that_she_has_it_is_no_sign_that_she_works() {
+    let (data, _door, _app, him) = begin().await;
+    let task = him.add("#silent Plan the shelf").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let has = "SELECT run IS NOT NULL FROM turns";
+    let mut known = false;
+    for _ in 0..200 {
+        known = c.query_row(has, [], |r| r.get(0)).unwrap();
+        if known {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(known, "her door has said that she has it");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["why"]), (&json!("waiting"), &Value::Null));
+}
+
 /// "Working" comes with her first sign. Before that she has it and hasn't begun, and it says why where her door does.
 #[tokio::test]
 async fn she_works_from_her_first_sign_on_and_not_before() {
