@@ -3,14 +3,19 @@
 html[data-front="next"] .her-screen:not([data-full]) { --edge-top: 0px; padding-block-start: var(--sp-3) }
 :root[data-front="next"]:has(.her-screen[data-full]) :is([data-next-head], .nx-bar, .nx-side) { visibility: hidden }
 html[data-front="next"] .her-screen-act .her-screen-go { border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow); color: var(--text) }
-/* While he watches: her picture first and rounded, under it what it is, then the two ways on beside each other. Taken over it has all the room there is, for his fingers. */
+/* While he watches: her picture first, under it what it is, then the two ways on beside each other. Only a little rounded, because her panel and her clock sit in the corners. Taken over it is square
+   and has all the room there is, for his fingers. */
 html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-room { order: -1 }
-html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge), var(--nx-drop) }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { border-radius: 10px; box-shadow: var(--nx-edge), var(--nx-drop) }
 html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: stretch }
 html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 0.9375rem }
+/* What stands under her picture stands in its middle, also where the picture is narrower than the page. */
+@media (min-width: 768px) and (min-height: 480.16px) { html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-head { width: fit-content; max-width: 100%; margin-inline: auto; gap: var(--sp-4) } }
 html[data-front="next"] .her-screen-back { text-align: center }
 @media (max-width: 767px) and (min-height: 480.16px) {
-  html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room { flex: 0 1 auto; aspect-ratio: var(--screen-w) / var(--screen-h) }
+  html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room { flex: none; aspect-ratio: var(--screen-w) / var(--screen-h) }
+  /* With very large letters the page scrolls, and her picture stays as wide as the window. */
+  html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) { overflow-y: auto; overscroll-behavior: contain }
   html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act { flex-wrap: nowrap }
   html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act > * { flex: 1 1 0; min-width: 0; height: auto; min-height: var(--tap); white-space: normal }
 }
