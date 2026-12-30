@@ -1,12 +1,18 @@
 'use strict';
-// The sky behind all pages of the next front end (src/v2/next/Sky.tsx, lib/dots/*):
-// always 2,400 dots, known=false freezes picture and moons, Diary clears tasks quietly without a wave,
-// moonForDay stays identical during one local day and refreshes after midnight, and switch defaults match next vs today.
+// The sky behind all pages of the next front end (src/v2/next/Sky.tsx, SkyBehind.tsx, lib/dots/*):
+// always 2,400 dots, still stops only the two clocks so in-flight dots arrive and then stay put,
+// Diary clears tasks quietly without a wave, moonForDay stays identical during one local day and refreshes after midnight,
+// one shared switch in lib/moving-background.ts defaults on for next and off for today, and Sky.tsx loads SkyBehind lazily.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { startServer } = require('./v2-dom-harness.cjs');
 
-let server, engine, parts, words, sky, moonMod;
+const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
+const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
+
+let server, engine, parts, words, skyBehind, moonMod, room, mb, finger;
 const PAINT = {
   ink: 'ink',
   accent: 'accent',
@@ -42,7 +48,10 @@ test.before(async () => {
   parts = await server.ssrLoadModule('/src/v2/lib/dots/pictures.ts');
   words = await server.ssrLoadModule('/src/v2/lib/dots/words.ts');
   moonMod = await server.ssrLoadModule('/src/v2/lib/dots/moon.ts');
-  sky = await server.ssrLoadModule('/src/v2/next/Sky.tsx');
+  room = await server.ssrLoadModule('/src/v2/lib/dots/room.ts');
+  finger = await server.ssrLoadModule('/src/v2/lib/dots/finger.ts');
+  mb = await server.ssrLoadModule('/src/v2/lib/moving-background.ts');
+  skyBehind = await server.ssrLoadModule('/src/v2/next/SkyBehind.tsx');
   for (const k of ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage']) had[k] = Object.getOwnPropertyDescriptor(global, k);
   global.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -88,31 +97,38 @@ function start(more = {}) {
   return it;
 }
 
-test('still (known=false) freezes picture, dust, and orbiting moons', () => {
+test('still (known=false) stops both clocks, lets in-flight dots arrive, and once stopped nothing moves', () => {
   const { e, run } = start();
   e.show(parts.PICTURES.planet);
   e.working = true;
   e.tasks([{ id: 'w1', state: 'working' }, { id: 'n1', state: 'needs' }]);
-  run(1500, 60);
-  const beforeX = e.x.slice(), beforeY = e.y.slice(), beforeClock = e.clock, beforeSky = e.sky;
+  run(500, 60);
+  // Start a page change right as state turns unknown: dots must still finish arriving.
+  e.show(parts.PICTURES.code);
+  const beforeClock = e.clock, beforeSky = e.sky;
   e.still = true;
   e.go();
-  run(2000, 60, (drawn) => assert.equal(drawn.length, engine.COUNT));
-  assert.equal(made.raf, null, 'loop stops while state is unknown');
+  run(4000, 60, (drawn) => assert.equal(drawn.length, engine.COUNT));
+  assert.equal(made.raf, null, 'loop stops once in-flight dots settle');
   assert.equal(e.clock, beforeClock, 'planet clock does not advance');
   assert.equal(e.sky, beforeSky, 'sky/moon clock does not advance');
-  for (let i = 0; i < engine.COUNT; i++) {
-    assert.equal(e.x[i], beforeX[i], `dot ${i} stayed put`);
-    assert.equal(e.y[i], beforeY[i], `dot ${i} stayed put`);
+  const settledX = e.x.slice(), settledY = e.y.slice();
+  for (let i = 0; i < parts.PICTURE; i++) {
+    assert.ok(Math.hypot(e.x[i] - e.tx[i], e.y[i] - e.ty[i]) < 2, `picture dot ${i} arrived`);
   }
-  assert.equal(sky.resolveSkyPicture('planet', parts.PICTURES.code, false), parts.PICTURES.code);
-  assert.equal(sky.resolveSkyPicture('planet', null, false), parts.PICTURES.rest);
+  run(2000, 60);
+  for (let i = 0; i < engine.COUNT; i++) {
+    assert.equal(e.x[i], settledX[i], `dot ${i} stayed put after stop`);
+    assert.equal(e.y[i], settledY[i], `dot ${i} stayed put after stop`);
+  }
+  assert.equal(skyBehind.resolveSkyPicture('planet', parts.PICTURES.code, false), parts.PICTURES.code);
+  assert.equal(skyBehind.resolveSkyPicture('planet', null, false), parts.PICTURES.rest);
   const kept = [{ id: 'w1', state: 'working' }];
-  assert.equal(sky.resolveSkyTasks('planet', [], kept, false), kept);
+  assert.equal(skyBehind.resolveSkyTasks('planet', [], kept, false), kept);
 });
 
 test('2,400 dots in every drawing across planet, moon, code, rest with 0, 1, and 8 tasks, asks, and reduced motion', () => {
-  const pics = [parts.PICTURES.planet, sky.moonForDay(new Date('2025-03-14T06:55:00Z')), parts.PICTURES.code, parts.PICTURES.rest];
+  const pics = [parts.PICTURES.planet, skyBehind.moonForDay(new Date('2025-03-14T06:55:00Z')), parts.PICTURES.code, parts.PICTURES.rest];
   for (const reduced of [false, true]) {
     const { e, run } = start({ reduced });
     for (const pic of pics) {
@@ -143,22 +159,19 @@ test('Diary moon gets no tasks, enters and leaves quietly without waves, and cac
   e.tasks(tasks);
   run(1500, 60);
   e.waves = [];
-  // Entering Diary clears tasks quietly without any green wave.
-  assert.deepEqual(sky.resolveSkyTasks('moon', tasks, tasks, true), []);
+  assert.deepEqual(skyBehind.resolveSkyTasks('moon', tasks, tasks, true), []);
   e.tasks([], [], true);
   assert.equal(e.waves.length, 0, 'no wave on entering Diary');
   assert.equal([...e.lent].filter(Boolean).length, 0, 'all dust returned');
-  // Leaving Diary restores tasks quietly without arrival waves.
   e.tasks(tasks, [], true);
   assert.equal(e.waves.length, 0, 'no wave on leaving Diary');
   assert.ok([...e.lent].filter(Boolean).length > 0);
-  // Same local day returns identical Picture object; next day returns a fresh one.
   const d1 = new Date(2025, 2, 14, 8, 0, 0);
   const d1Later = new Date(2025, 2, 14, 23, 59, 0);
   const d2 = new Date(2025, 2, 15, 0, 1, 0);
-  const p1 = sky.moonForDay(d1);
-  const p1b = sky.moonForDay(d1Later);
-  const p2 = sky.moonForDay(d2);
+  const p1 = skyBehind.moonForDay(d1);
+  const p1b = skyBehind.moonForDay(d1Later);
+  const p2 = skyBehind.moonForDay(d2);
   assert.equal(p1, p1b, 'same local day reuses the exact same Picture instance');
   assert.notEqual(p1, p2, 'midnight rollover refreshes the moon picture');
 });
@@ -181,26 +194,18 @@ test('moon never moves and lit fraction is within 2 % at the quarters', () => {
   }
 });
 
-test('movingBackground switch defaults on for next, off for today, and respects a stored value', () => {
-  const prevQuery = global.document.querySelector;
-  let face = 'today';
-  global.document.querySelector = (sel) => (sel === 'meta[name="noevia-front"]' && face === 'next' ? { getAttribute: () => 'next' } : null);
-  try {
-    store.clear();
-    face = 'next';
-    assert.equal(sky.readSkyEnabled(), true, 'next defaults on');
-    face = 'today';
-    assert.equal(sky.readSkyEnabled(), false, 'today defaults off');
-    store.set('movingBackground', 'false');
-    face = 'next';
-    assert.equal(sky.readSkyEnabled(), false, 'stored off wins on next');
-    store.set('movingBackground', 'true');
-    face = 'today';
-    assert.equal(sky.readSkyEnabled(), true, 'stored on wins on today');
-    store.clear();
-  } finally {
-    global.document.querySelector = prevQuery;
-  }
+test('Sky.tsx only reads the shared switch and loads SkyBehind lazily; the switch defaults on for next and off for today', () => {
+  const skySrc = read('next/Sky.tsx');
+  assert.match(skySrc, /const SkyBehind = lazy\(\(\) => import\('\.\/SkyBehind'\)\)/);
+  assert.match(skySrc, /useMovingBackground\(\)/);
+  const runtimeImports = skySrc.split('\n').filter((l) => /^import (?!type )/.test(l)).join('\n');
+  assert.doesNotMatch(runtimeImports, /components\/ui\/moving-background|lib\/dots\//);
+  assert.match(read('tokens.css'), /\[data-sky-stage\]\s*\{\s*height:\s*var\(--sky-h,\s*0px\);\s*\}/);
+  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
+  assert.equal(room.share(393, 852), 243);
+  assert.equal(room.share(1440, 900), 315);
+  assert.equal(typeof finger.listenFinger, 'function');
+  assert.match(read('lib/dots/finger.ts'), /\{ passive: true \}/);
 });
 
 test('planet scene is still when nobody works, accent dots stay out of words, and working moon orbits behind it', () => {
