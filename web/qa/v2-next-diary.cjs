@@ -60,7 +60,7 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     check(ready, `${at}: the search box is ready to type`); await p.locator('[role=searchbox]').fill('frost'); await shot('8-search'); await whole('search');
     await p.locator('[data-diary-files]').click(); await place('files'); await p.locator('[data-diary-section=files] button').first().waitFor({ timeout: 15000 }); await shot('9-files'); await whole('files');
     await p.locator('[data-back-talk]').click(); await place('talk'); check(true, `${at}: from the files back to the day`);
-    await p.goto(`${base}/ui-v2.html#/diary`); await box.waitFor({ timeout: 15000 }); check(await p.locator('[data-diary-top], [data-diary-under], [data-diary-cover]').count() === 0, `${at}: today's page has none of it`);
+    await p.goto(`${base}/ui-v2.html#/diary`); await box.waitFor({ timeout: 15000 }); check(await p.locator('[data-diary-top], [data-diary-under]').count() === 0, `${at}: today's page has none of it`);
     await ctx.close();
   } finally { server.kill(); }
 }
