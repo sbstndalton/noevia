@@ -2,12 +2,12 @@
 // Hard privacy rules enforced here:
 // - Locked Novie: ONLY names of places, zero channel names, zero talk titles, zero passkey/task counts, zero mood/state.
 // - Diary: strictly dates only (never a word, title, or word count), fetched only while inside Diary, discarded immediately.
-// - Tasks: true counts only when unlocked and loaded; unknown = no number.
+// - Tasks: true counts only when unlocked and loaded; 0 or unknown = no number at all.
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
 import { useAgentChannels } from '../../data/agents-channels';
-import { useCodeTasks } from '../../data/code-tasks';
+import { useCodeTasks, useCodeTasksFeed } from '../../data/code-tasks';
 import { useEngineStats } from '../../data/engine-status';
 import { useFeature } from '../../data/features';
 import { useHer } from '../../data/novie-mood';
@@ -51,9 +51,11 @@ export interface SidePlacesProps {
 
 const more = (page: MenuPage): string => `#/agents/${MORE_SUB}/${page}`;
 
+/** Consistent 20 px leading slot so every line's label starts at the exact same edge, with or without an icon. */
 function Row({
   id,
   icon,
+  lead,
   to,
   lit,
   onGo,
@@ -63,6 +65,7 @@ function Row({
 }: {
   id: string;
   icon?: NextIconName;
+  lead?: ReactNode;
   to: string;
   lit?: boolean;
   onGo?: () => void;
@@ -78,15 +81,16 @@ function Row({
       aria-current={lit ? 'page' : undefined}
       onClick={onGo}
     >
-      {icon && <NextIcon name={icon} />}
-      <span>{children}</span>
+      <span className="nx-side-lead" aria-hidden="true">{lead ?? (icon ? <NextIcon name={icon} /> : null)}</span>
+      <span className="nx-side-label">{children}</span>
       {small && <small>{small}</small>}
       {trailing}
     </a>
   );
 }
 
-/** Strict Diary sidebar: Today, Calendar, On this day, recent dates ONLY, Files, Search in the Diary.
+/** Strict Diary sidebar: Today, Calendar, On this day, recent dates ONLY, Files.
+ *  (Search lives once in the Head field — never duplicated as a row.)
  *  Text values from fetchDiaryMonth are discarded immediately; only valid ISO YYYY-MM-DD dates are kept. */
 export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null; sub: readonly string[]; query: string; onGo?: () => void }) {
   const t = useT();
@@ -127,16 +131,9 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
       document.querySelector<HTMLButtonElement>('[data-diary-calendar]')?.click();
     }, 60);
   };
-  const openDiarySearch = () => {
-    onGo?.();
-    window.location.hash = '#/diary';
-    window.setTimeout(() => {
-      document.querySelector<HTMLButtonElement>('[data-diary-find]')?.click();
-    }, 60);
-  };
   const openDay = (iso: string) => {
     onGo?.();
-    window.location.hash = `#/diary`;
+    window.location.hash = '#/diary';
     window.setTimeout(() => {
       window.dispatchEvent(new CustomEvent('noevia:diary-open-day', { detail: { day: iso } }));
     }, 40);
@@ -147,7 +144,6 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
     { id: 'diary-calendar', label: t('diary.cal.calendar'), to: '#/diary', lit: false, onClick: openCal },
     { id: 'diary-on-this-day', label: t('next.side.onThisDay'), to: '#/diary', lit: false, onClick: onGo },
     { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files', onClick: onGo },
-    { id: 'diary-search', label: t('next.side.searchDiary'), to: '#/diary', lit: false, onClick: openDiarySearch },
   ].filter((x) => matchesQuery(x.label, query, t.locale));
 
   return (
@@ -160,7 +156,7 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
           data-next-line={item.id}
           aria-current={item.lit ? 'page' : undefined}
           onClick={(e) => {
-            if (item.id === 'diary-calendar' || item.id === 'diary-search') {
+            if (item.id === 'diary-calendar') {
               e.preventDefault();
               item.onClick?.();
             } else {
@@ -168,7 +164,8 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
             }
           }}
         >
-          <span>{item.label}</span>
+          <span className="nx-side-lead" aria-hidden="true">{item.id === 'diary-today' ? <NextIcon name="diary" /> : null}</span>
+          <span className="nx-side-label">{item.label}</span>
         </a>
       ))}
       <h2 className="nx-cat">{t('next.side.recentDays')}</h2>
@@ -186,7 +183,8 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
             data-diary-date={iso}
             onClick={(e) => { e.preventDefault(); openDay(iso); }}
           >
-            <span>{label}</span>
+            <span className="nx-side-lead" aria-hidden="true" />
+            <span className="nx-side-label">{label}</span>
           </a>
         );
       })}
@@ -381,7 +379,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
   );
 }
 
-/** Tasks place: Needs you, Working, Waiting, Ready to look at, Done (true count only when known; unknown = no number), On a schedule, Add a task. */
+/** Tasks place: Needs you, Working, Waiting, Ready to look at, Done (true count > 0 only; 0 or unknown = NO number), On a schedule, Add a task. */
 export function TasksSideBody({ locked, query, onGo }: { locked: boolean; query: string; onGo?: () => void }) {
   const userId = useContext(SessionContext)?.user.id ?? '';
   const tab = useMemo(() => (!locked && userId ? novieTabOf(userId) : null), [locked, userId]);
@@ -412,7 +410,7 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
           id={r.id}
           to={r.to}
           onGo={onGo}
-          trailing={r.count !== null ? (
+          trailing={r.count !== null && r.count > 0 ? (
             <span className="nx-side-count" data-tone={r.tone} data-task-count-for={r.id}>{formatCount(r.count)}</span>
           ) : null}
         >
@@ -435,6 +433,7 @@ function TasksCountsList({ store, locked, query, onGo }: { store: ReturnType<typ
 export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null; sub: readonly string[]; query: string; onGo?: () => void }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  useCodeTasksFeed(true);
   const { tasks, loaded, failed } = useCodeTasks();
   const [activeProject = '', activeTask = ''] = page === 'code' ? sub : ['', ''];
 
@@ -475,8 +474,8 @@ export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null;
               aria-current={activeProject === row.projectId && activeTask === row.id ? 'page' : undefined}
               onClick={() => { goPath('code', row.projectId, row.id); onGo?.(); }}
             >
-              <span className="nx-side-state" data-state={row.status} aria-hidden="true" />
-              <span>{row.title || t('projects.active.codeTask')}</span>
+              <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-state" data-state={row.status} /></span>
+              <span className="nx-side-label">{row.title || t('projects.active.codeTask')}</span>
             </button>
           ))}
         </div>
@@ -493,8 +492,8 @@ export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null;
               aria-current={activeProject === row.projectId && activeTask === row.id ? 'page' : undefined}
               onClick={() => { goPath('code', row.projectId, row.id); onGo?.(); }}
             >
-              <span className="nx-side-state" data-state={row.status} aria-hidden="true" />
-              <span>{row.title || t('projects.active.codeTask')}</span>
+              <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-state" data-state={row.status} /></span>
+              <span className="nx-side-label">{row.title || t('projects.active.codeTask')}</span>
             </button>
           ))}
         </>
@@ -530,7 +529,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
     <div data-side-body="settings">
       <button type="button" className="nx-side-back" data-next-line="settings-back" onClick={() => { onBack(); onGo?.(); }}>
         <NextIcon name="back" />
-        <span>{t('common.back')}</span>
+        <span className="nx-side-label">{t('common.back')}</span>
       </button>
       {SETTINGS_GROUPS.map((group) => {
         const groupLabel = t(GROUP_LABEL[group.id]);
@@ -550,7 +549,8 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
                   aria-current={slug === id ? 'page' : undefined}
                   onClick={() => pick(p)}
                 >
-                  <span>{settingsPageLabel(t, p)}</span>
+                  <span className="nx-side-lead" aria-hidden="true" />
+                  <span className="nx-side-label">{settingsPageLabel(t, p)}</span>
                 </button>
               );
             })}
@@ -560,7 +560,8 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
       <h2 className="nx-cat">{t('next.menu.you')}</h2>
       {matchesQuery(t('next.menu.today'), query, t.locale) && (
         <a href="/" className="nx-line nx-side-line" data-next-line="today" onClick={onGo}>
-          <span>{t('next.menu.today')}</span>
+          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-label">{t('next.menu.today')}</span>
         </a>
       )}
     </div>

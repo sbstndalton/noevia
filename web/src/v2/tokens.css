@@ -3087,7 +3087,25 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    /* Living translucent frost for side bar & whole-screen phone sheet: dims bright dots softly so >= 7:1 contrast holds with much lighter glass tint. */
+    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(26px) saturate(2) brightness(0.45)); backdrop-filter: var(--nx-side-blur, blur(26px) saturate(2) brightness(0.45)); }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
+  }
+}
+/* Settings as a page beside the 236 px side bar on desktop (no dimmed modal window, no duplicate inner sidebar). */
+@media (min-width: 768px) {
+  html[data-front="next"] [data-slot="dialog-overlay"]:has(+ [data-settings-modal]) { display: none; }
+  html[data-front="next"] [data-settings-modal] {
+    inset: 0 0 0 246px;
+    transform: none;
+    width: auto;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
   }
 }
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */

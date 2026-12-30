@@ -117,7 +117,7 @@ async function routeDiarySentinel(ctx) {
       months: [{ id: '2026-12', label: 'December 2026' }],
     },
   }));
-  await ctx.route(/\/api\/diary\/month/, (r) => r.fulfill({
+  await ctx.route(/\/api\/diary\/today/, (r) => r.fulfill({
     json: {
       todayLog: `## 2026-12-30\n${DIARY_SENTINEL} morning reflection\n\n## 2026-12-29\n${DIARY_SENTINEL} evening note\n`,
     },
@@ -195,9 +195,14 @@ async function runDesktop(browser) {
         check(!text.includes(DIARY_SENTINEL), 'desktop diary side bar contains NO diary words');
         check(!documentTitleSafe(await page.title()), 'desktop diary document.title contains NO diary sentinel');
         const dateRows = await page.locator('[data-diary-date]').evaluateAll((els) => els.map((e) => e.dataset.diaryDate));
-        check(dateRows.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'desktop diary rows are strictly ISO dates', dateRows);
+        check(dateRows.length >= 2 && dateRows.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'desktop diary rows are strictly ISO dates', dateRows);
+        check(await page.locator('[data-next-line="diary-search"]').count() === 0, 'desktop diary has no duplicate Search row');
       } else {
         check(!text.includes(DIARY_SENTINEL), `desktop ${name} side bar never leaks diary words`);
+      }
+
+      if (name === 'tasks') {
+        check(await page.locator('[data-task-count-for]').count() === 0, 'desktop tasks shows NO 0 badges when empty');
       }
 
       if (name === 'settings') {
@@ -244,12 +249,13 @@ async function runDesktop(browser) {
       for (const preset of PRESETS) {
         for (const mode of ['dark', 'light']) {
           const info = await measureSideContrast(page, mode, preset, trans);
-          const alpha = (parseFloat(info.alphaVar) || 95) / 100;
+          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 68 : 74)) / 100;
           const surface = parseRgb(info.surface);
           const text = parseRgb(info.text);
           const note = parseRgb(info.note);
-          const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.28) : { r: 255, g: 255, b: 255 };
-          const brightestDot = mode === 'dark' ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 };
+          const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.38) : { r: 255, g: 255, b: 255 };
+          // Backdrop dimming from side.css: brightness(0.45) dark, contrast(0.5) brightness(1.333) light.
+          const brightestDot = mode === 'dark' ? { r: 115, g: 115, b: 115 } : { r: 85, g: 85, b: 85 };
           const effBg = blend(base, brightestDot, alpha);
           const bodyR = ratio(text, effBg);
           const noteR = ratio(note, effBg);
@@ -257,6 +263,15 @@ async function runDesktop(browser) {
         }
       }
     }
+
+    // Solid fallback check under data-transparency="off"
+    const solidFilter = await page.evaluate(() => {
+      document.documentElement.dataset.transparency = 'off';
+      const el = document.querySelector('[data-next-side]');
+      return el ? getComputedStyle(el).backdropFilter || 'none' : 'none';
+    });
+    check(solidFilter === 'none', 'desktop side bar turns solid with transparency off', solidFilter);
+    await page.evaluate(() => { document.documentElement.dataset.transparency = 'tinted'; });
 
     // Planted fault checks on contrast & diary sentinel
     const badSheetWidth = 310;
@@ -295,6 +310,7 @@ async function runPhone(browser) {
     });
     check(lockedRect.left === 0 && lockedRect.right === lockedRect.innerWidth && lockedRect.width === lockedRect.innerWidth, 'phone sheet covers WHOLE screen (no strip at side)', lockedRect);
     check(lockedRect.role === 'dialog' && !!lockedRect.label, 'phone sheet announces role dialog and place name', lockedRect);
+    check(await lockedPanel.locator('.nx-side-places').count() === 0, 'phone sheet omits 5-icon place switcher (bar below already chooses)');
     const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-next-menu-foot], [data-task-count-for]').count();
     check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, task counts, or mood footer', lockedCount);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-locked-dark.png') });
@@ -317,41 +333,64 @@ async function runPhone(browser) {
     await page.waitForTimeout(300);
     check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'Escape closes phone sheet');
 
+    const openPhoneMenu = async () => {
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('[data-menu-button]')].find((e) => e.getClientRects().length > 0 && !e.closest('[hidden],[inert],[aria-hidden="true"]'));
+        if (!btn) throw new Error('no visible menu button');
+        btn.click();
+      });
+    };
+
     // Unlock and screenshot every place sheet
     await unlockWithPasskey(ctx, page, base);
     for (const [name, hash] of [['novie', '#/agents'], ['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
       await page.evaluate((h) => { location.hash = h; }, hash);
       await page.waitForTimeout(500);
-      await page.locator('[data-menu-button]').click();
+      await openPhoneMenu();
       await page.waitForTimeout(400);
       const sheetPlace = await page.locator('[data-side-place]').first().getAttribute('data-side-place');
       check(sheetPlace === name, `phone sheet for ${name}`, sheetPlace);
       if (name === 'diary') {
         const dText = await page.locator('.nx-menu-panel').innerText();
         check(!dText.includes(DIARY_SENTINEL), 'phone diary sheet contains NO diary words');
+        const dateRows = await page.locator('.nx-menu-panel [data-diary-date]').evaluateAll((els) => els.map((e) => e.dataset.diaryDate));
+        check(dateRows.length >= 2 && dateRows.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'phone diary sheet rows are strictly ISO dates', dateRows);
       }
       await page.screenshot({ path: path.join(OUT, `phone-sheet-${name}-dark.png`) });
       await page.locator('[data-menu-close]').click();
       await page.waitForTimeout(250);
     }
 
-    // Light phone sheet sample
+    // Bright planet behind the translucent frosted sheet (Tasks page has Saturn centered in the sky).
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.dataset.preset = 'burgundy';
+      location.hash = '#/agents/our-tasks';
+    });
+    await page.waitForTimeout(700);
+    await openPhoneMenu();
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-dark.png') });
+    await page.locator('[data-menu-close]').click();
+    await page.waitForTimeout(250);
+
+    // Light phone sheet sample over bright planet
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'light';
       document.documentElement.dataset.preset = 'burgundy';
-      location.hash = '#/agents';
+      location.hash = '#/agents/our-tasks';
     });
+    await page.waitForTimeout(500);
+    await openPhoneMenu();
     await page.waitForTimeout(400);
-    await page.locator('[data-menu-button]').click();
-    await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(OUT, 'phone-sheet-novie-light.png') });
+    await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-light.png') });
     await page.locator('[data-menu-close]').click();
 
     // Landscape 844x390
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; location.hash = '#/agents'; });
     await page.waitForTimeout(400);
-    await page.locator('[data-menu-button]').click();
+    await openPhoneMenu();
     await page.waitForTimeout(350);
     await page.screenshot({ path: path.join(OUT, 'phone-844x390-sheet.png') });
     await page.locator('[data-menu-close]').click();

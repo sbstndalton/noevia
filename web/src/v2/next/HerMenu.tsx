@@ -46,6 +46,7 @@ export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLines
       <div
         ref={menu.panel}
         className="nx-menu-panel"
+        data-sky-glass="thick"
         tabIndex={-1}
         inert={!menu.open}
         role={menu.open ? 'dialog' : undefined}

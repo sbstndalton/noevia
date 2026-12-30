@@ -1,9 +1,9 @@
 // Shared per-place side bar rendered inside both desktop NextSide (236 px) and phone HerMenu (whole-screen frosted sheet).
-// Head: logo + place name + search field for THIS place.
-// Body: place-specific list with per-place scroll memory and quiet 180/300 ms movement.
-// Foot (always the same): Stop everything while something runs, Search everything, Settings, his account.
+// Head: logo + place name + search field for THIS place (+ 5-place switcher on desktop only; phone has the bar below).
+// Body: place-specific list with per-place scroll memory, quiet 180/300 ms movement, and quiet Stop line at the end while running.
+// Foot (always the same): Search everything, Settings, his account (one row of 3 small icon+label items on a phone).
 import { useContext, useLayoutEffect, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { OctagonX, Search, Settings, X } from 'lucide-react';
 import { useHer } from '../../data/novie-mood';
 import { SessionContext } from '../../data/session';
 import { useT } from '../../i18n';
@@ -22,7 +22,7 @@ import { ChatSideBody, CodeSideBody, DiarySideBody, NovieSideBody, SettingsSideB
 import './side.css';
 
 export interface NextSideBarProps extends SidePlacesProps {
-  /** Phone sheet mode: tapping the logo or close button closes the sheet. */
+  /** Phone sheet mode: tapping the logo or close button closes the sheet; hides the 5-place switcher; compact 3-item foot row. */
   phone?: boolean;
   onClose?: () => void;
   /** Optional count of tasks needing attention (only when unlocked & known). */
@@ -121,13 +121,13 @@ export function NextSideBar({
       <div className="nx-side-head">
         <div className="nx-side-brand-row">
           {phone ? (
-            <button type="button" className="nx-side-brand" data-side-logo="" aria-label={t('shell.menu.close')} onClick={onClose}>
-              <NextLogo size={30} />
+            <button type="button" className="nx-brand nx-side-brand" data-side-logo="" aria-label={t('shell.menu.close')} onClick={onClose}>
+              <NextLogo size={32} />
               <span className="nx-side-place-name">{heading}</span>
             </button>
           ) : (
-            <div className="nx-side-brand" data-side-logo="">
-              <NextLogo size={30} />
+            <div className="nx-brand nx-side-brand" data-side-logo="">
+              <NextLogo size={32} />
               <span className="nx-side-place-name">{heading}</span>
             </div>
           )}
@@ -149,32 +149,35 @@ export function NextSideBar({
           />
         </label>
 
-        <div className="nx-side-places" role="navigation" aria-label={t('shell.nav.main')}>
-          {switcherPlaces.map((id) => {
-            const icon = PLACE_ICON[id];
-            const label = placeHeading(id, t);
-            const count = id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0 ? tasksCount : null;
-            return (
-              <a
-                key={id}
-                href={hashFor(id, hers)}
-                className="nx-side-place-btn"
-                data-next-place={id === 'chat' ? 'classic' : id === 'novie' ? 'agent' : id}
-                aria-label={label}
-                title={label}
-                aria-current={place === id ? 'page' : undefined}
-                onClick={onGo}
-              >
-                {icon === 'logo' ? (
-                  <span className="nx-place-logo" aria-hidden="true"><NextLogo size={20} /></span>
-                ) : (
-                  <NextIcon name={icon} />
-                )}
-                {count !== null && <em aria-hidden="true">{formatCount(count)}</em>}
-              </a>
-            );
-          })}
-        </div>
+        {/* Place switcher only on desktop (on a phone the bottom bar already chooses). */}
+        {!phone && (
+          <div className="nx-side-places" role="navigation" aria-label={t('shell.nav.main')}>
+            {switcherPlaces.map((id) => {
+              const icon = PLACE_ICON[id];
+              const label = placeHeading(id, t);
+              const count = id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0 ? tasksCount : null;
+              return (
+                <a
+                  key={id}
+                  href={hashFor(id, hers)}
+                  className="nx-side-place-btn"
+                  data-next-place={id === 'chat' ? 'classic' : id === 'novie' ? 'agent' : id}
+                  aria-label={label}
+                  title={label}
+                  aria-current={place === id ? 'page' : undefined}
+                  onClick={onGo}
+                >
+                  {icon === 'logo' ? (
+                    <span className="nx-place-logo" aria-hidden="true"><NextLogo size={20} /></span>
+                  ) : (
+                    <NextIcon name={icon} />
+                  )}
+                  {count !== null && <em aria-hidden="true">{formatCount(count)}</em>}
+                </a>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div
@@ -189,25 +192,27 @@ export function NextSideBar({
           {place === 'tasks' && <TasksSideBody locked={locked} query={query} onGo={onGo} />}
           {place === 'code' && <CodeSideBody page={page} sub={sub} query={query} onGo={onGo} />}
           {place === 'settings' && <SettingsSideBody query={query} onBack={handleBack} onGo={onGo} />}
+
+          {/* Quiet Stop line at the end of the list, rendered only while something really runs. */}
+          <div className="nx-side-stop-line">
+            <AgentStopSection collapsed={false} />
+            {!locked && her.running && her.stop && (
+              <button
+                type="button"
+                className="nav-i"
+                data-next-line="stopall"
+                data-her-stop=""
+                onClick={() => { void her.stop?.(); onGo?.(); }}
+              >
+                <OctagonX className="i" strokeWidth={1.6} aria-hidden="true" />
+                <span>{t('next.side.stopEverything')}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       <div className="nx-side-foot" data-side-foot="">
-        {/* Reachable from every place while something runs (both agents and Novie). */}
-        <div className="nx-stop">
-          <AgentStopSection collapsed={false} />
-          {!locked && her.running && her.stop && (
-            <button
-              type="button"
-              className="nav-i"
-              data-next-line="stopall"
-              data-her-stop=""
-              onClick={() => { void her.stop?.(); onGo?.(); }}
-            >
-              <span>{t('next.side.stopEverything')}</span>
-            </button>
-          )}
-        </div>
         <a
           href={`#/agents/${MORE_SUB}/search`}
           className="nx-line nx-side-line"
@@ -215,8 +220,8 @@ export function NextSideBar({
           aria-current={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'search' ? 'page' : undefined}
           onClick={onGo}
         >
-          <Search size={18} strokeWidth={1.8} aria-hidden="true" />
-          <span>{t('next.side.searchAll')}</span>
+          <span className="nx-side-lead" aria-hidden="true"><Search size={18} strokeWidth={1.8} /></span>
+          <span className="nx-side-label">{t('next.side.searchAll')}</span>
         </a>
         <button
           type="button"
@@ -225,7 +230,8 @@ export function NextSideBar({
           aria-current={place === 'settings' ? 'page' : undefined}
           onClick={() => { openSettingsPage(); onGo?.(); }}
         >
-          <span>{t('common.settings')}</span>
+          <span className="nx-side-lead" aria-hidden="true"><Settings size={18} strokeWidth={1.8} /></span>
+          <span className="nx-side-label">{t('common.settings')}</span>
         </button>
         {userName && (
           <button
@@ -234,7 +240,7 @@ export function NextSideBar({
             data-next-line="account"
             onClick={() => { openSettingsPage('Account'); onGo?.(); }}
           >
-            <span className="nx-side-account-avatar" aria-hidden="true">{userName.slice(0, 1).toLocaleUpperCase()}</span>
+            <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-account-avatar">{userName.slice(0, 1).toLocaleUpperCase()}</span></span>
             <span className="nx-side-account-name">{userName}</span>
           </button>
         )}
