@@ -5,7 +5,8 @@
 // once it is sent, a day after he last wrote, with a sign-out and with another account. A locked page says nothing about it.
 // Third, the files that stand in his box: what they are called, how large they are and the ids her door has given them, so that they are still there after a
 // reload. Never what is in them. They go once they are sent or taken out, after a day, and with a sign-out.
-// Fourth, for this tab only: what he has typed to her tasks and not sent, and a write to one that is under way, with its id. Gone with a sign-out and with another account.
+// Fourth, for this tab only: the random id and the kind of a write to one of her tasks that is under way, so that after a reload her door can be asked whether it arrived. No word of a
+// task, ever. Gone with a sign-out and with another account.
 import { safeLocal, safeSession } from './safe-storage';
 
 const KEY = 'noevia.v2.novieTab.hints';

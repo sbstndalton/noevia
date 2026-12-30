@@ -552,6 +552,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "task",
             tasks::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/task-write") => (
+            "task-write",
+            tasks::arrived(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("POST", "/task") => ("task", tasks::act(&settings, pass, body).await),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),

@@ -247,6 +247,12 @@ module.exports = (on, port, hears = false) => {
       await one({ do: 'task', pass, task: query.get('task'), ...(query.get('before') ? { before: query.get('before') } : {}) }, (t) => said(200, t));
       return;
     }
+    if (route === 'GET /task-write') {
+      if (!pass) { locked(); return; }
+      const [first] = await all({ do: 'task-done', pass, write: query.get('write'), task: 'k_0000000000' });
+      if (first.code === 'other_text' || first.code === 'not_found') said(200, { arrived: first.code === 'other_text' }); else refuse(first);
+      return;
+    }
     if (route === 'POST /task') {
       const { act, ...fields } = b;
       if (!pass && act !== 'stop') { locked(); return; }

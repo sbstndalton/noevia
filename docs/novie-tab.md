@@ -52,6 +52,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 | `POST /seen` | He has seen what she wrote first, up to this `mark` |
+| `GET /task-write?write=` | Whether a write of his has arrived: `arrived`, and nothing else |
 | `GET /tasks?before=`, `GET /task?task=&before=` | Every task as a row, with the one count; one task whole |
 | `POST /task` | One thing he does with a task: `add`, `reply`, `answer`, `retry`, `done`, `stop`, `opened` |
 | `POST /key` | A further device: `can`, `make`, `ask`, `wait`, `drop` on the new one, `begin`, `answer`, `refuse`, `noted` on one that opens her |
@@ -275,12 +276,14 @@ What she works on that he can come back to (section 27 of her door's format; `no
 for them. Without that `status` has no `tasks`, and nothing of them is anywhere on the page.
 
 - **Her door works out everything:** the state, the order inside a group, the count, what he may do. The page adds
-  nothing and keeps nothing of it. Of its own it keeps his unsent words and a write that is under way, in the
-  browser's session storage, until her door has said what became of it.
+  nothing and keeps nothing of it. His unsent words and a write that is under way live in the page's memory. The
+  browser keeps no word, title or choice of a task: only the random id and the kind of a write under way, in this tab's
+  session storage (`noevia.v2.novieTasks.`), until her door has said what became of it.
 - **One count** (`countOf`): what `attention` says, added up. Locked, out of reach or with a door without tasks there is
   no number, never a 0.
-- **Each write counts once.** The page makes its id before the first try and sends the same one again after a broken line
-  or a reload. After a minute (his own words: ten) it stops trying by itself and says that nobody knows.
+- **Each write counts once.** The page makes its id before the first try and sends the same one again after a broken
+  line. After a reload it has only the id: it asks whether that arrived (`GET /task-write`) and says so. It never sends
+  it again by itself, and words that didn't arrive are gone. After a minute (his own words: ten) it stops trying by itself and says that nobody knows.
 - **Stop works without an unlock.** The server then tells the page that it stops, and no field of the task, whatever the
   door says.
 - **An answer to a task is never an "Allow".** It has its own route and its own card, and shares nothing with

@@ -8,7 +8,7 @@ import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { useSeen } from '../components/use-seen';
 import { SessionContext } from '../data/session';
-import { findTasks, FOLDED, groupOf, groupTasks, nextOf, useTasksOf, whyWaits, type NamedTask, type NovieTasksStore, type Task, type TaskBack, type TaskEntry, type TaskRow, type TasksState, type TaskState, type TaskStep, type Waits } from '../data/novie-tasks';
+import { findTasks, FOLDED, groupOf, asksNow, closed, groupTasks, nextOf, useTasksOf, whyWaits, type NamedTask, type NovieTasksStore, type Task, type TaskBack, type TaskEntry, type TaskRow, type TasksState, type TaskState, type TaskStep, type Waits } from '../data/novie-tasks';
 import { useNovieTab, type NovieState, type NovieTab } from '../data/novie-tab';
 import { goPath } from '../shell/routes';
 import { TASKS_SUB } from '../shell/nav-tasks';
@@ -46,7 +46,7 @@ function useClock(clock: () => number): number {
   return now;
 }
 /** How it stands, in words. Out of reach there is no clock: nobody knows how long it goes on. */
-function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits): string {
+function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits | null): string {
   if (r.stopping) return t('novie.task.stopping');
   if (r.state === 'waiting' && now !== null && waits) return t(`novie.task.wait.${waits}`);
   if (r.state === 'working' && now !== null) return t('novie.task.workingFor', { time: lasts(r.since, now) });
@@ -127,7 +127,7 @@ export function Unreached({ again }: { again: () => Promise<unknown> }) {
   );
 }
 
-function Row({ row, now, waits, onOpen }: { row: TaskRow; now: number | null; waits: Waits; onOpen: (task: string) => void }) {
+function Row({ row, now, waits, onOpen }: { row: TaskRow; now: number | null; waits: Waits | null; onOpen: (task: string) => void }) {
   const t = useT(), next = nextOf(row), whose = row.whose !== 'unknown' && t(`novie.task.w.${row.whose}`), runs = row.state === 'working';
   // In a group of its own name the state would only be said twice; a screen reader hears it with the row.
   const more = [whose, row.again && t('novie.task.again'), (runs || row.state === 'waiting' || groupOf(row.state) !== row.state) && standing(row, now, t, waits)].filter((x): x is string => !!x);
@@ -163,7 +163,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, waits = whyWaits(id, state.list?.rows ?? [], her), asks = it.state === 'needs_you' ? it.record.find((e) => e.kind === 'question' && e.answer === null) : undefined;
+  const at = state.lost || one!.how === 'lost' ? null : now, waits = whyWaits(id, state.list?.rows ?? null, her), asks = asksNow(it);
   const going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), whose = it.whose !== 'unknown' && t(`novie.task.w.${it.whose}`), said = it.state === 'done' ? it.closing : it.reason ?? it.line;
   // A failure is opened by its reason: that has to stand before him, not a word below it.
   const line = said ? <p className="nk-line" dir="auto" data-task-line="">{plain(said)}</p> : null, fresh = it.state === 'failed' && it.opened < it.outcome;
@@ -176,18 +176,19 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           <p className="nk-stands" data-task-stands=""><Sign state={it.state} still={at === null} /><span data-tone={at === null ? undefined : TONE[it.state]}>{standing(it, at, t, waits)}</span>{whose && <span> · {whose}</span>}</p>
           <p role="status" className="sr-only">{it.state === 'waiting' ? standing(it, at, t, waits) : standing(it, null, t)}</p>
           <Known state={state} />
+          {!state.lost && one!.how === 'lost' && <p role="status" className="nk-says" data-task-stale="">{t('novie.task.stale')}</p>}
           {it.again && <p className="nk-says">{t('novie.task.again')}</p>}
           {it.promise && <p className="nk-promise" dir="auto">{plain(it.promise)}</p>}
           {fresh ? <Opened id={`${it.task} ${it.outcome}`} tell={() => store.opened(it.task, it.outcome)}>{line ?? <p className="nk-event">{t('novie.task.s.failed')}</p>}</Opened> : line}
           <Steps steps={it.steps} runs={it.state === 'working' && at !== null} />
           {it.files.length > 0 && <section aria-label={t('novie.task.made')}><h2 className="nk-group">{t('novie.task.made')}</h2><NovieMadeCards made={it.files} store={tab.made} /></section>}
-          <Said task={it} store={store} tab={tab} older={one!.loadingOlder || at === null} />
+          <Said task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} asks={asks} />
           {asks && <Question key={asks.entry} task={it.task} entry={asks.entry} words={asks.text ?? it.question ?? ''} choices={asks.choices ?? []} store={store} below />}
           {(it.can.stop || it.can.retry || it.can.done) && (
             <div className="nk-acts">
-              {it.can.retry && <HerButton kind="go" data-task-retry="" disabled={at === null || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
-              {it.can.stop && <HerButton kind="pill" icon={<Square className="fill-current" />} data-task-stop="" disabled={at === null || going('stop')} onClick={() => store.stop(id)}>{t(going('stop') ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
-              {it.can.done && <HerButton kind="pill" icon={<CircleCheck />} data-task-done="" disabled={at === null || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</HerButton>}
+              {it.can.retry && <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
+              {it.can.stop && <HerButton kind="pill" icon={<Square className="fill-current" />} data-task-stop="" disabled={state.lost || going('stop')} onClick={() => store.stop(id)}>{t(going('stop') ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
+              {it.can.done && <HerButton kind="pill" icon={<CircleCheck />} data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</HerButton>}
             </div>
           )}
         </div>
@@ -221,17 +222,17 @@ function Fold({ name, steps }: { name: string; steps: TaskStep[] }) {
 const StepWords = ({ step }: { step: TaskStep }) => <span className="nk-what"><span dir="auto">{plain(step.words)}</span>{step.detail && <span className="nk-whose" dir="auto">{plain(step.detail)}</span>}</span>;
 
 /** The task's own short record. A result counts as opened when it stood before him from its beginning to its end, here and nowhere else. */
-function Said({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
+function Said({ task, store, tab, older, asks }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean; /** Her question that stands below, with its buttons. */ asks?: TaskEntry }) {
   const t = useT(), last = task.record.filter((e) => e.kind === 'result').at(-1);
   // Every file stands once, under "What she made"; in the record it is only named.
   const above = new Set(task.files.map((f) => f.made));
   const answered = new Set(task.record.map((e) => (e.kind === 'question' ? e.answer : null)));
   // His answer stands with her question, once.
-  const open = task.record.filter((e) => !(e.kind === 'answer' && answered.has(e.text)) && !(e.kind === 'question' && e.answer === null && task.state === 'needs_you') && !(e.kind === 'line' && e.text === task.line && e === task.record.at(-1)));
+  const open = task.record.filter((e) => !(e.kind === 'answer' && answered.has(e.text)) && e !== asks && !(e.kind === 'line' && e.text === task.line && e === task.record.at(-1)));
   return (
     <section aria-label={t('novie.task.said')} className="nk-record">
       {task.older && <HerButton kind="text" data-task-lines="" disabled={older} onClick={() => void store.readOlder(task.task)}>{t('novie.task.olderLines')}</HerButton>}
-      {open.map((e) => { const line = <Entry key={e.entry} entry={e} tab={tab} above={above} />; return e === last && task.opened < task.outcome && task.state !== 'failed' ? <Opened key={e.entry} id={`${task.task} ${task.outcome}`} tell={() => store.opened(task.task, task.outcome)}>{line}</Opened> : line; })}
+      {open.map((e) => { const line = <Entry key={e.entry} entry={e} tab={tab} above={above} over={e.kind === 'question' && e.answer === null && closed(task.record, e)} />; return e === last && task.opened < task.outcome && task.state !== 'failed' ? <Opened key={e.entry} id={`${task.task} ${task.outcome}`} tell={() => store.opened(task.task, task.outcome)}>{line}</Opened> : line; })}
     </section>
   );
 }
@@ -247,7 +248,7 @@ function Opened({ id, tell, children }: { id: string; tell: () => void; children
   }, [says, id]);
   return <div className="nk-seen" data-task-unopened=""><span ref={start} aria-hidden className="nt-mark" />{children}<span ref={end} aria-hidden className="nt-mark" /></div>;
 }
-function Entry({ entry: e, tab, above }: { entry: TaskEntry; tab: NovieTab; above: ReadonlySet<string> }) {
+function Entry({ entry: e, tab, above, over }: { entry: TaskEntry; tab: NovieTab; above: ReadonlySet<string>; /** A question that ended without an answer. */ over: boolean }) {
   const t = useT(), named = [...(e.files ?? []), ...(e.made ?? []).filter((f) => above.has(f.made)).map((f) => f.name)], cards = (e.made ?? []).filter((f) => !above.has(f.made)), when = formatTime(new Date(e.at));
   if (e.kind === 'event') return e.event && e.event !== 'unknown' ? <p className="nk-event" data-entry={e.event}>{t(`novie.task.e.${e.event}`)} · {when}</p> : null;
   const name = t(e.who === 'him' ? 'novie.task.you' : 'novie.task.her');
@@ -256,6 +257,7 @@ function Entry({ entry: e, tab, above }: { entry: TaskEntry; tab: NovieTab; abov
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
       {e.text && <p className="nk-words" dir="auto">{plain(e.text)}</p>}
       {e.kind === 'question' && e.answer && <p className="nk-whose" dir="auto">{t('novie.task.answered', { answer: plain(e.answer) })}</p>}
+      {over && <p className="nk-whose">{t('novie.task.over')}</p>}
       {named.length > 0 && <p className="nk-whose">{formatList(named.map(plain))}</p>}
       {cards.length > 0 && <NovieMadeCards made={cards} store={tab.made} />}
     </article>
@@ -283,12 +285,23 @@ function TaskBox({ store, state, name, placeholder, asks = null, busy, send }: {
     <div className="nk-box" data-task-box={name || 'new'}>
       <Way task={name} store={store} why={long ? 'too_large' : state.why[name]} />
       <Meant writing={!!draft.trim()} asks={asks} />
+      <LeftOpen store={store} state={state} />
       <form onSubmit={(e) => { e.preventDefault(); go(); }}>
         <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className="nk-field" onChange={(e) => store.type(name, e.target.value)}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
         <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!draft.trim() || busy || long || state.lost} />
       </form>
     </div>
+  );
+}
+/** What the page before this one had under way when it was loaded again: arrived, not arrived, or nobody can say. It is never sent again by itself. */
+function LeftOpen({ store, state: { left, lost } }: { store: NovieTasksStore; state: TasksState }) {
+  const t = useT(), how = left.find((x) => x.how === 'not')?.how ?? left.find((x) => x.how === 'asking')?.how ?? left[0]?.how;
+  return (
+    <>
+      <p role="status" className="nt-note" data-task-left={how && (how === 'asking' && lost ? 'unknown' : how)}>{how && t(`novie.task.left.${how === 'asking' && lost ? 'unknown' : how}`)}</p>
+      {how && how !== 'asking' && <div className="nk-acts"><HerButton kind="pill" data-task-left-read="" onClick={() => store.readLeft()}>{t('common.close')}</HerButton></div>}
+    </>
   );
 }
 /** She has asked, or a question is over, while he was writing: what he sends now is something else than when he began, and he hears that before he sends it. */
@@ -324,7 +337,7 @@ export function TaskCameBack({ back, at, words, store, children }: { back: TaskB
   const entry = back.kind === 'question' ? it?.record.find((e) => e.entry === back.question) : undefined, answer = back.kind === 'question' ? back.answer ?? entry?.answer ?? null : null;
   // Open only while the door says that the task needs him: an answer on another device, or a Stop, closes it here as well. A list from before her question says nothing about it.
   const newer = !!row && (Date.parse(row.updated) >= Date.parse(at) || (state.list?.at ?? 0) > Date.parse(at) + 5000);
-  const over = back.kind === 'question' && (answer !== null || state.tasks[back.task]?.how === 'gone' || (newer && row.state !== 'needs_you') || (!!entry && it?.state !== 'needs_you'));
+  const over = back.kind === 'question' && (answer !== null || state.tasks[back.task]?.how === 'gone' || (newer && row.state !== 'needs_you') || (!!entry && (it!.state !== 'needs_you' || closed(it!.record, entry))));
   const known = over || newer || !!entry, unsure = back.kind === 'question' && answer === null && !entry && (over || !known), number = state.list?.number;
   useEffect(() => { if (unsure) void store.read(back.task); }, [unsure, store, back.task, number]);
   const name = it?.title ?? row?.title;

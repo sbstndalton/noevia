@@ -1,6 +1,7 @@
 // Tasks: what she works on that he can come back to (server: rs/bins/noevia-server/src/novie_tab/tasks.rs; format: section 27 of her door). Her door works out everything there is
-// to say of one, the count included, and Hermes shows the same. So this object holds only the door's last word, and forgets it on a lock. Of its own it keeps two things, both his:
-// words he hasn't sent, and a write that is under way, with the id it was made with, so that a broken line or a reload can't make it count twice.
+// to say of one, the count included, and Hermes shows the same. So this object holds only the door's last word, and forgets it on a lock. Of its own it has two things, both his:
+// words he hasn't sent, and a write that is under way, with the id it was made with, so that a broken line can't make it count twice. Both live in this page's memory. The browser
+// keeps no word of a task: only the id and the kind of a write under way, so that after a reload her door can be asked whether it arrived.
 import { useSyncExternalStore } from 'react';
 import { keepTasks, keptTasks } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
@@ -42,11 +43,22 @@ export function groupTasks(rows: readonly TaskRow[]): { group: TaskGroup; rows: 
 }
 /** Why a task that waits hasn't begun, as far as her door says it: another one has the place, she sleeps, she is away, or she is busy. Nothing of that: it is her turn next. */
 export type Waits = 'place' | 'asleep' | 'away' | 'busy' | 'soon';
-export function whyWaits(task: string, rows: readonly TaskRow[], her: { mood: string; live: unknown; doing: { kind: string } | null }): Waits {
+/** Null: nobody can say, because the list isn't here or another one waits, too. */
+export function whyWaits(task: string, rows: readonly TaskRow[] | null, her: { mood: string; live: unknown; doing: { kind: string } | null }): Waits | null {
+  if (!rows) return null;
   if (rows.some((r) => r.state === 'working' && r.task !== task)) return 'place';
   if (her.mood === 'asleep' || her.mood === 'away') return her.mood;
-  return her.live || her.doing ? 'busy' : 'soon';
+  if (her.live || her.doing) return 'busy';
+  return rows.some((r) => r.state === 'waiting' && r.task !== task) ? null : 'soon';
 }
+const CLOSES = new Set<unknown>(['stopped', 'done', 'declined', 'rested'] satisfies TaskEvent[]);
+/** Her door leaves a question that a Stop or a Done has closed without an answer, and doesn't mark it: what came after it in the record says that it is over. */
+export function closed(record: readonly TaskEntry[], question: TaskEntry): boolean {
+  const at = record.indexOf(question);
+  return question.answer !== null || record.some((e, i) => i > at && (e.kind === 'result' || (e.kind === 'event' && CLOSES.has(e.event))));
+}
+/** The question that waits for him, the first of them. */
+export const asksNow = (t: Task): TaskEntry | undefined => (t.state === 'needs_you' ? t.record.find((e) => e.kind === 'question' && !closed(t.record, e)) : undefined);
 /** What stands under the title: the next concrete thing. Null: she hasn't said one, and nothing is made up. */
 export const nextOf = (r: TaskRow): string | null => (r.state === 'needs_you' ? r.question ?? r.line : r.state === 'done' ? r.closing : r.reason ?? r.line);
 /** Looks through everything a row says. */
@@ -85,8 +97,10 @@ export type TaskWhy = 'lost' | 'settled' | 'moved_on' | 'gone' | 'too_large' | '
 export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop' | 'opened';
 /** One write that is under way. It keeps its id until the door has said what became of it. */
 export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost'; /** Once nobody could say whether it had arrived. From then on a refusal that comes before her door looks at the id says nothing about it. */ unsure?: boolean }
-/** What is his alone: words he hasn't sent, and what is under way. */
-export type Mine = Pick<TasksState, 'drafts' | 'tries'>;
+/** A write of the page before this one: its words are gone with that page. `asking`: nobody here knows yet whether it arrived. */
+export interface Left { write: string; act: TaskAct; how: 'asking' | 'arrived' | 'not' }
+/** What is his alone: words he hasn't sent, what is under way, and what a reload has left open. */
+export type Mine = Pick<TasksState, 'drafts' | 'tries' | 'left'>;
 export interface TasksState {
   /** Her door has tasks at all. */
   on: boolean;
@@ -97,7 +111,7 @@ export interface TasksState {
   lost: boolean;
   loadingOlder: boolean;
   tasks: Record<string, { it: Task | null; how: 'loading' | 'here' | 'gone' | 'lost'; loadingOlder: boolean }>;
-  tries: TaskTry[];
+  tries: TaskTry[]; /** What the page before had under way. */ left: Left[];
   /** His unsent words: `''` for a new task, else by the task. */
   drafts: Record<string, string>;
   /** What became of the last thing he did, by the same names. */
@@ -117,12 +131,17 @@ export interface TasksDeps {
 }
 
 const LOOK_MS = 4000;
+/** So long a request may take. After it nobody knows, and the same one goes out again. */
+const ANSWER_MS = 45_000;
+/** A request of the page before may still be on its way for as long as our server waits for her door (35 s). Before that is over "not there" is no answer. */
+const LEFT_MS = 45_000;
+const ACTS = new Set<unknown>(['add', 'reply', 'answer', 'retry', 'done', 'stop'] satisfies TaskAct[]);
 /** After these nobody knows whether it arrived: the same write goes out again. */
 const UNKNOWN = new Set(['lost', 'away', 'door_failed', 'update']);
 const WAITS = [1500, 4000, 10_000, 30_000];
 /** A press of long ago would stop or start something he has forgotten about. His own words wait longer. */
 const PRESS_MS = 60_000, WORDS_MS = 600_000;
-const START: TasksState = { on: false, none: false, list: null, lost: false, loadingOlder: false, tasks: {}, tries: [], drafts: {}, why: {} };
+const START: TasksState = { on: false, none: false, list: null, lost: false, loadingOlder: false, tasks: {}, tries: [], left: [], drafts: {}, why: {} };
 /** She is only busy: the server and her door say when to come again, and nothing has been looked at. Without that it is the limit of 50. */
 const busyNow = (e: unknown): boolean => { const { code, retryAfter } = (e ?? {}) as { code?: unknown; retryAfter?: unknown }; return code === 'busy' || (code === 'too_many' && typeof retryAfter === 'number'); };
 const codeOf = (e: unknown): string => { const code = (e as { code?: unknown } | null)?.code; return typeof code === 'string' ? code : 'lost'; };
@@ -163,7 +182,14 @@ export class NovieTasksStore {
   private stopLooking: (() => void) | null = null;
   private readonly waits = new Map<string, () => void>();
 
-  constructor(readonly userId: string, private readonly deps: TasksDeps, mine: Mine | null = null) { this.state = { ...START, ...(mine ?? this.kept()) }; if (mine) this.keep(); }
+  private readonly born: number;
+  constructor(readonly userId: string, private readonly deps: TasksDeps, mine: Mine | null = null) {
+    const { drafts, tries, left } = mine ?? { drafts: {}, tries: [], left: this.kept() };
+    this.born = deps.now();
+    // Whoever had it before is gone, and with them what became of it: nobody here knows.
+    this.state = { ...START, drafts, tries: tries.map((x) => ({ ...x, unsure: true })), left };
+    if (mine) this.keep();
+  }
 
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   snapshot = (): TasksState => this.state;
@@ -180,19 +206,39 @@ export class NovieTasksStore {
 
   // ── His own part: unsent words, and what is under way ─────────────────────────────────────
 
-  private kept(): Mine {
+  private kept(): Left[] {
     try {
-      const { drafts, tries } = JSON.parse(keptTasks(this.userId) || '{}') as Partial<TasksState>;
-      const words = Object.fromEntries(Object.entries(drafts ?? {}).filter(([k, v]) => (k === '' || ID.test(k)) && typeof v === 'string'));
-      const good = (x: TaskTry | null) => typeof x?.write === 'string' && typeof x.act === 'string' && !!x.body && Number.isFinite(x.at) && (x.how === 'going' || x.how === 'lost');
-      // The page was gone while it was under way: nobody here knows what became of it.
-      return { drafts: words, tries: (Array.isArray(tries) ? tries : []).filter(good).map((x) => ({ ...x, unsure: true })) };
-    } catch { return { drafts: {}, tries: [] }; }
+      const all = JSON.parse(keptTasks(this.userId) || '[]') as Partial<Left>[];
+      return (Array.isArray(all) ? all : []).filter((x) => typeof x?.write === 'string' && ACTS.has(x.act)).map((x) => ({ write: x.write!, act: x.act!, how: 'asking' }));
+    } catch { return []; }
   }
-  private keep(): void { const mine = this.unsent(); keepTasks(this.userId, mine && JSON.stringify(mine)); }
-  /** For the time between a session that has run out and his signing in again, too. */
-  unsent(): Mine | null { const { drafts, tries } = this.state; return Object.keys(drafts).length || tries.length ? { drafts, tries } : null; }
-  type(task: string, words: string): void { this.set({ drafts: words ? { ...this.state.drafts, [task]: words } : without(this.state.drafts, task), why: without(this.state.why, task) }); this.keep(); }
+  /** No word, no title, no choice and no task: a random id, and what kind of write it was. */
+  private keep(): void {
+    const { tries, left } = this.state, open = [...left.filter((x) => x.how === 'asking'), ...tries.filter((x) => x.act !== 'opened')].map(({ write, act }) => ({ write, act }));
+    keepTasks(this.userId, open.length ? JSON.stringify(open) : null);
+  }
+  /** For the time between a session that has run out and his signing in again, in the same page. */
+  unsent(): Mine | null { const { drafts, tries, left } = this.state; return Object.keys(drafts).length || tries.length || left.length ? { drafts, tries, left } : null; }
+  private askingLeft = false;
+  /** Whether what the page before had under way has arrived. It is only asked, never sent again. */
+  private async askLeft(): Promise<void> {
+    if (this.askingLeft) return;
+    this.askingLeft = true;
+    try {
+      for (const { write } of this.state.left.filter((x) => x.how === 'asking')) {
+        const { arrived } = await this.deps.ask<{ arrived: boolean }>('GET', `/task-write?write=${encodeURIComponent(write)}`);
+        if (this.closed) return;
+        const how = arrived === true ? 'arrived' as const : arrived === false && this.deps.now() - this.born > LEFT_MS ? 'not' as const : null;
+        if (!how) continue;
+        this.set({ left: this.state.left.map((x) => (x.write === write ? { ...x, how } : x)) });
+        this.keep();
+        if (how === 'arrived') void this.load();
+      }
+    } catch { /* nobody can say, and with the next look it is asked again */ } finally { this.askingLeft = false; }
+  }
+  /** He has read what became of them. */
+  readLeft(): void { this.set({ left: this.state.left.filter((x) => x.how === 'asking') }); this.keep(); }
+  type(task: string, words: string): void { this.set({ drafts: words ? { ...this.state.drafts, [task]: words } : without(this.state.drafts, task), why: without(this.state.why, task) }); }
 
   // ── What her door says ────────────────────────────────────────────────────────────────────
 
@@ -203,7 +249,10 @@ export class NovieTasksStore {
     if (!this.had) { this.told = null; if (this.state.none) this.tellShell(); else { this.turn += 1; this.set({ on: false, none: true, list: null, lost: false, tasks: {} }); } return; }
     const first = !this.state.on;
     this.told = number as number;
-    if (first) { this.set({ on: true, none: false }); for (const it of this.state.tries) void this.go(it); }
+    if (first) { this.set({ on: true, none: false }); for (const { write } of this.state.tries) void this.go(write); }
+    void this.askLeft();
+    // One that didn't come is asked for again with every look.
+    for (const id of this.open.keys()) if (this.state.tasks[id]?.how === 'lost') void this.read(id);
     if ((this.state.lost || this.state.list?.number !== this.told) && this.loading !== this.told) void this.load();
   }
   /** Her page or her door can't be reached: what is here is old from now on. */
@@ -324,15 +373,14 @@ export class NovieTasksStore {
     const it: TaskTry = { write: this.deps.uuid(), act, task, body: { ...(task ? { task } : {}), ...fields }, at: this.deps.now(), how: 'going' };
     this.set({ tries: [...this.state.tries.filter((x) => typeof x.body.text === 'string' || !(x.act === act && x.task === task)), it], why: without(this.state.why, task ?? '') });
     this.keep();
-    void this.go(it);
+    void this.go(it.write);
   }
   /** The same write once more, after nobody could say what became of it. */
   again(write: string): void {
     const it = this.state.tries.find((x) => x.write === write);
     if (!it) return;
-    const fresh = { ...it, at: this.deps.now(), how: 'going' as const };
-    this.swap(fresh);
-    void this.go(fresh);
+    this.swap({ ...it, at: this.deps.now(), how: 'going' });
+    void this.go(write);
   }
   /** He leaves it: his words are in the box again. If it did arrive after all, it shows by itself. */
   leave(write: string): void {
@@ -344,15 +392,24 @@ export class NovieTasksStore {
   /** His words are his again, in front of anything he has typed since. */
   private giveBack({ task, body: { text } }: TaskTry): void {
     const name = task ?? '', since = this.state.drafts[name];
-    if (typeof text === 'string') { this.set({ drafts: { ...this.state.drafts, [name]: since ? `${text}\n\n${since}` : text } }); this.keep(); }
+    if (typeof text === 'string') { this.set({ drafts: { ...this.state.drafts, [name]: since ? `${text}\n\n${since}` : text } }); }
   }
   private drop(write: string): void { this.waits.get(write)?.(); this.waits.delete(write); this.set({ tries: this.state.tries.filter((x) => x.write !== write) }); this.keep(); }
   private swap(it: TaskTry): void { this.set({ tries: this.state.tries.map((x) => (x.write === it.write ? it : x)) }); this.keep(); }
 
-  private async go(it: TaskTry, tried = 0): Promise<void> {
-    const there = () => !this.closed && this.state.tries.some((x) => x.write === it.write);
-    const { write, act, task, body } = it, name = task ?? '', long = typeof body.text === 'string' ? WORDS_MS : PRESS_MS;
-    if (it.how === 'lost' || !there()) return;
+  /** An answer, or nothing for too long. */
+  private asked(body: unknown): Promise<RawTask | { stopping: true }> {
+    return new Promise((done, no) => {
+      const stop = this.deps.later(() => no({ code: 'lost' }), ANSWER_MS);
+      this.deps.ask<RawTask | { stopping: true }>('POST', '/task', body).then((v) => { stop(); done(v); }, (e: unknown) => { stop(); no(e); });
+    });
+  }
+  /** The try as it is now, at each step: over a lock and an unlock two of these can run for one write. */
+  private async go(write: string, tried = 0): Promise<void> {
+    const now = () => (this.closed ? undefined : this.state.tries.find((x) => x.write === write)), there = () => !!now(), it = now();
+    if (!it) return;
+    const { act, task, body } = it, name = task ?? '', long = typeof body.text === 'string' ? WORDS_MS : PRESS_MS;
+    if (it.how === 'lost') return;
     const refused = (why: TaskWhy) => { this.drop(write); if (act !== 'opened') this.set({ why: { ...this.state.why, [name]: why } }); this.giveBack(it); };
     if (this.deps.now() - it.at > long) {
       // That he has seen something is told again when he sees it. For the rest: she was only ever busy, or nobody knows.
@@ -360,7 +417,7 @@ export class NovieTasksStore {
       return;
     }
     try {
-      const said = await this.deps.ask<RawTask | { stopping: true }>('POST', '/task', { act, write, ...body });
+      const said = await this.asked({ act, write, ...body });
       if (!there()) return;
       // Somebody was faster: what he said didn't count, and he hears that.
       if (act === 'answer' && 'task' in said && said.settled) refused('settled'); else this.drop(write);
@@ -368,13 +425,13 @@ export class NovieTasksStore {
       void this.load();
     } catch (e) {
       if (!there()) return;
-      const code = codeOf(e), unknown = UNKNOWN.has(code), next = unknown && !it.unsure ? { ...it, unsure: true } : it;
-      if (next !== it) this.swap(next);
+      const code = codeOf(e), unknown = UNKNOWN.has(code);
+      if (unknown) this.swap({ ...now()!, unsure: true });
       // Her door has answered, and nobody can read it: most likely it is done. How it stands is asked before anything is said of it.
       if (code === 'door_failed' && !tried) { void this.load(); if (task) void this.read(task); }
-      if (unknown || busyNow(e)) { this.waits.set(write, this.deps.later(() => { this.waits.delete(write); void this.go(next, tried + 1); }, WAITS[Math.min(tried, WAITS.length - 1)]!)); return; }
+      if (unknown || busyNow(e)) { this.waits.set(write, this.deps.later(() => { this.waits.delete(write); void this.go(write, tried + 1); }, WAITS[Math.min(tried, WAITS.length - 1)]!)); return; }
       // Locked before her door looked at the id: an earlier try may have counted. It stays, with its id, and goes out again once he has unlocked her (`tell`).
-      if (code === 'locked' && it.unsure) { this.deps.locked(); return; }
+      if (code === 'locked' && now()!.unsure) { this.deps.locked(); return; }
       // It did not count.
       refused(code === 'too_many' && act !== 'add' ? 'wrong' : WHY[code] ?? 'wrong');
       if (code === 'locked') { this.deps.locked(); return; }
@@ -397,7 +454,7 @@ export class NovieTasksStore {
     for (const id of this.turns.keys()) this.turns.set(id, this.turns.get(id)! + 1);
     for (const stop of this.waits.values()) stop();
     this.waits.clear();
-    this.set({ ...START, drafts: this.state.drafts, tries: this.state.tries });
+    this.set({ ...START, drafts: this.state.drafts, tries: this.state.tries, left: this.state.left });
   }
   /** Another account, a sign-out: his words go, too. */
   close(): void { this.clear(); this.closed = true; this.stopLooking?.(); this.stopLooking = null; keepTasks(this.userId, null); this.set(START); this.deps.shell?.(null); }

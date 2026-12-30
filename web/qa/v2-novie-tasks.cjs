@@ -164,8 +164,23 @@ CASES.push((b) => one(b, 'shut-while-sending', SIZES['393-light'], async ({ ctx,
   // Her side has it, the answer is lost, and he loads the page again.
   let cut = true; await again.route('**/api/novie-tab/task', async (r) => { if (r.request().method() !== 'POST' || !cut) { await r.continue(); return; } cut = false; await r.fetch(); await r.abort(); });
   await again.locator('[data-task-box="new"] textarea').fill('Water the lemon tree'); await again.locator('[data-task-send]').click(); await wait(300); await again.reload(); await again.locator('[data-task]').first().waitFor({ timeout: 15000 }); await wait(6000);
-  check(!cut && (await door()).tasks.filter((x) => x.title.startsWith('Water the')).length === 1 && await again.locator('[data-task-going]').count() === 0, 'check 2: the answer lost and the page loaded again: exactly one task');
+  check(!cut && (await door()).tasks.filter((x) => x.title.startsWith('Water the')).length === 1 && await again.locator('[data-task-left="arrived"]').count() === 1, 'check 2: the answer lost and the page loaded again: exactly one task, and it says that it arrived');
   await again.screenshot({ path: path.join(OUT, 'shut-while-sending.png') });
+}));
+// His rule: no word of a task in the browser. Everything it can keep is searched after typing, sending and answering.
+CASES.push((b) => one(b, 'no-words-kept', SIZES['393-light'], async ({ page, door, go }) => {
+  const hits = (when) => page.evaluate(async (w) => {
+    const found = [], look = (where, what) => { if (/quincemarmalade/i.test(typeof what === 'string' ? what : JSON.stringify(what) ?? '')) found.push(`${w} ${where}`); };
+    look('local', { ...localStorage }); look('session', { ...sessionStorage }); look('address', location.href); look('history', history.state); look('title', document.title); look('cookie', document.cookie);
+    for (const { name } of await indexedDB.databases()) { const db = await new Promise((r) => { const q = indexedDB.open(name); q.onsuccess = () => r(q.result); q.onerror = () => r(null); }); for (const s of db?.objectStoreNames ?? []) look(`db ${name}`, await new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); q.onerror = () => r(null); })); db?.close(); }
+    for (const c of await caches.keys()) { const box = await caches.open(c); for (const q of await box.keys()) { look(`cache ${c}`, q.url); look(`cache ${c}`, await (await box.match(q)).text()); } }
+    return found;
+  }, when);
+  const all = [], box = page.locator('[data-task-box] textarea'); await go('#/agents/our-tasks'); await box.fill('Plan the quincemarmalade'); await wait(500); all.push(...await hits('typed'));
+  await page.locator('[data-task-send]').click(); all.push(...await hits('sending')); await page.locator('[data-task]').filter({ hasText: 'quincemarmalade' }).waitFor({ timeout: 8000 }); all.push(...await hits('sent'));
+  const mine = (await door()).tasks.find((x) => x.title.includes('quince')).task; await door({ hers: { do: 'asks', task: mine, question: 'Quincemarmalade with lemon?', choices: ['Quincemarmalade', 'Lemon'] } }); await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-choice="0"]').click(); all.push(...await hits('a choice')); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
+  await box.fill('More quincemarmalade'); await go('#/agents'); await go(`#/agents/our-tasks/${mine}`); check(await box.inputValue() === 'More quincemarmalade', 'privacy: his words are still there after another page of the app'); all.push(...await hits('half a thought'));
+  check(!all.length, 'privacy: no word of a task in anything the browser keeps', all.join(', ')); await page.reload(); await box.waitFor({ timeout: 15000 }); check(await box.inputValue() === '', 'privacy: a reload takes unsent words, as agreed');
 }));
 // His sixth check, and his fourth: two devices, and between his answer and her work the row says what happens.
 CASES.push((b) => one(b, 'two-devices', SIZES['393-light'], async ({ ctx, page, door, go, base, id, say }) => {

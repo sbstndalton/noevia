@@ -491,7 +491,7 @@ export class NovieTab {
       await this.loadOlder();
       if (this.state.older === older) break;
     }
-    if (this.wanted === line && !this.has(line)) { this.wanted = null; this.set({ notThere: this.state.older === null ? 'gone' : 'far' }); }
+    if (this.wanted === line && !this.has(line)) { this.wanted = null; if (this.state.at === 'open') this.set({ notThere: this.state.older === null && this.state.begins ? 'gone' : 'far' }); }
   }
   /** He has moved the talk himself, or shut the note: nothing takes him elsewhere any more. */
   leave(): void { this.wanted = null; if (this.state.notThere) this.set({ notThere: false }); }
@@ -777,6 +777,7 @@ export class NovieTab {
     this.things.clear();
     this.made.clear();
     this.tasks.clear();
+    this.leave();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; this.unnamed = []; }
     this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });

@@ -27,6 +27,8 @@ const CHOICES: usize = 4;
 const TASK_FILES: usize = 20;
 /// His words, in characters.
 const WORDS: usize = 4000;
+/// An id of the right shape that no task has: her door makes them at random from 36 letters.
+const NO_TASK: &str = "k_0000000000";
 /// Tasks named under one message.
 const NAMED: usize = 4;
 
@@ -532,6 +534,29 @@ pub async fn get(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     let _place = place(&settings.shorts).await?;
     let ask = Ask::new("task", Value::Object(fields));
     whole(door::once(settings, ask).await?, Some(&which))
+}
+
+/// `GET /api/novie-tab/task-write?write=<uuid>`: whether this write of his has arrived, for a page that was loaded again
+/// and has only its id. Her door is asked to call a task done that there is not, under that id: it looks for the id
+/// first, so one it has is `other_text`, and one it doesn't have ends at the task. Nothing is changed either way.
+pub async fn arrived(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let found = asked(query, &["write"])?.pop().ok_or_else(bad_request)?.1;
+    let write = Write::try_from(found).map_err(|_| bad_request())?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"write": write.0, "task": NO_TASK, "pass": pass.secret()});
+    match door::once(settings, Ask::new("task-done", fields)).await {
+        Err(Refusal::Door {
+            code: Code::OtherText,
+            ..
+        }) => ok(json!({"arrived": true})),
+        Err(Refusal::Door {
+            code: Code::NotFound,
+            ..
+        }) => ok(json!({"arrived": false})),
+        Err(why) => Err(why),
+        Ok(_) => Err(Refusal::Odd),
+    }
 }
 
 /// The names that were asked, each at most once and none but these.

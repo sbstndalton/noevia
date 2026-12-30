@@ -412,6 +412,42 @@ async fn a_write_whose_answer_cant_be_read_is_not_called_failed() {
     );
 }
 
+/// After a reload the page has only the id of what it had under way. It can ask whether that arrived, and asking does nothing.
+#[tokio::test]
+async fn whether_a_write_arrived_can_be_asked_and_asking_changes_nothing() {
+    let (_data, door, him) = with_tasks().await;
+    let add = act("add", json!({"text": MARKER}));
+    let asks = |write: &Value| format!("/task-write?write={}", write.as_str().unwrap());
+    let before = him.get(&asks(&add["write"])).await;
+    assert_eq!(
+        (before.status, before.json()),
+        (200, json!({"arrived": false}))
+    );
+    let new = him.post("/task", add.clone()).await.json();
+    let number = him.number().await;
+    for _ in 0..2 {
+        let said = him.get(&asks(&add["write"])).await;
+        assert_eq!(said.json(), json!({"arrived": true}), "and no word of it");
+    }
+    let done = act("done", json!({"task": new["task"]}));
+    assert_eq!(
+        him.get(&asks(&done["write"])).await.json()["arrived"],
+        false
+    );
+    him.post("/task", done.clone()).await;
+    assert_eq!(him.get(&asks(&done["write"])).await.json()["arrived"], true);
+    // The first question did not use up the id: the write counted.
+    assert_eq!(him.task(&new["task"]).await["state"], "done");
+    assert!(him.number().await > number);
+    for bad in ["", "?write=", "?write=x", "?task=k_0000000000"] {
+        let said = him.get(&format!("/task-write{bad}")).await;
+        assert_eq!(code(&said), (400, "bad_request".into()), "{bad}");
+    }
+    let locked = Him::new(him.at).get(&asks(&add["write"])).await;
+    assert_eq!(code(&locked), (423, "locked".into()));
+    drop(door);
+}
+
 /// His second check: he shuts the app in the middle of sending. The task is there, and it is there once.
 #[tokio::test]
 async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
@@ -1024,9 +1060,12 @@ async fn her_real_door_and_this_server_understand_each_other() {
     assert_eq!(code(&twice), (409, "moved_on".into()));
 
     let add = act("add", json!({"text": "Look after the made-up lemon tree"}));
+    let asks = format!("/task-write?write={}", add["write"].as_str().unwrap());
+    assert_eq!(him.get(&asks).await.json(), json!({"arrived": false}));
     let new = him.post("/task", add.clone()).await;
     assert_eq!(new.status, 200, "{}", new.text);
     let new = new.json();
+    assert_eq!(him.get(&asks).await.json(), json!({"arrived": true}));
     assert_eq!(
         him.post("/task", add).await.json()["task"],
         new["task"],
