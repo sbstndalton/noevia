@@ -116,6 +116,12 @@ CASES.push((b) => one(b, 'from-the-box', { w: 393, h: 852, locale: EN, ...PH }, 
   for (const words of ['Allow once', 'yes', 'ok']) { await box.click(); await page.keyboard.insertText(words); await page.keyboard.press('Enter'); await page.waitForTimeout(150); if (await box.inputValue()) await page.locator('.nt-box [type=submit]').first().click(); await page.waitForTimeout(200); }
   check(posts.length === 0 && await page.locator(ASK).count() === 1, 'three messages from the box: she still asks, and nothing was answered', posts.join()); await shot('1-still-asks');
 }));
+CASES.push((b) => one(b, 'zoomed-in', { w: 320, h: 568, locale: GER, ...PH }, async ({ page, say, shot }) => {
+  await say('#command'); await page.locator(ASK).waitFor({ timeout: 15000 }); check(await reads(page), 'zoom: read and on');
+  const zoom = (n) => page.evaluate((scale) => { const real = window.qaReal ??= window.visualViewport; Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (scale === 1 ? real : new Proxy(real, { get: (o, x) => (x === 'scale' ? scale : x === 'height' || x === 'width' ? o[x] / scale : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) })) }); real.dispatchEvent(new Event('resize')); }, n);
+  await zoom(2); check(await until(page, () => document.querySelector('[data-novie-allow]')?.disabled && !!document.querySelector('[data-novie-ask-shut="zoom"]')?.textContent), 'zoomed in: "Allow" is off, and it says why'); await page.waitForTimeout(900); check((await look(page)).allow === false && await page.locator(`${DENY}:enabled`).count() === 1, 'and stays off, "Deny" works'); await shot('1-zoomed');
+  await zoom(1); check(await reads(page), 'zoomed out: he reads it and can allow');
+}));
 
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error('build first'); process.exit(2); }

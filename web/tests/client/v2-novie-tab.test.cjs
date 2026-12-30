@@ -253,21 +253,23 @@ test('a question that ends without him stays where it is, with both answers dead
     await d.act(async () => { m.say({ event: 'approval_over', request: 'a_1', result: 'expired' }); await tick(); });
     assert.ok(d.q('[data-novie-ask]'), 'it stays'); assert.equal(d.q('[data-novie-allow]').disabled, true); assert.equal(d.q('[data-novie-deny]').disabled, true); assert.match(d.q('.nt-left').textContent, /This question is over\./);
     await d.act(async () => { const e = what === 'deny' ? d.q('[data-novie-deny]') : what === 'allow' ? d.q('[data-allow-around]') : d.q('.nt-scroll'); e.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, detail: 1 })); await new Promise((r) => { setTimeout(r, 20); }); });
-    assert.equal(d.q('[data-novie-ask]'), null, 'and goes with what he does next'); assert.deepEqual(m.asked.filter((a) => a.p === '/approval'), [], what);
+    assert.equal(!!d.q('[data-novie-ask]'), false, 'and goes with what he does next'); assert.deepEqual(m.asked.filter((a) => a.p === '/approval'), [], what);
   });
   await withDom(server, {}, async (d) => { // his own answer leaves nothing behind
-    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]')); await d.act(async () => { await tab.deny(); await tick(); }); assert.equal(d.q('[data-novie-ask]'), null);
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]')); await d.act(async () => { await tab.deny(); await tick(); }); assert.equal(!!d.q('[data-novie-ask]'), false);
   });
 });
 
 test('zoomed in nothing can be allowed, and it says why; zoomed out he reads it again and can', async () => {
-  await withDom(server, {}, async (d) => {
+  // Also where the page is drawn and measured: jsdom draws nothing, so its question has a place of its own here.
+  for (const drawn of [false, true]) await withDom(server, {}, async (d) => {
+    if (drawn) { d.w.HTMLElement.prototype.getClientRects = function () { return [this.getBoundingClientRect()]; }; }
     const view = Object.assign(new d.w.EventTarget(), { scale: 1, height: 700, width: 390, offsetTop: 0, offsetLeft: 0 }); Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: view });
     const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { ends } = await page(d, m), allow = () => d.q('[data-novie-allow]'), says = () => d.q('[data-novie-ask-shut]')?.textContent, reads = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])); await reads();
     await d.waitFor(() => allow() && !allow().disabled, { what: 'Allow' });
     const zoom = (n) => d.act(async () => { view.scale = n; view.dispatchEvent(new d.w.Event('resize')); await new Promise((r) => { setTimeout(r, 250); }); });
     await zoom(2); assert.equal(allow().disabled, true); assert.equal(says(), 'Zoom out to allow this'); assert.equal(d.q('[data-novie-deny]').disabled, false, 'Deny always works');
-    await reads(); await zoom(2.2); assert.equal(allow().disabled, true, 'also when its end is in view'); await zoom(1); assert.equal(d.q('[data-novie-ask-shut]'), null); assert.equal(allow().disabled, true, 'what he had zoomed in on is read anew');
+    await reads(); await zoom(2.2); assert.equal(allow().disabled, true, 'also when its end is in view'); await zoom(1); assert.equal(!!d.q('[data-novie-ask-shut]'), false); assert.equal(allow().disabled, true, 'what he had zoomed in on is read anew');
     await reads(); await d.waitFor(() => !allow().disabled, { what: 'Allow again' });
   });
 });
@@ -2139,7 +2141,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await comesOn(d);
     m.she.approval = card({ request: 'a_3', command: 'rm -rf /' });
     await d.act(async () => { await m.next(2000); });
-    assert.equal(d.q('[data-novie-ask]'), null, 'first a moment without any');
+    assert.equal(!!d.q('[data-novie-ask]'), false, 'first a moment without any');
     await d.waitFor(() => d.q('[data-novie-ask="a_3"]'), { what: 'the one after it' });
     assert.equal(d.q('[data-novie-allow]').disabled, true, 'nobody has read this one');
   });
@@ -2773,7 +2775,7 @@ test('new words under the same number: the page shows them, nobody has read them
     const looks = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])), look = () => d.act(async () => { await tab.open(); await tick(); }), stands = (w) => d.waitFor(() => d.q('[data-novie-ask] pre')?.textContent === w, { what: w });
     await looks(); await comesOn(d);
     m.she.approval = card({ command: 'rm -rf /', generation: 8 });
-    await look(); assert.equal(d.q('[data-novie-ask]'), null, 'first a moment without any'); await stands('rm -rf /');
+    await look(); assert.equal(!!d.q('[data-novie-ask]'), false, 'first a moment without any'); await stands('rm -rf /');
     assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['rm -rf /', true]);
     await looks(); await comesOn(d);
     // She changes them once more while he holds his finger on the passkey: his yes was for the words he had read, and goes nowhere.
