@@ -33,35 +33,34 @@ function start(at, picture = 'rest') {
   raf = null; const e = new engine.NoeviaDots({ back: canvas() }), boxes = talk(at); let now = 1000, scrolled = 0;
   e.concept = at.concept; e.words = new words.Words(() => scrolled); e.words.set([], boxes, { top: at.stage.y, bottom: at.H - 150 });
   e.paint({ ink: '#ffffff', dust: '#777777', yellow: '#ffcc00', flow: Array(12).fill('#ffffff') }); e.asks(null); e.show(parts.PICTURES[picture]); e.place(at.W, at.H, at.stage, at.concept ? at.H : at.H - 150);
-  const run = (ms) => { for (const end = now + ms; now < end;) { now += 1000 / 60; const f = raf; raf = null; if (!f) break; drawn = []; f(now); } };
+  const run = (ms) => { for (const end = now + ms; now < end;) { now += 1000 / 60; const f = raf; raf = null; if (!f) break; const was = drawn; drawn = []; f(now); if (!drawn.length) drawn = was; } };
   return { e, run, to: (y, settled = true) => { scrolled = y; if (settled) e.cover = null; e.over(); run(settled ? 60 : 17); }, shown: () => boxes.map(([l, t, r, b]) => [l, t - scrolled, r, b - scrolled]).filter(([, t, , b]) => b > at.stage.y && t < at.H - 150) };
 }
-/** How much of the page's width a level line of dots fills, where it fills it best: 1 is a line, dust is far below. */
-function level({ W, stage }, from, to) {
-  let best = 0; const near = drawn.filter((d) => d.y >= from - 2 && d.y <= to + 2 && d.a >= 0.1), cells = Math.floor(stage.w / 6);
-  for (let y = from; y <= to; y += 1) { const hit = new Set(); for (const d of near) if (Math.abs(d.y - y) <= 2) hit.add(Math.floor((d.x - stage.x) / 6)); best = Math.max(best, hit.size / cells); }
-  void W; return best;
+/** The most dots that lie along the line's own curve, at whatever height, within 2 px; beside the sun, whose rows are level too. As a part of `whole` it says how much of a line is left. */
+function along(e, { stage }) {
+  const base = e.horizon(stage.x), ys = drawn.filter((d) => Math.abs(d.x - e.cx) > e.R * 1.05 && d.x > stage.x + 4 && d.x < stage.x + stage.w - 4).map((d) => d.y - (e.horizon(d.x) - base) - base).filter((y) => Math.abs(y) < 70);
+  let best = 0; for (let y = -64; y <= 64; y += 1) best = Math.max(best, ys.filter((v) => Math.abs(v - y) <= 2).length); return best;
 }
+/** The line without any words. */
+function bareLine(at) { const free = start(at); free.e.words.set([], [], { top: 0, bottom: 0 }); free.to(0); free.run(3000); return along(free.e, at); }
 
 for (const at of PLACES) test(`${at.name}: at every place of the talk no line runs through his words or between them`, () => {
-  const free = start(at); free.e.words.set([], [], { top: 0, bottom: 0 }); free.to(0); free.run(3000);
-  const y = at.stage.y + at.stage.h - (at.concept ? 6 : 28); const whole = level(at, y - 14, y + 2); assert.ok(whole > 0.6, `without words it is there: ${whole}`);
-  const it = start(at); it.run(3000); let worst = [0, 0], places = 0;
+  const whole = bareLine(at); assert.ok(whole > 100, `without words it is there: ${whole}`);
+  const it = start(at); it.run(3000); const y = it.e.horizon(it.e.cx); let worst = [0, 0], places = 0;
   for (let to = 0; to <= 900; to += 3) {
-    it.to(to); const above = it.shown().filter(([, t]) => t < y - 14); if (!above.length && !it.shown().some(([, t, , b]) => t < y + 2 && b > y - 14)) continue; // only where words lie over it, or have gone past it
-    places += 1; const is = level(at, y - 40, y + 40); if (is > worst[0]) worst = [is, to];
+    it.to(to); if (!it.shown().some(([, t]) => t < y + 2)) continue; // only where words lie over it, or have gone past it
+    places += 1; const is = along(it.e, at); if (is > worst[0]) worst = [is, to];
   }
-  assert.ok(places > 200, String(places)); assert.ok(worst[0] < whole * 0.6, `scrolled to ${worst[1]} it fills ${worst[0].toFixed(2)} of the width; the line itself ${whole.toFixed(2)}`);
+  assert.ok(places > 200, String(places)); assert.ok(worst[0] < whole * 0.4, `scrolled to ${worst[1]}: ${worst[0]} of its ${whole} dots still make a line`);
 });
 for (const at of PLACES) test(`${at.name}: while the talk goes on scrolling, neither`, () => {
-  const it = start(at), y = at.stage.y + at.stage.h - (at.concept ? 6 : 28); it.run(3000); let worst = [0, 0];
-  const free = start(at); free.e.words.set([], [], { top: 0, bottom: 0 }); free.to(0); free.run(3000); const whole = level(at, y - 14, y + 2);
-  for (let to = 0; to <= 900; to += 6) { it.to(to, false); if (to < 60) continue; const is = level(at, y - 40, y + 40); if (is > worst[0]) worst = [is, to]; }
-  assert.ok(worst[0] < whole * 0.6, `at ${worst[1]}: ${worst[0].toFixed(2)} of ${whole.toFixed(2)}`);
+  const whole = bareLine(at), it = start(at); it.run(3000); let worst = [0, 0];
+  for (let to = 0; to <= 900; to += 6) { it.to(to, false); if (to < 90) continue; const is = along(it.e, at); if (is > worst[0]) worst = [is, to]; }
+  assert.ok(worst[0] < whole * 0.45, `at ${worst[1]}: ${worst[0]} of ${whole}`);
 });
 for (const at of PLACES) test(`${at.name}: under his words the sun steps back, and right behind a letter no dot is brighter than 12 %`, () => {
   const light = (rows) => { let sum = 0; for (const d of drawn) if (rows.some(([, t, , b]) => d.y > t && d.y < b)) sum += d.a * d.s * d.s; return sum; };
-  const it = start(at), bare = start(at); bare.e.words.set([], [], { top: 0, bottom: 0 }); it.run(3000); bare.run(3000); bare.to(0); const without = drawn; let seen = 0, most = 0;
+  const bare = start(at); bare.e.words.set([], [], { top: 0, bottom: 0 }); bare.to(0); bare.run(3000); const without = drawn, it = start(at); it.run(3000); let seen = 0, most = 0; // one after the other: they share the screen's clock
   for (let to = 0; to <= 900; to += 9) {
     it.to(to); const rows = it.shown(); for (const d of drawn) if (rows.some(([l, t, r, b]) => d.x > l && d.x < r && d.y > t && d.y < b)) assert.ok(d.a <= 0.12 + 1e-6, `${JSON.stringify(d)} at ${to}`);
     const under = rows.filter(([, t, , b]) => t > at.stage.y + at.stage.h * 0.3 && b < at.stage.y + at.stage.h * 0.8); if (!under.length) continue;
