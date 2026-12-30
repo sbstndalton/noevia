@@ -65,12 +65,13 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   useLayoutEffect(() => {
     const el = bar.current, around = el?.parentElement;
     if (!el || !around) return undefined;
-    const say = () => { const c = getComputedStyle(el); around.style.setProperty('--nx-bar', `${Math.round(el.offsetHeight + parseFloat(c.marginTop) + parseFloat(c.marginBottom))}px`); };
+    // The one that keeps the place and the real one are two elements; one that has left the page has no measure.
+    const say = () => { if (!el.isConnected) return; const c = getComputedStyle(el); around.style.setProperty('--nx-bar', `${Math.round(el.offsetHeight + parseFloat(c.marginTop) + parseFloat(c.marginBottom))}px`); };
     say();
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(say);
     watch?.observe(el);
     return () => { watch?.disconnect(); around.style.removeProperty('--nx-bar'); };
-  }, [there]);
+  }, [there, places.length === 0]);
   // The places stay, so the focus does; only the way back has turned into the Diary, which he didn't ask for: then it goes to where he is.
   const known = useRef(hers);
   useLayoutEffect(() => {
