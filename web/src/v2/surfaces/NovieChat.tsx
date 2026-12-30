@@ -133,7 +133,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
           <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
-          {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={state.card && !over ? state.card.request : null} /></Suspense></OnlyForTheEye>}
+          {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={behind === 'question' ? state.card!.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
           {at === 'open' && <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>}

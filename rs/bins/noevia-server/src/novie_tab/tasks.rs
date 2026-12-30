@@ -348,12 +348,8 @@ impl Tasks {
     }
 
     fn changed(&self) {
-        let now = identity::now_ms();
-        let _ = self
-            .number
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |was| {
-                Some(now.max(was + 1))
-            });
+        self.number.fetch_add(1, Ordering::SeqCst);
+        self.number.fetch_max(identity::now_ms(), Ordering::SeqCst);
     }
 
     /// The file is made at the first use, for the app's user alone. Whatever was with her then was read by nobody since.
