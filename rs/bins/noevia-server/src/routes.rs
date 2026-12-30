@@ -911,24 +911,6 @@ mod tests {
     /// Chat port S4: the suggestion is the front's for every method of exactly its path (Node
     /// answered every method there: 405 for all but POST); siblings and other spellings stay Node's.
     #[test]
-    fn task_offer_is_native_for_all_methods_of_exactly_its_path() {
-        for method in ["GET", "PUT", "POST", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
-            assert_eq!(
-                dispatch(method, "/api/chat/task-offer"),
-                Some(Native::TaskOffer),
-                "{method}"
-            );
-            for path in [
-                "/api/chat/task-offer/",
-                "/api/chat/task-offer/x",
-                "/api/chat/task-offerx",
-            ] {
-                assert_eq!(dispatch(method, path), None, "{method} {path}");
-            }
-        }
-    }
-
-    #[test]
     fn framing_suggest_is_native_for_all_methods_of_exactly_its_path() {
         assert!(!is_account_path("/api/chat-framing/suggest"));
         for method in ["GET", "PUT", "POST", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
@@ -948,6 +930,24 @@ mod tests {
         }
         assert!(crate::FEATURES.contains(&"rust-chat-framing-suggest"));
         assert!(crate::FEATURES.contains(&"chat-activity"));
+    }
+
+    #[test]
+    fn task_offer_is_native_for_all_methods_of_exactly_its_path() {
+        for method in ["GET", "PUT", "POST", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
+            assert_eq!(
+                dispatch(method, "/api/chat/task-offer"),
+                Some(Native::TaskOffer),
+                "{method}"
+            );
+            for path in [
+                "/api/chat/task-offer/",
+                "/api/chat/task-offer/x",
+                "/api/chat/task-offerx",
+            ] {
+                assert_eq!(dispatch(method, path), None, "{method} {path}");
+            }
+        }
     }
 
     /// Chat port S5: the turn is the front's relay for POST to exactly /api/chat only; Node answered every

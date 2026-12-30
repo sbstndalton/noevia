@@ -7,20 +7,49 @@
 //! 1. **Offers only**: this module never starts a task, build, or agent, and never widens tool
 //!    rights (`read_only_plan_ceiling` stays `true` until an explicit owner start).
 //! 2. **Diary provenance hard invariant**: when `input.is_diary` is `true`, the signal is
-//!    unconditionally `suggest_task = false, should_plan = false, reason_code = "diary_excluded"`,
+//!    unconditionally `suggest_task = false, should_plan = false, reason_code = DiaryExcluded`,
 //!    even under `TaskOfferOverride::ForcePlan` or on a large multi-file refactor prompt.
 //!    Diary exclusion is provenance-based — NEVER content-regex guessing.
-//! 3. **Fail closed to Plan**: whenever the rules are unsure or the ask is broad/vague,
+//! 3. **Fail closed to Plan**: whenever the rules are unsure, risky, multi-step, or broad/vague,
 //!    `should_plan` defaults to `true`.
 //! 4. **Zero raw-text retention**: `message` is inspected strictly in memory and never stored or
 //!    logged.
+//!
+//! Note: `TurnPlan::task_offer` is computed in `Autorouter::route` from `RouteRequest` features
+//! only (because `RouteRequest` intentionally carries zero raw prompt text) and always under
+//! `TaskOfferOverride::Auto`. `POST /api/chat/task-offer` runs the same shared
+//! [`fallback_category`] + [`evaluate_task_offer`] with the transient request text and
+//! client-supplied override.
 
-use crate::types::{Category, MessageFeatures};
-use serde::{Deserialize, Deserializer, Serialize};
+use crate::decider::{rung2_score, rung3_static_fallback, rung4_default_category};
+use crate::types::{Category, MessageFeatures, ReasonCode, RouteRequest, Rung};
+use serde::{Deserialize, Serialize};
 
-/// Per-thread owner overrule (`AUTOROUTER-TODAY.md` §4.5).
+/// Shared deterministic category fallback ladder (with rung and reason) used by both
+/// `Autorouter::route` (when System 1 is unavailable) and `POST /api/chat/task-offer`, so both
+/// share a single decision path.
+#[must_use]
+pub fn fallback_category_with_rung(req: &RouteRequest) -> (Category, Rung, ReasonCode) {
+    if let Some((cat, _score)) = rung2_score(req) {
+        return (cat, Rung::Rung2, ReasonCode::Rung2S1Unavailable);
+    }
+    if let Some(cat) = rung3_static_fallback(req) {
+        return (cat, Rung::Rung3, ReasonCode::Rung3DeciderErr);
+    }
+    let floor_cat = rung4_default_category(req.user_saved_roles.default_role);
+    (floor_cat, Rung::Rung4, ReasonCode::Rung4StaticNoMatch)
+}
+
+/// Shared deterministic category fallback used by `POST /api/chat/task-offer` and `TurnPlan`.
+#[must_use]
+pub fn fallback_category(req: &RouteRequest) -> Category {
+    fallback_category_with_rung(req).0
+}
+
+/// Client-supplied per-request thread override (`AUTOROUTER-TODAY.md` §4.5).
 ///
-/// Stored on the thread so a one-tap overrule holds across turns without fighting the router.
+/// The server endpoint is stateless today and honors whatever override the client sends on each
+/// request; persisting the override per thread belongs to the caller/UI or a follow-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskOfferOverride {
@@ -68,46 +97,47 @@ impl OfferHelperKind {
     }
 }
 
-/// Known static reason codes emitted by [`evaluate_task_offer`].
-const REASON_DIARY_EXCLUDED: &str = "diary_excluded";
-const REASON_THREAD_DISMISSED: &str = "thread_dismissed";
-const REASON_THREAD_OVERRIDE_PLAN: &str = "thread_override_plan";
-const REASON_THREAD_OVERRIDE_DIRECT: &str = "thread_override_direct";
-const REASON_GREETING_OR_CHITCHAT: &str = "greeting_or_chitchat";
-const REASON_QUICK_QUESTION: &str = "quick_question";
-const REASON_SINGLE_STEP_TASK: &str = "single_step_task";
-const REASON_MULTI_STEP_WORK: &str = "multi_step_work";
-const REASON_CODE_BUILD_SCOPE: &str = "code_build_scope";
-const REASON_PLANNING_SIGNAL: &str = "planning_signal";
-const REASON_RESEARCH_SCOPE: &str = "research_scope";
-const REASON_AMBIGUOUS_FAIL_CLOSED_PLAN: &str = "ambiguous_fail_closed_plan";
-
-fn default_reason_code() -> &'static str {
-    REASON_AMBIGUOUS_FAIL_CLOSED_PLAN
+/// Machine-readable reason code shown as "why" on the page.
+///
+/// Uses an enum so `TaskOfferSignal` and `TurnPlan` deserialize cleanly for any lifetime `'de`,
+/// and any unrecognized future wire value fails closed to [`Self::AmbiguousFailClosedPlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferReasonCode {
+    DiaryExcluded,
+    ThreadDismissed,
+    ThreadOverridePlan,
+    ThreadOverrideDirect,
+    GreetingOrChitchat,
+    QuickQuestion,
+    SingleStepTask,
+    MultiStepWork,
+    CodeBuildScope,
+    PlanningSignal,
+    ResearchScope,
+    #[default]
+    #[serde(other)]
+    AmbiguousFailClosedPlan,
 }
 
-fn deserialize_reason_code<'de, D>(deserializer: D) -> Result<&'static str, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = String::deserialize(deserializer)?;
-    let static_code = match raw.as_str() {
-        REASON_DIARY_EXCLUDED => REASON_DIARY_EXCLUDED,
-        REASON_THREAD_DISMISSED => REASON_THREAD_DISMISSED,
-        REASON_THREAD_OVERRIDE_PLAN => REASON_THREAD_OVERRIDE_PLAN,
-        REASON_THREAD_OVERRIDE_DIRECT => REASON_THREAD_OVERRIDE_DIRECT,
-        REASON_GREETING_OR_CHITCHAT => REASON_GREETING_OR_CHITCHAT,
-        REASON_QUICK_QUESTION => REASON_QUICK_QUESTION,
-        REASON_SINGLE_STEP_TASK => REASON_SINGLE_STEP_TASK,
-        REASON_MULTI_STEP_WORK => REASON_MULTI_STEP_WORK,
-        REASON_CODE_BUILD_SCOPE => REASON_CODE_BUILD_SCOPE,
-        REASON_PLANNING_SIGNAL => REASON_PLANNING_SIGNAL,
-        REASON_RESEARCH_SCOPE => REASON_RESEARCH_SCOPE,
-        REASON_AMBIGUOUS_FAIL_CLOSED_PLAN => REASON_AMBIGUOUS_FAIL_CLOSED_PLAN,
-        // Fail closed on any unrecognized reason code.
-        _ => REASON_AMBIGUOUS_FAIL_CLOSED_PLAN,
-    };
-    Ok(static_code)
+impl OfferReasonCode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DiaryExcluded => "diary_excluded",
+            Self::ThreadDismissed => "thread_dismissed",
+            Self::ThreadOverridePlan => "thread_override_plan",
+            Self::ThreadOverrideDirect => "thread_override_direct",
+            Self::GreetingOrChitchat => "greeting_or_chitchat",
+            Self::QuickQuestion => "quick_question",
+            Self::SingleStepTask => "single_step_task",
+            Self::MultiStepWork => "multi_step_work",
+            Self::CodeBuildScope => "code_build_scope",
+            Self::PlanningSignal => "planning_signal",
+            Self::ResearchScope => "research_scope",
+            Self::AmbiguousFailClosedPlan => "ambiguous_fail_closed_plan",
+        }
+    }
 }
 
 /// Read-only task offer signal attached to `TurnPlan` and returned by `POST /api/chat/task-offer`.
@@ -118,11 +148,8 @@ pub struct TaskOfferSignal {
     /// Default `true` when unsure (fail closed to Plan).
     pub should_plan: bool,
     /// Short machine-readable reason code shown as "why" on the page.
-    #[serde(
-        default = "default_reason_code",
-        deserialize_with = "deserialize_reason_code"
-    )]
-    pub reason_code: &'static str,
+    #[serde(default)]
+    pub reason_code: OfferReasonCode,
     /// Plain helper hint ("novie", "code", "research", "general").
     pub helper: OfferHelperKind,
     /// True whenever `should_plan` is true or before an explicit owner start (narrow-only ceiling).
@@ -134,7 +161,7 @@ impl Default for TaskOfferSignal {
         Self {
             suggest_task: false,
             should_plan: true,
-            reason_code: REASON_AMBIGUOUS_FAIL_CLOSED_PLAN,
+            reason_code: OfferReasonCode::AmbiguousFailClosedPlan,
             helper: OfferHelperKind::Novie,
             read_only_plan_ceiling: true,
         }
@@ -162,7 +189,7 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         return TaskOfferSignal {
             suggest_task: false,
             should_plan: false,
-            reason_code: REASON_DIARY_EXCLUDED,
+            reason_code: OfferReasonCode::DiaryExcluded,
             helper: OfferHelperKind::Novie,
             read_only_plan_ceiling: true,
         };
@@ -214,8 +241,37 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
             "overhaul",
             "scaffold",
             "architecture",
+            "implement",
+            "build",
         ],
     );
+    let has_risky_tool_verb = has_word_any(
+        &words,
+        &[
+            "deploy",
+            "redeploy",
+            "restart",
+            "stop",
+            "delete",
+            "remove",
+            "drop",
+            "destroy",
+            "push",
+            "execute",
+            "run",
+            "send",
+            "publish",
+            "release",
+            "rollback",
+            "force",
+            "uninstall",
+            "wipe",
+            "reset",
+            "terminate",
+            "commit",
+        ],
+    );
+    let has_work_verb = has_broad_verb || has_risky_tool_verb;
     let has_research_scope = f.has_research_signal
         || input.category == Category::ResearchBrowse
         || contains_any(
@@ -236,8 +292,8 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
     let has_code_scope = f.has_code_write_signal
         || f.has_code_debug_signal
         || matches!(input.category, Category::CodeWrite | Category::CodeDebug)
-        || (f.has_code_fence && has_broad_verb)
-        || (file_count >= 1 && has_broad_verb);
+        || (f.has_code_fence && has_work_verb)
+        || (file_count >= 1 && has_work_verb);
     let has_planning = f.has_planning_signal || input.category == Category::Planning;
     let helper = select_helper(
         input.category,
@@ -247,13 +303,13 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         file_count,
     );
 
-    // Rung 0b: Per-thread owner overrule holds for the thread without fighting the router.
+    // Rung 0b: Client-supplied per-request override.
     match input.override_mode {
         TaskOfferOverride::Dismissed => {
             return TaskOfferSignal {
                 suggest_task: false,
                 should_plan: false,
-                reason_code: REASON_THREAD_DISMISSED,
+                reason_code: OfferReasonCode::ThreadDismissed,
                 helper,
                 read_only_plan_ceiling: true,
             };
@@ -262,7 +318,7 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
             return TaskOfferSignal {
                 suggest_task: true,
                 should_plan: true,
-                reason_code: REASON_THREAD_OVERRIDE_PLAN,
+                reason_code: OfferReasonCode::ThreadOverridePlan,
                 helper,
                 read_only_plan_ceiling: true,
             };
@@ -271,7 +327,7 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
             return TaskOfferSignal {
                 suggest_task: false,
                 should_plan: false,
-                reason_code: REASON_THREAD_OVERRIDE_DIRECT,
+                reason_code: OfferReasonCode::ThreadOverrideDirect,
                 helper,
                 // Offer evaluation runs before any explicit owner Start, so keep ceiling narrow.
                 read_only_plan_ceiling: true,
@@ -282,7 +338,7 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
 
     let msg_chars = u32::try_from(trimmed.chars().count()).unwrap_or(u32::MAX);
     let effective_len = f.char_len.max(msg_chars);
-    let is_vague_open_ended = contains_any(
+    let is_vague_work_ask = contains_any(
         &lower,
         &[
             "sort out",
@@ -290,12 +346,9 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
             "figure out",
             "make it better",
             "improve the",
-            "help me with",
-            "sometime",
-            "somehow",
-            "everything",
-            "overall",
             "not sure how",
+            "messy backend",
+            "messy codebase",
         ],
     );
 
@@ -304,16 +357,20 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         return TaskOfferSignal {
             suggest_task: true,
             should_plan: true,
-            reason_code: REASON_PLANNING_SIGNAL,
+            reason_code: OfferReasonCode::PlanningSignal,
             helper,
             read_only_plan_ceiling: true,
         };
     }
 
-    // 2. Short, single-question online fact lookup (no comparison/investigation/multi-step).
+    // 2. Short, single-question online fact lookup (never intercepts code, tool, URL+work, or risky verbs).
     let is_quick_online_fact = f.has_research_signal
+        && !has_code_scope
+        && !f.imperative_tool_signal
+        && !has_work_verb
         && !has_multi_file
         && !has_multi_step
+        && !f.has_url
         && !contains_any(
             &lower,
             &[
@@ -335,20 +392,24 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         return TaskOfferSignal {
             suggest_task: false,
             should_plan: false,
-            reason_code: REASON_QUICK_QUESTION,
+            reason_code: OfferReasonCode::QuickQuestion,
             helper: OfferHelperKind::Novie,
             read_only_plan_ceiling: true,
         };
     }
 
-    // 3. Multi-file or substantial code build / refactor / migration scope.
+    // 3. Multi-file, risky, or substantial code build / refactor / migration scope.
     if has_multi_file
-        || (has_code_scope && (has_multi_step || has_heavy_code_verb || effective_len > 140))
+        || (has_code_scope
+            && (has_multi_step
+                || has_heavy_code_verb
+                || has_risky_tool_verb
+                || effective_len > 100))
     {
         return TaskOfferSignal {
             suggest_task: true,
             should_plan: true,
-            reason_code: REASON_CODE_BUILD_SCOPE,
+            reason_code: OfferReasonCode::CodeBuildScope,
             helper: if has_code_scope || file_count >= 1 {
                 OfferHelperKind::Code
             } else {
@@ -358,89 +419,122 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         };
     }
 
-    // 4. Bounded code scope: only allow should_plan = false for crisp single-step asks.
+    // 4. Bounded code scope: only allow should_plan = false for a narrow allow-list of tiny asks.
     if has_code_scope {
+        let is_allowlisted_tiny_code_ask = contains_any(
+            &lower,
+            &[
+                "write a function",
+                "write a helper",
+                "rename ",
+                "fix the typo",
+                "fix typo",
+                "add a comment",
+                "format this",
+            ],
+        );
         let is_small_crisp_single_step = !trimmed.is_empty()
-            && effective_len <= 140
+            && effective_len <= 100
+            && is_allowlisted_tiny_code_ask
+            && !has_work_verb
             && !has_multi_file
             && !has_multi_step
-            && !has_heavy_code_verb
-            && !is_vague_open_ended;
+            && !is_vague_work_ask;
         return TaskOfferSignal {
             suggest_task: true,
             should_plan: !is_small_crisp_single_step,
             reason_code: if is_small_crisp_single_step {
-                REASON_SINGLE_STEP_TASK
+                OfferReasonCode::SingleStepTask
             } else {
-                REASON_CODE_BUILD_SCOPE
+                OfferReasonCode::CodeBuildScope
             },
             helper: OfferHelperKind::Code,
             read_only_plan_ceiling: true,
         };
     }
 
-    // 5. Research / comparison / investigation scope.
-    if has_research_scope {
-        return TaskOfferSignal {
-            suggest_task: true,
-            should_plan: true,
-            reason_code: REASON_RESEARCH_SCOPE,
-            helper: OfferHelperKind::Research,
-            read_only_plan_ceiling: true,
-        };
-    }
-
-    // 6. Multi-step / imperative tool / long-writing work.
+    // 5. Multi-step / imperative tool / risky verb / long-writing work.
+    //    Runs before Research so "deploy the latest release" or "URL + work verb" plans first.
     if has_multi_step
         || f.imperative_tool_signal
+        || has_risky_tool_verb
         || f.has_long_writing_signal
         || input.category == Category::ToolAgent
     {
+        let is_harmless_read_only_check = contains_any(
+            &lower,
+            &[
+                "check git status",
+                "git status",
+                "git diff",
+                "list files",
+                "check disk space",
+                "check memory usage",
+            ],
+        );
         let is_small_crisp_tool_step = !trimmed.is_empty()
-            && effective_len <= 90
+            && effective_len <= 60
+            && is_harmless_read_only_check
+            && !has_work_verb
             && !has_multi_step
             && !has_multi_file
-            && !has_broad_verb
             && !f.has_long_writing_signal
-            && !is_vague_open_ended;
+            && !is_vague_work_ask;
         return TaskOfferSignal {
             suggest_task: true,
             should_plan: !is_small_crisp_tool_step,
             reason_code: if is_small_crisp_tool_step {
-                REASON_SINGLE_STEP_TASK
+                OfferReasonCode::SingleStepTask
             } else {
-                REASON_MULTI_STEP_WORK
+                OfferReasonCode::MultiStepWork
             },
             helper,
             read_only_plan_ceiling: true,
         };
     }
 
-    let has_any_work_signal = has_broad_verb || f.has_creative_long_signal || is_vague_open_ended;
+    // 6. Research / comparison / investigation scope.
+    if has_research_scope {
+        return TaskOfferSignal {
+            suggest_task: true,
+            should_plan: true,
+            reason_code: OfferReasonCode::ResearchScope,
+            helper: OfferHelperKind::Research,
+            read_only_plan_ceiling: true,
+        };
+    }
 
-    // 7. Short greetings / chitchat with no work or planning signal.
-    if (input.category == Category::Chitchat || f.has_greeting_only)
+    let has_any_work_signal = has_work_verb || f.has_creative_long_signal || is_vague_work_ask;
+
+    // 7. Short greetings / chitchat / short creative asks with no work signal.
+    if (input.category == Category::Chitchat
+        || input.category == Category::CreativeShort
+        || f.has_greeting_only
+        || (f.has_creative_signal && !f.has_creative_long_signal))
         && !has_any_work_signal
-        && effective_len <= 120
+        && effective_len <= 160
     {
         return TaskOfferSignal {
             suggest_task: false,
             should_plan: false,
-            reason_code: REASON_GREETING_OR_CHITCHAT,
+            reason_code: OfferReasonCode::GreetingOrChitchat,
             helper: OfferHelperKind::Novie,
             read_only_plan_ceiling: true,
         };
     }
 
-    // 8. Short quick facts / single-question lookups with no work or planning signal.
-    if (input.category == Category::QuickFact || f.has_quick_fact_signal)
+    // 8. Short quick facts / single-question lookups / standalone math Q&A with no work signal.
+    if (input.category == Category::QuickFact
+        || input.category == Category::ReasoningMath
+        || f.has_quick_fact_signal
+        || f.has_math)
         && !has_any_work_signal
         && effective_len <= 200
     {
         return TaskOfferSignal {
             suggest_task: false,
             should_plan: false,
-            reason_code: REASON_QUICK_QUESTION,
+            reason_code: OfferReasonCode::QuickQuestion,
             helper: OfferHelperKind::Novie,
             read_only_plan_ceiling: true,
         };
@@ -452,24 +546,37 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         return TaskOfferSignal {
             suggest_task: false,
             should_plan: false,
-            reason_code: REASON_QUICK_QUESTION,
+            reason_code: OfferReasonCode::QuickQuestion,
             helper: OfferHelperKind::Code,
             read_only_plan_ceiling: true,
         };
     }
 
-    // 10. Fail closed to Plan whenever unsure.
+    // 10. Vague work asks still offer a card with Plan first.
+    if is_vague_work_ask {
+        return TaskOfferSignal {
+            suggest_task: true,
+            should_plan: true,
+            reason_code: OfferReasonCode::AmbiguousFailClosedPlan,
+            helper,
+            read_only_plan_ceiling: true,
+        };
+    }
+
+    // 11. Ambiguous non-work fallback: do NOT spam a task card, while failing closed to Plan.
     TaskOfferSignal {
-        suggest_task: true,
+        suggest_task: false,
         should_plan: true,
-        reason_code: REASON_AMBIGUOUS_FAIL_CLOSED_PLAN,
+        reason_code: OfferReasonCode::AmbiguousFailClosedPlan,
         helper,
         read_only_plan_ceiling: true,
     }
 }
 
-/// Produce a short plain title (`<= 80` chars) for an offered task card.
+/// Produce a short plain title (`<= 80` Unicode scalar values) for an offered task card.
 ///
+/// Uppercases the leading character *before* truncating so expansions like `ß` -> `SS` never
+/// exceed the 80-character ceiling, and strips trailing combining marks before appending `…`.
 /// Pure in-memory string shaping; never logs or persists the message.
 #[must_use]
 pub fn summarize_offer_title(message: &str) -> String {
@@ -501,28 +608,26 @@ pub fn summarize_offer_title(message: &str) -> String {
         return "Follow up on this request".to_owned();
     }
 
-    let mut chars = stripped.chars();
-    let mut out = String::new();
-    for _ in 0..80 {
-        match chars.next() {
-            Some(c) => out.push(c),
-            None => break,
-        }
-    }
-    let truncated = chars.next().is_some();
-    if truncated {
-        while out.chars().count() >= 80 {
-            out.pop();
-        }
-        out = out.trim_end().to_owned();
-        out.push('…');
+    let mut raw_chars = stripped.chars();
+    let titled: String = match raw_chars.next() {
+        Some(first) => first.to_uppercase().chain(raw_chars).collect(),
+        None => return "Follow up on this request".to_owned(),
+    };
+
+    if titled.chars().count() <= 80 {
+        return titled;
     }
 
-    let mut titled = out.chars();
-    match titled.next() {
-        Some(first) => first.to_uppercase().chain(titled).collect(),
-        None => "Follow up on this request".to_owned(),
+    let mut out: String = titled.chars().take(79).collect();
+    while out.chars().last().is_some_and(is_combining_mark) {
+        out.pop();
     }
+    let out = out.trim_end().to_owned();
+    format!("{out}…")
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
 }
 
 /// Short plain description of what the owner gets for the offered task.
@@ -566,9 +671,10 @@ fn select_helper(
         OfferHelperKind::Code
     } else if has_research_scope || category == Category::ResearchBrowse {
         OfferHelperKind::Research
-    } else if matches!(category, Category::Chitchat | Category::QuickFact) {
-        OfferHelperKind::Novie
-    } else if features.has_planning_signal || category == Category::Planning {
+    } else if matches!(category, Category::Chitchat | Category::QuickFact)
+        || features.has_planning_signal
+        || category == Category::Planning
+    {
         OfferHelperKind::Novie
     } else {
         OfferHelperKind::General
@@ -584,7 +690,7 @@ fn count_distinct_file_mentions(text: &str) -> usize {
     for raw_tok in text.split(|c: char| {
         c.is_whitespace() || matches!(c, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')
     }) {
-        let tok = raw_tok.trim_matches(|c: char| c == '.' || c == '?' || c == '!');
+        let tok = raw_tok.trim_matches(['.', '?', '!']);
         let lower = tok.to_ascii_lowercase();
         let is_file = EXTS.iter().any(|ext| {
             lower
@@ -635,7 +741,14 @@ fn has_multi_step_phrase(lower: &str) -> bool {
             "in phases",
             "phase 1",
             "phase 2",
-            "across ",
+            "across docs",
+            "across files",
+            "across modules",
+            "across crates",
+            "across services",
+            "across packages",
+            "across the repo",
+            "across the codebase",
             "from scratch",
             "roll out",
             "rollout",
@@ -644,7 +757,7 @@ fn has_multi_step_phrase(lower: &str) -> bool {
             "break down",
             "split up",
             "wire up",
-            "first ",
+            "first step",
         ],
     )
 }
@@ -663,11 +776,34 @@ mod tests {
     use super::*;
     use crate::decider::extract_features;
 
-    fn eval(message: &str, is_diary: bool, category: Category, ov: TaskOfferOverride) -> TaskOfferSignal {
+    fn eval(
+        message: &str,
+        is_diary: bool,
+        category: Category,
+        ov: TaskOfferOverride,
+    ) -> TaskOfferSignal {
         let features = extract_features(message);
         evaluate_task_offer(&TaskOfferInput {
             message,
             is_diary,
+            category,
+            features: &features,
+            override_mode: ov,
+        })
+    }
+
+    fn eval_shared(message: &str, ov: TaskOfferOverride) -> TaskOfferSignal {
+        let features = extract_features(message);
+        let mut route_features = features.clone();
+        route_features.has_diary_mention = false;
+        let req = RouteRequest {
+            features: route_features,
+            ..RouteRequest::default()
+        };
+        let category = fallback_category(&req);
+        evaluate_task_offer(&TaskOfferInput {
+            message,
+            is_diary: false,
             category,
             features: &features,
             override_mode: ov,
@@ -686,7 +822,7 @@ mod tests {
             let sig = eval(msg, true, Category::CodeWrite, ov);
             assert!(!sig.suggest_task, "{ov:?}");
             assert!(!sig.should_plan, "{ov:?}");
-            assert_eq!(sig.reason_code, "diary_excluded", "{ov:?}");
+            assert_eq!(sig.reason_code, OfferReasonCode::DiaryExcluded, "{ov:?}");
             assert_eq!(sig.helper, OfferHelperKind::Novie, "{ov:?}");
             assert!(sig.read_only_plan_ceiling, "{ov:?}");
         }
@@ -695,15 +831,15 @@ mod tests {
     #[test]
     fn non_diary_mention_of_diary_word_is_not_excluded_by_content_regex() {
         let msg = "Refactor diary_helper.rs and diary_index.rs to reduce allocations and then add tests";
-        let sig = eval(msg, false, Category::CodeWrite, TaskOfferOverride::Auto);
+        let sig = eval_shared(msg, TaskOfferOverride::Auto);
         assert!(sig.suggest_task);
         assert!(sig.should_plan);
-        assert_eq!(sig.reason_code, "code_build_scope");
+        assert_eq!(sig.reason_code, OfferReasonCode::CodeBuildScope);
         assert_eq!(sig.helper, OfferHelperKind::Code);
     }
 
     #[test]
-    fn all_four_override_modes_hold_for_the_thread() {
+    fn all_four_override_modes_hold() {
         let refactor = "Refactor auth.rs and session.rs and then add integration tests";
         let auto = eval(refactor, false, Category::CodeWrite, TaskOfferOverride::Auto);
         assert!(auto.suggest_task && auto.should_plan);
@@ -716,7 +852,7 @@ mod tests {
         );
         assert!(!dismissed.suggest_task);
         assert!(!dismissed.should_plan);
-        assert_eq!(dismissed.reason_code, "thread_dismissed");
+        assert_eq!(dismissed.reason_code, OfferReasonCode::ThreadDismissed);
 
         let direct = eval(
             refactor,
@@ -726,100 +862,109 @@ mod tests {
         );
         assert!(!direct.suggest_task);
         assert!(!direct.should_plan);
-        assert_eq!(direct.reason_code, "thread_override_direct");
+        assert_eq!(direct.reason_code, OfferReasonCode::ThreadOverrideDirect);
         assert!(direct.read_only_plan_ceiling);
 
         let plan = eval("Hi!", false, Category::Chitchat, TaskOfferOverride::ForcePlan);
         assert!(plan.suggest_task);
         assert!(plan.should_plan);
-        assert_eq!(plan.reason_code, "thread_override_plan");
+        assert_eq!(plan.reason_code, OfferReasonCode::ThreadOverridePlan);
         assert!(plan.read_only_plan_ceiling);
     }
 
     #[test]
-    fn greetings_chitchat_and_quick_facts_do_not_offer_tasks() {
-        for (msg, cat) in [
-            ("Hi!", Category::Chitchat),
-            ("Thanks for the help", Category::Chitchat),
-            ("What is the capital of France?", Category::QuickFact),
-            ("How many grams in an ounce?", Category::QuickFact),
-            ("What's the weather in Oslo today?", Category::ResearchBrowse),
+    fn greetings_chitchat_creative_math_facts_and_personal_do_not_offer_tasks() {
+        let long_personal = format!("I had a lovely walk by the lake this morning and {}.", "watched the ducks swim".repeat(12));
+        for msg in [
+            "Hi!",
+            "Thanks for the help",
+            "What is the capital of France?",
+            "How many grams in an ounce?",
+            "What's the weather in Oslo today?",
+            "Tell me a joke",
+            "Who was the first person on the moon?",
+            "Prove that the square root of 2 is irrational",
+            long_personal.as_str(),
         ] {
-            let sig = eval(msg, false, cat, TaskOfferOverride::Auto);
+            let sig = eval_shared(msg, TaskOfferOverride::Auto);
             assert!(!sig.suggest_task, "{msg}: {sig:?}");
-            assert!(!sig.should_plan, "{msg}: {sig:?}");
+            assert!(sig.read_only_plan_ceiling, "{msg}: {sig:?}");
+        }
+    }
+
+    #[test]
+    fn risky_multi_part_and_url_work_asks_fail_closed_to_plan() {
+        for msg in [
+            "Implement OAuth login with refresh tokens and role-based access",
+            "Deploy to production",
+            "Can you deploy the latest release to production?",
+            "Restart the service",
+            "Commit and push",
+            "Can you check https://example.com/spec and implement the handler?",
+        ] {
+            let sig = eval_shared(msg, TaskOfferOverride::Auto);
+            assert!(sig.suggest_task, "{msg}: {sig:?}");
+            assert!(sig.should_plan, "{msg}: {sig:?}");
             assert!(sig.read_only_plan_ceiling, "{msg}: {sig:?}");
         }
     }
 
     #[test]
     fn multi_file_refactor_planning_and_research_offer_task_with_plan_first() {
-        let code = eval(
+        let code = eval_shared(
             "Refactor auth.rs and session.rs to share token checks and then update routes.rs",
-            false,
-            Category::CodeWrite,
             TaskOfferOverride::Auto,
         );
         assert!(code.suggest_task && code.should_plan);
-        assert_eq!(code.reason_code, "code_build_scope");
+        assert_eq!(code.reason_code, OfferReasonCode::CodeBuildScope);
         assert_eq!(code.helper, OfferHelperKind::Code);
         assert!(code.read_only_plan_ceiling);
 
-        let plan = eval(
+        let plan = eval_shared(
             "Create a migration plan and rollout roadmap for the storage layer",
-            false,
-            Category::Planning,
             TaskOfferOverride::Auto,
         );
         assert!(plan.suggest_task && plan.should_plan);
-        assert_eq!(plan.reason_code, "planning_signal");
+        assert_eq!(plan.reason_code, OfferReasonCode::PlanningSignal);
 
-        let research = eval(
-            "Compare three local embedding models for latency and recall across technical docs",
-            false,
-            Category::ResearchBrowse,
+        let research = eval_shared(
+            "Compare three local embedding models for latency and recall across docs",
             TaskOfferOverride::Auto,
         );
         assert!(research.suggest_task && research.should_plan);
-        assert_eq!(research.reason_code, "research_scope");
+        assert_eq!(research.reason_code, OfferReasonCode::ResearchScope);
         assert_eq!(research.helper, OfferHelperKind::Research);
     }
 
     #[test]
-    fn small_crisp_single_step_task_offers_without_forcing_plan() {
-        let sig = eval(
+    fn allowlisted_tiny_code_task_offers_without_forcing_plan() {
+        let sig = eval_shared(
             "Write a function to reverse a string",
-            false,
-            Category::CodeWrite,
             TaskOfferOverride::Auto,
         );
         assert!(sig.suggest_task);
         assert!(!sig.should_plan);
-        assert_eq!(sig.reason_code, "single_step_task");
+        assert_eq!(sig.reason_code, OfferReasonCode::SingleStepTask);
         assert_eq!(sig.helper, OfferHelperKind::Code);
         assert!(sig.read_only_plan_ceiling);
     }
 
     #[test]
-    fn ambiguous_complex_ask_fails_closed_to_plan() {
-        let sig = eval(
+    fn vague_work_ask_fails_closed_to_plan() {
+        let sig = eval_shared(
             "Can you sort out our messy backend thing sometime soon?",
-            false,
-            Category::QuickFact,
             TaskOfferOverride::Auto,
         );
         assert!(sig.suggest_task);
         assert!(sig.should_plan);
-        assert_eq!(sig.reason_code, "ambiguous_fail_closed_plan");
+        assert_eq!(sig.reason_code, OfferReasonCode::AmbiguousFailClosedPlan);
         assert!(sig.read_only_plan_ceiling);
     }
 
     #[test]
-    fn signal_serde_round_trips_and_defaults_fail_closed() {
-        let sig = eval(
+    fn signal_serde_round_trips_for_any_lifetime_and_defaults_fail_closed() {
+        let sig = eval_shared(
             "Refactor a.rs and b.rs across crates",
-            false,
-            Category::CodeWrite,
             TaskOfferOverride::Auto,
         );
         let json = serde_json::to_string(&sig).unwrap();
@@ -828,7 +973,7 @@ mod tests {
 
         let unknown = r#"{"suggest_task":true,"should_plan":true,"reason_code":"future_code","helper":"code","read_only_plan_ceiling":true}"#;
         let parsed: TaskOfferSignal = serde_json::from_str(unknown).unwrap();
-        assert_eq!(parsed.reason_code, "ambiguous_fail_closed_plan");
+        assert_eq!(parsed.reason_code, OfferReasonCode::AmbiguousFailClosedPlan);
 
         let dflt = TaskOfferSignal::default();
         assert!(dflt.should_plan);
@@ -836,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn summarize_offer_title_trims_and_bounds_length() {
+    fn summarize_offer_title_handles_eszett_emoji_and_combining_marks() {
         assert_eq!(
             summarize_offer_title("  Can you please refactor   auth.rs  "),
             "Refactor auth.rs"
@@ -845,15 +990,27 @@ mod tests {
         let title = summarize_offer_title(&long);
         assert!(title.chars().count() <= 80, "{}", title.chars().count());
         assert!(title.ends_with('…'));
+
+        let eszett = format!("ß{}", "x".repeat(79));
+        let title_sz = summarize_offer_title(&eszett);
+        assert!(title_sz.starts_with("SS"), "{title_sz}");
+        assert!(title_sz.chars().count() <= 80, "{}", title_sz.chars().count());
+
+        let emoji_comb = format!("{}e\u{0301}{}", "😀".repeat(78), "z".repeat(10));
+        let title_ec = summarize_offer_title(&emoji_comb);
+        assert!(title_ec.chars().count() <= 80, "{}", title_ec.chars().count());
+        assert!(title_ec.ends_with('…'));
+        assert!(!title_ec.chars().any(is_combining_mark));
+
         assert_eq!(summarize_offer_title("   "), "Follow up on this request");
     }
 
     #[test]
-    fn turn_plan_carries_task_offer_without_raw_text_in_route_request() {
+    fn turn_plan_carries_task_offer_and_uses_provenance_not_content_regex() {
         use crate::cost_model::MachineRegistry;
         use crate::route_table::RouteTable;
         use crate::telemetry::RouterMetrics;
-        use crate::types::{DefaultThinkingPolicy, ProjectContext, RouteRequest, StaticQueueDepth};
+        use crate::types::{DefaultThinkingPolicy, ProjectContext, StaticQueueDepth};
         use crate::{Autorouter, AutorouterConfig, UnavailableSystemOne};
 
         let router = Autorouter::new(
@@ -865,6 +1022,7 @@ mod tests {
         let tp = DefaultThinkingPolicy;
         let mut metrics = RouterMetrics::new();
 
+        // Provenance Diary -> DiaryExcluded.
         let diary_req = RouteRequest {
             project: ProjectContext {
                 is_diary: true,
@@ -876,7 +1034,23 @@ mod tests {
         let diary_plan = router.route(&diary_req, &UnavailableSystemOne, &q, &tp, &mut metrics);
         assert!(!diary_plan.task_offer.suggest_task);
         assert!(!diary_plan.task_offer.should_plan);
-        assert_eq!(diary_plan.task_offer.reason_code, "diary_excluded");
+        assert_eq!(
+            diary_plan.task_offer.reason_code,
+            OfferReasonCode::DiaryExcluded
+        );
+
+        // Ordinary project mentioning "diary" -> NOT excluded as DiaryExcluded!
+        let non_diary_mention = RouteRequest {
+            project: ProjectContext::default(),
+            features: extract_features("Refactor diary_helper.rs and diary_index.rs"),
+            ..RouteRequest::default()
+        };
+        let mention_plan =
+            router.route(&non_diary_mention, &UnavailableSystemOne, &q, &tp, &mut metrics);
+        assert_ne!(
+            mention_plan.task_offer.reason_code,
+            OfferReasonCode::DiaryExcluded
+        );
 
         let code_req = RouteRequest {
             features: extract_features("Refactor a.rs and b.rs to share token validation"),
@@ -885,7 +1059,10 @@ mod tests {
         let code_plan = router.route(&code_req, &UnavailableSystemOne, &q, &tp, &mut metrics);
         assert!(code_plan.task_offer.suggest_task);
         assert!(code_plan.task_offer.should_plan);
-        assert_eq!(code_plan.task_offer.reason_code, "code_build_scope");
+        assert_eq!(
+            code_plan.task_offer.reason_code,
+            OfferReasonCode::CodeBuildScope
+        );
         assert!(code_plan.task_offer.read_only_plan_ceiling);
 
         let hi_req = RouteRequest {
@@ -895,6 +1072,9 @@ mod tests {
         let hi_plan = router.route(&hi_req, &UnavailableSystemOne, &q, &tp, &mut metrics);
         assert!(!hi_plan.task_offer.suggest_task);
         assert!(!hi_plan.task_offer.should_plan);
-        assert_eq!(hi_plan.task_offer.reason_code, "greeting_or_chitchat");
+        assert_eq!(
+            hi_plan.task_offer.reason_code,
+            OfferReasonCode::GreetingOrChitchat
+        );
     }
 }

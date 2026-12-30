@@ -3347,9 +3347,11 @@ mod export_tests {
         ];
         assert!(!lookup(&base).unwrap().task_offer);
         let key = crate::task_offer_routes::SWITCH;
-        let mut off = base.to_vec();
-        off.push((key, "0"));
-        assert!(!lookup(&off).unwrap().task_offer);
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().task_offer, "{v:?}");
+        }
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().task_offer);

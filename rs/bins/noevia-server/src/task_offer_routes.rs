@@ -6,18 +6,22 @@
 //!    gate is off, the endpoint returns `404 Not Found`.
 //! 2. Strictly **offers-only**: reads zero task stores, creates zero tasks, launches nothing, and
 //!    never logs raw message text.
-//! 3. **Diary provenance exclusion**: decided by WHERE the request came from (`isDiary`, `spaceId`,
-//!    `x-noevia-space`, `referer`, and `chatId` resolution in the user's chat store / persisted
-//!    Diary mark), NEVER by message content regex.
+//! 3. **Diary provenance exclusion**: decided by WHERE the request came from (`isDiary`,
+//!    `diaryTainted`, `diaryJournal`, `spaceId`, `projectId`, `chatId` via `chat_graph::used_diary`
+//!    and `projects.json`/`free-chats.json`, plus `x-noevia-space` and `referer` extras), NEVER by
+//!    message content regex. Fails closed on corrupt/unreadable chat or project stores.
+//!    Note: browsers never send `#...` fragments in `Referer`, so the web UI **must** send
+//!    `spaceId`, `projectId`, and `chatId`.
+//! 4. **Stateless override**: `override` is client-supplied per request; persisting a thread
+//!    override across turns belongs to the caller/UI or a follow-up.
 
-use crate::{identity, reply, App};
-use autorouter::decider::{
-    extract_features, rung2_score, rung3_static_fallback, rung4_default_category,
-};
+use crate::{chat_graph, identity, reply, App};
+use autorouter::decider::extract_features;
 use autorouter::task_offer::{
-    evaluate_task_offer, offer_outcome, summarize_offer_title, TaskOfferInput, TaskOfferOverride,
+    evaluate_task_offer, fallback_category, offer_outcome, summarize_offer_title, TaskOfferInput,
+    TaskOfferOverride,
 };
-use autorouter::types::{Category, RouteRequest};
+use autorouter::types::RouteRequest;
 use axum::{
     body::Body,
     http::{HeaderMap, Method, Request, Response, StatusCode},
@@ -32,8 +36,8 @@ use std::{sync::Arc, time::Duration};
 pub const SWITCH: &str = "NOEVIA_TASK_OFFER";
 pub const PATH: &str = "/api/chat/task-offer";
 pub const BODY_LIMIT: usize = 32 * 1024;
-pub const RATE_LIMIT: usize = 30;
-pub const RATE_WINDOW_MS: u64 = 60_000;
+pub const RATE_LIMIT: u64 = 30;
+pub const RATE_WINDOW_MS: i64 = 60_000;
 
 const RATE_LIMITED: &str = r#"{"offer":null,"reason":"rate-limited"}"#;
 const DIARY_EXCLUDED: &str = r#"{"suggestTask":false,"shouldPlan":false,"reasonCode":"diary_excluded","readOnlyPlanCeiling":true,"offer":null}"#;
@@ -43,10 +47,16 @@ struct TaskOfferRequest {
     message: Option<Value>,
     #[serde(rename = "spaceId")]
     space_id: Option<String>,
+    #[serde(rename = "projectId")]
+    project_id: Option<String>,
     #[serde(rename = "chatId")]
     chat_id: Option<String>,
     #[serde(rename = "isDiary", default)]
     is_diary: bool,
+    #[serde(rename = "diaryTainted", default)]
+    diary_tainted: bool,
+    #[serde(rename = "diaryJournal")]
+    diary_journal: Option<Value>,
     #[serde(rename = "override")]
     override_mode: Option<String>,
 }
@@ -56,20 +66,24 @@ fn is_diary_marker(s: &str) -> bool {
 }
 
 fn referer_is_diary(headers: &HeaderMap) -> bool {
-    headers
-        .get(axum::http::header::REFERER)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|raw| {
-            let lower = raw.to_ascii_lowercase();
-            lower.contains("#/diary") || lower.contains("/diary")
-        })
+    headers.get_all(axum::http::header::REFERER).iter().any(|v| {
+        match v.to_str() {
+            Ok(raw) => {
+                let lower = raw.to_ascii_lowercase();
+                lower.contains("#/diary") || lower.contains("/diary")
+            }
+            // Fail closed on unreadable/non-ASCII header value.
+            Err(_) => true,
+        }
+    })
 }
 
 fn header_space_is_diary(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-noevia-space")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(is_diary_marker)
+    headers.get_all("x-noevia-space").iter().any(|v| match v.to_str() {
+        Ok(raw) => is_diary_marker(raw),
+        // Full-width / non-UTF-8 header value fails closed as Diary.
+        Err(_) => true,
+    })
 }
 
 fn jvalue_is_diary_marker(val: &JValue) -> bool {
@@ -86,13 +100,42 @@ fn chat_entry_is_diary(chat: &JValue) -> bool {
 }
 
 fn project_is_diary(project: &JValue) -> bool {
+    // Match ids/space/kind/flags only — never display name (avoids guessing on "Journal club").
     jvalue_is_diary_marker(project.get("id"))
         || jvalue_is_diary_marker(project.get("spaceId"))
         || jvalue_is_diary_marker(project.get("space"))
-        || jvalue_is_diary_marker(project.get("name"))
         || jvalue_is_diary_marker(project.get("kind"))
         || project.get("isDiary") == &JValue::Bool(true)
         || project.get("diaryJournal").truthy()
+}
+
+fn diary_journal_value_is_set(val: Option<&Value>) -> bool {
+    match val {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn free_chats_mark_diary(user_dir: &std::path::Path, chat_id: &str) -> bool {
+    let path = user_dir.join(server_projects::chats::FREE_CHATS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        // Unreadable free-chats.json fails closed as Diary.
+        Err(_) => return true,
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let Ok(parsed) = js_json::wtf16::parse(&text) else {
+        // Corrupt free-chats.json fails closed as Diary.
+        return true;
+    };
+    match parsed {
+        JValue::Arr(free_chats) => free_chats
+            .iter()
+            .any(|c| c.get("id").as_str() == Some(chat_id) && chat_entry_is_diary(c)),
+        _ => true,
+    }
 }
 
 fn chat_id_is_diary_in_store(app: &App, user_id: &str, chat_id: &str) -> bool {
@@ -100,58 +143,32 @@ fn chat_id_is_diary_in_store(app: &App, user_id: &str, chat_id: &str) -> bool {
         return true;
     }
     let Some(data_dir) = app.config.data_dir.as_deref() else {
-        return false;
+        // Fail closed when data_dir is unavailable.
+        return true;
     };
     let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
-        return false;
+        return true;
     };
-    if crate::tool_runner::diary_marked(&user_dir, chat_id) {
+    // Full Diary history check: sticky mark, stored transcript, archive; unreadable => Diary.
+    if chat_graph::used_diary(data_dir, user_id, chat_id) {
         return true;
     }
-
-    let free_is_diary =
-        server_projects::store::read_json(&user_dir.join(server_projects::chats::FREE_CHATS_FILE))
-            .ok()
-            .flatten()
-            .and_then(|v| match v {
-                JValue::Arr(list) => Some(list),
-                _ => None,
-            })
-            .is_some_and(|free_chats| {
-                free_chats
-                    .iter()
-                    .find(|c| c.get("id").as_str() == Some(chat_id))
-                    .is_some_and(chat_entry_is_diary)
-            });
-    if free_is_diary {
+    if free_chats_mark_diary(&user_dir, chat_id) {
         return true;
     }
-
-    if let Ok(projects) = server_projects::store::read(&user_dir) {
-        let in_diary_project = projects.iter().any(|project| {
-            let JValue::Arr(chats) = project.get("chats") else {
-                return false;
-            };
-            chats
-                .iter()
-                .find(|c| c.get("id").as_str() == Some(chat_id))
-                .is_some_and(|chat| project_is_diary(project) || chat_entry_is_diary(chat))
-        });
-        if in_diary_project {
-            return true;
-        }
-    }
-    false
-}
-
-fn classify_category(req: &RouteRequest) -> Category {
-    if let Some((cat, _score)) = rung2_score(req) {
-        return cat;
-    }
-    if let Some(cat) = rung3_static_fallback(req) {
-        return cat;
-    }
-    rung4_default_category(None)
+    let projects = match server_projects::store::read(&user_dir) {
+        Ok(p) => p,
+        // Corrupt or unreadable projects.json fails closed as Diary.
+        Err(_) => return true,
+    };
+    projects.iter().any(|project| {
+        let JValue::Arr(chats) = project.get("chats") else {
+            return false;
+        };
+        chats
+            .iter()
+            .any(|chat| chat.get("id").as_str() == Some(chat_id) && (project_is_diary(project) || chat_entry_is_diary(chat)))
+    })
 }
 
 /// Handle `POST /api/chat/task-offer` (and exact-path gate/404/405 for other methods).
@@ -231,9 +248,19 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     };
 
     // Diary provenance checks (where the request comes from, never content regexes).
+    let scope_is_diary = chat_graph::diary_scope(
+        parsed.space_id.as_deref(),
+        parsed.chat_id.as_deref(),
+        parsed.project_id.as_deref(),
+    );
     let space_is_diary = parsed.space_id.as_deref().is_some_and(is_diary_marker);
+    let project_is_diary_req = parsed.project_id.as_deref().is_some_and(is_diary_marker);
     let request_is_diary = parsed.is_diary
+        || parsed.diary_tainted
+        || diary_journal_value_is_set(parsed.diary_journal.as_ref())
+        || scope_is_diary
         || space_is_diary
+        || project_is_diary_req
         || header_space_is_diary(&parts.headers)
         || referer_is_diary(&parts.headers);
     if request_is_diary {
@@ -269,7 +296,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         features: route_features,
         ..RouteRequest::default()
     };
-    let category = classify_category(&route_req);
+    let category = fallback_category(&route_req);
     let signal = evaluate_task_offer(&TaskOfferInput {
         message: &message,
         is_diary: false,
@@ -282,7 +309,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         json!({
             "suggestTask": true,
             "shouldPlan": signal.should_plan,
-            "reasonCode": signal.reason_code,
+            "reasonCode": signal.reason_code.as_str(),
             "readOnlyPlanCeiling": signal.read_only_plan_ceiling,
             "offer": {
                 "title": summarize_offer_title(&message),
@@ -295,7 +322,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         json!({
             "suggestTask": false,
             "shouldPlan": signal.should_plan,
-            "reasonCode": signal.reason_code,
+            "reasonCode": signal.reason_code.as_str(),
             "readOnlyPlanCeiling": signal.read_only_plan_ceiling,
             "offer": Value::Null
         })

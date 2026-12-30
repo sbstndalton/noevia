@@ -35,7 +35,7 @@ pub mod watchdog;
 use crate::cost_model::{
     arbitrate_placement, priority_for_caller, MachineRegistry, PlacementInput,
 };
-use crate::decider::{evaluate_rung0, rung2_score, rung3_static_fallback, rung4_default_category};
+use crate::decider::evaluate_rung0;
 use crate::route_table::RouteTable;
 use crate::telemetry::{TelemetrySink, TurnTelemetryRecord};
 use crate::types::{
@@ -341,12 +341,18 @@ impl Autorouter {
             swap_avoided: placement.swap_avoided,
         });
 
+        let task_offer_is_diary = req.project.is_diary || req.project.is_diary_tainted;
+        let task_offer_category = if !task_offer_is_diary && final_category == Category::DiaryPrivate {
+            let mut non_diary_req = req.clone();
+            non_diary_req.features.has_diary_mention = false;
+            crate::task_offer::fallback_category(&non_diary_req)
+        } else {
+            final_category
+        };
         let task_offer = crate::task_offer::evaluate_task_offer(&crate::task_offer::TaskOfferInput {
             message: "",
-            is_diary: req.project.is_diary
-                || req.project.is_diary_tainted
-                || final_category == Category::DiaryPrivate,
-            category: final_category,
+            is_diary: task_offer_is_diary,
+            category: task_offer_category,
             features: &req.features,
             override_mode: crate::task_offer::TaskOfferOverride::Auto,
         });
@@ -427,12 +433,10 @@ impl Autorouter {
 }
 
 fn fallback_after_s1(req: &RouteRequest, s1_reason: ReasonCode) -> (Category, Rung, ReasonCode) {
-    if let Some((cat, _score)) = rung2_score(req) {
-        return (cat, Rung::Rung2, s1_reason);
+    let (cat, rung, reason) = crate::task_offer::fallback_category_with_rung(req);
+    if rung == Rung::Rung2 {
+        (cat, rung, s1_reason)
+    } else {
+        (cat, rung, reason)
     }
-    if let Some(cat) = rung3_static_fallback(req) {
-        return (cat, Rung::Rung3, ReasonCode::Rung3DeciderErr);
-    }
-    let floor_cat = rung4_default_category(req.user_saved_roles.default_role);
-    (floor_cat, Rung::Rung4, ReasonCode::Rung4StaticNoMatch)
 }
