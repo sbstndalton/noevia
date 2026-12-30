@@ -25,7 +25,7 @@ async function loadTs(relPath, stubRoutes = false) {
   const plugins = stubRoutes ? [{
     name: 'stub-lazy-routes',
     setup(build) {
-      build.onResolve({ filter: /^\.\.?\/(?!.*keep-page)/ }, (args) => {
+      build.onResolve({ filter: /^\.\.?\// }, (args) => {
         if (args.kind === 'dynamic-import') return { path: args.path, namespace: 'stub-route' };
         return null;
       });
