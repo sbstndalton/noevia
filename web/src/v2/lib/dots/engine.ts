@@ -171,10 +171,11 @@ export class NoeviaDots {
     }
     const d = this.dpr = Math.min(this.points, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
+    // Away for longer: whatever changed meanwhile makes no fuss, and nothing goes on that was on its way then.
+    if (this.away && !returning) { this.known = this.tasksKnown = false; this.putOut(); }
     this.started = true; this.away = false;
     this.aim();
     if (jumped || returning) this.stir();
-    if (this.away && !returning) { this.known = false; this.tasksKnown = false; this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); }
     if (jumped) { this.cover = null; this.jump(); }
     else if (returning) { if (this.reduced) { this.fade = 0.25; this.jump(); } else this.leave(MOTION.sweep); }
     else this.leave(0);
@@ -289,6 +290,8 @@ export class NoeviaDots {
   private stand(crew: readonly number[]): void { for (const i of crew) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
   /** Dust again, somewhere else. */
   private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; }
+  /** What is on its way out, and every colour that runs, is gone at once. */
+  private putOut(): void { this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); }
   /** A light goes out where it is; only then its dots are dust again. */
   private goOut(crew: readonly number[], slowly: boolean): void {
     if (slowly) { this.hurry = 1.5; for (let n = 0; n < crew.length; n++) { const i = crew[n]!; this.going.push({ i, a: this.a[i], t: 0, head: n === 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } } else for (const i of crew) this.free(i);
@@ -296,6 +299,7 @@ export class NoeviaDots {
 
   /** Active tasks (at most MAX_TASKS; extras ignored). Ids in `done` play the soft green completion wave when they leave as `ready`; others leave quietly. `quiet`: skip all waves and jump directly (e.g. entering/leaving Diary or returning from unknown state). */
   tasks(list: readonly TaskItem[], done: readonly string[] = [], quiet = false): void {
+    if (quiet) this.putOut(); // into the Diary: also what the page before had still on its way
     const seen = new Set<string>(), want: TaskItem[] = [];
     for (const item of list) {
       if (want.length >= MAX_TASKS) break;
