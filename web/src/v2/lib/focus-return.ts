@@ -64,7 +64,7 @@ function takePage(): boolean {
   return false;
 }
 interface Place { el: HTMLElement | null; win: HTMLElement | null; outside: HTMLElement | null }
-const giveBack = ({ el, win, outside }: Place): boolean => take(el) || (!!el && twinOf(el, win).some(take)) || take(win) || (outside !== el && take(outside)) || takePage();
+const giveBack = ({ el, win, outside }: Place): boolean => take(el) || (!!el && twinOf(el, win).some((x) => take(x))) || take(win) || (outside !== el && take(outside)) || takePage();
 
 /** Where he is now, as a window opens. */
 function placeNow(): Place {

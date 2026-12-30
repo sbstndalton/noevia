@@ -204,7 +204,11 @@ test('a button that answers a question is no twin: a new request with the same w
     }
     // An ordinary twin still is one.
     await n.open(); await n.ask(); const twin = put('<button aria-label="Forget it" data-new="">Forget</button>');
-    await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60); await n.shut(); await n.comes('the same button, drawn again', () => twin.querySelector('button'));
+    await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60); await n.shut(); await n.comes('the same button, drawn again', () => twin.querySelector('button')); twin.remove(); await d.act(async () => n.set.gone(false));
+    // The first of that name can't be seen, and the second stands out of view: that one, and the page shows it.
+    await n.open(); await n.ask(); const two = put('<div hidden><button aria-label="Forget it">Forget</button></div><button aria-label="Forget it" data-new="">Forget</button>').querySelector('[data-new]'), moved = [], to = two.focus;
+    two.getBoundingClientRect = () => ({ top: 5000, bottom: 5040, left: 0, right: 40, width: 40, height: 40 }); two.focus = function (o) { moved.push(!!o?.preventScroll); return to.call(this, o); };
+    await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60); await n.shut(); await n.comes('the second one', () => two); assert.deepEqual(moved, [false], 'it is brought into view');
   });
 });
 
@@ -245,8 +249,10 @@ test('a deleted project hands the focus to the card that takes its place, the la
   await withDom(server, { hash: '#/projects', handler: w.handler }, async (d) => {
     await mountProjects(d);
     await d.waitFor(() => actions(d, 'Cedar'), { what: 'the cards' });
+    // Not even for a moment on the page itself: a screen reader would read the heading out first.
+    const page = []; d.w.document.addEventListener('focusin', (e) => { if (e.target.matches('main, h1, h2')) page.push(e.target.tagName); });
     await choose(d, actions(d, 'Birch'), 'Delete project', 'Delete project');
-    await d.waitFor(() => !actions(d, 'Birch') && at(d) === actions(d, 'Cedar'), { timeout: 4000, what: 'the focus on the card that moved up' });
+    await d.waitFor(() => !actions(d, 'Birch') && at(d) === actions(d, 'Cedar'), { timeout: 4000, what: 'the focus on the card that moved up' }); assert.deepEqual(page, [], 'and nowhere else on the way');
     await choose(d, actions(d, 'Cedar'), 'Delete project', 'Delete project');
     await d.waitFor(() => !actions(d, 'Cedar') && at(d) === actions(d, 'Alder'), { timeout: 4000, what: 'the focus on the card before the last' });
     await choose(d, actions(d, 'Alder'), 'Archive project', 'Archive project');
