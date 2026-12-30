@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
 import { asksOver, herIsHeld, tellAsks } from './novie-mood';
 import { switchedOn } from './try-new';
+import { tellNavTasks } from '../shell/nav-tasks';
 
 /** How often: while she is unlocked here or nobody could say, and after a clear "locked". One asking is given up after `patience`, or one that hangs would end them all. A question waits
  *  five minutes at most. Tests shorten them. */
@@ -47,7 +48,9 @@ export function useNovieAsks(on: boolean, userId: string): void {
         out = false;
         // What gave no answer takes nothing back (a question that was there ends with its own time), and is asked again soon.
         if (live && got) {
-          const task = taskOf(got.said);
+          const task = taskOf(got.said), { tasks, tasks_need_him: need } = got.said as { tasks?: unknown; tasks_need_him?: unknown };
+          // How many of his tasks wait for him, for the menu: her page may never have been opened in this window. Locked or without them it says nothing.
+          if (typeof tasks === 'number' && switchedOn('tasks', userId)) tellNavTasks({ on: true, count: typeof need === 'number' ? need : null });
           // Where he has tasks switched off, nothing of one is said.
           tellAsks(task && !switchedOn('tasks', userId) ? 0 : asksUntil(got.said, got.date, Date.now()), task);
           if (got.said.unlocked === false) next = ASKS_MS.shut;

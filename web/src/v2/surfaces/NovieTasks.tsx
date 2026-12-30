@@ -52,7 +52,7 @@ function standing(r: TaskRow, now: number | null, t: Translate): string {
   if (r.state === 'working' && now !== null && aMinute(r.since, now)) return t('novie.task.workingFor', { time: lasts(r.since, now) });
   return t(`novie.task.s.${r.state}`);
 }
-const REASONS = { asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval' } as const;
+const REASONS = { asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
 /** Why it stands so, where there is more to say than the state. */
 function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');

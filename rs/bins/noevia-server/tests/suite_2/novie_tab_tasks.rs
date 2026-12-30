@@ -538,6 +538,57 @@ async fn after_a_restart_only_her_doors_word_counts() {
     }
 }
 
+/// She has answered, and her door doesn't name the message. Her words stand in the task's talk: then they are read there.
+/// When they aren't there either it says so, and no empty result is shown as hers.
+#[tokio::test]
+async fn an_answer_whose_words_cant_be_found_is_said_to_be_that() {
+    for there in [true, false] {
+        let (data, door, app, mut him) = begin().await;
+        door.set(json!({"noMessage": true, "says": [{"text": "A coat."}]}));
+        let task = him.add("Plan the shelf").await;
+        him.until(&task, "ready").await;
+        let c = Connection::open(data.path().join(FILE)).unwrap();
+        c.execute("UPDATE tasks SET state='working',result=NULL", [])
+            .unwrap();
+        if !there {
+            // Her talk has lost it.
+            c.execute("UPDATE tasks SET own=?1", ["k".repeat(43)]).unwrap();
+            door.set(json!({"moved": "k".repeat(43)}));
+        }
+        drop(c);
+        let _app = app.again(data.path(), &door, &mut him);
+        let now = him.until(&task, "ready").await;
+        if there {
+            assert_eq!((&now["why"], &now["result"]), (&Value::Null, &json!("A coat.")));
+        } else {
+            assert_eq!((&now["why"], &now["result"]), (&json!("no_words"), &Value::Null));
+        }
+    }
+}
+
+/// How many wait for him is in every look at her, also for a page that has never asked for the list.
+#[tokio::test]
+async fn how_many_wait_for_him_is_known_without_the_list() {
+    let (data, door, app, mut him) = begin().await;
+    let count = |s: Said| s.json()["tasks_need_him"].clone();
+    assert_eq!(count(him.get("/status").await), 0);
+    door.set(json!({"says": [{"text": ASKS}]}));
+    let asks = him.add("Plan the shelf").await;
+    him.until(&asks, "needs_you").await;
+    let command = him.add("#command Clear the folder").await;
+    him.until(&command, "needs_you").await;
+    let _app = app.again(data.path(), &door, &mut him);
+    // The command is known again once her door was asked.
+    for _ in 0..100 {
+        if count(him.get("/status").await) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let state = him.get("/status").await.json();
+    assert_eq!((&state["tasks_need_him"], &state["approval"]["task"]), (&json!(2), &command["task"]));
+}
+
 /// She can't be reached: what is known isn't given out on an old unlock, and nothing is called over.
 #[tokio::test]
 async fn out_of_reach_nobody_can_say_and_an_old_unlock_shows_nothing() {
@@ -999,4 +1050,153 @@ async fn f_after_a_restart_the_question_is_still_that_tasks() {
     let said = allow(&him, &door, &card, Some(&task["task"])).await;
     assert_eq!(said.status, 200, "{}", said.text);
     assert_eq!(him.until(&task, "ready").await["why"], Value::Null);
+}
+
+// ── Against her real door ──
+
+/// Her door's own `play.py` with a made-up Novie who does what his words say: asks, runs a command, takes her time, looks into the Diary.
+const PLAYS: &str = r#"
+import signal, sys, time
+sys.path.insert(0, sys.argv[1] + "/integrations/agents-door/tests")
+sys.argv = ["play.py", sys.argv[2]]
+import play
+class Mine(play.Hermes):
+    @property
+    def play(self): return self.does
+    @play.setter
+    def play(self, _): pass
+    def row(self, chat, role, content, **more):
+        more.pop("display_kind", None)
+        if chat in self.talks:
+            self.numbers += 1
+            self.talks[chat].append({"id": self.numbers, "role": role, "content": content, "timestamp": time.time(), **more})
+    def does(self, say, run):
+        words = str(self.calls("/chat/stream")[int(run["id"].split("_")[1]) - 1]["body"]["message"]).split("[Noevia: ")[0]
+        text = "Made-up result: a coat and a hat."
+        if "ask me" in words:
+            text = "I can do that two ways.\n\nTASK-QUESTION: Cold or warm weather?\n- Cold\n- Warm"
+        if "diary" in words:
+            say("tool.started", tool_name="noevia_diary_read_day", args={})
+        if "command" in words:
+            say("approval.request", request_id="q" + run["id"], execution_generation=7, command="ls made-up", choices=["once", "deny"])
+            run["answered"].wait(60)
+        if "slow" in words:
+            for _ in range(300):
+                if run["stop"].is_set(): break
+                say("assistant.delta", delta=". ")
+                time.sleep(0.02)
+        gone = run["stop"].is_set()
+        self.finish(say, text, **({"interrupted": True, "completed": False} if gone else {}))
+play.Hermes = Mine
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+play.main()
+"#;
+
+/// Our server against her real door code: `NOEVIA_HER_DOOR` is a checkout of it. Not part of an ordinary run: `-- --ignored`.
+#[tokio::test]
+#[ignore = "needs a checkout of her door: NOEVIA_HER_DOOR"]
+async fn her_real_door_and_this_server_understand_each_other() {
+    let root = std::env::var("NOEVIA_HER_DOOR").expect("NOEVIA_HER_DOOR");
+    let place = tempfile::tempdir().unwrap();
+    let mut play = Command::new("python3")
+        .args(["-c", PLAYS, &root])
+        .arg(place.path().join("p"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(play.stdout.take().unwrap()).lines();
+    let mut after = |name: &str| loop {
+        let line = said.next().expect("play.py ended").unwrap();
+        if let Some(rest) = line.strip_prefix(name) {
+            return rest.trim().to_owned();
+        }
+    };
+    let (command, pass) = (after("command:"), after("pass:"));
+    std::thread::spawn(move || said.for_each(drop));
+
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let ssh = format!(
+        "#!/bin/sh\nPYTHONPATH='{}' PATH=/usr/bin:/bin:/usr/local/bin exec {command}\n",
+        std::env::var("PYTHONPATH").unwrap_or_default()
+    );
+    write(&door.dir.path().join("bin/ssh"), &ssh, 0o700);
+    let app = Running::start(data.path(), &door);
+    let token = ADMIN.split(';').next().and_then(|c| c.split_once('='));
+    let seal = hex(&format!("novie-tab\0{}", hex(token.unwrap().1)));
+    let mut him = Him {
+        at: app.at,
+        cookie: format!("{ADMIN}; noevia_novie_pass={}.{pass}", &seal[..16]),
+    };
+    let state = him.get("/status").await.json();
+    assert!(state["unlocked"] == true && state["tasks"].is_i64(), "{state}");
+
+    // His checks 1 and 3 to 5: added, she asks, he answers, it is ready.
+    let task = him.add("Make a packing list, ask me first").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(
+        (&asks["question"], &asks["choices"], &asks["kept"]),
+        (
+            &json!("Cold or warm weather?"),
+            &json!(["Cold", "Warm"]),
+            &json!(true)
+        )
+    );
+    him.answer(&asks, json!({"choice": 0})).await;
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(ready["result"], "Made-up result: a coat and a hat.");
+    let talk = ready["talk"].as_array().unwrap();
+    let his: Vec<&Value> = talk.iter().filter(|l| l["who"] == "him").collect();
+    assert_eq!(his.len(), 2, "{talk:?}");
+    assert!(his[1]["text"] == "Cold" && his[1]["along"].is_array());
+    assert!(him.get("/history").await.json()["messages"].to_string().find("packing").is_none());
+
+    // A command in a task: known in every look at her, answered in that talk alone.
+    let asking = him.add("Run the command").await;
+    him.until(&asking, "needs_you").await;
+    let card = him.card().await;
+    assert_eq!(card["task"], asking["task"]);
+    let mut deny = question(&card, "deny");
+    for wrong in [None, Some(&task["task"])] {
+        if let Some(wrong) = wrong {
+            deny["task"] = wrong.clone();
+        }
+        let said = him.post("/approval", deny.clone()).await;
+        assert_eq!(code(&said), (409, "not_found".into()));
+    }
+    deny["task"] = asking["task"].clone();
+    assert_eq!(him.post("/approval", deny).await.status, 200);
+    him.until(&asking, "ready").await;
+
+    // Check 7: our server goes in the middle. It asks her door, and sends nothing.
+    let slow = him.add("Be slow about the shelf").await;
+    him.until(&slow, "working").await;
+    let app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&slow).await["state"], "checking");
+    let after_all = him.until(&slow, "ready").await;
+    assert_eq!(after_all["result"], "Made-up result: a coat and a hat.");
+    let lines = after_all["talk"].as_array().unwrap();
+    assert_eq!(lines.iter().filter(|l| l["who"] == "him").count(), 1);
+
+    // Stop, also without an unlock.
+    let slow = him.add("Be slow about the roof").await;
+    him.until(&slow, "working").await;
+    let said = Him::new(him.at).press("stop", &slow).await;
+    assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+    him.until(&slow, "stopped").await;
+
+    // The Diary: this task is touched, another one after it isn't.
+    let touched = him.add("Look into the diary").await;
+    assert_eq!(him.until(&touched, "ready").await["kept"], false);
+    let clean = him.add("Plan the shelf").await;
+    assert_eq!(him.until(&clean, "ready").await["kept"], true);
+    // Check 8: an ordinary message makes no task.
+    let before = him.tasks().await.len();
+    him.say("morning").await;
+    assert_eq!(him.tasks().await.len(), before);
+    println!("her real door: asked, answered, a command, a restart, a stop, the Diary: all as agreed");
+    let _ = play.kill();
+    let _ = play.wait();
+    drop(app);
 }

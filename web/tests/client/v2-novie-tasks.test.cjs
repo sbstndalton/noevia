@@ -141,6 +141,13 @@ test('F: the line above every page leads to where she asks, and is not there on 
   });
 });
 
+test('on every page the menu knows how many wait for him, though her page was never opened here; locked, switched off or without tasks it says no number', async () => {
+  for (const [said, on, want] of [[{ unlocked: true, tasks: 7, tasks_need_him: 2 }, 'true', { on: true, count: 2 }], [{ unlocked: true, tasks: 7 }, 'true', { on: true, count: null }], [{ unlocked: true, tasks: 7, tasks_need_him: 2 }, 'false', { on: false, count: null }], [{ unlocked: true }, 'true', { on: false, count: null }], [{ unlocked: false }, 'true', { on: false, count: null }]]) await withDom(server, { handler: (p) => (p === '/api/features' ? { flags: { tryNew: true }, features: [] } : p === '/api/novie-tab/status' ? { ...said, approval: null } : undefined) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); d.w.localStorage.setItem('noevia.v2.tryNew.tasks.u1', on); const { useTrying } = await d.ssr('/src/v2/data/try-new.ts'), { useNovieAsks, ASKS_MS } = await d.ssr('/src/v2/data/novie-asks.ts'), { useNavTasks, tellNavTasks } = await d.ssr('/src/v2/shell/nav-tasks.ts'); tellNavTasks(null); const was = { ...ASKS_MS }; Object.assign(ASKS_MS, { open: 40, shut: 40 }); let now;
+    try { await d.mount(d.React.createElement(function Shell() { useTrying('tasks'); useNovieAsks(true, 'u1'); now = useNavTasks('u1'); return null; })); await d.settle(300); assert.deepEqual(now, want, JSON.stringify([said, on])); } finally { Object.assign(ASKS_MS, was); tellNavTasks(null); }
+  });
+});
+
 test('words that aren\'t written down: a question from memory looks like any other, and after a restart it says that it stands in the talk', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.asks(TITLE, 'Cold or warm?', ['Cold'], 'Hm.'); Object.assign(m.tasks()[0], { kept: false }); const tab = await show(d, m, 'NovieTask', { id }); assert.equal(d.qa('[data-task-choice]').length, 1);

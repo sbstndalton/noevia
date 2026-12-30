@@ -373,6 +373,7 @@ export const EN_GB_NOVIE = {
   "novie.task.r.tooLong": "It took too long and was ended.",
   "novie.task.r.notSent": "She didn’t get it.",
   "novie.task.r.approval": "She wants to run a command.",
+  "novie.task.r.noWords": "She has answered, but her words can’t be found right now.",
   "novie.task.r.unclear": "Nobody can say how this ended. Look at the talk. If you try again, she may do it twice.",
   "novie.task.why.one_at_a_time": "Novie is on another task. Your words stay here until she is done.",
   "novie.task.why.not_kept": "It couldn’t be saved, so it wasn’t sent.",

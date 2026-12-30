@@ -498,6 +498,12 @@ impl Tasks {
         done
     }
 
+    /// How many wait for his answer: a question, or a command she wants to run. Known here alone, also after a restart.
+    pub async fn needs_him(self: &Arc<Self>, user: &str) -> Option<usize> {
+        let waits = self.all(user, "t.state='needs_you'").await.ok()?;
+        Some(waits.len())
+    }
+
     /// The command she wants to run in a task right now, with the task it belongs to. It counts nowhere else.
     pub async fn card(self: &Arc<Self>, user: &str) -> Option<Value> {
         let waits = self
@@ -1316,14 +1322,15 @@ async fn settle(
         Ok(events) => only(events),
         Err(why) => Err(why),
     };
-    let (state, run, why, code, diary) = match asked {
+    let (state, run, why, code, message, diary) = match asked {
         Ok(Event::Answer {
             state,
             run,
             why,
             code,
+            message,
             diary,
-        }) => (state, run, why, code, diary),
+        }) => (state, run, why, code, message, diary),
         // Her door remembers a number for days: one it doesn't know so soon never got there. Later nobody can say.
         Err(Refusal::Door {
             code: Code::NotFound,
@@ -1348,28 +1355,30 @@ async fn settle(
     }
     let touched = diary != Some(false);
     let now = match state {
-        Became::Waiting => bare(
-            "working",
-            match why {
-                Some(NotYet::Asleep) => Some("asleep"),
-                Some(NotYet::Kept) => Some("kept"),
-                _ => None,
-            },
-        ),
-        Became::Running => {
+        // Her door says "waiting" also while she is at it, and while she waits for him.
+        Became::Waiting | Became::Running => {
             let card = asks(settings, pass, &t.own).await?;
             let waits = card.is_some();
             tasks.live(&t.id, |l| l.card = card);
-            if waits {
-                bare("needs_you", Some("approval"))
-            } else {
-                bare("working", None)
+            match why {
+                _ if waits => bare("needs_you", Some("approval")),
+                Some(NotYet::Asleep) => bare("working", Some("asleep")),
+                Some(NotYet::Kept) => bare("working", Some("kept")),
+                _ => bare("working", None),
             }
         }
         Became::Answered | Became::Failed
             if matches!(state, Became::Answered) || code == Some(Why::Limit) =>
         {
-            let (text, cut, his) = her_answer(settings, pass, t).await?;
+            let (hers, his) = her_answer(settings, pass, t, message).await?;
+            // She has answered, and nobody has her words here: that is said, and no empty result is shown as hers.
+            let Some((text, cut)) = hers else {
+                let now = Now {
+                    touched: true,
+                    ..bare("ready", Some("no_words"))
+                };
+                return put(tasks, t, now).await;
+            };
             let (how, code) = match state {
                 Became::Answered => (Ending::Completed, None),
                 _ => (Ending::Failed, code),
@@ -1415,27 +1424,30 @@ async fn asks(settings: &Settings, pass: &Pass, own: &str) -> Result<Option<Card
     }
 }
 
-/// What she said to the last message of this task, her last words after it that are no small note before a tool, and
-/// everything he has said in it.
+/// What she said to the last message of this task, and everything he has said in it. It is the message her door has
+/// named, or else her last words after his that are no small note before a tool.
 async fn her_answer(
     settings: &Settings,
     pass: &Pass,
     t: &Task,
-) -> Result<(String, bool, Vec<String>), Refusal> {
+    named: Option<Id>,
+) -> Result<(Option<(String, bool)>, Vec<String>), Refusal> {
     let fields = json!({"pass": pass.secret(), "own": t.own, "limit": 100});
-    let (mut mine, mut hers) = (false, None);
+    let (mut mine, mut hers, mut it) = (false, None, None);
     let mut his = vec![t.request.clone()];
     for event in door::once(settings, Ask::new("history", fields)).await? {
         if let Event::Message {
             who,
             text,
             cut,
+            message,
             message_id,
             note,
             ..
         } = event
         {
             match who {
+                Who::Novie if Some(&message) == named.as_ref() => it = Some((text, cut)),
                 Who::Him => {
                     his.push(unframed(&text).map_or(text.as_str(), |(_, w, _)| w).to_owned());
                     let this = message_id.map(String::from);
@@ -1447,8 +1459,7 @@ async fn her_answer(
             }
         }
     }
-    let (text, cut) = hers.unwrap_or_default();
-    Ok((text, cut, his))
+    Ok((it.or(hers), his))
 }
 
 #[cfg(test)]

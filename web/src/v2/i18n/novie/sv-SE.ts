@@ -374,6 +374,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.tooLong": "Det tog för lång tid och avslutades.",
   "novie.task.r.notSent": "Hon fick den inte.",
   "novie.task.r.approval": "Hon vill köra ett kommando.",
+  "novie.task.r.noWords": "Hon har svarat, men hennes ord går inte att hitta just nu.",
   "novie.task.r.unclear": "Ingen kan säga hur det här slutade. Titta i samtalet. Försöker du igen gör hon det kanske två gånger.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",

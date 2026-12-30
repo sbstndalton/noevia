@@ -888,7 +888,6 @@ async fn status(
         session,
         signins,
         own,
-        own_busy,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -908,7 +907,9 @@ async fn status(
         "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval});
     if let (Some(tasks), Some(state)) = (tasks, state.as_object_mut()) {
         state.insert("tasks".into(), json!(tasks.number()));
-        state.insert("task_busy".into(), json!(own_busy == Some(true)));
+        if let Some(needs) = tasks.needs_him(&settings.account).await {
+            state.insert("tasks_need_him".into(), json!(needs));
+        }
     }
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {

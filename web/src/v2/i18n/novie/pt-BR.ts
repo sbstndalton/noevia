@@ -374,6 +374,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.tooLong": "Demorou demais e foi encerrada.",
   "novie.task.r.notSent": "Ela não recebeu.",
   "novie.task.r.approval": "Ela quer executar um comando.",
+  "novie.task.r.noWords": "Ela respondeu, mas as palavras dela não podem ser encontradas agora.",
   "novie.task.r.unclear": "Ninguém sabe dizer como isto terminou. Veja a conversa. Se você tentar de novo, talvez ela faça duas vezes.",
   "novie.task.why.one_at_a_time": "A Novie está em outra tarefa. Suas palavras ficam aqui até ela terminar.",
   "novie.task.why.not_kept": "Não foi possível salvar, por isso não foi enviada.",

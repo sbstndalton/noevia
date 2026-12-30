@@ -866,6 +866,9 @@ pub enum Event {
         why: Option<NotYet>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
+        /// Her answer, by its name in the history. Null when her door can't find it there just now.
+        #[serde(default, deserialize_with = "if_good")]
+        message: Option<Id>,
         #[serde(default, deserialize_with = "if_good")]
         diary: Option<bool>,
     },
@@ -992,9 +995,6 @@ pub enum Event {
         /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
         #[serde(default, deserialize_with = "if_good")]
         own: Option<bool>,
-        /// She is busy in one of them.
-        #[serde(default, deserialize_with = "if_good")]
-        own_busy: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
