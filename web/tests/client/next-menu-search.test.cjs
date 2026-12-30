@@ -26,7 +26,7 @@ async function mountSearch(d, props = {}) {
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(NextSearchPage, props))))));
 }
 
-test('search page: Diary-only word finds nothing; Diary as a place is found; no task list adds "her tasks"', async () => {
+test('search page: Diary-only word finds nothing; Diary as a place is found; short placeholder and Never the Diary line', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Garden', files: [{ name: 'notes.md' }], chats: [] }], freeChats: [{ id: 'c1', title: 'Lemon tree', updatedAt: 5, createdAt: 1 }] };
     if (rel === '/api/features') return { flags: { diary: true, chatFraming: true }, features: [] };
@@ -37,8 +37,12 @@ test('search page: Diary-only word finds nothing; Diary as a place is found; no 
   await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
     await mountSearch(d);
     await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    assert.equal(d.q('[data-next-search-input]').getAttribute('placeholder'), 'Search Noevia');
+    assert.match(d.q('[data-next-search-never-diary]').textContent, /Never the Diary\./);
     assert.match(d.q('[data-next-search-not-yet]').textContent, /her tasks/);
-    assert.equal(d.q('[data-next-search-input]').getAttribute('placeholder'), 'Talks, tasks, code, what she made, places and settings. Never the Diary.');
+    assert.ok(d.q('[data-next-search-hit="new-chat"]'));
+    assert.ok(d.q('[data-next-search-hit="settings"]'));
+    assert.equal(d.q('[data-next-search-hit="place:chat"]').textContent.includes('Chat with a model'), true);
 
     await d.setValue(d.q('[data-next-search-input]'), 'secret-diary-only-token');
     await d.waitFor(() => d.q('[data-next-search-empty]'), { what: 'empty search result' });
@@ -47,14 +51,37 @@ test('search page: Diary-only word finds nothing; Diary as a place is found; no 
     await d.setValue(d.q('[data-next-search-input]'), 'diary');
     await d.waitFor(() => d.q('[data-next-search-hit="place:diary"]'), { what: 'Diary place hit' });
     assert.equal(d.q('[data-next-search-hit="place:diary"]').textContent.includes('Place'), true);
+    assert.equal(d.q('[data-next-search-hit="place:diary"] .nx-mark').getAttribute('data-state'), null);
   });
 });
 
-test('search page: failed chat search shows nx-unknown and never Nothing with that word', async () => {
+test('search page: each source failing alone shows nx-unknown and never Nothing with that word', async () => {
+  for (const which of ['workspace', 'chats', 'files']) {
+    const handler = (rel) => {
+      if (rel === '/api/workspace') return which === 'workspace' ? jsonRes({ error: 'down' }, 500) : { projects: [], freeChats: [] };
+      if (rel === '/api/features') return { flags: {}, features: [] };
+      if (rel.startsWith('/api/chats/search')) return which === 'chats' ? jsonRes({ error: 'down' }, 500) : { chats: [], truncated: false };
+      if (rel.startsWith('/api/projects/search-files')) return which === 'files' ? jsonRes({ error: 'down' }, 500) : { files: [], truncated: false };
+      return undefined;
+    };
+    await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+      await mountSearch(d);
+      await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+      await d.setValue(d.q('[data-next-search-input]'), 'zznomatch');
+      await d.waitFor(() => d.q('[data-next-search-error]'), { what: `${which} failure` });
+      assert.equal(d.q('[data-next-search-empty]'), null);
+      if (which === 'workspace') assert.match(d.q('[data-next-search-error]').textContent, /chats and projects could not be loaded/i);
+      if (which === 'chats') assert.match(d.q('[data-next-search-error]').textContent, /Chats could not be searched/i);
+      if (which === 'files') assert.match(d.q('[data-next-search-error]').textContent, /Project files could not be searched/i);
+    });
+  }
+});
+
+test('search page: truncated answer with no match says not everything could be searched', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: {}, features: [] };
-    if (rel.startsWith('/api/chats/search')) return jsonRes({ error: 'down' }, 500);
+    if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: true };
     if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
     return undefined;
   };
@@ -62,13 +89,53 @@ test('search page: failed chat search shows nx-unknown and never Nothing with th
     await mountSearch(d);
     await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
     await d.setValue(d.q('[data-next-search-input]'), 'zznomatch');
-    await d.waitFor(() => d.q('[data-next-search-error]'), { what: 'search error' });
-    assert.equal(d.q('[data-next-search-empty]'), null);
-    assert.match(d.q('[data-next-search-error]').textContent, /Chats could not be searched/);
+    await d.waitFor(() => d.q('[data-next-search-empty]'), { what: 'truncated empty message' });
+    assert.doesNotMatch(d.q('[data-next-search-empty]').textContent, /^Nothing with that word\.$/);
   });
 });
 
-test('search page: matches supplied Novie tasks and omits "her tasks" from notice', async () => {
+test('search page: waits while workspace is not loaded yet', async () => {
+  let release;
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return new Promise((resolve) => { release = () => resolve(jsonRes({ projects: [], freeChats: [] })); });
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    await mountSearch(d);
+    await d.waitFor(() => d.q('[data-next-search-pending]'), { what: 'loading indicator' });
+    assert.equal(d.q('[data-next-search-empty]'), null);
+    release();
+    await d.waitFor(() => !d.q('[data-next-search-pending]'), { what: 'loading ends' });
+  });
+});
+
+test('search page: more than 12 chats shows a more row that expands the list; keyboard arrows and Enter navigate', async () => {
+  const freeChats = Array.from({ length: 15 }, (_, i) => ({ id: `c${i}`, title: `Talk ${i}`, updatedAt: 100 - i, createdAt: 1 }));
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats };
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
+    if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    await mountSearch(d);
+    await d.waitFor(() => d.q('[data-next-search-hit="more:chats"]'), { what: 'more chats row' });
+    await d.click(d.q('[data-next-search-hit="more:chats"]'));
+    await d.waitFor(() => d.q('[data-next-search-hit="chat:c14"]'), { what: 'expanded chat row' });
+
+    const input = d.q('[data-next-search-input]');
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await d.waitFor(() => d.q('#next-search-opt-1')?.getAttribute('aria-selected') === 'true', { what: 'second option selected' });
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    await d.waitFor(() => d.q('#next-search-opt-0')?.getAttribute('aria-selected') === 'true', { what: 'first option selected' });
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await d.waitFor(() => d.w.location.hash === '#/chat', { what: 'Enter navigated to new chat' });
+  });
+});
+
+test('search page: supplied Novie tasks use /agents/our-tasks/<id> and drop "her tasks" from notice', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: {}, features: [] };
@@ -76,20 +143,22 @@ test('search page: matches supplied Novie tasks and omits "her tasks" from notic
     if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
     return undefined;
   };
-  const tasks = [{ task: '11111111-1111-4111-8111-111111111111', title: 'Water balcony pots', state: 'working', why: null, round: 1, question: null, choices: [], result: null, cut: false, kept: true, stopping: false, since: 1, updated: 2, can: { reply: true, stop: true, retry: false, done: false } }];
+  const taskId = '11111111-1111-4111-8111-111111111111';
+  const tasks = [{ task: taskId, title: 'Water balcony pots', state: 'working', why: null, round: 1, question: null, choices: [], result: null, cut: false, kept: true, stopping: false, since: 1, updated: 2, can: { reply: true, stop: true, retry: false, done: false } }];
   await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
     await mountSearch(d, { tasks });
     await d.waitFor(() => d.q('[data-next-search-not-yet]'), { what: 'not yet note' });
     assert.doesNotMatch(d.q('[data-next-search-not-yet]').textContent, /her tasks/);
     await d.setValue(d.q('[data-next-search-input]'), 'balcony');
-    await d.waitFor(() => d.q('[data-next-search-hit="task:11111111-1111-4111-8111-111111111111"]'), { what: 'task hit' });
+    await d.waitFor(() => d.q(`[data-next-search-hit="task:${taskId}"]`), { what: 'task hit' });
+    assert.equal(d.q(`[data-next-search-hit="task:${taskId}"]`).getAttribute('href'), `#/agents/our-tasks/${taskId}`);
   });
 });
 
 test('all 9 nextMenu locales define every search key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/"(nextMenu\.search\.[^"]+)":/g)].map((m) => m[1]);
-  assert.ok(keys.length >= 20);
+  assert.ok(keys.length >= 23);
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const body = read(`src/v2/i18n/nextMenu/${loc}.ts`);
     for (const k of keys) assert.ok(body.includes(`"${k}":`), `${loc} missing ${k}`);

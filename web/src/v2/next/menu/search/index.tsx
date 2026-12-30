@@ -20,6 +20,7 @@ import { destinationHits, fileHits, type Place } from '../../../lib/rail-search'
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../../../lib/settings-search';
 import { surfaceVisible } from '../../../lib/unfinished-model';
 import { useNavFacts } from '../../../shell/nav-facts';
+import { TASKS_SUB } from '../../../shell/nav-list';
 import { useNovieHome } from '../../../shell/novie-home';
 import { go, goPath } from '../../../shell/routes';
 import { ShellContext } from '../../../shell/shell-context';
@@ -27,6 +28,7 @@ import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { settingsPageLabel, surfaceLabel } from '../../../i18n/labels';
 import { useT } from '../../../i18n';
 import '../../../i18n/common';
+import '../../../i18n/next';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 
@@ -35,6 +37,8 @@ const MAX_CHATS = 12;
 const MAX_PROJECTS = 6;
 const MAX_ARCHIVED = 6;
 const MAX_TASKS = 8;
+const MORE_STEP = 50;
+type Listed = 'tasks' | 'chats' | 'projects' | 'archived';
 
 interface Hit {
   key: string;
@@ -43,6 +47,7 @@ interface Hit {
   hint?: string;
   excerpt?: string;
   href?: string;
+  more?: true;
   run: () => void;
 }
 
@@ -54,15 +59,17 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
   const novie = useNovieHome().on;
   const mailOn = useFeature('mail').on;
   const framing = useFeature('chatFraming').on;
-  const { chats, projects, error: workspaceError, again: retryWorkspace } = useWorkspace();
+  const { chats, projects, loaded, error: workspaceError, again: retryWorkspace } = useWorkspace();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  const [more, setMore] = useState<{ query: string; steps: Partial<Record<Listed, number>> }>({ query: '', steps: {} });
   const [chatText, setChatText] = useState<{ query: string; ids: Set<string>; truncated: boolean; failed: boolean } | null>(null);
   const [fileText, setFileText] = useState<(ProjectFileTextSearch & { query: string }) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
-  // Ctrl/Cmd+K focuses the search field directly while on this page.
+  // Focus the field on Ctrl/Cmd+K while on this page (no stopPropagation: AppShell's CommandPalette is handled by f7a69c99).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
@@ -104,7 +111,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
   }, [askFileText, q, attempt]);
   const fileAnswer = fileText?.query === q ? fileText : null;
 
-  const pending = (askChatText && !chatAnswer) || (askFileText && !fileAnswer);
+  const pending = (!loaded && !workspaceError) || (askChatText && !chatAnswer) || (askFileText && !fileAnswer);
   const hasTasks = Array.isArray(tasks);
 
   const openSettings = (slug: string) => {
@@ -112,14 +119,14 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
     else window.location.hash = `/settings/${slug}`;
   };
 
-  const [groups, truncated] = useMemo((): [{ id: string; label: string; items: Hit[] }[], boolean] => {
+  const [groups, filesCut] = useMemo((): [{ id: string; label: string; items: Hit[] }[], boolean] => {
     const places = QUICK_PLACES.filter((id) => surfaceVisible(id, facts));
     const settingsPages = [
       ...SETTINGS_PAGE_LIST.filter((n) => facts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n)),
       ...(mailOn ? ['Mail'] : []),
     ];
     const names = {
-      place: (id: Place) => (novie && id === 'agents' ? t('shell.mode.novie') : surfaceLabel(t, id)),
+      place: (id: Place) => (id === 'chat' ? t('next.menu.model') : id === 'agents' && novie ? t('shell.mode.novie') : surfaceLabel(t, id)),
       settings: (page: string) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }),
       page: (page: string) => settingsPageLabel(t, page),
     };
@@ -134,23 +141,65 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
       href: `#/chat/${encodeURIComponent(c.id)}`,
       run: () => go('chat', c.id),
     });
+    const projectHit = (p: (typeof projects)[number], excerpt?: string): Hit => ({
+      key: `project:${p.id}`,
+      label: p.name,
+      kindLabel: t('nextMenu.search.kindProject'),
+      excerpt,
+      href: `#/projects/${encodeURIComponent(p.id)}`,
+      run: () => go('projects', p.id),
+    });
+    const newChatHit: Hit = {
+      key: 'new-chat',
+      label: t('rail.newChat'),
+      kindLabel: t('nextMenu.search.kindPlace'),
+      href: '#/chat',
+      run: () => go('chat'),
+    };
+    const settingsRootHit: Hit = {
+      key: 'settings',
+      label: t('common.settings'),
+      kindLabel: t('nextMenu.search.kindSettings'),
+      href: '#/settings',
+      run: () => { if (shell) shell.openSettings(); else window.location.hash = '/settings'; },
+    };
+    const add = (kind: Listed, label: string, items: Hit[], first: number, restLabel: (n: number) => string) => {
+      if (!items.length) return;
+      const shown = first + (more.query === q ? more.steps[kind] ?? 0 : 0);
+      const left = items.length - shown;
+      const moreRow: Hit[] = left > 0
+        ? [{
+          key: `more:${kind}`,
+          label: restLabel(left),
+          kindLabel: label,
+          more: true,
+          run: () => setMore((m) => {
+            const steps = m.query === q ? m.steps : {};
+            return { query: q, steps: { ...steps, [kind]: (steps[kind] ?? 0) + MORE_STEP } };
+          }),
+        }]
+        : [];
+      out.push({ id: kind, label, items: [...items.slice(0, shown), ...moreRow] });
+    };
 
     if (!q) {
       out.push({
         id: 'places',
         label: t('nextMenu.search.groupPlaces'),
-        items: places.map((id): Hit => ({
-          key: `place:${id}`,
-          label: names.place(id),
-          kindLabel: t('nextMenu.search.kindPlace'),
-          href: `#/${id}`,
-          run: () => go(id),
-        })),
+        items: [
+          newChatHit,
+          ...places.map((id): Hit => ({
+            key: `place:${id}`,
+            label: names.place(id),
+            kindLabel: t('nextMenu.search.kindPlace'),
+            href: `#/${id}`,
+            run: () => go(id),
+          })),
+          settingsRootHit,
+        ],
       });
-      if (liveChats.length > 0) {
-        const recent = [...liveChats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MAX_CHATS).map(chatHit);
-        out.push({ id: 'chats', label: t('nextMenu.search.groupChats'), items: recent });
-      }
+      const recent = [...liveChats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map(chatHit);
+      add('chats', t('nextMenu.search.groupChats'), recent, MAX_CHATS, (n) => t.plural('rail.moreChats', n));
       return [out, false];
     }
 
@@ -160,39 +209,29 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
       && (!textQuery || has(c.title) || (!!c.projectId && has(projectNames.get(c.projectId))) || (!tagQuery && !!chatAnswer?.ids.has(c.id)));
 
     if (hasTasks && !tagQuery && textQuery) {
-      const taskHits = findTasks(tasks, textQuery, t.locale).slice(0, MAX_TASKS).map((task): Hit => ({
+      const taskItems = findTasks(tasks, textQuery, t.locale).map((task): Hit => ({
         key: `task:${task.task}`,
         label: task.title,
         kindLabel: t('nextMenu.search.kindTask'),
-        href: `#/agents/tasks/${encodeURIComponent(task.task)}`,
-        run: () => goPath('agents', 'tasks', task.task),
+        href: `#/agents/${TASKS_SUB}/${encodeURIComponent(task.task)}`,
+        run: () => goPath('agents', TASKS_SUB, task.task),
       }));
-      if (taskHits.length > 0) out.push({ id: 'tasks', label: t('nextMenu.search.groupTasks'), items: taskHits });
+      add('tasks', t('nextMenu.search.groupTasks'), taskItems, MAX_TASKS, (n) => t.plural('nextMenu.search.moreTasks', n));
     }
 
-    const matchedChats = liveChats.filter(chatMatches).slice(0, MAX_CHATS).map(chatHit);
-    if (matchedChats.length > 0) out.push({ id: 'chats', label: t('nextMenu.search.groupChats'), items: matchedChats });
+    add('chats', t('nextMenu.search.groupChats'), liveChats.filter(chatMatches).map(chatHit), MAX_CHATS, (n) => t.plural('rail.moreChats', n));
 
     if (!tagQuery && textQuery) {
-      const matchedProjects = projects
-        .filter((p) => !p.archived && has(p.name))
-        .slice(0, MAX_PROJECTS)
-        .map((p): Hit => ({
-          key: `project:${p.id}`,
-          label: p.name,
-          kindLabel: t('nextMenu.search.kindProject'),
-          href: `#/projects/${encodeURIComponent(p.id)}`,
-          run: () => go('projects', p.id),
-        }));
-      if (matchedProjects.length > 0) out.push({ id: 'projects', label: t('nextMenu.search.groupProjects'), items: matchedProjects });
+      add('projects', t('nextMenu.search.groupProjects'), projects.filter((p) => !p.archived && has(p.name)).map((p) => projectHit(p)), MAX_PROJECTS, (n) => t.plural('rail.moreProjects', n));
 
       // Places may include "Diary" as a destination, never any Diary content.
+      const actions = textQuery.length >= 2 ? [newChatHit, settingsRootHit].filter((i) => i.label.toLowerCase().includes(textQuery)) : [];
       const dest = destinationHits(textQuery, places, settingsPages, names).map((d): Hit =>
         d.kind === 'place'
           ? { key: `place:${d.id}`, label: d.label, kindLabel: t('nextMenu.search.kindPlace'), href: `#/${d.id}`, run: () => go(d.id) }
-          : { key: `settings:${d.id}`, label: d.label, kindLabel: t('nextMenu.search.kindSettings'), hint: d.via ?? undefined, href: `#/settings/${encodeURIComponent(d.slug)}`, run: () => openSettings(d.slug) },
+          : { key: `settings:${d.id}`, label: d.label, kindLabel: t('nextMenu.search.kindSettings'), hint: d.via ? t('rail.matchesWord', { word: d.via }) : undefined, href: `#/settings/${encodeURIComponent(d.slug)}`, run: () => openSettings(d.slug) },
       );
-      if (dest.length > 0) out.push({ id: 'places', label: t('nextMenu.search.groupPlaces'), items: dest });
+      if (actions.length || dest.length) out.push({ id: 'places', label: t('nextMenu.search.groupPlaces'), items: [...actions, ...dest] });
 
       const byName = fileHits(projects, textQuery, FILE_RESULTS_MAX + 1).map((f) => ({
         id: `${f.projectId}/${f.file}`,
@@ -213,34 +252,42 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
       if (fileItems.length > 0) out.push({ id: 'files', label: t('nextMenu.search.groupFiles'), items: fileItems });
 
       const archived = [
-        ...projects.filter((p) => p.archived && has(p.name)).map((p): Hit => ({
-          key: `arch-proj:${p.id}`,
-          label: p.name,
-          kindLabel: t('nextMenu.search.kindProject'),
-          href: `#/projects/${encodeURIComponent(p.id)}`,
-          run: () => go('projects', p.id),
-        })),
+        ...projects.filter((p) => p.archived).flatMap((p): Hit[] => {
+          const file = textQuery.length < 2 || has(p.name) ? undefined : (p.files ?? []).find((f) => typeof f?.name === 'string' && has(f.name));
+          return file || has(p.name) ? [projectHit(p, file?.name.normalize('NFC'))] : [];
+        }),
         ...chats.filter((c) => c.archived && chatMatches(c)).map(chatHit),
-      ].slice(0, MAX_ARCHIVED);
-      if (archived.length > 0) out.push({ id: 'archived', label: t('nextMenu.search.groupArchived'), items: archived });
+      ];
+      add('archived', t('nextMenu.search.groupArchived'), archived, MAX_ARCHIVED, (n) => t.plural('rail.moreArchived', n));
 
-      const isTruncated = !!chatAnswer?.truncated || !!fileAnswer?.truncated || foundFiles.length > FILE_RESULTS_MAX;
-      return [out, isTruncated];
+      return [out, foundFiles.length > FILE_RESULTS_MAX];
     }
 
-    const archivedTagChats = chats.filter((c) => c.archived && chatMatches(c)).slice(0, MAX_ARCHIVED).map(chatHit);
-    if (archivedTagChats.length > 0) out.push({ id: 'archived', label: t('nextMenu.search.groupArchived'), items: archivedTagChats });
+    add('archived', t('nextMenu.search.groupArchived'), chats.filter((c) => c.archived && chatMatches(c)).map(chatHit), MAX_ARCHIVED, (n) => t.plural('rail.moreArchived', n));
     return [out, false];
-  }, [q, textQuery, tagQuery, parsed.tags, chats, projects, tasks, hasTasks, facts, mailOn, novie, chatAnswer, fileAnswer, t, shell]);
+  }, [q, textQuery, tagQuery, parsed.tags, chats, projects, tasks, hasTasks, facts, mailOn, novie, chatAnswer, fileAnswer, more, t, shell]);
 
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [safeActive, flat.length]);
+
   const failures = [
-    workspaceError ? t('nextMenu.search.failedWorkspace') : null,
+    workspaceError ? (loaded ? workspaceError : t('nextMenu.search.failedWorkspace')) : null,
     chatAnswer?.failed ? t('nextMenu.search.failedChats') : null,
     fileAnswer?.failed ? t('nextMenu.search.failedFiles') : null,
   ].filter((x): x is string => x !== null);
 
+  const truncated = !!chatAnswer?.truncated || !!fileAnswer?.truncated || filesCut;
+  const shortQuery = cut ? `${q.slice(0, 40).replace(/[\uD800-\uDBFF]$/, '')}…` : query;
+  const archivedFiles = !pending && askFileText && !fileAnswer?.failed && projects.some((p) => p.archived && !!p.files?.length);
+
+  const choose = (item: Hit | undefined) => {
+    if (!item) return;
+    if (item.more) { item.run(); inputRef.current?.focus(); return; }
+    item.run();
+  };
   const retryFailed = () => {
     if (workspaceError && retryWorkspace) retryWorkspace();
     setAttempt((n) => n + 1);
@@ -270,11 +317,12 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown') { e.preventDefault(); setActive((safeActive + 1) % Math.max(1, flat.length)); }
                 else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((safeActive - 1 + flat.length) % Math.max(1, flat.length)); }
-                else if (e.key === 'Enter' && flat[safeActive]) { e.preventDefault(); flat[safeActive].run(); }
+                else if (e.key === 'Enter') { e.preventDefault(); choose(flat[safeActive]); }
               }}
             />
           </div>
         </div>
+        <p className="nx-row-meta" data-next-search-never-diary="">{t('nextMenu.search.neverDiary')}</p>
 
         <p className="nx-not-yet" data-next-search-not-yet="">
           {t(hasTasks ? 'nextMenu.search.notYet' : 'nextMenu.search.notYetWithTasks')}
@@ -292,18 +340,26 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
           </div>
         )}
 
-        {pending && <p className="nx-empty" role="status">{t('nextMenu.search.searching')}</p>}
+        {pending && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
 
         {!pending && q && flat.length === 0 && failures.length === 0 && (
           <p className="nx-empty" role="status" data-next-search-empty="">
-            {t('nextMenu.search.empty')}
+            {truncated
+              ? t('rail.noMatchPart', { query: shortQuery })
+              : cut
+                ? t('rail.noMatchCut', { count: SEARCH_MAX_QUERY })
+                : t('nextMenu.search.empty')}
           </p>
         )}
 
-        <div id="next-search-results" role="listbox" aria-label={t('nextMenu.search.title')}>
+        {flat.length === 0 && archivedFiles && (
+          <p className="nx-empty" role="status" data-next-search-archived-skipped="">{t('rail.archivedFilesSkipped')}</p>
+        )}
+
+        <div id="next-search-results" ref={listRef} role="listbox" aria-label={t('nextMenu.search.title')}>
           {groups.map((g) => (
-            <section key={g.id} role="group" aria-label={g.label}>
-              <h2 className="nx-heading">{g.label}</h2>
+            <div key={g.id} role="group" aria-label={g.label}>
+              <div className="nx-menu-cat">{g.label}</div>
               <div className="nx-group">
                 {g.items.map((item) => {
                   cursor += 1;
@@ -333,7 +389,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                         e.preventDefault();
-                        item.run();
+                        choose(item);
                       }}
                     >
                       {inner}
@@ -348,18 +404,19 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
                       className="nx-row"
                       data-next-search-hit={item.key}
                       onMouseMove={() => setActive(mine)}
-                      onClick={item.run}
+                      onMouseDown={item.more ? (e) => e.preventDefault() : undefined}
+                      onClick={() => choose(item)}
                     >
                       {inner}
                     </button>
                   );
                 })}
               </div>
-            </section>
+            </div>
           ))}
         </div>
 
-        {(truncated || cut) && (
+        {flat.length > 0 && (truncated || cut) && (
           <p className="nx-empty" role="status">
             {cut ? t('rail.searchCut', { count: SEARCH_MAX_QUERY }) : t('nextMenu.search.truncated')}
           </p>
