@@ -114,7 +114,7 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
           {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
           <div className="nxt-cols">
             {GROUPS.filter((g) => g !== 'done').map((g) => (
-              <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} more={g === 'waiting' && !words ? <NotYet name="line" what={t('nextTasks.not.line')} /> : undefined} />
+              <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} more={list && g === 'waiting' && !words ? <NotYet name="line" what={t('nextTasks.not.line')} /> : undefined} />
             ))}
             {!words && !beside && <Schedules />}
             <Group name="done" rows={rows} at={at} now={lost ? null : now} go={go} />
