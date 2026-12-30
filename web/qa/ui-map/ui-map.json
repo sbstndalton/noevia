@@ -621,6 +621,15 @@
   "next/tasks/Chip.tsx": {
    "place": "Tasks"
   },
+  "next/diary/DiaryBox.tsx": {
+   "place": "Diary > the box"
+  },
+  "next/chat/HerFoot.tsx": {
+   "place": "Her screen, What she made > at the message box: the way to the talk"
+  },
+  "next/menu/made/AllSheMade.tsx": {
+   "place": "Menu > What she made > all her files"
+  },
   "next/WaitingChip.tsx": {
    "place": "Header, at its end"
   }
