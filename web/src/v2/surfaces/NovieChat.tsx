@@ -481,7 +481,8 @@ function Talk({ state, tab, name, awayAt, side, covered, beneath }: { state: Nov
               <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
-          <DoingSaid state={state} tab={tab} />
+          {/* Under the log it is silent: that has a quiet line of its own. */}
+          {!beneath && <DoingSaid state={state} tab={tab} />}
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
           {card && !covered && <Ask key={card.request} card={card} state={state} tab={tab} />}

@@ -39,7 +39,7 @@ export function useLogPlace(log: LogStore, side: boolean, asks: Behind): LogPlac
 function runningWords(state: NovieLogState, t: T): string {
   const { running } = state;
   if (!running) return '';
-  const count = countOf(running), kinds = LOG_KINDS.filter((k) => running[k] > 0).map((k) => (k === 'private' ? t('novie.log.n.private') : t.plural(`novie.log.n.${k}`, running[k])));
+  const count = countOf(running), kinds = LOG_KINDS.filter((k) => running[k] > 0).map((k) => t.plural(`novie.log.n.${k}`, running[k]));
   return count ? t('novie.log.now', { running: t.plural('novie.log.running', count), kinds: kinds.join(', ') }) : '';
 }
 

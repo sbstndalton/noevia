@@ -172,10 +172,16 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'GET /log') {
       if (!pass) { locked(); return; }
-      const lines = await all({ do: 'log', pass, ...(query.get('before') ? { before: query.get('before') } : {}) });
-      if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
-      const bare = ({ event, ...x }) => x;
-      said(200, { running: bare(lines[0]), entries: lines.filter((l) => l.event === 'entry').map(bare), older: lines.at(-1).event === 'end' ? lines.at(-2).older : lines.at(-1).older });
+      // As log.rs does it: nothing of her private time, and a page is filled up from the ones behind it.
+      let running = null, before = query.get('before'); const entries = [];
+      do {
+        const lines = await all({ do: 'log', pass, ...(before ? { before } : {}) });
+        if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
+        if (!running) { const { event, private: hers, ...counts } = lines[0]; running = counts; }
+        entries.push(...lines.filter((l) => l.event === 'entry' && l.kind !== 'private').map(({ event, ...x }) => x));
+        before = lines.find((l) => l.event === 'page').older;
+      } while (before && entries.length <= 100);
+      said(200, { running, entries: entries.slice(0, 100), older: entries.length > 100 ? entries[99].entry : null });
       return;
     }
     if (route === 'POST /password') {

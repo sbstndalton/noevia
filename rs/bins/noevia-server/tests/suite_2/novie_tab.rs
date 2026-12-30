@@ -3399,12 +3399,12 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
 
     let words = format!("sorting {MARKER} ideas <b>x</b>");
     let mut entries = vec![
-        json!({"entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "open": true}),
         json!({"entry": "e_chat000001", "kind": "chat", "at": "2026-12-28T22:08:41Z", "open": true, "line": words}),
     ];
     entries.extend((0..130).map(|n| json!({"entry": format!("e_{n:010}"), "kind": "job", "at": "2026-12-28T21:30:02Z", "seconds": n, "end": "done"})));
     door.set(json!({"log": {"number": 17, "entries": entries}}));
-    assert_eq!(him.get("/status").await.json()["log"], json!(17));
+    let number = shown_number(&door, &him).await;
+    assert_ne!(number, 17, "not the door's own");
 
     let first = him.get("/log").await;
     assert_eq!(first.status, 200);
@@ -3413,17 +3413,13 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
     let page = first.json();
     assert_eq!(
         page["running"],
-        json!({"heartbeat": 0, "chat": 1, "helper": 0, "job": 0, "private": 1})
+        json!({"heartbeat": 0, "chat": 1, "helper": 0, "job": 0})
     );
-    assert_eq!(
-        page["entries"][0],
-        json!({"entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z"})
-    );
-    assert_eq!(page["entries"][1]["line"], json!(words));
+    assert_eq!(page["entries"][0]["line"], json!(words));
     assert_eq!(page["entries"].as_array().unwrap().len(), 100);
     let older = page["older"].as_str().unwrap();
     let rest = him.get(&format!("/log?before={older}")).await.json();
-    assert_eq!(rest["entries"].as_array().unwrap().len(), 32);
+    assert_eq!(rest["entries"].as_array().unwrap().len(), 31);
     assert_eq!(rest["older"], Value::Null);
 
     // Nothing else can be asked, and nobody without his pass.
@@ -3457,8 +3453,7 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
         json!({"event": "running", "heartbeat": 0, "chat": 0, "helper": 0, "job": 0, "private": 1});
     let last = json!({"event": "page", "older": null});
     for told in [
-        json!({"event": "entry", "entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "line": MARKER}),
-        json!({"event": "entry", "entry": "e_private001", "kind": "private", "at": "2026-12-28T22:10:00Z", "end": "done"}),
+        json!({"event": "entry", "entry": "e_heart00001", "kind": "chat", "at": MARKER}),
         json!({"event": "entry", "entry": "e_private001", "kind": "dream", "at": "2026-12-28T22:10:00Z"}),
         json!({"event": "entry", "entry": "e_private001", "kind": "chat", "at": "2026-12-28T22:10:00Z", "line": "x".repeat(81)}),
     ] {
@@ -3478,6 +3473,109 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
         let found = files_with(data.path().to_owned(), word);
         assert!(found.is_empty(), "{word}: {found:?}");
     }
+}
+
+/// The number of the log in `status`, once the server has read the lines anew: the door's own must be another one than before.
+async fn shown_number(door: &Door, him: &Him) -> u64 {
+    let asked = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "log").count()
+    };
+    let before = asked();
+    him.get("/status").await;
+    let (mut seen, mut still) = (before, 0);
+    for _ in 0..600 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let now = asked();
+        still = if now == seen { still + 1 } else { 0 };
+        seen = now;
+        if seen > before && still >= 12 {
+            return him.get("/status").await.json()["log"].as_u64().unwrap();
+        }
+    }
+    panic!("the lines are not read anew");
+}
+/// Every answer about her log a page can get, down to the last line, byte for byte.
+async fn whole_log(him: &Him) -> Vec<String> {
+    let (mut all, mut path) = (Vec::new(), "/log".to_owned());
+    loop {
+        let said = him.get(&path).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        let older = said.json()["older"].as_str().map(str::to_owned);
+        all.push(said.text);
+        match older {
+            Some(mark) => path = format!("/log?before={mark}"),
+            None => return all,
+        }
+    }
+}
+
+/// Her private time never shows, not even as a number (her word). A door that still tells of it, and one that never had any: the page gets
+/// the same bytes from both, now, page after page, and in the number that says that something has changed.
+#[tokio::test]
+async fn her_private_time_cannot_be_told_from_none() {
+    let (_a, telling, him) = tab().await;
+    let (_b, silent, other) = tab().await;
+    let line = |n: usize| {
+        let running = n % 97 == 0;
+        let mut e = json!({"entry": format!("e_{n:010}"), "kind": if n % 3 == 0 { "chat" } else { "job" }, "at": "2026-12-28T21:30:02Z"});
+        if running {
+            e["open"] = json!(true);
+        } else {
+            (e["seconds"], e["end"]) = (json!(n), json!("done"));
+        }
+        e
+    };
+    let hers = |n: usize, more: Value| {
+        let mut e = json!({"entry": format!("e_private{n:03}"), "kind": "private", "at": "2026-12-28T21:30:02Z"});
+        for (k, v) in more.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        e
+    };
+    let many = |n: usize| (0..n).map(|i| hers(i, json!({"seconds": 60}))).collect::<Vec<_>>();
+    let lines = |n: usize| (0..n).map(line).collect::<Vec<_>>();
+    let with = |n: usize, at: usize, more: Vec<Value>| {
+        let mut all = lines(n);
+        all.splice(at..at, more);
+        all
+    };
+    let cases = [
+        ("now", with(3, 0, vec![hers(1, json!({"open": true}))]), lines(3)),
+        ("yesterday, the last of all", with(3, 3, vec![hers(1, json!({"seconds": 1500}))]), lines(3)),
+        ("in the middle of a page", with(250, 50, many(3)), lines(250)),
+        ("where a page ends", with(250, 99, many(2)), lines(250)),
+        ("the only one behind a full page", with(100, 100, many(1)), lines(100)),
+        ("more than a page of it", with(150, 40, many(230)), lines(150)),
+        ("nothing else", many(130), vec![]),
+        ("one that says too much", with(3, 1, vec![hers(1, json!({"end": "done", "line": MARKER.repeat(40), "at": "?"}))]), lines(3)),
+    ];
+    for (n, (why, tells, plain)) in cases.into_iter().enumerate() {
+        // The door's own number is higher, as every private line has made it.
+        telling.set(json!({"log": {"number": 900 + 7 * n, "entries": tells}}));
+        silent.set(json!({"log": {"number": 1 + n, "entries": plain}}));
+        let (a, b) = (whole_log(&him).await, whole_log(&other).await);
+        assert_eq!(a, b, "{why}");
+        assert!(!a.concat().contains("private"), "{why}");
+        assert_eq!(shown_number(&telling, &him).await, shown_number(&silent, &other).await, "{why}");
+    }
+    // It begins, goes on and ends: for the page nothing has happened.
+    let mut number = 5000;
+    let mut said = Vec::new();
+    for more in [json!(null), json!({"open": true}), json!({"seconds": 5400})] {
+        let own = if more.is_null() { vec![] } else { vec![hers(1, more)] };
+        number += 1;
+        telling.set(json!({"log": {"number": number, "entries": with(3, 0, own)}}));
+        said.push((shown_number(&telling, &him).await, whole_log(&him).await));
+    }
+    assert!(said.iter().all(|s| *s == said[0]));
+    // Any other line is another number, also far down.
+    let mut changed = lines(450);
+    telling.set(json!({"log": {"number": 6000, "entries": changed}}));
+    let before = shown_number(&telling, &him).await;
+    changed[440]["end"] = json!("failed");
+    telling.set(json!({"log": {"number": 6001, "entries": changed}}));
+    assert_ne!(shown_number(&telling, &him).await, before);
 }
 
 /// Whose line it is: told to the page, kept through his change, and nobody but her ticks one of hers. An older door loses nothing.

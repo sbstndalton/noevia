@@ -903,14 +903,17 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
-    /// How many run now, by kind; checked in `log.rs` with the lines that follow it (Section 17).
+    /// How many run now, by kind; checked in `log.rs` with the lines that follow it (Section 17). An older door also counts her private
+    /// time here: that isn't read.
     Running {
         heartbeat: u16,
         chat: u16,
         helper: u16,
         job: u16,
-        private: u16,
     },
+    /// A line of her log about her private time, as an older door sends it. Nothing of it is kept, whatever else it says ([`Lines::next`]).
+    #[serde(skip)]
+    Hers,
     /// One line of her live log. While it runs it has no length and no end.
     Entry {
         entry: EntryId,
@@ -1106,6 +1109,7 @@ impl Event {
             | Event::Piece { .. }
             | Event::Page { .. }
             | Event::Running { .. }
+            | Event::Hers
             | Event::Entry { .. }
             | Event::State { .. }
             | Event::Seen { .. }
@@ -1416,6 +1420,15 @@ struct Head {
     id: Option<String>,
     n: u64,
     event: Option<String>,
+    #[serde(default)]
+    kind: Option<Value>,
+}
+
+impl Head {
+    fn hers(&self) -> bool {
+        self.event.as_deref() == Some("entry")
+            && self.kind.as_ref().and_then(Value::as_str) == Some("private")
+    }
 }
 
 /// Reads the answer to one request: whole lines, for this request, in order, each an [`Event`].
@@ -1454,6 +1467,8 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
                 return Err(Refusal::Update);
             }
             let event = match serde_json::from_slice(&self.line) {
+                // Before anything of it is looked at: also one that is wrong must not be told apart from none.
+                _ if head.hers() => Event::Hers,
                 Ok(event) => event,
                 // Only a passing line beside her answer. One that can't be read is left out, and the answer goes on.
                 Err(_) if head.event.as_deref() == Some("step") => Event::Unknown,

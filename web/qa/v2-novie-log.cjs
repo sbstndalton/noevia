@@ -110,6 +110,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   check(await page.locator('[data-novie-log-now] li').count() === 2 && /2/.test(await page.locator('[data-novie-log-line]').innerText()), `${name}: two run, and the line says so`);
   const cut = await cutIn(page);
   check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
+  check(await page.locator(`[data-line="${id(17)}"]`).count() === 0 && await page.locator(`[data-line="${id(18)}"]`).count() === 1, `${name}: nothing stands for her private time`);
   const broken = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row small')].filter((x) => x.getBoundingClientRect().height > 24).map((x) => x.textContent)); check(!broken.length, `${name}: a length stays in one piece`, broken.join(' | '));
   const off = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row')].filter((r) => { const p = r.querySelector('p').getBoundingClientRect(), x = r.querySelector('small')?.getBoundingClientRect(); return x?.width && x.left < p.left + 40 && Math.abs(x.left - p.left) > 1; }).length); check(!off, `${name}: a length on a line of its own begins where the words do`, String(off));
   const column = await page.evaluate(() => { const row = document.querySelector('.nt-log-row'), at = document.createRange(); at.selectNodeContents(row.querySelector('time')); return row.querySelector('p').getBoundingClientRect().left - at.getBoundingClientRect().right; }); check(column >= 4 && column <= 24, `${name}: the words stand close to the time`, String(column));

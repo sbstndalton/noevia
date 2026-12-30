@@ -1,11 +1,11 @@
 // Her live log (server: rs/bins/noevia-server/src/novie_tab/log.rs, FORMAT.md section 17): what she does, one line a turn, newest first. `status` carries a number that differs whenever
 // something changed; then what is here is asked for again, from the first line down. Everything is in memory only and gone with the unlock.
-// - Private wins at once and for good: the old words of such a line go from here too, and an answer that was on its way longer never brings them back.
+// - Of her private time nothing comes here, not even a number: the server takes it out (log.rs). A line that turns private is one that her door no longer names, and goes.
 // - The page never makes a subject itself, and says that something runs only while her door says so.
 import { useSyncExternalStore } from 'react';
 
-export type LogKind = 'heartbeat' | 'chat' | 'helper' | 'job' | 'private';
-export const LOG_KINDS: readonly LogKind[] = ['heartbeat', 'chat', 'helper', 'job', 'private'];
+export type LogKind = 'heartbeat' | 'chat' | 'helper' | 'job';
+export const LOG_KINDS: readonly LogKind[] = ['heartbeat', 'chat', 'helper', 'job'];
 export interface LogEntry { entry: string; kind: LogKind; at: string; /** Not while it runs. */ seconds?: number; end?: 'done' | 'stopped' | 'failed'; /** Her own words, or the name of a job. */ line?: string }
 export type Running = Record<LogKind, number>;
 interface LogPage { running: Running; entries: LogEntry[]; older: string | null }
@@ -41,13 +41,14 @@ export interface LogDeps {
 
 /** While it is open. */
 const OPEN_MS = 5000;
+/** The server looks as far down for a change (HELD in log.rs). */
 export const MOST_ROWS = 500;
 const START: NovieLogState = { able: false, open: false, running: null, rows: [], older: null, loadingOlder: false, full: false, lost: false, seenAt: null };
-const NONE: Running = { heartbeat: 0, chat: 0, helper: 0, job: 0, private: 0 };
+const NONE: Running = { heartbeat: 0, chat: 0, helper: 0, job: 0 };
 
 const ENTRY = /^e_[a-z0-9]{10}$/, ENDS = new Set<unknown>(['done', 'stopped', 'failed']), KINDS = new Set<unknown>(LOG_KINDS);
 const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
-/** The server has checked it; what this page can't use is no answer all the same, and of private time never more than its length is taken over. */
+/** The server has checked it; what this page can't use is no answer all the same. */
 export function readLog(raw: unknown): LogPage | null {
   const page = raw as Partial<LogPage> | null;
   if (!page || typeof page !== 'object' || !Array.isArray(page.entries) || page.entries.length > 100 || !page.running || !(page.older === null || typeof page.older === 'string')) return null;
@@ -57,12 +58,12 @@ export function readLog(raw: unknown): LogPage | null {
   for (const e of page.entries as Partial<LogEntry>[]) {
     if (typeof e?.entry !== 'string' || !ENTRY.test(e.entry) || seen.has(e.entry) || !KINDS.has(e.kind) || typeof e.at !== 'string' || Number.isNaN(Date.parse(e.at))) return null;
     seen.add(e.entry);
-    entries.push({ entry: e.entry, kind: e.kind!, at: e.at, ...(whole(e.seconds) ? { seconds: e.seconds } : {}), ...(e.kind !== 'private' && ENDS.has(e.end) ? { end: e.end } : {}), ...(e.kind !== 'private' && typeof e.line === 'string' && e.line.trim() ? { line: e.line } : {}) });
+    entries.push({ entry: e.entry, kind: e.kind!, at: e.at, ...(whole(e.seconds) ? { seconds: e.seconds } : {}), ...(ENDS.has(e.end) ? { end: e.end } : {}), ...(typeof e.line === 'string' && e.line.trim() ? { line: e.line } : {}) });
   }
   return { running, entries, older: page.older };
 }
 const isOver = (e: LogEntry): boolean => e.seconds !== undefined || e.end !== undefined;
-/** Which of the lines run: without a length and an end, and no more of a kind than her door says. (Private time that was cut off has neither, too.) */
+/** Which of the lines run: without a length and an end, and no more of a kind than her door says. */
 export function runsNow(rows: readonly LogEntry[], running: Running | null): Set<string> {
   const left = { ...(running ?? NONE) }, found = new Set<string>();
   for (const e of rows) if (!isOver(e) && left[e.kind] > 0) { left[e.kind] -= 1; found.add(e.entry); }
@@ -79,7 +80,6 @@ export class NovieLog {
   private toldAt = -Infinity;
   /** Counts up at every lock: an answer from before says nothing any more. */
   private round = 0;
-  private readonly privates = new Set<string>();
   private timer: (() => void) | null = null;
   constructor(private readonly deps: LogDeps) {}
 
@@ -99,7 +99,6 @@ export class NovieLog {
     this.round += 1;
     this.timer?.(); this.timer = null;
     this.line = Promise.resolve(); this.have = null; this.want = null; this.toldAt = -Infinity;
-    this.privates.clear();
     if (this.state !== START) this.set(START);
   }
 
@@ -158,7 +157,7 @@ export class NovieLog {
       for (;;) {
         if (over()) return;
         const ids = new Set(read.map((e) => e.entry));
-        read = [...read, ...page.entries.filter((e) => !ids.has(e.entry)).map(this.quiet)];
+        read = [...read, ...page.entries.filter((e) => !ids.has(e.entry))];
         // As far as the last line that was held, or past where it stood.
         const done = page.older === null || last === undefined || read.length >= most || read.some((e) => e.entry === last.entry) || Date.parse(read[read.length - 1]?.at ?? '') < Date.parse(last.at);
         if (done) {
@@ -188,12 +187,6 @@ export class NovieLog {
     const ids = new Set(read.map((e) => e.entry)), held = this.state.rows, end = Date.parse(read[read.length - 1]?.at ?? '');
     return held.slice(held.map((e) => ids.has(e.entry)).lastIndexOf(true) + 1).filter((e) => Date.parse(e.at) <= end);
   }
-  /** A line that was private once stays so, whatever an answer from before says. */
-  private readonly quiet = (e: LogEntry): LogEntry => {
-    if (e.kind === 'private') this.privates.add(e.entry);
-    else if (this.privates.has(e.entry)) return { entry: e.entry, kind: 'private', at: e.at, ...(e.seconds !== undefined ? { seconds: e.seconds } : {}) };
-    return e;
-  };
   private hold(rows: LogEntry[], older: string | null): void {
     const full = rows.length > MOST_ROWS || (rows.length === MOST_ROWS && older !== null);
     this.set({ rows: rows.slice(0, MOST_ROWS), older: full ? null : older, full });
@@ -204,7 +197,7 @@ export class NovieLog {
     const { round } = this;
     this.set({ loadingOlder: true });
     await this.run(async (over) => {
-      // Something changed while the answer was on its way: it may hold words that are private by now, and is asked for anew.
+      // Something changed while the answer was on its way: it may hold a line that is gone by now, and is asked for anew.
       for (let tries = 0; tries < 3; tries += 1) {
         const from = this.state.older, number = this.want;
         if (!from) return;
@@ -214,7 +207,7 @@ export class NovieLog {
         // An empty answer doesn't say that nothing is older: her door no longer keeps the line it was asked from. What is held is read again, and then asked from there.
         if (!page.entries.length) { await this.readAgain(over); if (over()) return; continue; }
         const ids = new Set(this.state.rows.map((e) => e.entry));
-        this.hold([...this.state.rows, ...page.entries.filter((e) => !ids.has(e.entry)).map(this.quiet)], page.older);
+        this.hold([...this.state.rows, ...page.entries.filter((e) => !ids.has(e.entry))], page.older);
         return;
       }
     });

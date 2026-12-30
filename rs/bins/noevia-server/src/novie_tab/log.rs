@@ -1,19 +1,30 @@
 //! Her live log on Novie's page (`GET /api/novie-tab/log`, Section 17): one line for each heartbeat, chat, helper and job.
 //!
 //! The door reads the lines and leaves out what doesn't belong to them; this module checks the closed shape once more
-//! and writes the answer from the checked types, so that nothing else can reach a browser. Private time has a beginning
-//! and a length and nothing more: a line that says more about it is refused, never passed on. No line, no count and no
+//! and writes the answer from the checked types, so that nothing else can reach a browser. No line, no count and no
 //! id is stored or logged here, and nothing with her words in it implements `Debug`.
+//!
+//! **Her private time never shows, not even as a number** (her word, Dec 29, 2026). An older door still sends lines about it.
+//! What the page gets is byte for byte what it would get from a door that never had them: a page is filled up from the ones
+//! behind it, the mark for the next is the last line that is shown, and the number in `status` is made from what is shown
+//! ([`number`]), because the door's own rises with her private time too.
 
 use super::door::{self, Ask, Event, Id, Pass, Refusal, Time};
 use super::things::PlainLine;
 use super::{bad_request, need, ok, place, Reply, Settings};
+use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Semaphore;
 
 /// The door gives at most this many lines a page.
 pub const MOST_ENTRIES: usize = 100;
+/// As many as a page holds (`MOST_ROWS` in novie-log.ts): what changes further down changes nothing he can see.
+const HELD: usize = 500;
+/// Her door keeps 2,000 lines. More pages than that are no log.
+const MOST_PAGES: usize = 25;
 /// The longest a line can say it took, as the door has it.
 const LONGEST: u64 = 10_000_000;
 /// A whole number that a page can hold exactly.
@@ -58,7 +69,6 @@ pub enum Doing {
     Chat,
     Helper,
     Job,
-    Private,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +98,6 @@ pub struct Running {
     pub chat: u16,
     pub helper: u16,
     pub job: u16,
-    pub private: u16,
 }
 
 #[derive(Clone, Serialize)]
@@ -108,18 +117,27 @@ struct Entry {
 struct Log {
     running: Running,
     entries: Vec<Entry>,
+    older: Option<EntryId>,
+}
+
+/// One page as the door gives it, without what is hers.
+struct Part {
+    running: Running,
+    entries: Vec<Entry>,
+    /// What the door wants for the next one. It can name a line of hers, so it is never passed on.
     older: Option<Id>,
+    /// The door gave no line at all.
+    bare: bool,
 }
 
 /// Exactly one `running`, first; at most 100 lines, none of them twice; exactly one `page`, last.
-fn checked(events: Vec<Event>) -> Result<Log, Refusal> {
+fn checked(events: Vec<Event>) -> Result<Part, Refusal> {
     let mut events = events.into_iter();
     let Some(Event::Running {
         heartbeat,
         chat,
         helper,
         job,
-        private,
     }) = events.next()
     else {
         return Err(Refusal::Odd);
@@ -129,11 +147,18 @@ fn checked(events: Vec<Event>) -> Result<Log, Refusal> {
         chat,
         helper,
         job,
-        private,
     };
-    let (mut entries, mut seen) = (Vec::new(), HashSet::new());
+    let (mut entries, mut seen, mut given) = (Vec::new(), HashSet::new(), 0);
     loop {
-        match events.next() {
+        let event = events.next();
+        if matches!(event, Some(Event::Hers | Event::Entry { .. })) {
+            given += 1;
+            if given > MOST_ENTRIES {
+                return Err(Refusal::Odd);
+            }
+        }
+        match event {
+            Some(Event::Hers) => {}
             Some(Event::Entry {
                 entry,
                 kind,
@@ -142,8 +167,7 @@ fn checked(events: Vec<Event>) -> Result<Log, Refusal> {
                 end,
                 line,
             }) => {
-                let tells = kind == Doing::Private && (end.is_some() || line.is_some());
-                if tells || entries.len() == MOST_ENTRIES || !seen.insert(entry.clone()) {
+                if !seen.insert(entry.clone()) {
                     return Err(Refusal::Odd);
                 }
                 entries.push(Entry {
@@ -156,15 +180,106 @@ fn checked(events: Vec<Event>) -> Result<Log, Refusal> {
                 });
             }
             Some(Event::Page { older }) if events.next().is_none() => {
-                return Ok(Log {
+                return Ok(Part {
                     running,
                     entries,
                     older,
+                    bare: given == 0,
                 });
             }
             _ => return Err(Refusal::Odd),
         }
     }
+}
+
+/// `want` lines from `before` on, and whether there are more: the door is asked until one more is there than is wanted, or no more come.
+async fn read(
+    settings: &Settings,
+    pass: &Pass,
+    before: Option<Id>,
+    want: usize,
+) -> Result<Log, Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let mut tries = 0;
+    'anew: loop {
+        tries += 1;
+        let (mut from, mut entries, mut seen) = (before.clone(), Vec::new(), HashSet::new());
+        let mut now = None;
+        for n in 0..MOST_PAGES {
+            let fields = match &from {
+                Some(before) => json!({"pass": pass.secret(), "before": before}),
+                None => json!({"pass": pass.secret()}),
+            };
+            let part = checked(door::once(settings, Ask::new("log", fields)).await?)?;
+            // Nothing behind a mark of a moment ago: the line it names has been taken back meanwhile.
+            if n > 0 && part.bare && tries < 3 {
+                continue 'anew;
+            }
+            let running = *now.get_or_insert(part.running);
+            entries.extend(
+                part.entries
+                    .into_iter()
+                    .filter(|e: &Entry| seen.insert(e.entry.clone())),
+            );
+            if entries.len() > want || part.older.is_none() {
+                let more = entries.len() > want;
+                entries.truncate(want);
+                let last = entries.last().map(|e| e.entry.clone());
+                return Ok(Log {
+                    running,
+                    entries,
+                    older: last.filter(|_| more),
+                });
+            }
+            from = part.older;
+        }
+        return Err(Refusal::Odd);
+    }
+}
+
+impl Log {
+    /// The same for the same lines, and another one for others.
+    fn number(&self) -> Change {
+        let whole = Sha256::digest(json!(self).to_string());
+        let first = whole.iter().take(8).fold(0, |n, b| (n << 8) | u64::from(*b));
+        Change(first % EXACT)
+    }
+}
+
+/// The door's number of the last look, and the one that the page was told for it.
+pub struct Shown {
+    told: Mutex<Option<(Change, Change)>>,
+    /// One look at a time.
+    busy: Arc<Semaphore>,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Shown {
+            told: Mutex::new(None),
+            busy: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+/// What `status` says instead of the door's own number, which also rises with her private time. Never waited for: another number of the
+/// door's lets the lines be read anew beside it, and the next `status` has the number of what is shown then.
+pub(super) fn number(settings: &Settings, pass: &Pass, said: Change) -> Change {
+    let told = settings.log.told.lock().ok().and_then(|t| *t);
+    if told.map(|t| t.0) != Some(said) {
+        if let Ok(turn) = Arc::clone(&settings.log.busy).try_acquire_owned() {
+            let (settings, pass) = (settings.clone(), pass.clone());
+            crate::egress::spawn_in_context(async move {
+                let _turn = turn;
+                if let Ok(log) = read(&settings, &pass, None, HELD).await {
+                    if let Ok(mut told) = settings.log.told.lock() {
+                        *told = Some((said, log.number()));
+                    }
+                }
+            });
+        }
+    }
+    told.map_or(Change(0), |t| t.1)
 }
 
 /// `GET /api/novie-tab/log`, with `before` for the lines before these.
@@ -178,13 +293,7 @@ pub async fn page(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply
         }
         _ => return Err(bad_request()),
     };
-    let _place = place(&settings.shorts).await?;
-    let fields = match before {
-        Some(before) => json!({"pass": pass.secret(), "before": before}),
-        None => json!({"pass": pass.secret()}),
-    };
-    let log = checked(door::once(settings, Ask::new("log", fields)).await?)?;
-    ok(json!(log))
+    ok(json!(read(settings, &pass, before, MOST_ENTRIES).await?))
 }
 
 #[cfg(test)]
@@ -194,7 +303,7 @@ mod tests {
     use serde_json::Value;
 
     fn running() -> Value {
-        json!({"event": "running", "heartbeat": 0, "chat": 1, "helper": 0, "job": 0, "private": 1})
+        json!({"event": "running", "heartbeat": 0, "chat": 1, "helper": 0, "job": 0})
     }
     fn entry(n: usize, more: Value) -> Value {
         let mut v = json!({"event": "entry", "entry": format!("e_{n:010}"), "kind": "chat", "at": "2026-12-28T22:08:41Z"});
@@ -209,24 +318,23 @@ mod tests {
     /// What the page gets, or nothing at all.
     fn told(lines: Vec<Value>) -> Option<Value> {
         let events: Result<Vec<Event>, _> = lines.into_iter().map(serde_json::from_value).collect();
-        checked(events.ok()?).ok().map(|log| json!(log))
+        let part = checked(events.ok()?).ok()?;
+        Some(json!({"running": part.running, "entries": part.entries, "older": part.older}))
     }
 
     #[test]
     fn the_lines_of_the_format_come_through_as_they_are_and_nothing_beside_them() {
         let log = told(vec![
             running(),
-            json!({"event": "entry", "entry": "e_q7m2x9k4ta", "kind": "private", "at": "2026-12-28T22:10:00Z", "chat": "t_1", "title": "x"}),
-            entry(1, json!({})),
+            entry(1, json!({"chat": "t_1", "title": "x"})),
             json!({"event": "entry", "entry": "e_k1j5h9g3fd", "kind": "heartbeat", "at": "2026-12-28T21:30:02Z", "seconds": 412, "end": "done", "line": "sorting ideas for the shop"}),
             json!({"event": "page", "older": "e_k1j5h9g3fd"}),
         ]);
         assert_eq!(
             log.unwrap(),
             json!({
-                "running": {"heartbeat": 0, "chat": 1, "helper": 0, "job": 0, "private": 1},
+                "running": {"heartbeat": 0, "chat": 1, "helper": 0, "job": 0},
                 "entries": [
-                    {"entry": "e_q7m2x9k4ta", "kind": "private", "at": "2026-12-28T22:10:00Z"},
                     {"entry": "e_0000000001", "kind": "chat", "at": "2026-12-28T22:08:41Z"},
                     {"entry": "e_k1j5h9g3fd", "kind": "heartbeat", "at": "2026-12-28T21:30:02Z", "seconds": 412, "end": "done", "line": "sorting ideas for the shop"}
                 ],
@@ -237,16 +345,15 @@ mod tests {
     }
 
     #[test]
-    fn private_time_that_says_more_than_its_length_is_refused_whole() {
-        let private = |more: Value| told(vec![running(), entry(1, more), last()]);
-        assert!(private(json!({"kind": "private", "seconds": 60})).is_some());
-        for more in [
-            json!({"kind": "private", "line": "a secret"}),
-            json!({"kind": "private", "end": "done"}),
-            json!({"kind": "private", "seconds": 60, "end": "failed", "line": "a secret"}),
-        ] {
-            assert!(private(more).is_none());
-        }
+    fn her_lines_count_for_the_size_of_a_page_and_for_nothing_else() {
+        let run: Event = serde_json::from_value(running()).unwrap();
+        let end: Event = serde_json::from_value(last()).unwrap();
+        let mut all = vec![run];
+        all.extend((0..100).map(|_| Event::Hers));
+        all.push(end);
+        let part = checked(all).ok().unwrap();
+        assert!(part.entries.is_empty() && !part.bare);
+        assert!(told(vec![running(), entry(1, json!({"kind": "private"})), last()]).is_none());
     }
 
     #[test]

@@ -109,6 +109,7 @@ pub struct Settings {
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
     made: Arc<Semaphore>,
+    log: Arc<log::Shown>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -153,6 +154,7 @@ impl Settings {
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
+            log: Arc::default(),
             urgent: Arc::new(Semaphore::new(URGENT)),
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
@@ -719,7 +721,9 @@ async fn challenge(app: &Arc<App>, event: Event, pressed: Purpose) -> Reply {
 
 async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     let _place = place(&settings.shorts).await?;
-    let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
+    let fields = pass
+        .as_ref()
+        .map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
         until,
@@ -763,8 +767,8 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
     }
-    if let (Some(log), Some(state)) = (log, state.as_object_mut()) {
-        state.insert("log".into(), json!(log));
+    if let (Some(log), Some(pass), Some(state)) = (log, &pass, state.as_object_mut()) {
+        state.insert("log".into(), json!(log::number(settings, pass, log)));
     }
     // An older door says none of these; then nothing about a password is offered.
     if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
