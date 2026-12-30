@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
+import { HeaderEnd } from './HeaderEnd';
 import { MenuButton } from './MenuButton';
 import { HeldHash } from './routes';
 import { useShell } from './shell-context';
@@ -99,7 +100,7 @@ function usePhoneBar(enabled: boolean) {
  */
 export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, runs, back, compose, ownHeading, headWidth = 'prose', calm, children }: Props) {
   const t = useT();
-  const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
+  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, one } = useShell();
   const bar = usePhoneBar(isMobile);
   // Null for the page you see; the address it is held at for one kept under Settings.
   const under = useContext(HeldHash) !== null;
@@ -121,7 +122,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
     if (!isMobile && !isTablet) panelButton.current?.focus();
   }, [inspectorOpen, isMobile, isTablet]);
 
-  const topbar = !isMobile && ownHeading ? null : (
+  const topbar = !isMobile && ownHeading ? (one?.end && <div className="one-corner print:hidden"><HeaderEnd /></div>) : (
     <header
       className="top print:hidden"
       data-head-width={isMobile ? undefined : headWidth}
@@ -159,7 +160,8 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
         </button>
       )}
       {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer its light is on Settings in the slim menu. */}
-      {isMobile && !calm && <QuickToggles />}
+      {isMobile && !calm && !one && <QuickToggles />}
+      <HeaderEnd />
     </header>
   );
 
@@ -170,7 +172,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   );
 
   return (
-    <div ref={bar.canvas} onScrollCapture={bar.onScrollCapture} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={bar.canvas} onScrollCapture={bar.onScrollCapture} className={cn('flex min-h-0 min-w-0 flex-1 flex-col', one && 'relative')}>
       {!desktopInspector && topbar}
       {preview && <PreviewNote>{preview}</PreviewNote>}
       {desktopInspector ? (

@@ -37,19 +37,19 @@ const press = async (d, el) => { await d.click(el); await settle(d); };
 test('all tasks: how many need him first and large, the groups in his order, upright bars beside words, and the box adds one and stays', async () => {
   await withDom(server, answers([...PLANS]), async (d) => {
     const m = madeUp(), { hers } = m; for (const x of ['Shelf', 'Old photos', 'Water plan', 'Folders', TITLE]) m.its.add(x); hers.is('Shelf', 'done', { result: 'It stands.' }); hers.ends('Old photos', 'Forty are sorted.'); hers.is('Water plan', 'failed', { why: 'model' }); hers.is('Folders', 'waiting', { why: 'asleep' }); hers.asks(TITLE, 'Which one first?', ['Lemon']);
-    const tab = await show(d, m); assert.equal(d.q('h1').textContent, '1 needs you'); assert.equal(d.q('.nxt-list').querySelectorAll('h1').length, 1);
-    assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep.*Not there yet: a waiting line/); assert.match(d.q('.nxt-under').textContent, /None is working/);
-    for (const r of d.qa('[data-task]')) { assert.ok(r.querySelector('.nxt-bar')); assert.ok(r.querySelector('small').textContent.trim(), 'a word beside each bar'); }
+    const tab = await show(d, m); assert.equal(d.q('.nxt-list h1').textContent, '1 needs you');
+    assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep.*Not there yet: a waiting line/); assert.match(d.q('.nx-subtitle').textContent, /None is working/);
+    for (const r of d.qa('[data-task]')) { assert.ok(r.querySelector('.nx-mark')); assert.ok(r.querySelector('small').textContent.trim(), 'a word beside each bar'); }
     assert.equal(d.qa('[data-not-yet] button, button [data-not-yet]').length, 0, 'what isn\'t there yet is no button');
     await d.setValue(d.q('textarea'), 'A packing list'); await press(d, d.q('[data-task-send]')); assert.equal(m.tasks().at(-1).title, 'A packing list'); assert.ok(d.q('.nxt-list')); assert.ok(d.qa('[data-task]').some((r) => /A packing list/.test(r.textContent))); tab.close();
   });
-  await withDom(server, answers(null), async (d) => { const m = madeUp(); await show(d, m); assert.equal(d.q('h1').textContent, 'Nothing needs you'); assert.ok(d.q('[data-task-none]')); assert.ok(!d.q('[data-task-group=schedule]'), 'no schedules on this server: no such group'); });
+  await withDom(server, answers(null), async (d) => { const m = madeUp(); await show(d, m); assert.equal(d.q('.nxt-list h1').textContent, 'Nothing needs you'); assert.ok(d.q('[data-task-none]')); assert.ok(!d.q('[data-task-group=schedule]'), 'no schedules on this server: no such group'); });
 });
 
 test('one task: which of how many and Next, its question first, "You find out" sends just that, and what the server can\'t do says so', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'On Mondays.'); m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil', 'Mint', 'None'], 'I looked.');
-    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('[data-next-all]')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
+    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('.back-btn')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
     const ask = d.q('[data-task-question]'); assert.equal(ask.querySelector('h2').textContent, 'Which one first?'); assert.equal(d.qa('[data-task-choice]').length, 3); assert.equal(d.q('[data-task-more-choices]').textContent, 'None'); assert.match(ask.querySelector('[data-not-yet=later]').textContent, /Not there yet: “Not yet”/);
     assert.ok(ask.compareDocumentPosition(d.q('.nk-record')) & 4, 'the question before what was said'); await press(d, d.q('[data-task-find-out]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['You find out', undefined, 1]]); assert.equal(m.posts.some((x) => x.p === '/approval'), false);
     assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.deepEqual(d.qa('[data-next-task] [data-not-yet]').map((x) => x.dataset.notYet), ['steps', 'crew', 'join']); assert.ok(!d.q('[data-next-task] textarea'), 'no box that would do nothing'); assert.doesNotMatch(d.q('[data-next-task]').textContent, /\d of \d steps|step \d/i);
@@ -66,8 +66,8 @@ test('F: a command of this task stands here with the same guarded card, and noth
 
 test('locked, out of reach, not kept here: each its own words, never "nothing needs you"', async () => {
   await withDom(server, answers(null), async (d) => {
-    const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('h1').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
-    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'locked'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off'); tab.close();
+    const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('.nxt-list h1').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
+    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-tasks]'), 'locked the frame stands in front'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off'); tab.close();
   });
 });
 

@@ -1,5 +1,5 @@
-// Tasks in the new front end (next/tasks/), British English: the source of every other language and the fallback for a key one lacks.
-export const EN_GB_NEXT_TASKS = {
+// NEXTTASKS strings, British English: the source of every other language and the fallback for a key one lacks.
+export const EN_GB_NEXTTASKS = {
   "nextTasks.title": "Tasks",
   "nextTasks.needs.one": "{count} needs you",
   "nextTasks.needs.other": "{count} need you",
@@ -8,8 +8,6 @@ export const EN_GB_NEXT_TASKS = {
   "nextTasks.working.other": "{count} are working",
   "nextTasks.idle": "None is working right now",
   "nextTasks.cantTell": "Can’t tell right now",
-  "nextTasks.locked": "Novie is locked",
-  "nextTasks.unlock": "Unlock in Chat",
   "nextTasks.add": "Add a task",
   "nextTasks.reply": "Reply to this task",
   "nextTasks.all": "All tasks",
@@ -47,4 +45,4 @@ export const EN_GB_NEXT_TASKS = {
   "nextTasks.s.lost": "The schedules can’t be loaded right now.",
   "nextTasks.s.failed": "That didn’t work.",
 };
-export type NextTasksKey = keyof typeof EN_GB_NEXT_TASKS;
+export type NextTasksKey = keyof typeof EN_GB_NEXTTASKS;

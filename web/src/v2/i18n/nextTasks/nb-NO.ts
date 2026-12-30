@@ -1,6 +1,6 @@
+// NEXTTASKS strings, nb-NO.
 import type { NextTasksKey } from './en-GB';
-
-export const NB_NO_NEXT_TASKS: Record<NextTasksKey, string> = {
+export const NB_NO_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.title": "Oppgaver",
   "nextTasks.needs.one": "{count} trenger deg",
   "nextTasks.needs.other": "{count} trenger deg",
@@ -9,8 +9,6 @@ export const NB_NO_NEXT_TASKS: Record<NextTasksKey, string> = {
   "nextTasks.working.other": "{count} pågår",
   "nextTasks.idle": "Ingen pågår nå",
   "nextTasks.cantTell": "Kan ikke si det nå",
-  "nextTasks.locked": "Novie er låst",
-  "nextTasks.unlock": "Lås opp i Chat",
   "nextTasks.add": "Legg til en oppgave",
   "nextTasks.reply": "Svar på denne oppgaven",
   "nextTasks.all": "Alle oppgaver",

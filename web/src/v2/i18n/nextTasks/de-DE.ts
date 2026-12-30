@@ -1,6 +1,6 @@
+// NEXTTASKS strings, de-DE.
 import type { NextTasksKey } from './en-GB';
-
-export const DE_DE_NEXT_TASKS: Record<NextTasksKey, string> = {
+export const DE_DE_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.title": "Aufgaben",
   "nextTasks.needs.one": "{count} braucht dich",
   "nextTasks.needs.other": "{count} brauchen dich",
@@ -9,8 +9,6 @@ export const DE_DE_NEXT_TASKS: Record<NextTasksKey, string> = {
   "nextTasks.working.other": "{count} laufen",
   "nextTasks.idle": "Gerade läuft keine",
   "nextTasks.cantTell": "Gerade nicht zu sagen",
-  "nextTasks.locked": "Novie ist gesperrt",
-  "nextTasks.unlock": "Im Chat entsperren",
   "nextTasks.add": "Aufgabe hinzufügen",
   "nextTasks.reply": "Auf diese Aufgabe antworten",
   "nextTasks.all": "Alle Aufgaben",

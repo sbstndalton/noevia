@@ -1,6 +1,6 @@
+// NEXTTASKS strings, nl-NL.
 import type { NextTasksKey } from './en-GB';
-
-export const NL_NL_NEXT_TASKS: Record<NextTasksKey, string> = {
+export const NL_NL_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.title": "Taken",
   "nextTasks.needs.one": "{count} heeft je nodig",
   "nextTasks.needs.other": "{count} hebben je nodig",
@@ -9,8 +9,6 @@ export const NL_NL_NEXT_TASKS: Record<NextTasksKey, string> = {
   "nextTasks.working.other": "{count} bezig",
   "nextTasks.idle": "Er is er nu geen bezig",
   "nextTasks.cantTell": "Nu niet te zeggen",
-  "nextTasks.locked": "Novie is vergrendeld",
-  "nextTasks.unlock": "Ontgrendelen in Chat",
   "nextTasks.add": "Taak toevoegen",
   "nextTasks.reply": "Op deze taak antwoorden",
   "nextTasks.all": "Alle taken",

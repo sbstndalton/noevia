@@ -32,15 +32,15 @@ export function Schedules() {
   });
   return (
     <section data-task-group="schedule" aria-label={t('nextTasks.g.schedule')}>
-      <h2>{t('nextTasks.g.schedule')}</h2>
-      <p className="nxt-under">{t('nextTasks.s.whose')}</p>
+      <h2 className="nx-heading">{t('nextTasks.g.schedule')}</h2>
+      <p className="nx-subtitle">{t('nextTasks.s.whose')}</p>
       {said.how === 'asking' && <p role="status">{t('common.loading')}</p>}
       {said.how === 'lost' && <p role="alert" data-schedules-lost="">{t('nextTasks.s.lost')} <HerButton kind="text" onClick={() => void load()}>{t('common.tryAgain')}</HerButton></p>}
       {said.list && said.list.length > 0 && (
-        <ul className="nxt-group">{said.list.map((s) => (
+        <ul className="nx-group">{said.list.map((s) => (
           <li key={s.id} className="nxt-planned" data-schedule={s.id} data-on={s.enabled ? '' : undefined}>
-            <b dir="auto">{s.title}</b><small>{s.description}{!s.enabled && ` · ${t('nextTasks.s.paused')}`}</small>
-            <div className="nxt-acts">
+            <b className="nx-row-title" dir="auto">{s.title}</b><small className="nx-row-meta">{s.description}{!s.enabled && ` · ${t('nextTasks.s.paused')}`}</small>
+            <div className="nx-actions">
               {s.kind === 'brief' && <HerButton kind="text" data-schedule-now="" disabled={!!busy} onClick={() => void run(s.id, async () => { await startBriefRun(); if (live.current) setRan(true); })}>{t('nextTasks.s.now')}</HerButton>}
               <HerButton kind="text" data-schedule-switch="" disabled={!!busy} onClick={() => void run(s.id, () => setAgentScheduleEnabled(s.id, !s.enabled))}>{t(s.enabled ? 'nextTasks.s.pause' : 'nextTasks.s.resume')}</HerButton>
               {removing === s.id
@@ -51,8 +51,8 @@ export function Schedules() {
         ))}</ul>
       )}
       {said.how === 'here' && (offer
-        ? <div className="nxt-ask" data-schedule-offer=""><p>{offer.confirm}</p><div className="nxt-acts"><HerButton kind="go" data-schedule-make="" disabled={!!busy} onClick={make}>{t('nextTasks.s.make')}</HerButton><HerButton kind="text" onClick={() => setOffer(null)}>{t('common.cancel')}</HerButton></div></div>
-        : <form className="nxt-plan" onSubmit={(e) => { e.preventDefault(); if (words.trim()) ask(); }}><input className="nxt-search" value={words} placeholder={t('nextTasks.s.add')} aria-label={t('nextTasks.s.add')} onChange={(e) => setWords(e.target.value)} />{words.trim() && <HerButton kind="pill" type="submit" data-schedule-ask="" disabled={!!busy}>{t('nextTasks.s.look')}</HerButton>}</form>)}
+        ? <div className="nx-card" data-schedule-offer=""><p>{offer.confirm}</p><div className="nx-actions"><HerButton kind="go" data-schedule-make="" disabled={!!busy} onClick={make}>{t('nextTasks.s.make')}</HerButton><HerButton kind="text" onClick={() => setOffer(null)}>{t('common.cancel')}</HerButton></div></div>
+        : <form className="nxt-plan" onSubmit={(e) => { e.preventDefault(); if (words.trim()) ask(); }}><input className="nx-box-input nxt-search" value={words} placeholder={t('nextTasks.s.add')} aria-label={t('nextTasks.s.add')} onChange={(e) => setWords(e.target.value)} />{words.trim() && <HerButton kind="pill" type="submit" data-schedule-ask="" disabled={!!busy}>{t('nextTasks.s.look')}</HerButton>}</form>)}
       <p role="status">{ran && t('nextTasks.s.started')}</p>
       <p role="alert">{why}</p>
     </section>

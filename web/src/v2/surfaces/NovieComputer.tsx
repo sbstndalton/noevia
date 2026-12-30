@@ -11,6 +11,7 @@ import { PASTE_MAX, takeOver, TOOLS, type Hand, type HandEnd, type HandState, ty
 import { watchScreen, type NoPicture, type ScreenState, type ScreenTools, type Watching } from '../data/novie-screen';
 import { useT } from '../i18n';
 import { formatTime } from '../i18n/format';
+import { HeaderEnd } from '../shell/HeaderEnd';
 import { MenuButton } from '../shell/MenuButton';
 import '../i18n/shell';
 import { TypeHere } from './NovieKeyboard';
@@ -154,6 +155,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
             {near ? <ZoomOut /> : <ZoomIn />} <span className="her-screen-word">{t(near ? 'shell.novieComputer.showAll' : 'shell.novieComputer.zoomIn')}</span>
           </Button>
         )}
+        <HeaderEnd />
       </header>
       <div ref={room} className="her-screen-room" style={shape} data-own-swipe="">
         <div className="her-screen-frame" style={frame} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}

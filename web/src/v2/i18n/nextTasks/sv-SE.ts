@@ -1,6 +1,6 @@
+// NEXTTASKS strings, sv-SE.
 import type { NextTasksKey } from './en-GB';
-
-export const SV_SE_NEXT_TASKS: Record<NextTasksKey, string> = {
+export const SV_SE_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.title": "Uppgifter",
   "nextTasks.needs.one": "{count} behöver dig",
   "nextTasks.needs.other": "{count} behöver dig",
@@ -9,8 +9,6 @@ export const SV_SE_NEXT_TASKS: Record<NextTasksKey, string> = {
   "nextTasks.working.other": "{count} pågår",
   "nextTasks.idle": "Ingen pågår just nu",
   "nextTasks.cantTell": "Går inte att säga just nu",
-  "nextTasks.locked": "Novie är låst",
-  "nextTasks.unlock": "Lås upp i Chat",
   "nextTasks.add": "Lägg till en uppgift",
   "nextTasks.reply": "Svara på den här uppgiften",
   "nextTasks.all": "Alla uppgifter",

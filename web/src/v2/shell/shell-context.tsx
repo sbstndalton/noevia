@@ -19,6 +19,8 @@ export interface ShellState {
   toggleEngineDrawer?: () => void;
   /** Phone: the current tab's menu, for the button in the page's bar. Unset on a computer and on a page without a menu. */
   phoneMenu?: { open: boolean; show: () => void };
+  /** The one navigation: what stands at the end of every header (HeaderEnd.tsx). Unset in today's look. */
+  one?: { end: 'settings' | 'back' | null; back: 'agent' | 'classic'; onEnd: () => void };
 }
 
 export const ShellContext = createContext<ShellState | null>(null);
