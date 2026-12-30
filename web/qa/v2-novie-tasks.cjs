@@ -94,11 +94,13 @@ const CASES = [];
 for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, how, async ({ page, door, go, shot, id, say, fits, asked }) => {
   // Her menu: the row, its number, and the list behind it.
   const menu = page.locator('[data-menu-button]').first(), row = page.locator('.nav-i').filter({ hasText: say.row }).first();
-  // 768 wide the narrow bar has no list of hers, so there he comes by the address.
-  const listed = await row.isVisible().catch(() => false) || await menu.isVisible().catch(() => false);
-  if (!listed) await go('#/agents/our-tasks'); else { if (!await row.isVisible()) await menu.click(); await row.waitFor({ timeout: 8000 }); await wait(300); }
-  if (listed) check((await row.locator('[data-task-count]').textContent()) === '3', `${name}: the row says how many wait: a question, a result, a failure`, await row.textContent()); await shot('1-menu');
-  if (listed) await row.click(); await page.locator(`${LIST} [data-task]`).first().waitFor({ timeout: 8000 }); await wait(400);
+  // Between 768 and 1023 her list starts away: "Novie" in the narrow bar, pressed once more on her talk, slides it out.
+  if (!await row.isVisible().catch(() => false)) {
+    if (await menu.isVisible().catch(() => false)) await menu.click(); else { await page.locator('[data-slim-menu] [data-mode="agent"]').click(); await page.locator('.second-menu[data-open]').waitFor({ timeout: 8000 }); }
+  }
+  await row.waitFor({ timeout: 8000 }); await wait(300);
+  check((await row.locator('[data-task-count]').textContent()) === '3', `${name}: the row says how many wait: a question, a result, a failure`, await row.textContent()); await shot('1-menu');
+  await row.click(); await page.locator(`${LIST} [data-task]`).first().waitFor({ timeout: 8000 }); await wait(400);
   check(new URL(page.url()).hash === '#/agents/our-tasks' && await page.locator(`${TALK}, [data-line]`).count() === 0, `${name}: the list stands in the place of the talk`);
   check((await page.locator('[data-task-group]').evaluateAll((all) => all.map((x) => x.dataset.taskGroup))).join() === 'needs_you,ready,failed,working,resting', `${name}: the groups in their order`);
   check(await page.locator(`[data-task="${await id(say.frost)}"] .nk-next`).evaluate((e, q) => e.textContent === q && e.scrollHeight <= e.clientHeight + 1, say.ask), `${name}: her question stands whole in the list`);
