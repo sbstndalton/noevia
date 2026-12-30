@@ -84,6 +84,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   // Her hour is over when its time has come: then her door is asked how she is, and until it has said so there is no word at the top.
   const hour = hourOf(state), slept = useStillAhead(hour, tab, () => void tab.hourOver()) === null && hour !== null;
+  // "Answering" only once she has begun, as below. Until her first sign the top says nothing: another message can be before his. The space keeps the line's height.
+  const answers = state.live?.began === false ? '\u00a0' : t('novie.answering');
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine')
@@ -91,8 +93,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.mood === 'away' ? t('novie.away')
     : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
-    : state.live && !state.live.asleepUntil ? t('novie.answering')
-    : slept && !state.card ? (tab.hourUnsaid() ? '\u00a0' : t(state.mood === 'asleep' ? 'novie.asleep' : state.mood === 'answering' ? 'novie.answering' : 'novie.here'))
+    : state.live && !state.live.asleepUntil ? answers
+    : slept && !state.card ? (tab.hourUnsaid() ? '\u00a0' : state.mood === 'answering' ? answers : t(state.mood === 'asleep' ? 'novie.asleep' : 'novie.here'))
     : !tab.sure() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
