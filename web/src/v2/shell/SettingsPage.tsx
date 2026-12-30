@@ -306,6 +306,8 @@ type PageProps = {
   layoutState: ReturnType<typeof useLayout>; modsState?: ReturnType<typeof useMods>; onResetUi: () => void;
   /** Desktop and tablet: drawn in a dialog over the page the person came from. */
   modal?: boolean;
+  /** Hosted inside the /next place side bar (SIDE.md): hide Settings' own sidebar/group list and show only the active section page. */
+  headless?: boolean;
 };
 
 /** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. The app always shows it as a dialog, on a phone as a sheet; without `modal` (tests that mount the page alone) it draws its own frame. Its words for the interface language
@@ -350,7 +352,7 @@ const ANCHOR_HOLD_MS = 4000;
 /** The person taking over: any of these ends a jump. */
 const TAKEOVER_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal }: PageProps) {
+function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal, headless = false }: PageProps) {
   const t = useT();
   const isMobile = useIsMobile();
   const fallbackMods = useMods();
@@ -406,8 +408,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   useEffect(() => { if (mail.known && !mail.failed && !mail.on) forgetMailReturn(); }, [mail.known, mail.failed, mail.on]);
   useEffect(() => { if (noMail && mail.known) window.location.replace('#/settings/providers'); }, [noMail, mail.known]);
 
-  // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.
-  const onList = isMobile && !resolved.groupId;
+  // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first. When `headless` (inside the /next side bar), always show the active section.
+  const onList = !headless && isMobile && !resolved.groupId;
   const activeGroup: SettingsGroupId = resolved.groupId ?? DEFAULT_SETTINGS_GROUP;
   // On a phone Layout and Mods have a row in the list and a page of their own; their address is `appearance#layout`, the one the old links lead to.
   const alone = isMobile && activeGroup === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === resolved.sectionId) ?? null : null;
@@ -770,9 +772,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   );
 
   const body = (
-    <div className="settings" data-settings-page="">
-      {isMobile ? searchBar : sidebar}
-      {onList && (
+    <div className={cn('settings', headless && 'settings-headless')} data-settings-page="">
+      {!headless && (isMobile ? searchBar : sidebar)}
+      {!headless && onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">
           <div role="group" data-settings-group="consolidated" className="snav-group">
             {matches.flatMap((m) => {
@@ -825,7 +827,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       )}
       {!onList && (
         // The whole page is the section here, title included, so an address for Layout lands on its title.
-        <div className={cn('sbody', isMobile && 'sbody-only')} data-settings-section={isMobile && activeGroup === 'appearance' ? settingsSlug(phonePage) : undefined}>
+        <div className={cn('sbody', (isMobile || headless) && 'sbody-only')} data-settings-section={isMobile && activeGroup === 'appearance' ? settingsSlug(phonePage) : undefined}>
           <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
             <div className="flex flex-col gap-1">
               <h1 ref={heading} tabIndex={-1} className="outline-none">{pageTitle}</h1>
