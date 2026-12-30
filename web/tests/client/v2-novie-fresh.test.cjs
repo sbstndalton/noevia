@@ -62,8 +62,8 @@ test('3: one entry is one action: the word goes with it, is gone at once, and a 
   assert.equal(p.anywhere(), false, 'gone while nobody has answered yet');
   assert.ok(p.box(), 'and nothing looks done');
   assert.equal(d.q('[data-novie-fresh-send]').disabled, true);
-  await p.enter();
-  assert.equal(p.it.sent.length, 1, 'no second one meanwhile');
+  await d.act(async () => { p.fresh.type('fresh', WORD); }); await p.enter();
+  assert.deepEqual([p.it.sent.length, p.fresh.typed()], [1, ''], 'no second one meanwhile, and nothing is taken in');
   await d.act(async () => { done(); await tick(); });
   assert.equal(!!p.box(), false);
   await p.open(); await p.enter();
@@ -86,6 +86,14 @@ test('3: another question while he types empties and closes the box, and nothing
   await d.act(async () => { late(); await tick(); });
   assert.equal(p.why(), null);
   assert.ok(d.q('[data-novie-pause]'), 'but the pause counts everywhere');
+  // Nor does a yes for it take away what he types for the new one.
+  p.it.ends = 0; await p.again();
+  let yes;
+  p.it.answer = () => new Promise((r) => { yes = r; });
+  await p.type(); await p.enter();
+  await p.again({ of: 'q_3' }); await p.open(); await p.type();
+  await d.act(async () => { yes(); await tick(); });
+  assert.deepEqual([!!p.box(), p.box()?.value], [true, WORD]);
 }));
 
 test('3: before he has read it to its end, or after its time, Enter sends nothing either', () => withDom(server, {}, async (d) => {
@@ -125,6 +133,9 @@ test('9: a wrong one says that nothing was done, and its pause holds in every pl
   assert.match(d.q('[data-novie-pause]').textContent, /0:30/);
   await p.type(); await p.enter();
   assert.equal(p.it.sent.length, 1, 'nothing is sent meanwhile');
+  // Not by another way than the button either.
+  assert.equal(await p.fresh.enter(async () => { p.it.sent.push('past it'); }), false);
+  assert.equal(p.it.sent.length, 1);
   // Another place on the same page.
   await p.again({ what: 'known', of: 's_1' });
   assert.equal(!!p.box(), false);

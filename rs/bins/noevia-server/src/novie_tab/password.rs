@@ -240,9 +240,8 @@ async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool 
     let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
     let host = headers.get(HOST).and_then(|v| v.to_str().ok());
     let host = host.map(str::to_owned);
-    let asked = tokio::task::spawn_blocking(move || {
-        layer.typed_here_blocking(&creds, host.as_deref())
-    });
+    let asked =
+        tokio::task::spawn_blocking(move || layer.typed_here_blocking(&creds, host.as_deref()));
     matches!(asked.await, Ok(Ok(true)))
 }
 
@@ -483,9 +482,12 @@ mod tests {
     #[test]
     fn it_stands_in_the_line_to_the_door_as_any_other_field() {
         for word in ["\"\\ \u{1} \u{fc}\u{1f511}", "plain"] {
-            let ask =
-                Ask::with_secrets("password", json!({"step": "set", "pass": "p"}), &[("password", word)])
-                    .unwrap();
+            let ask = Ask::with_secrets(
+                "password",
+                json!({"step": "set", "pass": "p"}),
+                &[("password", word)],
+            )
+            .unwrap();
             let want = json!({"v": 1, "id": ask.id, "do": "password", "step": "set", "pass": "p", "password": word});
             assert_eq!(ask.body(), want);
         }

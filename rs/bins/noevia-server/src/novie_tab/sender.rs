@@ -74,11 +74,19 @@ mod tests {
         let one = at(true, "198.51.100.7").unwrap();
         assert_eq!(one.len(), 43);
         assert_eq!(at(true, "198.51.100.7").unwrap(), one);
-        assert_eq!(at(true, "203.0.113.9, 198.51.100.7").unwrap(), one, "the proxy's own entry counts");
+        assert_eq!(
+            at(true, "203.0.113.9, 198.51.100.7").unwrap(),
+            one,
+            "the proxy's own entry counts"
+        );
         assert_ne!(at(true, "198.51.100.8").unwrap(), one);
         assert_eq!(at(true, "::ffff:198.51.100.7").unwrap(), one);
         let house = at(true, "2001:db8:1:2::3").unwrap();
-        assert_eq!(at(true, "2001:db8:1:2:ffff::9").unwrap(), house, "one house, one sender");
+        assert_eq!(
+            at(true, "2001:db8:1:2:ffff::9").unwrap(),
+            house,
+            "one house, one sender"
+        );
         assert_ne!(at(true, "2001:db8:1:3::3").unwrap(), house);
     }
 

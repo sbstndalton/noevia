@@ -1290,7 +1290,10 @@ impl Ask {
         let Ask { id, line } = Ask::new(what, fields);
         let start = line.strip_suffix(b"}\n")?;
         // Room for all of it from the start: a buffer that grows would leave a copy behind.
-        let room: usize = secrets.iter().map(|(k, s)| k.len() + 32 + s.len() * 6).sum();
+        let room: usize = secrets
+            .iter()
+            .map(|(k, s)| k.len() + 32 + s.len() * 6)
+            .sum();
         let mut whole = Zeroizing::new(Vec::with_capacity(line.len() + room));
         whole.extend_from_slice(start);
         for (name, secret) in secrets {

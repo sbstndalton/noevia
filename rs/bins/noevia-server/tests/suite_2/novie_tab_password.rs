@@ -510,7 +510,9 @@ async fn what_the_door_takes_a_typed_password_for() {
         "a new door that can do nothing of it just now"
     );
     door.set(json!({"does": null}));
-    assert!(him.get("/status").await.json()["password"].get("does").is_none());
+    assert!(him.get("/status").await.json()["password"]
+        .get("does")
+        .is_none());
     // A word this version doesn't know is left out, and hides none of the others.
     door.set(json!({"does": ["diary", "moonwalk", "sessions", 7]}));
     let mut said = vec![];
@@ -556,10 +558,16 @@ async fn changing_it_without_a_passkey_needs_the_old_one() {
     assert_eq!(code(&there.post("/password", noevias).await).0, 422);
     let done = there.post("/password", with(WORD)).await;
     assert_eq!(done.json(), json!({"set": true}), "{}", done.text);
-    assert_eq!(there.get("/status").await.json(), json!({"unlocked": false}));
+    assert_eq!(
+        there.get("/status").await.json(),
+        json!({"unlocked": false})
+    );
     let heard = heard(&door, "set");
     let last = heard.last().unwrap();
-    assert_eq!((&last["old"], &last["password"]), (&json!(WORD), &json!(next)));
+    assert_eq!(
+        (&last["old"], &last["password"]),
+        (&json!(WORD), &json!(next))
+    );
 }
 
 /// The recovery code opens her as the password does, also when nothing else of it is to be had.
@@ -578,7 +586,12 @@ async fn the_recovery_code_opens_her() {
     let wrong = new.post("/password", by("4K7M-PQ2R-MADE-0001")).await;
     assert_eq!(code(&wrong), (403, "wrong".into()));
     let said = new.post("/password", by("4k7m pq2r made oooo")).await;
-    assert_eq!((said.status, said.cookies().len()), (200, 2), "{}", said.text);
+    assert_eq!(
+        (said.status, said.cookies().len()),
+        (200, 2),
+        "{}",
+        said.text
+    );
     // One way at a time.
     let mut both = by("4K7M-PQ2R-MADE-0000");
     both["password"] = json!(WORD);
@@ -594,20 +607,40 @@ async fn what_is_typed_comes_from_the_apps_own_page() {
     let body = open(WORD).to_string();
     let same = ("sec-fetch-site", "same-origin");
     for (what, more, good) in [
-        ("a browser that says both", vec![("origin", OURS), same], true),
-        ("one that only names the origin", vec![("origin", OURS)], true),
+        (
+            "a browser that says both",
+            vec![("origin", OURS), same],
+            true,
+        ),
+        (
+            "one that only names the origin",
+            vec![("origin", OURS)],
+            true,
+        ),
         ("one that only says same-origin", vec![same], true),
         ("one that says neither", vec![], false),
-        ("another site", vec![("origin", "https://elsewhere.example")], false),
+        (
+            "another site",
+            vec![("origin", "https://elsewhere.example")],
+            false,
+        ),
         ("a page without an address", vec![("origin", "null")], false),
-        ("a neighbour", vec![("origin", OURS), ("sec-fetch-site", "same-site")], false),
+        (
+            "a neighbour",
+            vec![("origin", OURS), ("sec-fetch-site", "same-site")],
+            false,
+        ),
     ] {
         let mut headers = vec![("cookie", new.cookie.as_str()), ("x-csrf-token", "csrf")];
         headers.extend(more);
         let before = heard(&door, "open").len();
         let said = call(him.at, "POST", "/api/novie-tab/password", &headers, &body).await;
         assert_eq!(said.status == 200, good, "{what}: {}", said.text);
-        assert_eq!(heard(&door, "open").len() - before, usize::from(good), "{what}");
+        assert_eq!(
+            heard(&door, "open").len() - before,
+            usize::from(good),
+            "{what}"
+        );
     }
     // A server that nobody has told its address: its page is the one at the address it is asked at.
     let mut env = environment(data.path(), Some(&door));
@@ -615,7 +648,11 @@ async fn what_is_typed_comes_from_the_apps_own_page() {
     let at = front_of(env).await;
     let (here, other) = ("http://front.test", "http://203.0.113.5:8021");
     for (origin, good) in [(here, true), (other, false)] {
-        let headers = [("cookie", new.cookie.as_str()), ("x-csrf-token", "csrf"), ("origin", origin)];
+        let headers = [
+            ("cookie", new.cookie.as_str()),
+            ("x-csrf-token", "csrf"),
+            ("origin", origin),
+        ];
         let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
         assert_eq!(said.status == 200, good, "{origin}: {}", said.text);
     }
@@ -638,7 +675,8 @@ async fn the_door_hears_who_typed_it_and_no_address() {
             ("x-forwarded-for", address.to_owned()),
         ];
         async move {
-            let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let headers: Vec<(&str, &str)> =
+                headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let body = open(WORD).to_string();
             call(at, "POST", "/api/novie-tab/password", &headers, &body).await
         }
@@ -650,13 +688,19 @@ async fn the_door_hears_who_typed_it_and_no_address() {
     door.set(json!({"does": []}));
     assert_eq!(from("198.51.100.7").await.status, 200);
     let one = last()["sender"].as_str().unwrap().to_owned();
-    assert!(one.len() == 43 && !last().to_string().contains("198.51"), "{one}");
+    assert!(
+        one.len() == 43 && !last().to_string().contains("198.51"),
+        "{one}"
+    );
     from("198.51.100.8").await;
     assert_ne!(last()["sender"], json!(one));
     from("198.51.100.7").await;
     assert_eq!(last()["sender"], json!(one));
     // Without a trusted proxy everybody would be the same one: then nobody is named.
-    assert_eq!(stranger(him.at).post("/password", open(WORD)).await.status, 200);
+    assert_eq!(
+        stranger(him.at).post("/password", open(WORD)).await.status,
+        200
+    );
     assert!(last().get("sender").is_none());
 }
 
@@ -665,7 +709,7 @@ async fn the_door_hears_who_typed_it_and_no_address() {
 async fn nothing_else_gets_through() {
     let (_data, door, him) = tab().await;
     let before = door.heard().len();
-    let long = "x".repeat(5000);
+    let long = "x".repeat(7000);
     for (path, body, want) in [
         (
             "/password",
