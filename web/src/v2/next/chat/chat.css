@@ -83,5 +83,3 @@ html[data-front="next"] .nt > .nx-lock { min-height: 0 }
 /* #side: the tasks beside the talk, 340 px, only while there is something in it. */
 html[data-front="next"] .nxc-side { display: flex; flex: none; flex-direction: column; width: 340px; min-height: 0 }
 html[data-front="next"] .nxc-side:not(:has([data-next-beside])) { display: none }
-/* It stands beside the talk, under nothing: no fade at its edges (the page of tasks has one, it goes under the header and the box). */
-html[data-front="next"] .nxc-side .nxt-scroll { -webkit-mask-image: none; mask-image: none }
