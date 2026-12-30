@@ -32,7 +32,7 @@ const circularDist = (a, b) => {
   return d > 0.5 ? 1 - d : d;
 };
 
-// Published UTC syzygies across several years (from memory; tester verifies independently).
+// Published times, to the minute: NASA Goddard, "Phases of the Moon", Universal Time.
 const NEW_MOONS = [
   '2000-01-06T18:14:00Z', // 2000-01-06 18:14 UTC
   '2017-08-21T18:30:00Z', // 2017-08-21 18:30 UTC (total solar eclipse)
@@ -47,6 +47,9 @@ const FULL_MOONS = [
   '2025-03-14T06:55:00Z', // 2025-03-14 06:55 UTC (total lunar eclipse)
 ];
 
+/** Which quarter it is says which side is lit: a moon that ran backwards would pass the two lists above. */
+const QUARTERS = [['2026-12-17T05:43:00Z', 0.25], ['2026-12-30T18:59:00Z', 0.75], ['2026-06-21T21:55:00Z', 0.25], ['2026-06-08T10:00:00Z', 0.75]];
+
 test('known new and full moons across several years fall near 0 and 0.5', () => {
   for (const iso of NEW_MOONS) {
     const p = moon.moonPhase(new Date(iso));
@@ -60,6 +63,21 @@ test('known new and full moons across several years fall near 0 and 0.5', () => 
     assert.ok(p >= 0 && p < 1, `${iso}: ${p}`);
     assert.ok(circularDist(p, 0.5) < 0.015, `${iso}: phase ${p}`);
   }
+});
+
+test('known quarters: the first is 0.25 and lit on the right, the last is 0.75 and lit on the left', () => {
+  const edge = [{ u: 0.9, v: 0, s: 1.8, a: 0.8 }, { u: -0.9, v: 0, s: 1.8, a: 0.8 }];
+  for (const [iso, quarter] of QUARTERS) {
+    const p = moon.moonPhase(new Date(iso)), [right, left] = moon.litMoon(edge, p);
+    assert.ok(circularDist(p, quarter) < 0.015, `${iso}: phase ${p}`);
+    assert.ok(quarter === 0.25 ? right.a > left.a : left.a > right.a, `${iso}: ${right.a} right, ${left.a} left`);
+  }
+});
+
+test('the light fades towards the line between day and night, a sea stays darker than the land beside it, and dark dots are small', () => {
+  const at = (u, a = 0.8) => ({ u, v: 0, s: 1.8, a }), [line, near, far, sea, dark] = moon.litMoon([at(0.01), at(0.1), at(0.8), at(0.8, 0.4), at(-0.5)], 0.25);
+  assert.ok(line.a < near.a && near.a < far.a, `${line.a}, ${near.a}, ${far.a}`);
+  assert.deepEqual([far.a, sea.a, far.s, dark.a, dark.s], [0.8, 0.4, 1.8, 0.13, 1.3]);
 });
 
 test('an invalid date gives null, never a made-up phase', () => {
