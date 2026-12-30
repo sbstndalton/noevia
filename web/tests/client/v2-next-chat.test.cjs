@@ -49,7 +49,7 @@ test('while she answers he chooses under the box when she gets it, and Send and 
   await d.click(p.when('now')); assert.equal(p.when('now').getAttribute('aria-pressed'), 'true'); await p.enter(); assert.deepEqual(p.did.at(-1), ['tellNow']);
   await d.act(async () => { d.q('.nt-box form').dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); }); assert.deepEqual(p.did.map((x) => x[0]), ['send', 'tellNow', 'tellNow']);
   await d.click(d.q('.nxc-tools [data-novie-stop]')); assert.deepEqual(p.did.at(-1), ['stop']);
-  assert.equal(d.q('.nt-box form [data-novie-stop], [data-novie-tell]'), null, 'each once');
+  assert.ok(d.q('.nt-box form [data-novie-stop], [data-novie-tell]') === null, 'each once');
 }));
 
 test('where she can’t be told now, that is off and says why, and what he sends waits', () => withDom(server, {}, async (d) => {
@@ -58,10 +58,10 @@ test('where she can’t be told now, that is off and says why, and what he sends
   await p.type('Later then'); await p.enter(); assert.deepEqual(p.did, [['send']]);
 }));
 
-test('nothing is under the box while she isn’t answering', () => withDom(server, {}, async (d) => { await chat(d); assert.equal(d.q('.nxc-tools'), null); }));
+test('nothing is under the box while she isn’t answering', () => withDom(server, {}, async (d) => { await chat(d); assert.ok(d.q('.nxc-tools') === null); }));
 
 test('her name and what she is doing stand in the frame’s header, so the page doesn’t say it once more; until when she sleeps stands below', () => withDom(server, {}, async (d) => {
-  await chat(d); assert.equal(d.q('header.nt-bar, .nt-bar'), null); assert.equal(d.qa('h1').filter((h) => h.textContent === 'Novie').length, 1); assert.equal(d.q('[data-next-until]'), null);
+  await chat(d); assert.ok(d.q('header.nt-bar, .nt-bar') === null); assert.equal(d.qa('h1').filter((h) => h.textContent === 'Novie').length, 1); assert.ok(d.q('[data-next-until]') === null);
   assert.equal(d.q('.nt-box').classList.contains('nx-box') && !!d.q('.nx-box .composer'), true, 'one panel');
 }));
 
@@ -81,8 +81,8 @@ test('a tap on a message opens Copy and Quote, and on his own "Make it a task"',
   await p.click(his.querySelector('[data-novie-him]')); assert.equal(his.hasAttribute('data-open'), true, 'the mouse too'); assert.equal(hers.hasAttribute('data-open'), false);
   await d.click(his.querySelector('[data-novie-copy]')); assert.deepEqual(p.copies, ['Water the fern on Friday']);
   await d.click(hers.querySelector('[data-next-quote]')); assert.match(p.tab.snapshot().draft, /I will remind you\./);
-  assert.equal(hers.querySelector('[data-next-task]'), null, 'her words are no task of his');
-  const task = his.querySelector('button[data-next-task]'); assert.equal(task.textContent, 'Make it a task'); await d.click(task); assert.deepEqual(p.added, ['Water the fern on Friday']); assert.equal(his.querySelector('button[data-next-task]'), null, 'one press, one task');
+  assert.ok(hers.querySelector('[data-next-task]') === null, 'her words are no task of his');
+  const task = his.querySelector('button[data-next-task]'); assert.equal(task.textContent, 'Make it a task'); await d.click(task); assert.deepEqual(p.added, ['Water the fern on Friday']); assert.ok(his.querySelector('button[data-next-task]') === null, 'one press, one task');
 }));
 
 test('without tasks on her side that is said, and there is nothing to press', () => withDom(server, {}, async (d) => {
@@ -95,7 +95,7 @@ test('"Talk" says that it isn’t there where it isn’t switched on', () => wit
 
 test('locked, the page of the new front end stands there and nothing of the talk; "What opens her" leads to its page and opens no window', async () => {
   await withDom(server, {}, async (d) => { await chat(d, { she: { unlocked: false }, at: 'locked' }); assert.deepEqual([d.qa('[data-nx-locked]').length, d.qa('[data-novie-unlock]').length, d.qa('.nt-box, .nt-middle, [data-novie-message]').length], [1, 1, 0]); });
-  await withDom(server, {}, async (d) => { const p = await chat(d, { she: { keys: { most: 8, asking: null, list: [{ ask: null, name: null, at: null, noted: true }] } } }); await d.act(async () => { p.tab.keys.show(); await tick(); }); assert.match(d.w.location.hash, /^#\/agents\/more\/opens/); assert.equal(d.q('[data-novie-keys]'), null); });
+  await withDom(server, {}, async (d) => { const p = await chat(d, { she: { keys: { most: 8, asking: null, list: [{ ask: null, name: null, at: null, noted: true }] } } }); await d.act(async () => { p.tab.keys.show(); await tick(); }); assert.match(d.w.location.hash, /^#\/agents\/more\/opens/); assert.ok(d.q('[data-novie-keys]') === null); });
   await withDom(server, {}, async (d) => { await chat(d, { next: false, she: { unlocked: false }, at: 'locked' }); assert.deepEqual([d.qa('[data-nx-locked]').length, d.qa('.nt-middle [data-novie-unlock]').length], [0, 1], 'today’s page has its own'); });
 });
 
@@ -142,14 +142,14 @@ test('his own words are always possible: the box stays, and what he writes goes 
 test('buttons only while the question is open: off while an answer is under way, and gone once it is answered; one question at a time, the oldest first', () => withDom(server, {}, async (d) => {
   const p = await withRows(d, [asksRow({ task: 't_2', since: 9, question: 'Later?' }), asksRow()]); assert.equal(p.ask().dataset.nextAsk, 't_1'); assert.equal(d.qa('[data-next-ask]').length, 1);
   d.busy = true; await p.put([asksRow()]); assert.equal(d.qa('[data-next-ask] .nx-actions button, [data-next-his]').every((b) => b.disabled), true);
-  d.busy = false; await p.put([asksRow({ state: 'working' })]); assert.equal(p.ask(), null); await p.put([asksRow({ state: 'needs_you', question: null })]); assert.equal(p.ask(), null);
+  d.busy = false; await p.put([asksRow({ state: 'working' })]); assert.ok(p.ask() === null); await p.put([asksRow({ state: 'needs_you', question: null })]); assert.ok(p.ask() === null);
 }));
 
 test('never for a permission: none of these buttons stands at an Allow, whether a task asks for it or she does in the talk', () => withDom(server, {}, async (d) => {
-  const p = await withRows(d, [asksRow({ why: 'approval' })]); assert.equal(p.ask(), null);
+  const p = await withRows(d, [asksRow({ why: 'approval' })]); assert.ok(p.ask() === null);
   const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() };
   const q = await withRows(d, [asksRow()], { runs: RUN, she: { approval: card } }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' });
-  assert.equal(q.ask(), null, 'the permission comes first and alone'); assert.equal(d.q('[data-next-his], [data-next-choice]'), null); assert.equal(d.q('[data-novie-ask]').hasAttribute('data-sky-glass') || !!d.q('[data-novie-ask]').closest('[data-sky-glass]'), false, 'and nothing of the picture is drawn as seen through it');
+  assert.ok(q.ask() === null, 'the permission comes first and alone'); assert.ok(d.q('[data-next-his], [data-next-choice]') === null); assert.equal(d.q('[data-novie-ask]').hasAttribute('data-sky-glass') || !!d.q('[data-novie-ask]').closest('[data-sky-glass]'), false, 'and nothing of the picture is drawn as seen through it');
 }));
 
 test('on a computer her tasks stand beside the talk, once; on a phone, on today’s page and while a list of hers is open they don’t', async () => {

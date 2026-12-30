@@ -111,7 +111,7 @@ test('nothing that is sent from the box answers her question, whichever way it i
   for (const [how, press] of Object.entries(ways)) for (const words of ['Allow once', 'yes']) for (const now of [false, true]) await withDom(server, {}, async (d) => {
     const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], steer: true, approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
     const ask = d.q('[data-novie-ask]'), box = d.q('[data-novie-box]');
-    assert.equal(ask.closest('form'), null); assert.equal(ask.contains(box), false); assert.equal(box.form.querySelector('[data-novie-allow], [data-novie-deny]'), null); assert.ok(ask.compareDocumentPosition(box) & 4, 'above the box');
+    assert.ok(ask.closest('form') === null); assert.equal(ask.contains(box), false); assert.ok(box.form.querySelector('[data-novie-allow], [data-novie-deny]') === null); assert.ok(ask.compareDocumentPosition(box) & 4, 'above the box');
     const answers = []; for (const name of ['allow', 'deny']) tab[name] = async () => { answers.push(name); };
     if (now) { await d.click(d.q('[data-novie-when="now"]')); assert.equal(d.q('[data-novie-when="now"]').getAttribute('aria-pressed'), 'true'); }
     await d.act(async () => { tab.type(words); await tick(); }); await d.act(async () => { press(d, box); await tick(20); });
@@ -186,7 +186,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.act(async () => end.fn([{ isIntersecting: true }]));
     await comesOn(d);
     assert.equal(why(), '', 'read: said no longer');
-    assert.equal(d.q('[data-novie-more]'), null);
+    assert.ok(d.q('[data-novie-more]') === null);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
     m.she.approval = card({ request: 'a_2', command: 'ls' });
@@ -223,7 +223,7 @@ test('scrolled up: a line says that there is something new; a question of hers s
     const pill = () => d.q('[data-novie-below]');
     try {
       await scrollTo(2400);
-      assert.equal(pill(), null, 'at the end there is nothing to say');
+      assert.ok(pill() === null, 'at the end there is nothing to say');
       await scrollTo(500);
       await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
       assert.equal(top, 2400, 'what he sends takes him to the end');
@@ -231,7 +231,7 @@ test('scrolled up: a line says that there is something new; a question of hers s
       await d.act(async () => { m.say({ event: 'tool', name: 'memory', state: 'started' }); await tick(); });
       assert.equal(top, 100, 'nothing she does before her first word takes him back');
       await scrollTo(100);
-      assert.equal(pill(), null, 'nothing new yet');
+      assert.ok(pill() === null, 'nothing new yet');
       await d.act(async () => { m.say({ event: 'text', add: 'One ' }); await tick(); });
       assert.deepEqual([pill().dataset.novieBelow, pill().textContent.trim(), top], ['new', 'New from Novie', 100], 'and he is not pulled down');
       went.length = 0;
@@ -319,7 +319,7 @@ test('new words under the same number: the page shows them, nobody has read them
     await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
     assert.deepEqual([sent().at(-1), d.q('[data-novie-ask]')], ['answer 9 deny', null]);
     await look();
-    assert.equal(d.q('[data-novie-ask]'), null, 'the one he has answered does not come back');
+    assert.ok(d.q('[data-novie-ask]') === null, 'the one he has answered does not come back');
     m.she.approval = card({ command: 'ls', generation: 10 });
     await look(); await stands('ls');
     assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['ls', true]);

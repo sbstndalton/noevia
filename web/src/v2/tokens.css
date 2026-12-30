@@ -3017,6 +3017,10 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
   /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
   html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
+/* That panel (next/chat/question.css has its place and its size): solid, so that nothing of the page is seen through a command, and one amber light on it. */
+html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked) { background: var(--nx-pane), linear-gradient(var(--bg), var(--bg)) !important; box-shadow: var(--nx-edge), var(--nx-drop) !important; }
+html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked):has(.nt-box:focus-within) { box-shadow: var(--nx-focus-ring), var(--nx-drop) !important }
+html[data-front="next"] .nt-foot-run:has(> .nt-docked)::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 20%, transparent), transparent 78%); pointer-events: none }
 /* The row chosen with the arrow keys (Search): the ground of the active place in the menu, a little wider than its words, and the ring of the focus, because the ground alone differs by less than 3:1. The mouse chooses rows too: under it there is the ground only. */
 html[data-front="next"] .nx-row[aria-selected="true"] { position: relative; isolation: isolate; border-bottom-color: transparent; }
 html[data-front="next"] .nx-row[aria-selected="true"]::before {

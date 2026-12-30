@@ -36,9 +36,8 @@ html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below 
 
 /* The clothes, from the concept's #box.asks and #ask. Her question, his files and his words are one panel, and the panel is the foot itself: the card and the box in it have no ground. Its ground is solid (the page's
    colour lies under the glass), so nothing of the page is ever seen through a command. The rule that takes the ground off every foot (tokens.css) is meant for a foot with a box alone. */
-html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked) { isolation: isolate; width: calc(100% - 20px); max-width: 700px; margin-inline: auto; border-radius: var(--nx-radius-pane); background: var(--nx-pane), linear-gradient(var(--bg), var(--bg)) !important; box-shadow: var(--nx-edge), var(--nx-drop) !important }
-html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked):has(.nt-box:focus-within) { box-shadow: var(--nx-focus-ring), var(--nx-drop) !important }
-html[data-front="next"] .nt-foot-run:has(> .nt-docked)::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 20%, transparent), transparent 78%); pointer-events: none }
+/* Its ground, its edge and the amber light stand in tokens.css, beside the rule they win over. */
+html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked) { isolation: isolate; width: calc(100% - 20px); max-width: 700px; margin-inline: auto; border-radius: var(--nx-radius-pane) }
 @media (min-width: 900px) { html[data-front="next"] .nt-foot-run:has(> .nt-docked) { margin-bottom: 14px } }
 html[data-front="next"] .nt-foot-run > .nt-docked + .nt-box.nx-box { width: 100%; max-width: none; margin: 0; background: none; box-shadow: none; }
 /* The card keeps its own markup, its words and its rules; its colours are the page's here, and yellow is the light on the panel and the bar before its name. */
