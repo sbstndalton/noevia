@@ -160,6 +160,56 @@ async fn a_refused_allow_takes_only_its_own_time_back() {
             c.execute_batch(
                 "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t','u','k','x','working',1,1,1);
                  INSERT INTO turns(task_id,n,message_id,run,at) VALUES('t',1,'m','r_1',1);",
+/// Says that what a future waits for has come. Until it is asked again it stands where it is.
+#[derive(Default)]
+struct Come(std::sync::atomic::AtomicBool);
+
+impl std::task::Wake for Come {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A Stop is held between its look and its mark. Meanwhile her first word comes, and whoever reads it sees no Stop: nobody
+/// but the Stop itself is left to send it, so it has to look once more. No clock and no luck are in this.
+#[tokio::test]
+async fn a_stop_held_between_its_look_and_its_mark_still_goes_out() {
+    use super::super::{ACCOUNT_ENV, DOOR_ENV, HOST_KEY_FILE_ENV, KEY_FILE_ENV};
+    use std::future::Future;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    // An `ssh` that writes down what it is told and says nothing. Another program makes it, so that nobody here has it open.
+    let made = std::process::Command::new("sh")
+        .arg("-ec")
+        .arg(r##"cd "$0"; printf '#!/bin/sh\ncat > "%s/heard"\n' "$0" > ssh; chmod 700 ssh"##)
+        .arg(dir.path())
+        .status();
+    assert!(made.unwrap().success());
+    for (name, text) in [
+        ("key", "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n"),
+        ("host", "novie-door ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUpMadeUpMadeUpMadeUp00\n"),
+    ] {
+        std::fs::write(at(name), text).unwrap();
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o400)).unwrap();
+    }
+    let settings = Settings::read(|name| match name {
+        super::super::ENABLE_ENV | ENABLE_ENV => Some("1".into()),
+        ACCOUNT_ENV => Some("account-1".into()),
+        DOOR_ENV => Some("novie@127.0.0.1:22".into()),
+        KEY_FILE_ENV => Some(at("key")),
+        HOST_KEY_FILE_ENV => Some(at("host")),
+        "UI_DATA_DIR" => Some(dir.path().display().to_string()),
+        "PATH" => Some(format!("{}:/usr/bin:/bin", dir.path().display())),
+        _ => None,
+    });
+    let settings = settings.unwrap().unwrap();
+    let tasks = settings.tasks.clone().unwrap();
+    tasks
+        .with(|c| {
+            c.execute_batch(
+                "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t','account-1','k','x','waiting',1,1,1);
+                 INSERT INTO turns(task_id,n,message_id,at) VALUES('t',1,'m',1);",
             )
         })
         .await
@@ -181,4 +231,30 @@ async fn a_refused_allow_takes_only_its_own_time_back() {
     // The other way round: what is taken back leaves the one before.
     assert!(tasks.not_allowed("t", &run, 20, second).await.is_ok());
     assert_eq!(there().await, Some(10));
+    tasks.live("t", |l| l.followed = true);
+
+    let pressed = stop(&settings, &tasks, None, "w", "t");
+    tokio::pin!(pressed);
+    // It looks. What it saw, a task without a run, lies there, and it goes no further until it is asked again.
+    let come = Arc::new(Come::default());
+    let waker = std::task::Waker::from(Arc::clone(&come));
+    let mut asks = std::task::Context::from_waker(&waker);
+    assert!(pressed.as_mut().poll(&mut asks).is_pending());
+    while !come.0.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Her first word, as `follow` takes it: the run is written down, and there is no Stop to be seen.
+    let run = Id::try_from("r_1".to_owned()).ok().unwrap();
+    assert!(tasks.ran("t", 1, &run).await.is_ok());
+    let seen = tasks.one("account-1", "t").await.ok().unwrap().unwrap();
+    assert_eq!((seen.stopping, seen.run.as_deref()), (0, Some("r_1")));
+
+    // The Stop goes on, and out to her door. That says nothing here, and so he hears no "ok" either.
+    let said = pressed.await;
+    assert!(
+        matches!(said, Err(Not::Door(Refusal::Lost))),
+        "the Stop is lost, and he hears that it counts"
+    );
+    let heard = std::fs::read_to_string(at("heard")).unwrap_or_default();
+    assert!(heard.contains("\"stop\"") && heard.contains("r_1"), "{heard}");
 }
