@@ -73,18 +73,20 @@ export function TalksButton({ talks }: { talks: NovieTalks }) {
           <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={() => change(false)}><X aria-hidden className="i" /></button>
         </div>
         <BehindLine close={() => change(false)} />
-        <button type="button" className="nt-talks-begin" data-novie-talk-begin="" aria-describedby="nt-talks-keeps" aria-busy={going === 'new' || undefined} onClick={() => void go(null)}>
-          <SquarePen aria-hidden className="size-5" strokeWidth={1.75} /> {t('novie.talks.begin')}
-        </button>
-        <DrawerDescription id="nt-talks-keeps" className="not-sr-only nt-talks-keeps">{t('novie.talks.keeps')}</DrawerDescription>
-        <Says state={state} />
-        {rows.length > 0 && (
-          <div className="nt-talks-list" role="group" aria-label={t('novie.talks.others')}>
-            <p aria-hidden className="nt-talks-label">{t('novie.talks.others')}</p>
-            {rows.map((r) => <Row key={r.chat} row={r} going={going === r.chat} open={() => void go(r.chat)} />)}
-            {more && <p className="nt-talks-keeps">{t('novie.talks.more')}</p>}
-          </div>
-        )}
+        <div className="nt-talks-body">
+          <button type="button" className="nt-talks-begin" data-novie-talk-begin="" aria-describedby="nt-talks-keeps" aria-busy={going === 'new' || undefined} onClick={() => void go(null)}>
+            <SquarePen aria-hidden className="size-5" strokeWidth={1.75} /> {t('novie.talks.begin')}
+          </button>
+          <DrawerDescription id="nt-talks-keeps" className="not-sr-only nt-talks-keeps">{t('novie.talks.keeps')}</DrawerDescription>
+          <Says state={state} />
+          {rows.length > 0 && (
+            <div className="nt-talks-list" role="group" aria-label={t('novie.talks.others')}>
+              <p aria-hidden className="nt-talks-label">{t('novie.talks.others')}</p>
+              {rows.map((r) => <Row key={r.chat} row={r} going={going === r.chat} open={() => void go(r.chat)} />)}
+              {more && <p className="nt-talks-keeps">{t('novie.talks.more')}</p>}
+            </div>
+          )}
+        </div>
       </DrawerContent>
     </Drawer>
   );
