@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -37,6 +37,13 @@ import {
   type AgentSchedule,
   type ScheduleProposal,
 } from '../data/agents-schedules-api';
+import {
+  deferWaitingRoomItem,
+  dismissWaitingRoomItem,
+  fetchWaitingRoom,
+  promoteWaitingRoomItem,
+  type WaitingRoomItem,
+} from '../data/agents-waiting-room';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { shortAge } from '../data/workspace';
 import type { AgentTask } from '../data/agents-types';
@@ -316,6 +323,96 @@ export function TasksPanel({
       void loadSchedules();
     }
   }, [tab, schedules, schedulesLoading, schedulesError, loadSchedules]);
+
+  const [suggested, setSuggested] = useState<
+    | { kind: 'idle' }
+    | { kind: 'loading' }
+    | { kind: 'off' }
+    | { kind: 'error'; message: string }
+    | { kind: 'ready'; items: WaitingRoomItem[] }
+  >({ kind: 'idle' });
+  const [suggestedBusyId, setSuggestedBusyId] = useState<string | null>(null);
+  const [suggestedRowError, setSuggestedRowError] = useState<{ id: string; message: string } | null>(null);
+  const suggestedSeq = useRef(0);
+
+  const loadSuggested = useCallback(async (showLoading: boolean) => {
+    const seq = ++suggestedSeq.current;
+    if (showLoading) setSuggested({ kind: 'loading' });
+    try {
+      const items = await fetchWaitingRoom();
+      if (seq !== suggestedSeq.current) return;
+      if (items === null) {
+        setSuggested({ kind: 'off' });
+      } else {
+        setSuggested({ kind: 'ready', items });
+      }
+    } catch (e) {
+      if (seq !== suggestedSeq.current) return;
+      setSuggested({
+        kind: 'error',
+        message: e instanceof Error ? e.message : t('agents.tasksPanel.suggestedLoadError'),
+      });
+    }
+  }, [t]);
+
+  const loadSuggestedRef = useRef(loadSuggested);
+  loadSuggestedRef.current = loadSuggested;
+
+  useEffect(() => {
+    if (tab !== 'suggested') return undefined;
+    setSuggestedRowError(null);
+    void loadSuggestedRef.current(true);
+    return () => { suggestedSeq.current += 1; };
+  }, [tab]);
+
+  const filteredSuggested = useMemo(() => {
+    if (suggested.kind !== 'ready') return [];
+    const needle = query.trim().toLowerCase();
+    if (!needle) return suggested.items;
+    return suggested.items.filter(
+      (item) => item.title.toLowerCase().includes(needle)
+        || item.summary.toLowerCase().includes(needle),
+    );
+  }, [suggested, query]);
+
+  const handleSuggestedAction = async (
+    item: WaitingRoomItem,
+    action: 'promote' | 'defer' | 'dismiss',
+  ) => {
+    if (suggestedBusyId !== null) return;
+    setSuggestedBusyId(item.id);
+    setSuggestedRowError((prev) => (prev?.id === item.id ? null : prev));
+    try {
+      if (action === 'promote') {
+        await promoteWaitingRoomItem(item.id);
+        window.dispatchEvent(new Event(AGENTS_CHANGED));
+        void onRefresh().catch(() => undefined);
+      } else if (action === 'defer') {
+        await deferWaitingRoomItem(item.id);
+      } else {
+        await dismissWaitingRoomItem(item.id);
+      }
+      setSuggestedRowError(null);
+      await loadSuggestedRef.current(false);
+    } catch (err) {
+      setSuggestedRowError({
+        id: item.id,
+        message: err instanceof Error ? err.message : t('agents.tasksPanel.suggestedActionError'),
+      });
+    } finally {
+      setSuggestedBusyId(null);
+    }
+  };
+
+  const formatDeferredReason = (reason: string | null): string | null => {
+    switch (reason) {
+      case 'quiet_hours': return t('agents.tasksPanel.suggestedReason.quietHours');
+      case 'interruption_budget': return t('agents.tasksPanel.suggestedReason.interruptionBudget');
+      case 'attention_cap': return t('agents.tasksPanel.suggestedReason.attentionCap');
+      case 'promise_cap': return t('agents.tasksPanel.suggestedReason.promiseCap');
+      default: return null;
+    }
+  };
 
   const scopedRuns = useMemo(
     () => (channelName ? runs.filter((r) => r.channel === channelName) : runs),
@@ -830,15 +927,108 @@ export function TasksPanel({
       )}
 
       {tab === 'suggested' && (
-        <section data-tasks-view="suggested" aria-label={t('agents.tasksPanel.tabSuggested')} className="flex flex-col items-start gap-2 rounded-lg bg-elevated p-3.5 text-xs">
-          <div className="flex items-center gap-2 text-sm font-medium text-fg">
-            <Sparkles className="size-4 text-fg-muted" aria-hidden />
-            <span>{t('agents.tasksPanel.suggestedTitle')}</span>
-          </div>
-          <p className="text-fg-muted">{t('agents.tasksPanel.suggestedBody')}</p>
-          <Button type="button" size="sm" variant="ghost" onClick={() => go('agents', 'access')}>
-            {t('agents.tasksPanel.suggestedAction')}
-          </Button>
+        <section data-tasks-view="suggested" aria-label={t('agents.tasksPanel.tabSuggested')} className="flex flex-col gap-3">
+          {(suggested.kind === 'idle' || suggested.kind === 'loading') && (
+            <p role="status" data-suggested-loading="" className="px-1 py-2 text-xs text-fg-subtle">
+              {t('agents.tasksPanel.suggestedLoading')}
+            </p>
+          )}
+          {suggested.kind === 'off' && (
+            <p data-suggested-unavailable="" className="px-1 py-3 text-xs text-fg-subtle">
+              {t('agents.tasksPanel.suggestedUnavailable')}
+            </p>
+          )}
+          {suggested.kind === 'error' && (
+            <div role="alert" data-suggested-error="" className="flex items-center justify-between gap-2 rounded-md bg-elevated p-2.5 text-xs text-danger">
+              <span>{suggested.message}</span>
+              <Button type="button" size="sm" variant="ghost" data-suggested-retry="" onClick={() => void loadSuggested(true)}>
+                <RotateCw className="size-3.5" aria-hidden /> {t('common.tryAgain')}
+              </Button>
+            </div>
+          )}
+          {suggested.kind === 'ready' && suggested.items.length === 0 && (
+            <div data-suggested-empty="" className="flex flex-col items-start gap-2 rounded-lg bg-elevated p-3.5 text-xs">
+              <div className="flex items-center gap-2 text-sm font-medium text-fg">
+                <Sparkles className="size-4 text-fg-muted" aria-hidden />
+                <span>{t('agents.tasksPanel.suggestedTitle')}</span>
+              </div>
+              <p className="text-fg-muted">{t('agents.tasksPanel.suggestedBody')}</p>
+              <Button type="button" size="sm" variant="ghost" onClick={() => go('agents', 'access')}>
+                {t('agents.tasksPanel.suggestedAction')}
+              </Button>
+            </div>
+          )}
+          {suggested.kind === 'ready' && suggested.items.length > 0 && filteredSuggested.length === 0 && (
+            <p data-suggested-search-empty="" className="px-1 py-2 text-xs text-fg-subtle">
+              {t('agents.tasksPanel.emptySearch')}
+            </p>
+          )}
+          {suggested.kind === 'ready' && filteredSuggested.length > 0 && (
+            <ul aria-label={t('agents.tasksPanel.tabSuggested')} className="flex flex-col divide-y divide-border/50">
+              {filteredSuggested.map((item, idx) => {
+                const isBusy = suggestedBusyId !== null;
+                const reasonText = formatDeferredReason(item.deferredReason);
+                const rowErr = suggestedRowError?.id === item.id ? suggestedRowError.message : null;
+                return (
+                  <li key={item.id} data-suggested-row={item.id} style={staggerStyle(idx)} className="nv-list-item flex flex-col gap-1.5 py-2">
+                    <div className="flex items-start gap-2">
+                      <Sparkles className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-hidden />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-fg">{item.title}</p>
+                        {item.summary && <p className="mt-0.5 text-xs text-fg-muted">{item.summary}</p>}
+                        {(reasonText || item.fadesInHours !== null || item.hasActionProposal) && (
+                          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
+                            {reasonText && <span>{reasonText}</span>}
+                            {item.hasActionProposal && <span>{t('agents.tasksPanel.suggestedNeedsApproval')}</span>}
+                            {item.fadesInHours !== null && (
+                              <span className="tabular-nums">{t('agents.tasksPanel.suggestedFadesHours', { hours: String(item.fadesInHours) })}</span>
+                            )}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={isBusy}
+                        data-suggested-promote={item.id}
+                        onClick={() => void handleSuggestedAction(item, 'promote')}
+                      >
+                        {t('agents.tasksPanel.suggestedPromote')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isBusy}
+                        data-suggested-defer={item.id}
+                        onClick={() => void handleSuggestedAction(item, 'defer')}
+                      >
+                        {t('agents.tasksPanel.suggestedDefer')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isBusy}
+                        data-suggested-dismiss={item.id}
+                        onClick={() => void handleSuggestedAction(item, 'dismiss')}
+                      >
+                        {t('agents.tasksPanel.suggestedDismiss')}
+                      </Button>
+                    </div>
+                    {rowErr && (
+                      <p role="alert" data-suggested-row-error={item.id} className="pl-6 text-xs text-danger">
+                        {rowErr}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
       )}
 
