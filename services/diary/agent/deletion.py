@@ -371,20 +371,25 @@ class _Deletion:
             self.fail("storageAway", bad or StorageUnread())
         everything = {**dict.fromkeys(indexed), **dict(zip(here, texts)), **again}
         for path, text in everything.items():
-            _out_of_the_search(self.retrieval, path, text)
+            _out_of_the_search(self.retrieval, self.journal, path, text)
         return everything
 
 
-def _out_of_the_search(retrieval, path: str, text: Optional[str]) -> None:
-    """Nothing of `path` stays in the index but what stands in `text`. No engine is asked: what is new waits for its run."""
+def _out_of_the_search(retrieval, journal, path: str, text: Optional[str]) -> None:
+    """Nothing of `path` stays in the index but what stands in `text`. No engine is asked: what is new waits for its run,
+    and is marked for it before anything is taken out."""
     if not retrieval.holds(path):
         return
     try:
         plan = retrieval.prepare_reindex(path, text, embed="later")
         if not retrieval.hashes(path) <= {row[3] for row in plan.rows}:
+            if text:
+                journal.mark_dirty(path)
             retrieval.apply_reindex(plan)
         if retrieval.hashes(path) <= {row[3] for row in plan.rows}:
             return
     except Exception as exc:  # noqa: BLE001
         log.warning("a file leaves the search whole after a deletion: %s", describe_failure(exc))
+    if text:
+        journal.mark_dirty(path)
     retrieval.apply_reindex(ReindexPlan(path, [], {}, True))

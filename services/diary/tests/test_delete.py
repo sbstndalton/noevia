@@ -956,9 +956,31 @@ def test_the_search_is_rid_of_it_before_it_is_called_deleted_also_in_a_file_of_a
     settled(talk)
     words = SECRET if whole else OTHER
     assert words in str(indexed(talk))
-    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+    with monkeypatch.context() as m:
+        m.setattr(appmod, "_index_later", lambda st: None)
+        assert gone(talk, xid, wholeDay=whole).status_code == 200
+        assert words not in str(indexed(talk))
+        assert words.encode() not in on_disk(talk)
+    appmod._index_later(talk.st)
+    settled(talk)
+    assert "his own" in str(indexed(talk)), "what stays there is found again"
+    assert words not in str(indexed(talk))
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
+def test_a_file_that_only_the_search_is_rid_of_comes_back_with_its_text_of_now(talk, whole):
+    """Changed by hand, and nobody marked it: the deletion takes its old text out of the search and doesn't touch the file."""
+    xid = say(talk, SECRET)
+    put(talk, own_page(NEIGHBOUR), f"# {NEIGHBOUR}\n\n{OTHER}\n")
+    talk.st.journal.mark_dirty(own_page(NEIGHBOUR))
+    appmod._index_later(talk.st)
+    settled(talk)
+    assert OTHER in str(indexed(talk))
+    put(talk, own_page(NEIGHBOUR), f"# {NEIGHBOUR}\n\nhis text of now\n")
+    assert talk.st.journal.dirty_documents() == []
     assert gone(talk, xid, wholeDay=whole).status_code == 200
-    assert words not in str(indexed(talk)) and words.encode() not in on_disk(talk) and "his own" in str(indexed(talk))
+    settled(talk)
+    assert "his text of now" in str(indexed(talk)) and OTHER not in str(indexed(talk))
 
 
 @pytest.mark.parametrize("whole", [False, True], ids=["a message", "a day"])
