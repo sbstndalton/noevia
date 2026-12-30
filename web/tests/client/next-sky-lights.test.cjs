@@ -8,6 +8,7 @@ const { open, close, start, canvas, made, PAINT, STAGE } = require('./sky-world.
 let engine, parts, words;
 test.before(async () => { ({ engine, parts, words } = await open()); });
 test.after(close);
+const skyMoon = () => parts.moonPicture(new Date('2026-12-30T12:00:00Z'));
 
 test('where words begin at the top of a page his lights find free places across the sky: apart, never in a corner, clear of the menu and the words', () => {
   for (const [W, stage, still] of [[390, { x: 0, y: 54, w: 390, h: 329 }, []], [1440, { x: 236, y: 54, w: 884, h: 432 }, [[20, 60, 220, 90], [20, 95, 220, 125], [1140, 60, 1400, 160]]]]) {
@@ -117,3 +118,18 @@ test('asleep they still get out of the way of words, on their way and not at onc
   const two = sky([HIS[1]]); two.run(20_000); const left = two.e.drift; made.hidden = true; two.run(1000); assert.ok(two.asleep()); made.hidden = false; made.turned(); two.run(100); assert.ok(left - two.e.drift < 0.5); assert.ok(!two.asleep());
 });
 test('today\'s page keeps its lights as they were', () => { const it = sky(HIS); it.e.concept = false; it.run(130_000, 10); assert.ok(!it.asleep()); });
+test('into the Diary nothing of a light goes along, however quickly he gets there: none that is going out, and no colour that still runs', () => {
+  const coloured = (d) => d.filter((x) => /yellow|green|flow/.test(x.paint)).length;
+  for (const [name, does] of [['a task is done', (e) => e.tasks([HIS[0]], ['r'])], ['one needs him now', (e) => e.tasks([{ id: 'n', state: 'needs' }, { id: 'r', state: 'needs' }])], ['her question stands and her page closes', (e) => e.asks(null)]]) {
+    const it = sky(HIS), { e } = it; e.asks('q'); it.run(5000); does(e); let seen = 0; it.run(200, 60, (d) => { seen += coloured(d); }); assert.ok(seen > 0, `${name}: there is something to take along`);
+    // As the pages do it (moving-background.tsx): the old one leaves, the Diary comes at once with its moon and no task.
+    e.asks(null); e.leaveOff(); e.place(390, 720, STAGE, 504); e.show(skyMoon()); e.asks(null); e.tasks([], [], true);
+    let n = 0, most = 0; it.run(5000, 60, (d) => { n += 1; most = Math.max(most, coloured(d)); assert.equal(d.filter((x) => x.s < 60).length, engine.COUNT); }); assert.ok(n > 5, name); assert.equal(most, 0, `${name}: up to ${most} coloured dots under the moon`);
+  }
+});
+test('back after a while: what changed meanwhile makes no fuss, and no colour goes on from before; back at once, it does', () => {
+  for (const [away, waves] of [[2000, 0], [300, 1]]) {
+    const it = sky([HIS[0]]), { e } = it, real = performance.now.bind(performance); it.run(3000); let late = 0; Object.defineProperty(performance, 'now', { value: () => real() + late, configurable: true });
+    try { e.leaveOff(); late = away; e.place(390, 720, STAGE, 504); e.tasks([HIS[0], { id: 'm', state: 'needs' }]); assert.equal(e.waves.length, waves, `${away} ms away`); } finally { delete performance.now; }
+  }
+});
