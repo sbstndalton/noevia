@@ -57,6 +57,11 @@ test('the main button has the concept\'s share of the accent: 74 % on burgundy, 
   assert.equal(value('html[data-front="next"]', '--nx-go'), 'color-mix(in srgb, var(--accent) 46%, #000000)'); assert.equal(value(BURGUNDY, '--nx-go'), 'color-mix(in srgb, var(--accent) 74%, #000000)'); assert.equal(value('html[data-front="next"][data-theme="light"]', '--nx-go'), 'color-mix(in srgb, var(--accent) 50%, #ffffff)');
 });
 
+test('yellow and green are the theme\'s own on every layer, not paler; only red keeps its lift', () => {
+  let seen = 0; for (const { r, sels } of rules(tokens)) if (sels.every((x) => NEXT.test(x))) r.each((d) => { if (['--warning', '--success'].includes(d.prop)) { seen += 1; assert.equal(d.value, 'inherit', `${r.selector}: ${d}`); } });
+  assert.ok(seen >= 2, 'today\'s lift is taken back for the parts that stand in it');
+});
+
 test('words on every layer are 4.5 to 1 over the page, on every preset, dark and light', () => {
   const { resolve, over, contrastOf } = require('./css-color-eval.cjs'), low = [];
   const top = (v) => { let depth = 0, cur = ''; const out = []; for (const ch of v) { if (ch === '(') depth += 1; if (ch === ')') depth -= 1; if (ch === ',' && !depth) { out.push(cur.trim()); cur = ''; } else cur += ch; } return [...out, cur.trim()]; };
@@ -66,7 +71,7 @@ test('words on every layer are 4.5 to 1 over the page, on every preset, dark and
     const vars = nextVars(mode, preset), page = resolve('var(--bg)', vars), on = (layer, ground) => painted(vars[`--nx-${layer}`], vars, ground);
     const look = (what, grounds, words) => { for (const w of words) for (const g of grounds) { const ink = resolve(`var(--${w})`, vars), n = contrastOf(over(ink, g), g); if (n < 4.5) low.push(`${mode}/${preset}: ${w} on ${what} ${n.toFixed(2)}`); } };
     const card = on('card', page), pane = on('pane', page), menu = on('top', page);
-    look('the page', [page], ['text', 'text-muted']); look('a card', card, ['text', 'nx-group-meta']); look('the box or bar', pane, ['text', 'nx-placeholder', 'nx-ask-muted']); look('the menu', menu, ['text', 'nx-menu-muted']);
+    look('the page', [page], ['text', 'text-muted', 'warning', 'success']); look('a card', card, ['text', 'nx-group-meta', 'text-muted', 'warning', 'success']); look('the box or bar', pane, ['text', 'nx-placeholder', 'nx-ask-muted', 'text-muted', 'warning']); look('the menu', menu, ['text', 'nx-menu-muted']);
     look('his bubble', on('me', page), ['text']); look('the main button in the box', pane.flatMap((g) => on('btn-main', g)), ['text']); look('the main button on a card', card.flatMap((g) => on('btn-main', g)), ['text']);
     look('a chip', [page, ...card].map((g) => over(resolve('var(--nx-on)', vars), g)), ['text']); look('the open place', pane.map((g) => over(resolve('var(--nx-on2-pane)', vars), g)), ['text']);
   }
