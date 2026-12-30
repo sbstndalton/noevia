@@ -79,6 +79,19 @@ until part 5, and nothing of it is dropped without my answer.
 - It read the public code, not my running app.
 
 ## The new front end
+**Two bars** (the owner, 30 December 2026). This stands above what is written about the bar further up.
+
+| Where | What sits there |
+|---|---|
+| Everyday bar | Diary, Chat (the chat with a model), Novie, Code |
+| Novie's own bar, on her pages | Back, Chat (with her), Tasks, Made, Screen |
+| On a computer | Both at the side: Diary, Chat, Code, and under "Novie" Chat, Tasks, Made, Screen. The menu below leaves out Her screen, What she made and Chat with a model |
+| Settings | No place in the bar: "Settings and account" in the menu, under You |
+| "2 things wait for you" | A small button, "2 waiting", at the end of the header. It leads to the same places as the line did |
+| Her dreams | Not there yet, so no line for it |
+
+Her pages are her talk, a channel, her tasks, what she made, her screen and her place. On a phone the menu still has Chat with a model, Her screen and What she made, too.
+
 Its files have their places in `ui-map.json`, too. Asked on 30 December 2026; until there is an answer the first way is built, and each can still be changed:
 1. **Channels** stay with the old agents, and the page says so. Or: none until they are rooms with Novie.
 2. **The old agents' tasks** stand at the bottom of Tasks. Or: only in Settings.

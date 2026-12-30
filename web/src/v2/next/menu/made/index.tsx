@@ -110,7 +110,7 @@ export function NextMadePage() {
                 go('agents');
               }}
             >
-              {t('nextMenu.made.openChat')}
+              {t('rail.hers.talk')}
             </a>
           </div>
         </div>

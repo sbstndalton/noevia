@@ -535,7 +535,7 @@
    "place": "Everywhere"
   },
   "next/Frame.tsx": {
-   "place": "Bar"
+   "place": "Bar: the everyday one or Novie's"
   },
   "next/HerMenu.tsx": {
    "place": "Menu"
@@ -605,6 +605,9 @@
   },
   "next/diary/index.tsx": {
    "place": "Diary"
+  },
+  "next/WaitingChip.tsx": {
+   "place": "Header, at its end"
   }
  },
  "parts": {
