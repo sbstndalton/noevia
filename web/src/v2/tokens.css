@@ -3043,7 +3043,7 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="pine"] {
   --surface: #081e15;
   --elevated: #10271d;
   --border: #1c4d38;
-  --bubble: #0a4c36;
+  --bubble: #0c593f;
   --text: #f0f5f2;
   --text-muted: #aec4b9;
   --text-subtle: #93ab9f;
@@ -3054,12 +3054,12 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="pine"] {
   --nx-logo-2: #52b087;
   --nx-logo-3: #26694c;
   --nx-base: #04100b;
-  --nx-bubble: #0a4c36;
+  --nx-bubble: #0c593f;
   --nx-rim: color-mix(in srgb, #c8f0dd 14%, transparent);
-  --nx-card: linear-gradient(180deg, color-mix(in srgb, #0a4c36 26%, transparent), color-mix(in srgb, #081e15 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #0d3d2b 45%, transparent), color-mix(in srgb, #10271d 54%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, color-mix(in srgb, #0d402d 56%, transparent), color-mix(in srgb, #10271d 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in srgb, #60c599 14%, transparent), transparent), color-mix(in srgb, #0a4c36 86%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #0c593f 27%, transparent), color-mix(in srgb, #081e15 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #104632 45%, transparent), color-mix(in srgb, #10271d 54%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, #114b35 56%, transparent), color-mix(in srgb, #10271d 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #60c599 15%, transparent), transparent), color-mix(in srgb, #0c593f 88%, transparent);
   --nx-go: color-mix(in srgb, var(--accent) 42%, #000000);
   --nx-glow-halo: color-mix(in srgb, #60c599 13%, transparent);
   --nx-glow-ink: color-mix(in srgb, #60c599 26%, transparent);
@@ -3092,62 +3092,62 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="violet"] {
 }
 html[data-front="next"][data-theme="dark"][data-preset="espresso"],
 html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="espresso"] {
-  --surface: #1d160d;
-  --elevated: #261e14;
-  --border: #473726;
-  --bubble: #4d361a;
-  --text: #f6f3ef;
-  --text-muted: #cbbba9;
-  --text-subtle: #b1a08e;
-  --accent: #decab0;
-  --accent-fg: #150b01;
-  --nx-logo-0: #fbf6ef;
-  --nx-logo-1: #e8d4bc;
-  --nx-logo-2: #b89771;
-  --nx-logo-3: #735536;
-  --nx-base: #0d0a06;
-  --nx-bubble: #4d361a;
-  --nx-rim: color-mix(in srgb, #f2e4d3 14%, transparent);
-  --nx-card: linear-gradient(180deg, color-mix(in srgb, #4d361a 28%, transparent), color-mix(in srgb, #1d160d 38%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #3d2c19 46%, transparent), color-mix(in srgb, #261e14 56%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, color-mix(in srgb, #402e1a 58%, transparent), color-mix(in srgb, #261e14 70%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in srgb, #decab0 13%, transparent), transparent), color-mix(in srgb, #4d361a 86%, transparent);
-  --nx-go: color-mix(in srgb, var(--accent) 36%, #000000);
-  --nx-glow-halo: color-mix(in srgb, #decab0 12%, transparent);
-  --nx-glow-ink: color-mix(in srgb, #decab0 24%, transparent);
+  --surface: #23120d;
+  --elevated: #2d1812;
+  --border: #5c3528;
+  --bubble: #683121;
+  --text: #f7f2ef;
+  --text-muted: #d1bbb1;
+  --text-subtle: #b59d93;
+  --accent: #e0b39b;
+  --accent-fg: #180a05;
+  --nx-logo-0: #fcf4f0;
+  --nx-logo-1: #edd0c0;
+  --nx-logo-2: #c2876b;
+  --nx-logo-3: #784834;
+  --nx-base: #120906;
+  --nx-bubble: #683121;
+  --nx-rim: color-mix(in srgb, #f5ddd0 15%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #683121 28%, transparent), color-mix(in srgb, #23120d 38%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #4f2519 46%, transparent), color-mix(in srgb, #2d1812 56%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, #54281b 58%, transparent), color-mix(in srgb, #2d1812 70%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #e0b39b 15%, transparent), transparent), color-mix(in srgb, #683121 88%, transparent);
+  --nx-go: color-mix(in srgb, var(--accent) 42%, #000000);
+  --nx-glow-halo: color-mix(in srgb, #e0b39b 14%, transparent);
+  --nx-glow-ink: color-mix(in srgb, #e0b39b 28%, transparent);
 }
 html[data-front="next"][data-theme="dark"][data-preset="rose"],
 html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="rose"] {
-  --surface: #301c24;
-  --elevated: #39242d;
-  --border: #794a5f;
-  --bubble: #7a3456;
-  --text: #f7f2f4;
-  --text-muted: #ceb6c0;
-  --text-subtle: #b197a1;
-  --accent: #f7b9d3;
-  --accent-fg: #17080f;
-  --nx-logo-0: #fff2f8;
-  --nx-logo-1: #fad0e2;
-  --nx-logo-2: #d987ad;
-  --nx-logo-3: #8f496a;
-  --nx-base: #160b10;
-  --nx-bubble: #7a3456;
-  --nx-rim: color-mix(in srgb, #ffe1ef 15%, transparent);
-  --nx-card: linear-gradient(180deg, color-mix(in srgb, #7a3456 26%, transparent), color-mix(in srgb, #301c24 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #5c2b43 44%, transparent), color-mix(in srgb, #39242d 54%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, color-mix(in srgb, #622d47 56%, transparent), color-mix(in srgb, #39242d 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in srgb, #f7b9d3 14%, transparent), transparent), color-mix(in srgb, #7a3456 86%, transparent);
-  --nx-go: color-mix(in srgb, var(--accent) 42%, #000000);
-  --nx-glow-halo: color-mix(in srgb, #f7b9d3 15%, transparent);
-  --nx-glow-ink: color-mix(in srgb, #f7b9d3 30%, transparent);
+  --surface: #311524;
+  --elevated: #3b1c2d;
+  --border: #874166;
+  --bubble: #8f2d61;
+  --text: #faf1f6;
+  --text-muted: #d8b5c6;
+  --text-subtle: #bb95a8;
+  --accent: #ffa8d0;
+  --accent-fg: #1b0610;
+  --nx-logo-0: #fff0f7;
+  --nx-logo-1: #ffc4e0;
+  --nx-logo-2: #e673ab;
+  --nx-logo-3: #9c386a;
+  --nx-base: #180912;
+  --nx-bubble: #8f2d61;
+  --nx-rim: color-mix(in srgb, #ffd6ea 16%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #8f2d61 27%, transparent), color-mix(in srgb, #311524 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #6b2248 44%, transparent), color-mix(in srgb, #3b1c2d 54%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, #72254d 56%, transparent), color-mix(in srgb, #3b1c2d 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #ffa8d0 16%, transparent), transparent), color-mix(in srgb, #8f2d61 88%, transparent);
+  --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
+  --nx-glow-halo: color-mix(in srgb, #ffa8d0 16%, transparent);
+  --nx-glow-ink: color-mix(in srgb, #ffa8d0 32%, transparent);
 }
 html[data-front="next"][data-theme="dark"][data-preset="graphite"],
 html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="graphite"] {
   --surface: #252525;
   --elevated: #2e2e2e;
   --border: #525252;
-  --bubble: #434343;
+  --bubble: #4c4c4c;
   --text: #f3f3f3;
   --text-muted: #bebebe;
   --text-subtle: #a1a1a1;
@@ -3158,41 +3158,41 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="graphite"] {
   --nx-logo-2: #969696;
   --nx-logo-3: #575757;
   --nx-base: #0f0f0f;
-  --nx-bubble: #434343;
+  --nx-bubble: #4c4c4c;
   --nx-rim: color-mix(in srgb, #ffffff 14%, transparent);
-  --nx-card: linear-gradient(180deg, color-mix(in srgb, #434343 24%, transparent), color-mix(in srgb, #252525 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #4c4c4c 24%, transparent), color-mix(in srgb, #252525 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
   --nx-pane: linear-gradient(180deg, color-mix(in srgb, #3a3a3a 42%, transparent), color-mix(in srgb, #2e2e2e 54%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
   --nx-top: linear-gradient(180deg, color-mix(in srgb, #3d3d3d 54%, transparent), color-mix(in srgb, #2e2e2e 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in srgb, #ffffff 10%, transparent), transparent), color-mix(in srgb, #434343 86%, transparent);
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #ffffff 11%, transparent), transparent), color-mix(in srgb, #4c4c4c 88%, transparent);
   --nx-go: color-mix(in srgb, var(--accent) 32%, #000000);
   --nx-glow-halo: color-mix(in srgb, #ffffff 10%, transparent);
   --nx-glow-ink: color-mix(in srgb, #ffffff 22%, transparent);
 }
 html[data-front="next"][data-theme="dark"][data-preset="matcha"],
 html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="matcha"] {
-  --surface: #1d240b;
-  --elevated: #252c12;
-  --border: #4a5530;
-  --bubble: #475524;
-  --text: #f2f4ef;
-  --text-muted: #c0c8b0;
-  --text-subtle: #a0a88f;
-  --accent: #c5dc8e;
-  --accent-fg: #0b0f02;
-  --nx-logo-0: #f5f9ec;
-  --nx-logo-1: #d7e8b0;
-  --nx-logo-2: #9ab560;
-  --nx-logo-3: #5d7031;
-  --nx-base: #0c1005;
-  --nx-bubble: #475524;
-  --nx-rim: color-mix(in srgb, #e5f2c4 14%, transparent);
-  --nx-card: linear-gradient(180deg, color-mix(in srgb, #475524 27%, transparent), color-mix(in srgb, #1d240b 38%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #36411c 45%, transparent), color-mix(in srgb, #252c12 56%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, color-mix(in srgb, #39441d 56%, transparent), color-mix(in srgb, #252c12 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in srgb, #c5dc8e 13%, transparent), transparent), color-mix(in srgb, #475524 86%, transparent);
-  --nx-go: color-mix(in srgb, var(--accent) 36%, #000000);
-  --nx-glow-halo: color-mix(in srgb, #c5dc8e 13%, transparent);
-  --nx-glow-ink: color-mix(in srgb, #c5dc8e 26%, transparent);
+  --surface: #13220c;
+  --elevated: #1b2f12;
+  --border: #3a5d28;
+  --bubble: #376120;
+  --text: #f2f6ee;
+  --text-muted: #bdd0b0;
+  --text-subtle: #9cb28e;
+  --accent: #b7df7e;
+  --accent-fg: #091202;
+  --nx-logo-0: #f3faec;
+  --nx-logo-1: #cceba0;
+  --nx-logo-2: #87be4a;
+  --nx-logo-3: #4b7524;
+  --nx-base: #081005;
+  --nx-bubble: #376120;
+  --nx-rim: color-mix(in srgb, #dbf5b8 15%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #376120 27%, transparent), color-mix(in srgb, #13220c 38%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #2a4a19 45%, transparent), color-mix(in srgb, #1b2f12 55%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, #2e511b 56%, transparent), color-mix(in srgb, #1b2f12 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #b7df7e 14%, transparent), transparent), color-mix(in srgb, #376120 88%, transparent);
+  --nx-go: color-mix(in srgb, var(--accent) 40%, #000000);
+  --nx-glow-halo: color-mix(in srgb, #b7df7e 14%, transparent);
+  --nx-glow-ink: color-mix(in srgb, #b7df7e 28%, transparent);
 }
 /* Any single base colour (prototype :root[data-look=own]): always dark enough to read on, everything derived from --nx-own. */
 html[data-front="next"][data-nx-own="on"]:root:root,
@@ -3340,18 +3340,18 @@ html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="violet"] {
 }
 html[data-front="next"][data-theme="light"][data-preset="espresso"],
 html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="espresso"] {
-  --nx-logo-0: #3d2713;
-  --nx-logo-1: #654529;
-  --nx-logo-2: #987555;
-  --nx-logo-3: #ccb6a0;
+  --nx-logo-0: #452113;
+  --nx-logo-1: #723b24;
+  --nx-logo-2: #a86a4e;
+  --nx-logo-3: #d6b19e;
   --nx-go: color-mix(in srgb, var(--accent) 42%, #ffffff);
 }
 html[data-front="next"][data-theme="light"][data-preset="rose"],
 html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="rose"] {
-  --nx-logo-0: #6e1e48;
-  --nx-logo-1: #ae3876;
-  --nx-logo-2: #cf70a2;
-  --nx-logo-3: #e8b5cf;
+  --nx-logo-0: #6e1545;
+  --nx-logo-1: #b82e75;
+  --nx-logo-2: #de6ca6;
+  --nx-logo-3: #f0b2d2;
   --nx-go: color-mix(in srgb, var(--accent) 44%, #ffffff);
 }
 html[data-front="next"][data-theme="light"][data-preset="graphite"],
@@ -3364,10 +3364,10 @@ html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="graphite"] {
 }
 html[data-front="next"][data-theme="light"][data-preset="matcha"],
 html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="matcha"] {
-  --nx-logo-0: #303d0a;
-  --nx-logo-1: #57691a;
-  --nx-logo-2: #869948;
-  --nx-logo-3: #c4d198;
+  --nx-logo-0: #244009;
+  --nx-logo-1: #47741a;
+  --nx-logo-2: #7cae42;
+  --nx-logo-3: #bedb96;
   --nx-go: color-mix(in srgb, var(--accent) 44%, #ffffff);
 }
 /* Quiet cross-fade when switching colours in /next (skipped with reduced motion and never applied to the Allow card). */
