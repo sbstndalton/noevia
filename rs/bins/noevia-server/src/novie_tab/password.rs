@@ -146,7 +146,7 @@ pub async fn serve(
     };
     let (step, device, name) = (said.step, said.device, said.name);
     drop(bytes);
-    if secret.is_some() && !app.identity.typed_unread(creds) {
+    if secret.is_some() && !identity::IdentityLayer::typed_unread(creds) {
         return Err(Refusal::code(Code::NeedHttps));
     }
     match (step, secret, device, name) {

@@ -192,8 +192,8 @@ impl IdentityLayer {
 
     /// Whether what somebody types on the page behind this request travels unreadable: over https, or without leaving their
     /// own computer. A POST of a page names its address, and the browser writes that itself; one that only says from which
-    /// site it comes says it on such pages alone. Otherwise the trusted proxy's word counts, and nobody else's.
-    pub fn typed_unread(&self, creds: &Creds) -> bool {
+    /// site it comes says it on such pages alone. The gate lets no write of a browser session through that says neither.
+    pub fn typed_unread(creds: &Creds) -> bool {
         match creds.origin.as_deref().filter(|o| !o.is_empty()) {
             Some(origin) => {
                 let origin = origin.to_ascii_lowercase();
@@ -208,13 +208,7 @@ impl IdentityLayer {
                 let ip = host.parse::<std::net::IpAddr>();
                 host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
             }
-            None if creds.sec_fetch_site.is_some() => true,
-            None => {
-                let trusts = self.auth.as_ref().is_ok_and(|a| a.config().trust_proxy);
-                let proto = creds.x_forwarded_proto.as_deref().unwrap_or_default();
-                let last = proto.rsplit(',').map(str::trim).find(|p| !p.is_empty());
-                trusts && last.is_some_and(|p| p.eq_ignore_ascii_case("https"))
-            }
+            None => creds.sec_fetch_site.is_some(),
         }
     }
 

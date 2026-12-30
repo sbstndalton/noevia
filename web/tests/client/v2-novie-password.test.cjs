@@ -131,6 +131,9 @@ test('a page that isn’t https offers no box for a password and nothing else th
   await d.waitFor(() => d.q('[data-novie-password-https]'), { what: 'the sentence' });
   assert.equal(d.q('.nt-middle').textContent.trim(), 'Open Noevia by its https address to use a password here.');
   assert.deepEqual([d.qa('.nt-middle button').length, d.qa('.nt-middle input').length, m.steps('/password open').length], [0, 0, 0]);
+  // Nor the passkey's button, in a browser that says it knows them all the same.
+  await page(d, madeUp({ unlocked: false, set: true })); await d.waitFor(() => d.q('[data-novie-password-https]'), { what: 'the sentence' });
+  assert.equal(d.qa('.nt-middle button').length, 0);
   // An older door knows no password: as it was.
   const n = madeUp({ unlocked: false, set: null });
   await page(d, n, { passkeys: false }); await d.settle(50);
