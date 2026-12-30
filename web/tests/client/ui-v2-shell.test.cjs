@@ -149,7 +149,7 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   assert.match(settings, /settings\.ap\.backToTheme/);
   assert.match(settings, /settings\.contrast\.low/);
   const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
-  assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
+  assert.match(themeTs, /usePref<Appearance \| null>\(next \? NEXT_APPEARANCE_KEY : APPEARANCE_KEY/, 'appearance persists in localStorage');
   assert.match(themeTs, /root\.style\.setProperty\(k, v\)/, 'custom colours apply on :root');
   for (const k of ['bg', 'surface', 'text', 'accent']) assert.match(themeTs, new RegExp(`'--${k}': ${k === 'bg' ? 'oled \\? null : ' : k === 'surface' ? 'oled && !ownCards \\? null : ' : ''}custom\\.${k}`), `--${k} is one of the inline properties`);
 });
