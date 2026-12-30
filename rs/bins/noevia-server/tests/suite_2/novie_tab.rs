@@ -32,6 +32,8 @@ use tokio::net::{TcpListener, TcpStream};
 mod key;
 #[path = "novie_tab_password.rs"]
 mod password;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
@@ -714,6 +716,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
+            ("GET", "/tasks"),
+            ("GET", "/task?task=k_q7m2x9k4ta"),
+            ("POST", "/task"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),

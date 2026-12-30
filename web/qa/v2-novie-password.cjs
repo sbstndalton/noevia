@@ -282,6 +282,7 @@ const CASES = [
     await away[1].page.locator('[data-novie-password-remove]').click(); await away[1].page.locator('[data-novie-password-remove-yes]').click();
     await away[1].page.locator('[data-novie-password-taken]').waitFor({ timeout: 8000 }); await looks(away[1], 'openings-taken');
     check(await away[1].page.locator('[data-novie-tab="locked"]').count() === 1, 'openings: the password is gone, and that page with it');
+    check(await word(away[1].page).count() === 0 && await away[1].page.locator('[data-novie-password]').innerText() === 'I have set a new one', 'openings: and its lock offers no password that isn’t there');
   }),
   // Her door says that a tap is enough: then it is enough on a page the password has opened, too, and nothing else is.
   ...[['tap-320', SMALL], ['tap-computer', LARGE]].map(([name, how]) => (browser) => withDoor(browser, name, async ({ base, door, make }) => {

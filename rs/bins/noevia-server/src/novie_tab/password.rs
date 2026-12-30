@@ -4,6 +4,8 @@
 //! - The password goes from the page's request into one line to her door and nowhere else. [`Secret`] has neither `Debug`
 //!   nor `Serialize`, and what held it here is wiped: the body, the text, the line. It is in no address, header, answer,
 //!   file or log.
+//! - It is taken only from a page that came over https, or from this very computer. Any other request with one ends here,
+//!   before the door.
 //! - Her door keeps it, counts the tries, sets the pauses and decides what a session may do. This side adds no second
 //!   count and passes on what the door says.
 //! - A typed password or recovery code is taken only from a page that says it is the app's own: no touch binds it to our
@@ -169,8 +171,8 @@ pub async fn serve(
     };
     drop(bytes);
     let typed = password.is_some() || old.is_some() || recovery.is_some();
-    if typed && !typed_here(app, creds, &parts.headers).await {
-        return Err(bad_request());
+    if typed {
+        may_type(app, creds, &parts.headers).await?;
     }
     // The touch belongs to a new code and to nothing else here.
     if touch.is_some() && !matches!(step, Step::Code) {
@@ -286,8 +288,24 @@ async fn does(settings: &Settings) -> Result<Option<Vec<Does>>, Refusal> {
     }
 }
 
+/// Whether something typed may be taken from this page at all: it is the app's own, and what is typed there travels
+/// unreadable. Asked before anything goes to the door.
+pub(super) async fn may_type(
+    app: &Arc<App>,
+    creds: &Creds,
+    headers: &HeaderMap,
+) -> Result<(), Refusal> {
+    if !typed_here(app, creds, headers).await {
+        return Err(bad_request());
+    }
+    if !identity::IdentityLayer::typed_unread(creds) {
+        return Err(Refusal::code(Code::NeedHttps));
+    }
+    Ok(())
+}
+
 /// Whether it was typed on a page of the app's own. When nobody can say, it wasn't.
-pub(super) async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool {
+async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool {
     let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
     let host = headers.get(HOST).and_then(|v| v.to_str().ok());
     let host = host.map(str::to_owned);

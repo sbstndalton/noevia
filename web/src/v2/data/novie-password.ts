@@ -60,6 +60,8 @@ export interface PasswordState {
   changed: boolean;
   /** He has just taken the password away on a page that it had opened. */
   removed: boolean;
+  /** So many times in a row the list was asked for and didn't come, or couldn't be read. */
+  unread: number;
   /** New devices that have opened her with the password, that he hasn't answered for in this browser, and that don't stand in the list as new: her door only counts them. */
   gone: number;
   /** What is being closed: a session, or `all`. */
@@ -90,7 +92,7 @@ const EVERY = 60_000;
 /** So many her door takes at once. */
 const AT_ONCE = 50;
 const A_DAY = 86_400_000;
-const START: PasswordState = { codes: null, changes: false, proof: 'old', changed: false, can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, openings: null, dropped: 0, droppedInAll: 0, removed: false, gone: 0, unsure: null, closing: null };
+const START: PasswordState = { codes: null, changes: false, proof: 'old', changed: false, can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, openings: null, dropped: 0, droppedInAll: 0, removed: false, unread: 0, gone: 0, unsure: null, closing: null };
 
 /** So that her door knows a new device from one it has seen. It opens nothing and says nothing about him. */
 export function deviceId(): string {
@@ -314,8 +316,9 @@ export class NoviePassword {
     const signins = typeof s.signins === 'number' ? s.signins : 0;
     // Her door counts from the start again (its file is a new one): then nobody has answered for any of these.
     if (signins < this.answered().high) this.answer({ count: 0, high: signins, ids: [] });
+    // Her door's number rises with an opening. That one has ended, or that he has answered for it elsewhere, it doesn't say: so while something stands in the notice it is asked for by the clock too.
     // While something is being closed its own answer brings the list; one that was asked for beside it could be older and come later.
-    if (this.state.closing) this.stale = true; else if (signins !== this.signins || this.stale || (names && (count === null ? this.deps.now() - this.fetchedAt >= EVERY : count !== this.counted))) void this.fetch(signins, count ?? this.counted);
+    if (this.state.closing) this.stale = true; else if (signins !== this.signins || this.stale || (names && (count === null ? this.deps.now() - this.fetchedAt >= EVERY : count !== this.counted)) || (names && this.waiting().length > 0 && this.deps.now() - this.fetchedAt >= EVERY)) void this.fetch(signins, count ?? this.counted);
     if (this.state.unsure) this.settle();
   }
   /** The Diary has a lock of its own, and a password doesn't open that. An older door knows only passkeys. */
@@ -388,6 +391,7 @@ export class NoviePassword {
     this.droppedThere = openings && Number.isInteger(got.openings_dropped) ? got.openings_dropped as number : 0;
     this.set({ openings: openings ?? null, dropped: Math.max(0, this.droppedThere - this.hidden().dropped), droppedInAll: this.droppedThere });
     this.set({ list, listWhy: OF_A_PRESS.has(this.state.listWhy) ? this.state.listWhy : null });
+    if (this.state.unread) this.set({ unread: 0 });
     // This very device is new to her door, and no news to him.
     if (!openings) this.answeredFor(list.filter((s) => s.here && s.new).map((s) => s.session));
     return list;
@@ -408,6 +412,7 @@ export class NoviePassword {
       if (code === 'locked') { this.deps.locked(); return; }
       // An old list would say that something is open, or closed, which nobody knows now.
       this.set({ list: null, listWhy: OF_A_PRESS.has(this.state.listWhy) ? this.state.listWhy : code });
+      this.set({ unread: this.state.unread + 1 });
     }
   }
   /** What is open now. */

@@ -771,7 +771,7 @@ async fn what_is_typed_comes_from_the_apps_own_page() {
     let mut env = environment(data.path(), Some(&door));
     env.remove("PUBLIC_ORIGIN");
     let at = front_of(env).await;
-    let (here, other) = ("http://front.test", "http://203.0.113.5:8021");
+    let (here, other) = ("https://front.test", "http://203.0.113.5:8021");
     for (origin, good) in [(here, true), (other, false)] {
         let headers = [
             ("cookie", new.cookie.as_str()),
@@ -832,6 +832,76 @@ async fn the_door_hears_who_typed_it_and_no_address() {
         200
     );
     assert!(last().get("sender").is_none());
+}
+
+/// A password is taken where it travels unreadable, and nowhere else: then it doesn't reach the door either.
+#[tokio::test]
+async fn a_password_needs_https_or_this_very_computer() {
+    let (data, door, _him) = tab().await;
+    door.set(json!({"password": WORD}));
+    let body = open(WORD).to_string();
+    let same = ("sec-fetch-site", "same-origin");
+    let (http, https) = (
+        ("x-forwarded-proto", "http"),
+        ("x-forwarded-proto", "https"),
+    );
+    let (taken, unread, unknown) = ((200, ""), (403, "need_https"), (403, "invalid CSRF token"));
+    let cases = [
+        ("https://app.example", vec![], taken),
+        // A proxy in between that says http doesn't lock out a page that came over https.
+        ("https://app.example", vec![http], taken),
+        ("http://localhost:8021", vec![same], taken),
+        ("http://127.0.0.1:8021", vec![same], taken),
+        ("http://[::1]:8021", vec![same], taken),
+        ("http://192.0.2.10:8021", vec![], unread),
+        // Nor does one that says https let in a page that didn't.
+        ("http://192.0.2.10:8021", vec![https], unread),
+        ("http://localhost.example", vec![], unread),
+        // No page's address: a browser that says from where. One that says neither doesn't get past the app's own gate.
+        ("", vec![same], taken),
+        ("", vec![https], unknown),
+        ("", vec![], unknown),
+    ];
+    for (origin, more, (status, why)) in cases {
+        for trusts in ["true", "false"] {
+            let mut env = environment(data.path(), Some(&door));
+            env.insert(
+                "PUBLIC_ORIGIN",
+                if origin.is_empty() { OURS } else { origin }.into(),
+            );
+            env.insert("TRUST_PROXY", trusts.into());
+            let at = front_of(env).await;
+            let mut cookie = stranger(at).cookie;
+            if origin.starts_with("https://") {
+                // An install that is https has the sign-in under the host-locked names.
+                cookie = cookie.replace("cowork_", "__Host-noevia_");
+            }
+            let mut headers = vec![("cookie", cookie.as_str()), ("x-csrf-token", "csrf")];
+            headers.extend(more.iter().copied());
+            if !origin.is_empty() {
+                headers.push(("origin", origin));
+            }
+            let before = heard(&door, "open").len();
+            let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
+            let what = format!("{origin} {more:?} {trusts}: {}", said.text);
+            assert_eq!(said.status, status, "{what}");
+            assert!(
+                said.text.contains(why) && !said.text.contains("kettles"),
+                "{what}"
+            );
+            assert_eq!(said.cookies().is_empty(), status != 200, "{what}");
+            let reached = heard(&door, "open").len() - before;
+            assert_eq!(reached, usize::from(status == 200), "{what}");
+            // Without a password nothing changes: whether the door knows them, taking it away.
+            let can = json!({"step": "can"}).to_string();
+            let said = call(at, "POST", "/api/novie-tab/password", &headers, &can).await;
+            assert_eq!(
+                said.status,
+                if why == unknown.1 { 403 } else { 200 },
+                "{what}"
+            );
+        }
+    }
 }
 
 /// What is not in the format doesn't reach the door, and nobody from elsewhere gets here.
