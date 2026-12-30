@@ -65,6 +65,14 @@ async function walk(browser, at, phone) {
       await page.goBack(); check(await row.waitFor({ timeout: 10000 }).then(() => true, () => false), `${at}: code: and Back leads to the Code page`, page.url());
     }
     // Search: the arrows show where they are, and a word of the Diary leads nowhere.
+    // Before he types there is no list and nothing is chosen; then the first hit has its ground, and the ring only comes with an arrow key.
+    await page.evaluate(() => { location.hash = '#/agents/more/search'; }); await page.locator('[data-next-search-input]').waitFor(); await page.waitForTimeout(600); check(await page.locator('[data-next-search-hit]').count() === 0, `${at}: search: no list before he types`);
+    const ring = () => page.evaluate(() => { const r = document.querySelector('[data-next-search-hit][aria-selected="true"]'); return r ? getComputedStyle(r, '::before').outlineStyle : null; });
+    await page.locator('[data-next-search-input]').fill('grocery'); await page.locator('[data-next-search-hit]').first().waitFor({ timeout: 5000 }); await page.mouse.move(2, 2); const before = await ring(); await page.locator('[data-next-search-input]').press('ArrowDown'); const after = await ring();
+    check(before === 'none' && after === 'solid', `${at}: search: the ring comes with the first arrow key, not before`, [before, after]); await page.locator('[data-next-search-input]').fill('');
+    // What opens her begins under the picture, as Search does.
+    const tops = []; for (const h of ['#/agents/more/search', '#/agents/more/opens']) { await page.evaluate((x) => { location.hash = x; }, h); await page.waitForTimeout(1500); tops.push(await page.evaluate(() => Math.round([...document.querySelectorAll('main .nx-page')].find((e) => e.getClientRects().length).getBoundingClientRect().top))); }
+    check(Math.abs(tops[0] - tops[1]) <= 2 && tops[0] > 150, `${at}: what opens her begins as low as Search`, tops);
     await page.evaluate(() => { location.hash = '#/agents/more/search'; }); const field = page.locator('[data-next-search-input]'); await field.waitFor(); await field.fill('grocery'); await page.locator('[data-next-search-hit]').first().waitFor({ timeout: 5000 });
     check(await page.evaluate(() => { const r = [...document.querySelectorAll('[data-next-search-hit]')], bg = (e) => getComputedStyle(e).backgroundColor, on = r.find((e) => e.getAttribute('aria-selected') === 'true'); return !!on && (r.length < 2 || bg(on) !== bg(r.find((e) => e !== on))); }), `${at}: search: the chosen row can be seen`);
     await page.screenshot({ path: path.join(OUT, `search-found-${at}.png`) });
