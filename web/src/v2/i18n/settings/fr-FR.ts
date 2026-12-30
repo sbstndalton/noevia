@@ -966,4 +966,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Enregistrer la modification",
   "settings.routingAllowed.errOff": "Les modes de routage sont désactivés sur ce serveur.",
   "settings.routingAllowed.errInvalid": "Choisissez parmi les modes local, hybride et cloud.",
+  "settings.tryNew.title": "Essayer les nouveautés",
+  "settings.tryNew.note": "Seulement sur cet appareil. Une fois désactivé, tout redevient comme avant.",
+  "settings.tryNew.tasks": "Nos tâches avec Novie",
+  "settings.tryNew.nav": "Nouvelle navigation",
 };

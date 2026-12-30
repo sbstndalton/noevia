@@ -966,4 +966,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Salvar alteração",
   "settings.routingAllowed.errOff": "Os modos de roteamento estão desligados neste servidor.",
   "settings.routingAllowed.errInvalid": "Escolha entre os modos local, híbrido e nuvem.",
+  "settings.tryNew.title": "Experimentar as novidades",
+  "settings.tryNew.note": "Só neste dispositivo. Desativado, tudo fica como antes.",
+  "settings.tryNew.tasks": "Nossas tarefas com a Novie",
+  "settings.tryNew.nav": "Nova navegação",
 };

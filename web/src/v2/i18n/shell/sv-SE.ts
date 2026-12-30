@@ -344,4 +344,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-post",
   "rail.hers.keys": "Vad som öppnar henne",
   "rail.hers.newKey": "Ny nyckel",
+  "rail.hers.tasks": "Våra uppgifter",
+  "shell.waiting.hers": "Novie frågar dig något",
+  "rail.hers.asks": "frågar dig något",
 };

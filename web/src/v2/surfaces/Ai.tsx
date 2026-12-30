@@ -77,7 +77,7 @@ const DRIVER_ICONS: Record<string, LucideIcon> = {
 };
 
 // L31: on a phone the four tabs fit a 390 px screen (px-2.5) instead of clipping the last one at the edge.
-const TAB = 'inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:px-2.5 max-md:text-xs';
+const TAB = 'inline-flex h-line-8 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:px-2.5 max-md:text-xs';
 const TAB_ON = 'bg-selected font-medium text-fg';
 const TAB_OFF = 'text-fg-muted transition-colors duration-fast hover:text-fg';
 

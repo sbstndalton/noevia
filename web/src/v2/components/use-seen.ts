@@ -11,7 +11,7 @@ export const HOLD = { ms: 150 };
 const LOOK = 100;
 /** Where the last line is touched to see what lies there: along its width, and up its height. */
 const ACROSS = [0.05, 0.25, 0.5, 0.75, 0.95];
-const UP = [2, 12, 22];
+const UP = (): [number, number, number] => { const grown = Math.max(1, parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 || 1); return [2 * grown, 12 * grown, 22 * grown]; }; // a line is as much higher as his letters are larger
 
 /** The part of the page he sees. His own zoom hides nothing for good: the height is taken back to the page's, so that only a keyboard counts. */
 function band(): { top: number; bottom: number } {
@@ -38,14 +38,14 @@ function overIt({ start, end }: Marks, x: number, y: number): Element | null {
 function touched(marks: Marks, last: boolean): [number, number][] {
   const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band(), b = scrollerOf(end)?.getBoundingClientRect();
   const from = Math.max(see.top, b?.top ?? -Infinity, start?.getBoundingClientRect().bottom ?? -Infinity), to = Math.min(see.bottom, b?.bottom ?? Infinity, end.getBoundingClientRect().top);
-  return ACROSS.flatMap((a) => UP.map((d): [number, number] => [r.left + r.width * a, last ? r.top - d : r.bottom + d])).filter(([, y]) => y > from && y <= to);
+  return ACROSS.flatMap((a) => UP().map((d): [number, number] => [r.left + r.width * a, last ? r.top - d : r.bottom + d])).filter(([, y]) => y > from && y <= to);
 }
 /** Whether one mark stands in the part of the page he sees, with most of the line next to it, and nothing is drawn over that. */
 function isFree(marks: Marks, last: boolean): boolean {
   const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band();
   if (r.top < see.top - 1 || r.bottom > see.bottom + 1) return false;
   const b = scrollerOf(end)?.getBoundingClientRect();
-  if (b && (last ? r.top - b.top : b.bottom - r.bottom) < UP[1]) return false;
+  if (b && (last ? r.top - b.top : b.bottom - r.bottom) < UP()[1]) return false;
   return !touched(marks, last).some(([x, y]) => overIt(marks, x, y));
 }
 export const endIsFree = (end: HTMLElement, start: HTMLElement | null = null): boolean => isFree({ start, end }, true);
