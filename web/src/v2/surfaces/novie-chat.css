@@ -326,5 +326,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-docked[data-room="low"] [data-novie-deny] { position: sticky; bottom: 0; align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }
 /* While he writes and there is no room to read: what it is about, "Read it" and "Deny", in as little height as they need. */
 .nt-docked[data-room="compact"] { gap: var(--sp-1); padding-block: var(--sp-2) }
-.nt-docked[data-room="compact"] > [data-approval-reads] > :nth-child(2) > :first-child, .nt-docked[data-room="compact"] .nt-left { display: none }
+.nt-docked[data-room="compact"] > [data-approval-reads] > :nth-child(2) > :last-child, .nt-docked[data-room="compact"] .nt-left { display: none }
+/* The box has one row of buttons then: what he writes goes to her when she is done, and she waits for his answer anyway. */
+.nt-docked[data-room="compact"] + .nt-box :is([data-novie-tell], [data-novie-stop]) { display: none }
 .nt-docked[data-room="compact"] .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) }

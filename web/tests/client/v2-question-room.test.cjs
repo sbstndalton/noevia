@@ -21,9 +21,9 @@ test('the room: half of what he sees; else the box waits; while he writes it nev
 
 test('what stands below the text: the line that leads on has its room from the beginning, unless all of it is seen at once', async () => {
   const { roomWith } = await load(), h = { free: 620, sees: 700, text: 200, line: 20, box: 60 }, row = { row: 100, leads: 44, says: 30 };
-  assert.deepEqual(roomWith(h, row, false), { room: 'normal', most: 350, reads: 220 }, 'all of it at once'); assert.deepEqual(roomWith({ ...h, text: 221 }, row, false), { room: 'normal', most: 350, reads: 176 });
+  assert.deepEqual(roomWith(h, row, false), { room: 'normal', most: 350, reads: 250 }, 'all of it at once'); assert.deepEqual(roomWith({ ...h, text: 251 }, row, false), { room: 'normal', most: 350, reads: 176 });
   assert.equal(roomWith({ ...h, free: 200, sees: 240 }, row, false).room, 'low'); assert.equal(roomWith({ ...h, free: 200, sees: 240 }, row, true).room, 'compact');
-  for (let free = 80; free < 900; free += 7) for (const text of [20, 90, 4000]) for (const writes of [true, false]) { const r = roomWith({ ...h, free, sees: free + 60, text }, row, writes); if (r.room === 'low' || r.room === 'compact') continue; assert.ok(r.reads + 130 + (r.reads >= text ? 0 : 44) <= r.most, `${free} ${text}`); assert.ok(r.reads >= Math.min(text, 84), 'three lines, or all'); }
+  for (let free = 80; free < 900; free += 7) for (const text of [20, 90, 4000]) for (const writes of [true, false]) { const r = roomWith({ ...h, free, sees: free + 60, text }, row, writes); if (r.room === 'low' || r.room === 'compact') continue; assert.ok(r.reads + 100 + (r.reads >= text ? 0 : 74) <= r.most, `${free} ${text}`); assert.ok(r.reads >= Math.min(text, 84), 'three lines, or all'); }
 });
 
 test('one at a time: the next question comes after a moment without any, also after an answer', async () => {

@@ -22,11 +22,11 @@ export function roomFor(h: Heights, writes: boolean): { room: Room; most: number
   return { room: rest >= need ? 'typing' : 'compact', most: Math.max(0, rest) };
 }
 
-/** The room, with what is kept free for the lines below the text. What he sees whole at once needs no line that leads on, so none is kept for it. */
+/** The room, with what is kept free for the lines below the text. What he sees whole at once needs no line that leads on, and what a press said takes nothing back once he has read it: none is kept for them then. */
 export function roomWith(h: Omit<Heights, 'answers'>, row: { row: number; leads: number; says: number }, writes: boolean): { room: Room; most: number; reads: number } {
-  const short = row.row + row.says, first = roomFor({ ...h, answers: short }, writes);
+  const short = row.row, first = roomFor({ ...h, answers: short }, writes);
   if (first.room !== 'low' && first.room !== 'compact' && first.most - short >= h.text) return { ...first, reads: first.most - short };
-  const long = short + row.leads, then = roomFor({ ...h, answers: long }, writes);
+  const long = short + row.says + row.leads, then = roomFor({ ...h, answers: long }, writes);
   return { ...then, reads: Math.max(h.line, then.most - long) };
 }
 
@@ -60,7 +60,7 @@ export function useQuestionRoom(card: RefObject<HTMLElement | null>, on: boolean
   const [says, setSays] = useState<{ room: Room; shut: Shut; times: number }>({ room: 'normal', shut: null, times: 0 });
   const now = useRef(says);
   /** As high as they have been in this layout. Lines come and go in both, and from what stands there at this moment one choice would undo the other, for ever. */
-  const kept = useRef({ how: '', row: 0, lines: [0, 0], frame: 0, text: 0, sees: 0, free: 0 });
+  const kept = useRef({ how: '', row: 0, lines: [0, 0], frame: 0, text: 0, box: 0, sees: 0, free: 0 });
   /** It has never to go to and fro: if ever it does, it stays as it is for a moment, and "Allow" with it off. */
   const turns = useRef({ since: 0, times: 0 });
   const look = useRef(() => undefined as void);
@@ -76,17 +76,17 @@ export function useQuestionRoom(card: RefObject<HTMLElement | null>, on: boolean
     const how = `${window.innerWidth} ${window.innerHeight <= 480} ${line} ${document.documentElement.hasAttribute('data-short-viewport')}`, was = kept.current, anew = was.how !== how;
     if (anew) delete el.dataset.room;
     const high = kept.current = { how, ...((r) => ({ row: Math.max(anew ? 0 : was.row, r.row), lines: r.lines.map((h, i) => Math.max(anew ? 0 : was.lines[i]!, h)) }))(rowOf(answers)),
-      frame: Math.max(anew ? 0 : was.frame, el.offsetHeight - el.clientHeight + px(look.paddingTop) + px(look.paddingBottom) + px(look.rowGap)), text: Math.max(anew ? 0 : was.text, text.scrollHeight), sees, free };
+      frame: Math.max(anew ? 0 : was.frame, el.offsetHeight - el.clientHeight + px(look.paddingTop) + px(look.paddingBottom) + px(look.rowGap)), text: Math.max(anew ? 0 : was.text, text.scrollHeight), box: anew ? 0 : was.box, sees, free };
     // The box as it would be with one line, whatever it holds now; hidden it is as high as it was.
-    if (form && box && form.offsetHeight) el.dataset.box = String(box.offsetHeight - (field ? field.offsetHeight - Math.max(44, 20 + (px(getComputedStyle(field).lineHeight) || 24)) : 0));
-    const { room, most, reads: cap } = roomWith({ free, sees, text: high.text, line, box: Number(el.dataset.box ?? 60) }, { row: high.row + high.frame, leads: high.lines[0]!, says: high.lines[1]! }, !!field && document.activeElement === field);
+    if (form && box && form.offsetHeight) high.box = Math.max(high.box, box.offsetHeight - (field ? field.offsetHeight - Math.max(44, 20 + (px(getComputedStyle(field).lineHeight) || 24)) : 0));
+    const { room, most, reads: cap } = roomWith({ free, sees, text: high.text, line, box: high.box || 60 }, { row: high.row + high.frame, leads: high.lines[0]!, says: high.lines[1]! }, !!field && document.activeElement === field);
     if (now.current.room !== room) {
       const t = turns.current, at = performance.now();
       turns.current = at - t.since > 1000 ? { since: at, times: 1 } : { ...t, times: t.times + 1 };
       if (turns.current.times > 6) { if (!now.current.shut) tell(now.current.room, 'room'); return; }
     }
     if (el.dataset.room !== room) el.dataset.room = room;
-    for (const [name, high] of [['--ask-most', most], ['--reads-most', cap]] as const) { const v = `${Math.floor(high)}px`; if (el.style.getPropertyValue(name) !== v) el.style.setProperty(name, v); }
+    for (const [name, high] of [['--ask-most', room === 'compact' && box ? Math.max(0, free - box.offsetHeight) : most], ['--reads-most', cap]] as const) { const v = `${Math.floor(high)}px`; if (el.style.getPropertyValue(name) !== v) el.style.setProperty(name, v); }
     const reads = room === 'low' ? el.clientHeight - (el.querySelector<HTMLElement>('[data-novie-deny]')?.offsetHeight ?? 0) - 8 : text.clientHeight + 1;
     const shut: Shut = zoomed() ? 'zoom' : room === 'compact' || reads < Math.min(text.scrollHeight, (room === 'low' ? 1.5 : 2) * line) ? 'room' : covered(el, text, room === 'low') ? 'covered' : null;
     tell(room, shut, !!was.how && (was.sees - sees > 2 || was.free - free > 2));
