@@ -17,14 +17,15 @@ import './menu.css';
 
 export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
 
-/** Code has its lines, what she made the paper boat, search the magnifying glass over lines. Behind the others stands what she is doing, else the sun; never the Diary's moon. The lights of her tasks are on all of them. `rest`: what stands after the page's name in the address. */
+/** Code has its lines, what she made the paper boat, search the magnifying glass over lines. Behind the others stands her real step when there is one, else the sun (or boat on water when asleep); never the planet or Diary's moon. The lights of her tasks are on all of them. `rest`: what stands after the page's name in the address. */
 export const menuPicture = (page: MenuPage): 'code' | 'boat' | 'look' | null =>
   page === 'code' ? 'code' : page === 'made' ? 'boat' : page === 'search' ? 'look' : null;
 
 export function NextMenuPage(props: { page: MenuPage; rest: readonly string[] }) {
   const her = useBehindHer(), own = menuPicture(props.page);
-  const works = own === 'look' ? her.works && her.picture === 'look' : !own && her.works;
-  return <div className="nxm-ground"><Sky picture={own ?? her.picture} works={works} calm={!own && !!her.between} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
+  const picture = own ?? (her.picture === 'planet' ? 'rest' : her.picture);
+  const works = own === 'look' ? her.works && her.picture === 'look' : !own && her.picture !== 'planet' && her.works;
+  return <div className="nxm-ground"><Sky picture={picture} works={works} calm={!own && her.picture !== 'planet' && !!her.between} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
 }
 
 function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {
