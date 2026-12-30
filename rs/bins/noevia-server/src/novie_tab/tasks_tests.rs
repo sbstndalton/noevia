@@ -266,7 +266,7 @@ async fn a_stop_held_between_its_look_and_its_mark_still_goes_out() {
 #[test]
 fn only_a_clear_yes_says_that_a_talk_is_clean() {
     let clean = |field: &str| {
-        let line = format!("{{\"event\":\"reply\",\"run\":\"r_1\",\"result\":\"completed\",\"text\":\"x\",\"cut\":false,\"diary\":false{field}}}");
+        let line = format!("{{\"event\":\"reply\",\"run\":\"r_1\",\"result\":\"completed\",\"text\":\"x\",\"cut\":false,\"pictures\":0,\"diary\":false{field}}}");
         match serde_json::from_str::<Event>(&line).unwrap() {
             Event::Reply { clean, diary, .. } => (diary, clean),
             _ => (None, None),
