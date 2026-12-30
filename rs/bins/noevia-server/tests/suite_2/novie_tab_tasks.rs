@@ -897,7 +897,7 @@ async fn a_file_without_the_time_of_an_allow_goes_on() {
     c.execute_batch("ALTER TABLE turns DROP COLUMN allowed").unwrap();
     let _app = app.again(data.path(), &door, &mut him);
     let now = him.task(&task).await;
-    assert_eq!((&now["result"], &now["allowed"]), (&was["result"], &Value::Null));
+    assert_eq!((&now["state"], &now["title"], &now["allowed"]), (&was["state"], &was["title"], &Value::Null));
     let number: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(number, 1, "an app from before this still takes the file");
 }
@@ -905,7 +905,7 @@ async fn a_file_without_the_time_of_an_allow_goes_on() {
 // ── A: at rest ──
 
 #[tokio::test]
-async fn a1_only_what_he_named_is_written_down_and_no_more_than_500_letters() {
+async fn a1_only_what_he_named_is_written_down() {
     let (data, door, _app, him) = begin().await;
     let end = "ENDword";
     let long = format!("{}{end}\n\n{ASKS}", "é".repeat(600));
@@ -915,13 +915,14 @@ async fn a1_only_what_he_named_is_written_down_and_no_more_than_500_letters() {
     assert_eq!(asks["result"].as_str().unwrap().chars().count(), 500);
     assert_eq!(asks["cut"], true);
     let disk = on_disk(data.path());
-    for there in ["Plan the shelf", "Cold or warm weather?", "Warm"] {
-        assert!(disk.contains(there), "{there}");
-    }
+    assert!(disk.contains("Plan the shelf"));
     let pass = him.cookie.split("noevia_novie_pass=").nth(1).unwrap();
     for not in [
         end,
         "STEPword",
+        "Cold or warm weather?",
+        "Warm",
+        "two ways",
         "[Noevia task",
         pass,
         pass.split('.').nth(1).unwrap(),
@@ -972,7 +973,14 @@ async fn a3_a_copy_of_the_data_folder_brings_every_task_back() {
     let _app = app.again(copy.path(), &door, &mut him);
     let all = him.tasks().await;
     assert_eq!(all.len(), 2);
-    let mut then = asks;
+    // What was said is in no copy of the folder: that they are there is known, and the rest comes from her talk.
+    let (mut then, mut done) = (asks, done);
+    for t in [&mut then, &mut done] {
+        for said in ["question", "result"] {
+            t[said] = Value::Null;
+        }
+        t["choices"] = json!([]);
+    }
     for only_whole in ["talk", "older"] {
         then.as_object_mut().unwrap().remove(only_whole);
     }
@@ -1024,8 +1032,11 @@ async fn a4_a_deleted_account_takes_its_tasks_with_it() {
 /// Her door says that the Diary was touched, says nothing, or says something unreadable: his first words, the state, the
 /// runs and the times stay, and nothing else. He still sees her question, from memory, until a restart.
 #[tokio::test]
-async fn b_a_touched_or_unclear_diary_leaves_only_his_words_and_the_state() {
+async fn b_whatever_her_door_says_only_his_words_and_the_state_are_kept() {
     for (how, words) in [
+        // Her door says that the Diary wasn't touched. It can't know what her memory brings along.
+        (json!({}), ""),
+        (json!({"diary": false}), ""),
         (json!({}), "#diary-unseen"),
         (json!({}), "#diary"),
         (json!({"diary": "missing"}), ""),
@@ -1079,28 +1090,68 @@ async fn b_a_touched_or_unclear_diary_leaves_only_his_words_and_the_state() {
     }
 }
 
-/// B, later in the same task: what had been written down before goes, his answer too.
+/// What an app from before this rule had written down goes with the first start of this one.
 #[tokio::test]
-async fn b_once_touched_the_whole_task_counts_as_touched() {
-    let (data, door, _app, him) = begin().await;
-    door.set(json!({"says": [{"text": ASKS}, {"text": "First list."}]}));
+async fn b_what_was_written_down_before_goes() {
+    let (data, door, app, mut him) = begin().await;
     let task = him.add("Make a list").await;
-    let asks = him.until(&task, "needs_you").await;
-    him.answer(&asks, json!({"text": "ANSWERword"})).await;
     him.until(&task, "ready").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute_batch("UPDATE tasks SET touched=0,question='QUESTIONword',choices='[\"CHOICEword\"]',result='First list.'; UPDATE turns SET words='ANSWERword'")
+        .unwrap();
+    drop(c);
+    assert!(on_disk(data.path()).contains("ANSWERword"));
+    let _app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&task).await["kept"], false);
     let disk = on_disk(data.path());
-    assert!(disk.contains("ANSWERword") && disk.contains("First list."));
-    him.does(
-        "reply",
-        json!({"task": task["task"], "text": "#diary And now?"}),
-    )
-    .await;
-    him.until(&task, "ready").await;
-    let disk = on_disk(data.path());
-    for not in ["ANSWERword", "First list.", "And now?", "All good"] {
+    for not in ["QUESTIONword", "CHOICEword", "First list.", "ANSWERword"] {
         assert!(!disk.contains(not), "{not}");
     }
     assert!(disk.contains("Make a list"));
+}
+
+/// The app starts anew: her question with its choices and her answer aren't in the file, so they are read from her talk
+/// with the first look at her. His press on a choice counts as before.
+#[tokio::test]
+async fn b_after_a_restart_her_question_and_her_answer_are_there_again() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"says": [{"text": "A coat."}, {"text": ASKS}, {"text": "And a hat."}]}));
+    let first = him.add("Pack the coat").await;
+    him.until(&first, "ready").await;
+    let task = him.add("Pack the rest").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert!(!on_disk(data.path()).contains("Cold or warm"));
+    let app = app.again(data.path(), &door, &mut him);
+    // Before the first look: that she asks is known, and what, not yet.
+    let bare = him.task(&task).await;
+    assert_eq!((&bare["state"], &bare["question"]), (&json!("needs_you"), &Value::Null));
+    assert!(bare["talk"].to_string().contains("Cold or warm"));
+    let mut now = (Value::Null, Value::Null);
+    for _ in 0..100 {
+        him.get("/status").await;
+        now = (him.task(&task).await, him.task(&first).await);
+        if !now.0["question"].is_null() && !now.1["result"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for same in ["question", "choices", "result", "round"] {
+        assert_eq!(now.0[same], asks[same], "{same}");
+    }
+    assert_eq!(now.1["result"], "A coat.");
+    // Nothing is asked of her talk again and again.
+    let read = sent(&door, "history").len();
+    for _ in 0..12 {
+        him.get("/status").await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    assert_eq!(sent(&door, "history").len(), read);
+    assert!(!on_disk(data.path()).contains("Cold or warm"));
+    him.answer(&asks, json!({"choice": 1})).await;
+    him.until(&task, "ready").await;
+    let last = sent(&door, "send").pop().unwrap();
+    assert!(last["text"].as_str().unwrap().contains("]\nWarm\n"), "{last}");
+    drop(app);
 }
 
 // ── C: her question ──
@@ -1418,7 +1469,7 @@ async fn her_real_door_and_this_server_understand_each_other() {
         (
             &json!("Cold or warm weather?"),
             &json!(["Cold", "Warm"]),
-            &json!(true)
+            &json!(false)
         )
     );
     him.answer(&asks, json!({"choice": 0})).await;
@@ -1467,11 +1518,11 @@ async fn her_real_door_and_this_server_understand_each_other() {
     assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
     him.until(&slow, "stopped").await;
 
-    // The Diary: this task is touched, another one after it isn't.
+    // The Diary: whatever her door says, no task counts as untouched.
     let touched = him.add("Look into the diary").await;
     assert_eq!(him.until(&touched, "ready").await["kept"], false);
     let clean = him.add("Plan the shelf").await;
-    assert_eq!(him.until(&clean, "ready").await["kept"], true);
+    assert_eq!(him.until(&clean, "ready").await["kept"], false);
     // Check 8: an ordinary message makes no task.
     let before = him.tasks().await.len();
     him.say("morning").await;

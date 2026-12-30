@@ -307,10 +307,10 @@ those switches them on for a device in Settings. Without both the routes answer 
 
 ## What is kept
 
-Of the talk, nothing. Of a task that he adds: his words and answers, the state, the runs, the times, her question with its choices and the first 500 letters of
-her answer, in `novie-tasks.db` in the data folder (`0600`, in its backups, deleted with the account). Once her door doesn't say for sure (`diary` is `false`) that
-the Diary was not touched in that talk, only his first words, the state, the runs and the times stay, for the whole task; the rest is in memory until a restart, and in the task's
-talk at her door. The flag covers this task's context; what she remembers by herself is outside it. Deleting the account deletes the keys, too; the talks at her door stay with her.
+Of the talk, nothing. Of a task that he adds: his first words, the state, the runs and the times, in `novie-tasks.db` in the data folder (`0600`, in its backups,
+deleted with the account). Her question with its choices, his later answers and what she said are never in it, whatever her door says of the Diary: it knows what was opened in that talk,
+and not what her own memory brings into it (`VOUCHED`). They are in this process's memory; after a restart they are read from the task's talk at her door with the first look at her.
+Deleting the account deletes the keys, too; the talks at her door stay with her.
 No unlock, and no word of a task in a log or in the browser's storage. The browser keeps the random number, the kind and the time of a write under way
 (`noevia.v2.novieTasks.`), five for each tab at most and for a day at most, until he has heard what became of it.
 
