@@ -116,6 +116,7 @@ html[data-front="next"] .nxm-art {
   background: var(--nx-card);
   box-shadow: var(--nx-edge);
 }
+html[data-front="next"] .nxm-art-small { object-fit: cover; }
 html[data-front="next"] .nxm-art-unknown {
   display: grid;
   place-items: center;

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
+const { LEMON } = require('../../rs/contracts/novie-door/made-up-door.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', 'qa-out', 'v2-next-made'));
@@ -23,10 +24,10 @@ async function one(browser, name, how) {
   let ctx, page; const shot = async (n) => { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `${name}-${n}.png`) }); };
   try {
     for (let i = 0; i < 120; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await wait(100); }
-    const at = (n) => new Date(Date.UTC(2026, 11, 28, 9, n)).toISOString(), many = Array.from({ length: 31 }, (_, i) => ({ name: `seed list ${i + 1}.txt`, data: `Beans ${i + 1}` }));
+    const at = (n) => new Date(Date.UTC(2026, 11, 28, 9, n)).toISOString(), many = Array.from({ length: 30 }, (_, i) => ({ name: `seed list ${i + 1}.txt`, data: `Beans ${i + 1}` }));
     await door({ history: [{ message: 'm_1', at: at(1), who: 'novie', text: 'The lists.', cut: false, pictures: 0 }, { message: 'm_2', at: at(9), who: 'novie', text: 'And the plan.', cut: false, pictures: 0 }] });
     await door({ attached: [{ message: 'm_1', files: many }] }); await door({ forgetMade: true });
-    await door({ attached: [{ message: 'm_2', files: [{ name: 'lemon.svg', data: '<svg viewBox="0 0 120 80"><rect width="120" height="80" fill="#241830"/><ellipse cx="58" cy="40" rx="34" ry="22" fill="#ffd428"/></svg>' }, { name: 'plan.pdf', data: '%PDF-1.7\nmade up\n' }, { name: 'a plan for the whole balcony with a rather long name.md', data: '# Balcony\n\n- Water the lemon tree\n' }] }] });
+    await door({ attached: [{ message: 'm_2', files: [{ name: 'lemon.png', base64: LEMON.toString('base64') }, { name: 'lemon.svg', data: '<svg viewBox="0 0 120 80"><rect width="120" height="80" fill="#241830"/><ellipse cx="58" cy="40" rx="34" ry="22" fill="#ffd428"/></svg>' }, { name: 'plan.pdf', data: '%PDF-1.7\nmade up\n' }, { name: 'a plan for the whole balcony with a rather long name.md', data: '# Balcony\n\n- Water the lemon tree\n' }] }] });
     ctx = await browser.newContext({ viewport: { width: how.w, height: how.h }, isMobile: !!how.phone, hasTouch: !!how.phone, colorScheme: how.light ? 'light' : 'dark', locale: how.locale, reducedMotion: 'reduce', deviceScaleFactor: 2, acceptDownloads: true });
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
@@ -39,10 +40,16 @@ async function one(browser, name, how) {
     await page.goto(`${base}/ui-next.html#/agents/more/made`); const list = page.locator('.nxm-made'), unlock = page.locator('[data-novie-unlock]');
     await unlock.or(list).first().waitFor({ timeout: 15000 }); if (await unlock.count()) { check(await list.count() === 0 && !/seed list|plan/.test(await page.locator('main').innerText()), `${name}: locked, nothing of it is drawn`); await unlock.first().click({ timeout: 3000 }).catch(() => {}); }
     await list.waitFor(); await wait(500); await shot('1-list');
-    const names = () => page.locator('.nxm-made > li bdi').allTextContents(); let all = await names(); check(all.length === 30 && /plan for the whole/.test(all[0]) && all[2] === 'lemon.svg' && all[3] === 'seed list 31.txt', `${name}: the newest first, thirty of them`, all.slice(0, 4));
+    const names = () => page.locator('.nxm-made > li bdi').allTextContents(); let all = await names(); check(all.length === 30 && /plan for the whole/.test(all[0]) && all[2] === 'lemon.svg' && all[3] === 'lemon.png' && all[4] === 'seed list 30.txt', `${name}: the newest first, thirty of them`, all.slice(0, 4));
     check(asked.every((x) => x.startsWith('made-all')), `${name}: no file is fetched before he presses`, asked);
     const fits = async (what) => { const l = await page.evaluate((finger) => { const own = [...document.querySelectorAll('.nx-page a, .nx-page button')].filter((e) => e.getClientRects().length), r = (e) => e.getBoundingClientRect(); return { over: document.documentElement.scrollWidth - innerWidth, out: own.filter((e) => r(e).right > innerWidth + 1 || r(e).left < -1).length, small: finger ? own.filter((e) => r(e).height < 43.5 || r(e).width < 43.5).map((e) => `${(e.getAttribute('aria-label') || e.innerText).slice(0, 24)} ${Math.round(r(e).width)}x${Math.round(r(e).height)}`) : [] }; }, !!how.phone); check(l.over <= 0 && !l.out && !l.small.length, `${name}: ${what}: nothing sideways, everything large enough`, l); };
     await fits('the list');
+    // "Show pictures": only then, only the picture, small, and gone again with a press and when he leaves.
+    const pictures = page.locator('[data-next-made-pictures]'), small = page.locator('.nxm-art-small'), files = () => asked.filter((x) => x.startsWith('made?'));
+    await pictures.click(); await page.locator('.nxm-made > li').nth(3).scrollIntoViewIfNeeded(); await small.waitFor(); const drawn = await small.evaluate((e) => ({ w: e.naturalWidth, src: e.src.slice(0, 22), box: Math.round(e.getBoundingClientRect().width) }));
+    check(await small.count() === 1 && drawn.w > 0 && drawn.w <= 480 && drawn.src === 'data:image/jpeg;base64' && drawn.box > 100, `${name}: his press for pictures shows the one there is, small`, drawn); check(files().length === 1, `${name}: and fetches only that one`, files().length); await fits('with pictures'); await shot('1-pictures');
+    await pictures.scrollIntoViewIfNeeded(); await pictures.click(); check(await small.count() === 0, `${name}: a second press takes them away`); await pictures.click(); await page.locator('.nxm-made > li').nth(3).scrollIntoViewIfNeeded(); await small.waitFor();
+    await page.evaluate(() => { location.hash = '#/agents'; }); await list.waitFor({ state: 'detached' }); await page.evaluate(() => { location.hash = '#/agents/more/made'; }); await list.waitFor(); await wait(400); check(await small.count() === 0 && await pictures.getAttribute('data-next-made-pictures') === 'off', `${name}: they are for this visit only`);
     const more = page.locator('[data-next-made-more]'); check(says.older.test(await more.innerText()), `${name}: older ones by a press`); await more.scrollIntoViewIfNeeded(); await more.click(); await more.waitFor({ state: 'detached' }); all = await names(); check(all.length === 34 && all.at(-1) === 'seed list 1.txt', `${name}: and then the rest`, all.length);
     const gone = page.locator('.nxm-made > li').last(); await gone.scrollIntoViewIfNeeded(); check(says.gone.test(await gone.innerText()) && await gone.locator('[aria-disabled="true"]').count() >= 1, `${name}: one that is gone says so, and can't be pressed`, await gone.innerText()); await fits('its end'); await shot('2-end');
     const first = page.locator('.nxm-made > li').first(); await first.scrollIntoViewIfNeeded(); await first.locator('.nt-made-look').click(); await page.locator('[data-novie-made-open="here"]').waitFor(); check(/Water the lemon tree/.test(await page.locator('.nt-made-words').innerText()), `${name}: it opens as in the talk`); await shot('3-open');

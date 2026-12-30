@@ -180,11 +180,11 @@ test('made page: all nine nextMenu locales define every nextMenu.made key', () =
 const file = (n, more = {}) => ({ made: `a_${n}`, name: `plan ${n}.md`, type: 'text/markdown', size: 4, at: new Date(Date.UTC(2026, 11, 30, 9, 60 - n)).toISOString(), gone: false, task: null, ...more });
 async function hers(d, answers, { tasks = true } = {}) {
   const { AllSheMade } = await d.ssr('/src/v2/next/menu/made/AllSheMade.tsx'), { NovieMadeStore } = await d.ssr('/src/v2/data/novie-made.ts');
-  const asked = [], saved = [], locks = [], on = { on: tasks }, made = new NovieMadeStore({ fetch: async (url) => { asked.push(url); const a = answers.shift(); if (!a) throw new Error('offline'); return typeof a === 'function' ? a() : a; }, locked: () => locks.push(1), save: (bytes, name) => saved.push([name, new TextDecoder().decode(bytes)]) });
+  const asked = [], signals = [], saved = [], locks = [], on = { on: tasks }, made = new NovieMadeStore({ small: async (bytes, type) => `data:${type};small,${bytes.length}`, fetch: async (url, init) => { asked.push(url); signals.push(init?.signal); const a = answers.shift(); if (!a) throw new Error('offline'); return typeof a === 'function' ? a() : a; }, locked: () => locks.push(1), save: (bytes, name) => saved.push([name, new TextDecoder().decode(bytes)]) });
   await d.mount(d.React.createElement(AllSheMade, { userId: 'u1', tab: { made, tasks: { subscribe: () => () => {}, snapshot: () => on } } })); await d.settle(30);
   const names = () => d.qa('.nxm-made > li bdi').map((x) => x.textContent), press = async (sel) => { await d.click(d.q(sel)); await d.settle(30); };
   const back = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(30); };
-  return { asked, saved, locks, names, press, back, made };
+  return { asked, signals, saved, locks, names, press, back, made };
 }
 const page = (list, older = null, complete = true) => jsonRes({ list, older, complete });
 
@@ -255,6 +255,48 @@ test('all she made: a file that turns out gone stays gone after closing, keeps d
     await p.press('[data-novie-made-open] [data-novie-made-save]');
     assert.equal(p.asked.length, beforePdf + 2, 'pressing Save again fetches once more');
     assert.deepEqual(p.saved, [['doc.pdf', '%PDF']]);
+  });
+});
+
+// "Show pictures": for this visit, one at a time, only tiles on the screen, and his own press goes first.
+const png = (n, more = {}) => file(n, { type: 'image/png', name: `boat ${n}.png`, ...more });
+const drawing = () => new Response('abcd', { status: 200, headers: { 'content-type': 'image/png' } });
+const held = () => { let go; const it = new Promise((r) => { go = r; }); return { it: () => it, go }; };
+function eyes(d) {
+  const all = []; global.IntersectionObserver = class { constructor(cb) { this.cb = cb; all.push(this); } observe(el) { this.el = el; } unobserve() {} disconnect() { this.off = true; } };
+  return { open: () => all.filter((e) => !e.off).length, see: async (n, on) => { const li = d.qa('.nxm-made > li')[n]; await d.act(async () => { for (const e of all) if (!e.off && e.el === li) e.cb([{ target: li, isIntersecting: on }]); }); await d.settle(20); } };
+}
+test('small pictures only after a press for them: one at a time, only tiles on the screen, and gone with a lock and with the page', async () => {
+  await withDom(server, {}, async (d) => {
+    const eye = eyes(d), kept = JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]), first = held();
+    const p = await hers(d, [page([png(1), png(2), file(3, { type: 'image/svg+xml', name: 'lemon.svg' }), png(4, { gone: true }), png(5)]), first.it, drawing(), new Response('abcd', { status: 200, headers: { 'content-type': 'text/plain' } }), drawing(), drawing()]);
+    const button = () => d.q('[data-next-made-pictures]'), small = () => d.qa('.nxm-art-small').length;
+    assert.equal(button().textContent, 'Show pictures'); assert.equal(eye.open(), 0); assert.equal(p.asked.length, 1, 'nothing before he presses');
+    await p.press('[data-next-made-pictures]'); assert.equal(eye.open(), 3, 'no drawing, no page, nothing that is gone'); assert.equal(p.asked.length, 1, 'nothing for tiles that are not on the screen');
+    await eye.see(0, true); await eye.see(1, true); assert.match(p.asked[1], /made=a_1$/); assert.equal(p.asked.length, 2, 'one at a time');
+    await eye.see(0, false); assert.equal(p.signals[1].aborted, true, 'what left the screen is dropped'); assert.match(p.asked[2], /made=a_2$/); assert.equal(small(), 1); assert.ok(d.qa('.nxm-made > li')[1].querySelector('img[alt=""]'));
+    await d.act(async () => { first.go(drawing()); }); await d.settle(20); assert.equal(small(), 1, 'one that comes too late is not drawn');
+    await eye.see(4, true); assert.equal(small(), 1); assert.equal(d.q('[data-next-made-missed]').textContent, 'Some pictures can’t be shown here.', 'the server saw something else in it');
+    const n = p.asked.length; await eye.see(4, false); await eye.see(4, true); assert.equal(p.asked.length, n, 'and it is not asked for again');
+    await p.press('[data-next-made-pictures]'); assert.equal(small(), 0); assert.ok(!d.q('[data-next-made-missed]')); assert.equal(eye.open(), 0); assert.equal(button().textContent, 'Show pictures');
+    await p.press('[data-next-made-pictures]'); await eye.see(1, true); assert.equal(small(), 1);
+    await d.act(async () => { p.made.clear(); }); await d.settle(20); assert.equal(small(), 0, 'a lock takes them'); assert.equal(p.made.snapshot().peeks, null);
+    await p.press('[data-next-made-pictures]'); await eye.see(1, true); assert.equal(small(), 1); await d.mount(d.React.createElement('p')); await d.settle(20); assert.equal(p.made.snapshot().peeks, null, 'they are for this visit');
+    assert.equal(JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]), kept);
+  });
+});
+test('small pictures: his own press goes first, a page out of sight asks for nothing, one that is gone is told, and three that fail are enough', async () => {
+  await withDom(server, {}, async (d) => {
+    const eye = eyes(d), slow = held(), opened = held(), later = held(), away = () => jsonRes({ code: 'away' }, 503);
+    const p = await hers(d, [page([png(1), file(2), png(3), png(4), png(5), png(6), png(7)]), slow.it, opened.it, drawing(), later.it, jsonRes({ code: 'not_found' }, 404), away(), away(), away()]);
+    await p.press('[data-next-made-pictures]'); await eye.see(0, true); assert.match(p.asked[1], /made=a_1$/);
+    await d.click(d.qa('.nxm-made > li .nxm-tile')[1]); await d.settle(20); assert.equal(p.signals[1].aborted, true); assert.match(p.asked[2], /made=a_2$/); assert.equal(p.asked.length, 3, 'nothing beside the file he pressed');
+    await d.act(async () => { opened.go(new Response('plan', { status: 200, headers: { 'content-type': 'text/plain' } })); }); await d.settle(20); assert.match(p.asked[3], /made=a_1$/, 'then it goes on'); assert.equal(d.qa('.nxm-art-small').length, 1);
+    await d.act(async () => { p.made.shut(); }); await eye.see(2, true); assert.match(p.asked[4], /made=a_3$/);
+    await d.act(async () => { p.made.restPeeks(true); }); assert.equal(p.signals[4].aborted, true); assert.equal(p.asked.length, 5);
+    await d.act(async () => { p.made.restPeeks(false); }); await d.settle(20); assert.match(d.qa('.nxm-made > li')[2].textContent, /This file is gone\./);
+    for (const n of [3, 4, 5, 6]) await eye.see(n, true);
+    assert.equal(p.asked.length, 9, 'three failures in a row, and nothing more'); assert.ok(d.q('[data-next-made-missed]'));
   });
 });
 

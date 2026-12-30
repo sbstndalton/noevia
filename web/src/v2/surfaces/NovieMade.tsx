@@ -1,7 +1,7 @@
 // Files Novie made and gave him, under her message: one small card each, with its name, what it is and how large. A press fetches it, never before. Words are shown as
 // words, a picture large, a web page or a drawing only behind the wall (lib/wall.ts), without scripts; everything can be saved.
 import { isNext } from '../front';
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Dialog } from '../components/ui/dialog';
@@ -59,12 +59,19 @@ function Card({ it, how, store, nameless = false, children }: { it: Made; how: M
   );
 }
 
-/** The same card as a tile in "What she made" (next/menu/made): concept's drawn sheet, name and kind only. Never fetches bytes before he presses. */
+/** The same card as a tile in "What she made" (next/menu/made): concept's drawn sheet, name and kind only. Nothing of a file is fetched before he presses it, or "Show pictures": then a picture is asked for while its tile is on the screen. */
 export function NovieMadeTile({ it, gone, store, goneFooter }: { it: Made; gone: boolean; store: NovieMadeStore; /** Shown under the tile when it is gone (date and task link), outside the button. */ goneFooter?: ReactNode }) {
-  const { cards } = useMade(store);
+  const { cards, peeks } = useMade(store), box = useRef<HTMLLIElement>(null);
   const t = useT(), name = showDirectionControls(it.name), how = gone ? 'gone' : cards[it.made], isGone = how === 'gone', kind = t(KIND[it.type].word);
+  const shows = !!peeks && !isGone && LOOKS[it.type] === 'picture', small = shows ? peeks[it.made] : undefined;
+  useEffect(() => {
+    if (!shows || !box.current || typeof IntersectionObserver === 'undefined') return undefined;
+    const eye = new IntersectionObserver((found) => { if (found[found.length - 1]?.isIntersecting) store.peek(it); else store.unpeek(it); });
+    eye.observe(box.current);
+    return () => { eye.disconnect(); store.unpeek(it); };
+  }, [shows, it.made, store]);
   return (
-    <li data-novie-made-file={it.type} data-how={how}>
+    <li ref={box} data-novie-made-file={it.type} data-how={how}>
       <button
         type="button"
         className="nt-made-look nxm-tile"
@@ -72,7 +79,7 @@ export function NovieMadeTile({ it, gone, store, goneFooter }: { it: Made; gone:
         aria-label={isGone ? `${name}, ${t('novie.made.gone')}` : `${t('novie.made.open', { name })}, ${kind}`}
         onClick={() => { if (!isGone) void store.look(it); }}
       >
-        <MadeArt type={it.type} gone={isGone} />
+        {small ? <img className="nxm-art nxm-art-small" src={small} alt="" draggable={false} /> : <MadeArt type={it.type} gone={isGone} />}
         <b><bdi>{short(name)}</bdi></b>
         <small>{isGone ? t('novie.made.gone') : kind}</small>
       </button>
