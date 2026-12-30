@@ -53,7 +53,7 @@ test('all tasks: how many need him first and large, the groups in his order, upr
 test('one task: which of how many and Next, its question first, "You find out" sends just that, and what the server can\'t do says so', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'On Mondays.'); m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil', 'Mint'], 'I looked.');
-    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); for (const x of ['scroll', 'floor']) { const its = d.qa(`[data-sky-${x}]`); assert.equal(its.length, 1, `one sky ${x}`); assert.ok(d.q('[data-next-task]').contains(its[0]), 'the sky goes by the open task, not by the list behind it'); } assert.ok(!d.q('[data-sky-stage]')); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('.back-btn')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
+    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); for (const x of ['scroll', 'floor']) { const its = d.qa(`[data-sky-${x}]`); assert.equal(its.length, 1, `one sky ${x}`); assert.ok(d.q('[data-next-task]').contains(its[0]), 'the sky goes by the open task, not by the list behind it'); } assert.ok(!d.q('[data-sky-stage]')); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('[data-next-all]')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
     const ask = d.q('[data-task-question]'); assert.equal(ask.querySelector('h2').textContent, 'Which one first?'); assert.equal(d.qa('[data-task-choice]').length, 3); assert.equal(ask.querySelector('.nx-his').querySelectorAll('[data-task-choice]').length, 0, 'his two stand apart from hers');
     assert.ok(ask.compareDocumentPosition(d.q('.nk-record')) & 4, 'the question before what was said'); await press(d, d.q('[data-next-his=findOut]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['You find out', undefined, 1]]); assert.equal(m.posts.some((x) => x.p === '/approval'), false);
     assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.deepEqual(d.qa('[data-next-task] [data-not-yet]').map((x) => x.dataset.notYet), ['steps', 'crew', 'reply']); assert.ok(!d.q('[data-next-task] textarea'), 'no box that would do nothing'); assert.doesNotMatch(d.q('[data-next-task]').textContent, /\d of \d steps|step \d/i);
@@ -87,6 +87,15 @@ test('beside the talk: the same list, without a box, without a second first head
     await d.mount(d.React.createElement(TasksBeside, { tab })); await settle(d); assert.equal(d.q('[data-next-beside] h2').textContent, '1 needs you'); assert.equal(d.qa('h1, textarea, [data-sky-scroll], [data-sky-stage], [data-sky-floor], [data-task-group=schedule]').length, 0);
     await press(d, d.q(`[data-task="${one.task}"]`)); assert.equal(d.w.location.hash, `#/agents/our-tasks/${one.task}`); m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-beside]'), 'locked: nothing of it'); tab.close();
   });
+});
+
+test('Search opens its field and closes it again, with nothing left out; Repeat a task leads to the line that adds one, and is not there without schedules', async () => {
+  await withDom(server, answers([...PLANS]), async (d) => {
+    const m = madeUp(); m.its.add(TITLE); m.its.add('Water plan'); const tab = await show(d, m), chip = d.q('[data-task-seeks]'); assert.ok(!d.q('[data-task-search]')); assert.equal(chip.getAttribute('aria-expanded'), 'false');
+    await press(d, chip); assert.equal(d.w.document.activeElement, d.q('[data-task-search]')); await d.setValue(d.q('[data-task-search]'), 'water'); assert.equal(d.qa('[data-task]').length, 1); await press(d, chip); assert.ok(!d.q('[data-task-search]')); assert.equal(d.qa('[data-task]').length, 2);
+    d.w.Element.prototype.scrollIntoView = () => undefined; await press(d, d.q('[data-task-repeats]')); assert.equal(d.w.document.activeElement, d.q('[data-schedule-new]')); tab.close();
+  });
+  await withDom(server, answers(null), async (d) => { const m = madeUp(), tab = await show(d, m); assert.equal(d.qa('[data-task-repeats], [data-task-seeks]').length, 0); tab.close(); });
 });
 
 test('F: a command of this task stands here with the same guarded card, and nothing else here could answer it', async () => {
