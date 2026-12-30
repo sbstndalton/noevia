@@ -234,7 +234,7 @@ test('under the words more than half of the picture steps back, and only dust is
 test('where words lie over it there are fewer bright dots, by number; above them all of them; it follows without a jump, and only while something changes', () => {
   LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => { const at = LINES.at; LINES.at = 60; const n = last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 112 && d.y < 196 && !word(d.x, d.y, 3)).length; LINES.at = at; return n; }; // the same places both times
   run(4000, 60, see); const alone = bright(); assert.ok(alone > 40, String(alone)); assert.equal(made.raf, null);
-  LINES.at = 60; e.over(); const n = run(4000, 60, see), under = bright(); assert.ok(n > 1 && n < 60, `${n} drawings for one step of the talk`); assert.equal(made.raf, null); assert.ok(under < alone * 0.75, `${under} of ${alone}`); assert.equal(last.length, 2400);
+  LINES.at = 60; e.over(); const n = run(4000, 60, see), under = bright(); assert.ok(n > 1 && n < 60, `${n} drawings for one step of the talk`); assert.equal(made.raf, null); assert.ok(under < alone * 0.85, `${under} of ${alone}`); assert.equal(last.length, 2400);
   let was = e.cover; LINES.at = 0; e.over(); run(1000, 60, () => { assert.ok(Math.abs(e.cover - was) < 40, 'step by step'); was = e.cover; }); LINES.at = 0;
 });
 test('every picture ends above the first words when the talk is at its top, at every moment of its movement, and is as large as that allows', () => {

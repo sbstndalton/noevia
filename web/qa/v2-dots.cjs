@@ -104,6 +104,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     await page.goto(`${server.base}/ui-v2.html#/agents`); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20_000 });
     if (on === true) await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 10_000 });
     await wait(600);
+    await page.evaluate(() => { window.hearsFirst = window.hears.slice(); });
     /** What her door says of her comes with the next look; coming back to the page is one. */
     const says = async (more) => { await server.door(more); await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')); }); };
     const say = async (words) => { await page.locator('[data-novie-box]').fill(words); const send = page.locator('[data-novie-send]'); if (size.phone) await send.tap(); else await send.click(); };
@@ -320,7 +321,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         // Up and down it scrolls, as ever, and the dots go along.
         const from = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop); await send('touchStart', [[x, 500]]); for (let py = 500; py >= 260; py -= 16) { await send('touchMove', [[x, py]]); await wait(12); } await send('touchEnd', []); await wait(900); const moved = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop) - from; check(moved > 150, `${at}: scrolling goes on under it, ${moved} px`);
         const wide = () => page.evaluate(() => window.visualViewport.scale); const pinch = async (p, c) => { const put = (type, half) => c.send('Input.dispatchTouchEvent', { type, touchPoints: half === null ? [] : [{ x: size.w / 2 - half, y: 400, id: 1 }, { x: size.w / 2 + half, y: 400, id: 2 }] }); await put('touchStart', 30); for (let half = 30; half <= 140; half += 10) { await put('touchMove', half); await wait(16); } await put('touchEnd', null); await wait(700); return p.evaluate(() => window.visualViewport.scale); };
-        const with60 = await pinch(page, cdp); let without = null; const plain = await open(size, { on: false }); try { check(await page.evaluate(PANS) === await plain.page.evaluate(PANS), `${at}: the page says the same about panning and zooming as without the dots`); const more = (await page.evaluate(() => window.hears)), had = await plain.page.evaluate(() => window.hears), extra = more.filter((x) => { const i = had.indexOf(x); if (i < 0) return true; had.splice(i, 1); return false; }); check(!extra.some((x) => /^(touch|gesture|wheel)/.test(x)), `${at}: no listener of the dots could hold a touch back`, extra); without = await pinch(plain.page, await plain.ctx.newCDPSession(plain.page)); } finally { await plain.end(); }
+        const with60 = await pinch(page, cdp); let without = null; const plain = await open(size, { on: false }); try { check(await page.evaluate(PANS) === await plain.page.evaluate(PANS), `${at}: the page says the same about panning and zooming as without the dots`); /* As the page is opened: what a touch brings along later is the page's own, with the dots and without. */ const more = await page.evaluate(() => window.hearsFirst), had = await plain.page.evaluate(() => window.hearsFirst.slice()), extra = more.filter((x) => { const i = had.indexOf(x); if (i < 0) return true; had.splice(i, 1); return false; }); check(!extra.some((x) => /^(touch|gesture|wheel)/.test(x)), `${at}: no listener of the dots could hold a touch back`, extra); without = await pinch(plain.page, await plain.ctx.newCDPSession(plain.page)); } finally { await plain.end(); }
         check(with60 > 1.3 && Math.abs(with60 - without) < 0.05, `${at}: two fingers zoom as without the dots, ${with60.toFixed(2)} and ${without.toFixed(2)}`); await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 }).catch(() => {}); await wait(500);
       }
       check(await settled(page), `${at}: no loop is left`);
@@ -351,7 +352,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       } finally { await it.end(); }
     }
     for (const [how, v] of Object.entries(said)) console.log(`     stroke, ${how}: ${v.gap} ms from frame to frame in the middle, ${v.late} at most for 95 of 100; ${v.pictures} pictures in ${v.frames} frames, ${v.cost} ms each, ${v.most} for 95 of 100; ${v.way} px scrolled`);
-    check(said['a finger on them'].way > 600 && said['a finger on them'].gap <= Math.max(34, said.dots.gap * 1.25), 'stroke: scrolling keeps its rhythm with a finger on the dots', said);
+    check(said['a finger on them'].way > 600 && said['a finger on them'].gap <= said.dots.gap * 1.25 && said['a finger on them'].late <= Math.max(34, said.dots.late * 1.25), 'stroke: scrolling keeps its rhythm with a finger on the dots', said);
   };
   /** For him to look at: every picture, large, dark and light. And each ends above the first words, with none of its bright dots in or beside them. */
   const gallery = (scheme, size = { name: '390-v60', w: 390, h: 844, phone: true, dpr: 3 }) => async () => {

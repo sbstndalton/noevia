@@ -92,15 +92,15 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
-    const scrolls = () => { it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    const scrolls = () => { went = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
     const writes = () => document.documentElement.hasAttribute('data-short-viewport') && !!document.activeElement?.matches('input, textarea, [contenteditable="true"]');
     const ground = (x: number, y: number): boolean => { if (stands.current || writes() || y < scroll.getBoundingClientRect().top + FADE) return false; const on = document.elementFromPoint(x, y); return !!on && el.contains(on) && !on.closest(NOT_THE_GROUND); };
     let began: { x: number; y: number; at: number } | null = null;
     // The page is asked once for each frame, however many places the browser tells.
-    let next: { x: number; y: number } | null = null, soon = 0;
-    const moves = (x: number, y: number) => { next = { x, y }; soon ||= requestAnimationFrame(() => { soon = 0; const p = next; next = null; if (p) it.current?.finger(ground(p.x, p.y) ? p : null); }); };
+    let next: { x: number; y: number } | null = null, soon = 0, free = false, looked = 0, went = -Infinity;
+    const moves = (x: number, y: number) => { next = { x, y }; soon ||= requestAnimationFrame(() => { soon = 0; const p = next, now = performance.now(); next = null; if (!p) return; /* While the talk scrolls, less often: to ask makes the page work. */ if (now - went > 200 || now - looked > 120) { free = ground(p.x, p.y); looked = now; } it.current?.finger(free && !stands.current ? p : null); }); };
     const ups = (x: number, y: number, at: number) => { const f = began; began = null; next = null; it.current?.finger(null); if (f && at - f.at < TAP.ms && Math.hypot(x - f.x, y - f.y) < TAP.px && ground(x, y)) it.current?.finger({ x, y, tap: true }); };
     const touched = (e: TouchEvent) => {
       const one = e.touches.length === 1 ? e.touches[0] : null, last = e.changedTouches[0];

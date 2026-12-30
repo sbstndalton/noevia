@@ -69,6 +69,8 @@ export class NoeviaDots {
   private clock = 0; private sky = 0; private last = 0; private fade = 1; private raf = 0;
   /** For so many seconds dots are on their way to a new place: those are drawn as often as the screen can. */
   private hurry = 0;
+  /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
+  private scrolled = -Infinity;
   /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second with three gets two, once and for as long as the page is open. */
   private points = 3; private span = 0; private shown = 0;
   private dust: string | null = null; private started = false; private known = false; private away = false;
@@ -121,7 +123,7 @@ export class NoeviaDots {
     if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
-  over(): void { this.hurry = Math.max(this.hurry, 0.15); this.wake(); }
+  over(): void { this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.known = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
@@ -241,7 +243,7 @@ export class NoeviaDots {
   private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
-    const gap = this.last ? now - this.last : 16.7, calm = this.hurry <= 0 && !this.waves.length && this.fade >= 1;
+    const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && this.working && !!this.picture.move, live = active || (!this.reduced && !!this.waits);
     if (calm && this.last && gap < 1000 / (live && !active ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
