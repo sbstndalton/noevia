@@ -76,7 +76,7 @@ test('Chat, Tasks, Diary, Code: always these, in this order, on a phone in the b
     assert.deepEqual(ids(of(see({}, { wide }))), ['agent', 'tasks', 'diary', 'code']);
     assert.deepEqual(ids(of(see({ novie: false }, { wide, page: 'chat' }))), ['classic', 'diary', 'code']);
     assert.deepEqual(ids(of(see({ code: false, diary: false }, { wide }))), ['agent', 'tasks']);
-    for (const [at, is] of [[{}, ['agent']], [{ sub: ['our-tasks', 't1'] }, ['tasks']], [{ page: 'diary' }, ['diary']], [{ page: 'code', sub: ['x'] }, ['code']], [{ sub: ['more', 'made'] }, []], [{ page: 'settings' }, []], [{ page: null, app: 'novie-computer' }, []], [{ page: 'chat' }, []]]) {
+    for (const [at, is] of [[{}, ['agent']], [{ sub: ['our-tasks', 't1'] }, ['tasks']], [{ page: 'diary' }, ['diary']], [{ page: 'code', sub: ['x'] }, ['code']], [{ sub: ['more', 'made'] }, []], [{ sub: ['more', 'code'] }, ['code']], [{ page: 'settings' }, []], [{ page: null, app: 'novie-computer' }, []], [{ page: 'chat' }, []]]) {
       const n = see({}, { wide, ...at });
       assert.deepEqual(lit(n), is, JSON.stringify(at)); assert.equal(n.menu.on, true); assert.equal(n.round, null); assert.deepEqual(n.header, { menu: !wide, end: null, back: 'agent' });
     }

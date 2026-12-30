@@ -77,7 +77,8 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.retry": "Försök igen",
   "nextMenu.channels.unavailable": "Kanaler är inte tillgängliga just nu.",
   "nextMenu.channels.empty": "Inga kanaler än.",
-  "nextMenu.channels.notFound": "Kanalen hittades inte.",
   "nextMenu.channels.emptyMatch": "Inget med det ordet.",
   "nextMenu.channels.runsUnknown": "Kan inte säga just nu vilka som arbetar.",
+  "nextMenu.screen.oldBrowser": "De gamla agenternas webbläsare",
+  "nextMenu.place.thingsHeading": "Saker hon visar",
 };

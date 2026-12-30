@@ -77,7 +77,8 @@ export const IT_IT_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.retry": "Riprova",
   "nextMenu.channels.unavailable": "Canali non disponibili adesso.",
   "nextMenu.channels.empty": "Ancora nessun canale.",
-  "nextMenu.channels.notFound": "Canale non trovato.",
   "nextMenu.channels.emptyMatch": "Niente con questa parola.",
   "nextMenu.channels.runsUnknown": "Non si può dire adesso quali stanno lavorando.",
+  "nextMenu.screen.oldBrowser": "Il browser dei vecchi agenti",
+  "nextMenu.place.thingsHeading": "Cose che sta mostrando",
 };

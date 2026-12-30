@@ -77,7 +77,8 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.retry": "Opnieuw proberen",
   "nextMenu.channels.unavailable": "Kanalen zijn nu niet beschikbaar.",
   "nextMenu.channels.empty": "Nog geen kanalen.",
-  "nextMenu.channels.notFound": "Dat kanaal is niet gevonden.",
   "nextMenu.channels.emptyMatch": "Niets met dat woord.",
   "nextMenu.channels.runsUnknown": "Kan nu niet zeggen welke er bezig zijn.",
+  "nextMenu.screen.oldBrowser": "De browser van de oude agenten",
+  "nextMenu.place.thingsHeading": "Dingen die ze laat zien",
 };

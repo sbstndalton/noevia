@@ -25,7 +25,7 @@ async function mountCode(d, props = {}) {
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(NextCodePage, props)))));
 }
 
-test('code page: door on shows same-tab link without ready mark, todayHref link, and waiting count', async () => {
+test('code page: door on shows same-tab link without ready mark, the link to today\'s Code, and waiting count', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: { codeHarness: true }, continue: { origin: 'https://code.example' } };
@@ -38,7 +38,7 @@ test('code page: door on shows same-tab link without ready mark, todayHref link,
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/code', handler }, async (d) => {
-    await mountCode(d, { todayHref: '#/code/today' });
+    await mountCode(d);
     await d.waitFor(() => d.q('[data-next-code-door="on"]'), { what: 'door on row' });
     await d.waitFor(() => /1 waiting question/.test(d.q('[data-next-code-today]').textContent), { what: 'waiting count' });
     const door = d.q('[data-next-code-door="on"]');
@@ -48,7 +48,7 @@ test('code page: door on shows same-tab link without ready mark, todayHref link,
     assert.equal(door.querySelector('.nx-mark').getAttribute('data-state'), null);
     const today = d.q('[data-next-code-today]');
     assert.equal(today.tagName, 'A');
-    assert.equal(today.getAttribute('href'), '#/code/today');
+    assert.equal(today.getAttribute('href'), '#/code');
     assert.equal(today.querySelector('.nx-mark').getAttribute('data-state'), 'needs');
     assert.match(d.q('[data-next-code-lights]').textContent, /Not there yet: the lights of your Code threads\./);
   });
@@ -109,21 +109,6 @@ test('code page: loading state has no working data-state mark', async () => {
     assert.equal(d.q('[data-next-code-door="loading"] .nx-mark').getAttribute('data-state'), null);
     release();
     await d.waitFor(() => d.q('[data-next-code-door="off"]'), { what: 'loading finishes' });
-  });
-});
-
-test('code page: non-empty rest renders today CodeSurface directly', async () => {
-  const handler = (rel) => {
-    if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Alpha', files: [], chats: [] }], freeChats: [] };
-    if (rel === '/api/features') return { flags: { codeHarness: true } };
-    if (rel === '/api/code/active') return { tasks: [], total: 0 };
-    if (rel.startsWith('/api/code/')) return { repositories: [], tasks: [] };
-    return undefined;
-  };
-  await withDom(server, { role: 'admin', hash: '#/code/p1/t1', handler }, async (d) => {
-    await mountCode(d, { rest: ['p1', 't1'] });
-    await d.waitFor(() => d.q('[data-code-page]'), { what: 'today CodeSurface' });
-    assert.equal(d.q('[data-next-page="code"]'), null);
   });
 });
 

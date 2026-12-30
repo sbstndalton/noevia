@@ -73,6 +73,9 @@ const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
+const NextChannelNote = lazyNamed(() => import('../next/menu/channels'), 'NextChannelNote');
+const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
+const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
 const fetchNextPages = () => { for (const get of [() => import('../next/chat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
@@ -128,6 +131,8 @@ function AgentsRoute() {
     if (plain) return <NextChat />;
     if (parts[0] === TASKS_SUB) return <NextTasks id={parts[1]} />;
     if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
+    // One channel is today's page. Whose it is stands above it.
+    if (parts[0] === 'channels' && available) return <><NextChannelNote /><AgentsSurface /></>;
   }
   if (novie.on && plain) return <NovieChat />;
   if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;
@@ -533,6 +538,8 @@ function Shell() {
     else if (id === 'tasks') goPath('agents', TASKS_SUB);
     else if (id === 'screen') pickWorkspace('novie-computer');
     else if (id === 'make') go('make');
+    // The next front end: Code is a small page with its two ways. Today's Code stays at #/code, and every address into it.
+    else if (id === 'code' && next && novie.on) goPath('agents', MORE_SUB, 'code');
     // Pressed again: hers goes to the end of the talk, on a phone the others open their menu.
     else if (place.lit && !activeApp && routedMode === id && (isMobile || id === AGENT_MODE)) pickTab(id, true);
     else startMode.choose(id);
@@ -627,9 +634,9 @@ function Shell() {
             <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
+              ? (healthSettled && health[activeApp] ? <Later><NovieComputer />{next && <NextOldBrowser />}</Later> : null)
               : activeApp
-              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

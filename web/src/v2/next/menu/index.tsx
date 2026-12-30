@@ -2,17 +2,21 @@
 import { SurfaceLayout } from '../../shell/SurfaceLayout';
 import { useT, type V2Key } from '../../i18n';
 import '../../i18n/next';
+import '../../i18n/shell';
 import { NextChannelsPage } from './channels';
+import { NextCodePage } from './code';
 import { NextEarlierPage } from './earlier';
 import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
 import type { MenuPage } from './pages';
+import './menu.css';
 
-export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', dreams: 'next.menu.dreams', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens' };
+export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', dreams: 'next.menu.dreams', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
 
 /** `rest`: what stands after the page's name in the address. */
 export function NextMenuPage({ page, rest }: { page: MenuPage; rest: readonly string[] }) {
   const t = useT();
+  if (page === 'code') return <NextCodePage />;
   if (page === 'search') return <NextSearchPage />;
   if (page === 'made') return <NextMadePage />;
   if (page === 'channels') return <NextChannelsPage rest={rest} />;

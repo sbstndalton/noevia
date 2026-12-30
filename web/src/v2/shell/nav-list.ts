@@ -183,7 +183,7 @@ function next(who: NavWho, at: NavAt, base: Base): Nav {
   // Whose app it is isn't known: the bar's place is kept, and the menu still has the way to Settings.
   if (!who.novieKnown) return { ...from, bar: at.wide ? null : [], round: null, menu, header };
   const lit: Partial<Record<PlaceId, boolean>> = {
-    agent: at.page === 'agents' && !at.sub[0], tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, classic: at.page === 'chat', diary: at.page === 'diary', code: at.page === 'code' && who.code,
+    agent: at.page === 'agents' && !at.sub[0], tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, classic: at.page === 'chat', diary: at.page === 'diary', code: who.code && (at.page === 'code' || (at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'code')),
   };
   const ids: PlaceId[] = [...(who.novie ? ['agent' as const, 'tasks' as const] : ['classic' as const]), ...(who.diary ? ['diary' as const] : []), ...(who.code ? ['code' as const] : [])];
   const places = ids.map((id): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) }));

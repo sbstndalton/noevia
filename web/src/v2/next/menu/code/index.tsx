@@ -2,19 +2,16 @@
 import { useOptionalActiveTasks } from '../../../data/active-tasks';
 import { useCodeTasks } from '../../../data/code-tasks';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
-import { CodeSurface } from '../../../surfaces/Code';
 import { useT } from '../../../i18n';
 import '../../../i18n/nextMenu';
 import { useDoorState } from './door-state';
 
-/** `todayHref`: real address for today's Code page (set by the frame). `rest` non-empty opens today's task page directly. */
-export function NextCodePage({ rest = [], todayHref = '#/code' }: { rest?: readonly string[]; todayHref?: string }) {
+/** Its address is #/agents/more/code. Today's Code stays at #/code, with every address into it. */
+export function NextCodePage() {
   const t = useT();
   const [door, retryDoor] = useDoorState();
   const active = useOptionalActiveTasks();
   const codeTasks = useCodeTasks();
-
-  if (rest.length > 0) return <CodeSurface />;
 
   const tasksFailed = active ? Boolean(active.error) : codeTasks.failed;
   const tasksUnknown = tasksFailed || (active ? !active.loaded : !codeTasks.loaded);
@@ -66,7 +63,7 @@ export function NextCodePage({ rest = [], todayHref = '#/code' }: { rest?: reado
             </div>
           )}
 
-          <a className="nx-row" href={todayHref} data-next-code-today="">
+          <a className="nx-row" href="#/code" data-next-code-today="">
             <span className="nx-mark" data-state={needsYou > 0 ? 'needs' : undefined} aria-hidden />
             <span className="nx-row-title">{t('nextMenu.code.todayTitle')}</span>
             <span className="nx-row-meta">

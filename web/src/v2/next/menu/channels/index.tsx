@@ -34,6 +34,18 @@ import '../../../i18n/agents';
 import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
+import '../menu.css';
+
+/** Above one channel, which is today's page. */
+export function NextChannelNote() {
+  const t = useT();
+  return (
+    <div className="nx-under" data-next-channel-note="">
+      <p className="nx-row-meta">{t('nextMenu.channels.notYet')}</p>
+      <a className="nx-chip nx-chip-quiet" href="#/agents/more/channels">{t('nextMenu.channels.backToChannels')}</a>
+    </div>
+  );
+}
 
 export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const t = useT();
@@ -57,7 +69,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
 
   // One channel stays today's page (#/agents/channels/<name>).
   useEffect(() => {
-    if (channelSlug) goPath('agents', 'channels', channelSlug);
+    if (channelSlug) window.location.replace(`#/agents/channels/${encodeURIComponent(channelSlug)}`); // no step of its own for Back
   }, [channelSlug]);
 
   const agentsFailed = !agentsAvailable && agentsProbeError.failed;
