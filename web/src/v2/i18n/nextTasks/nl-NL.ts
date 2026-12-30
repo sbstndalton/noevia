@@ -14,6 +14,8 @@ export const NL_NL_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.all": "Alle taken",
   "nextTasks.which": "{n} van {of}",
   "nextTasks.next": "Volgende",
+  "nextTasks.search": "Zoeken",
+  "nextTasks.repeat": "Taak herhalen",
   "nextTasks.belowInTalk": "Wat ze zei, staat hieronder.",
   "nextTasks.g.needs_you": "Heeft je nodig",
   "nextTasks.g.ready": "Klaar om te bekijken",

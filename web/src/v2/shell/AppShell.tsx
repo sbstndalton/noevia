@@ -80,6 +80,7 @@ const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
 const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
+const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
@@ -745,6 +746,7 @@ function Shell() {
           </div>
         </div>
 
+        {next && novie.on && <Later fallback={null}><KeepsLights userId={userId} /></Later>}
         <CommandPalette />
 
         <ToastViewport />

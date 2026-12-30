@@ -14,6 +14,8 @@ export const PT_BR_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.all": "Todas as tarefas",
   "nextTasks.which": "{n} de {of}",
   "nextTasks.next": "Próxima",
+  "nextTasks.search": "Buscar",
+  "nextTasks.repeat": "Repetir uma tarefa",
   "nextTasks.belowInTalk": "O que ela disse está abaixo.",
   "nextTasks.g.needs_you": "Precisa de você",
   "nextTasks.g.ready": "Pronta para ver",

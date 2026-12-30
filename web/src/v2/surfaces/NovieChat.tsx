@@ -164,7 +164,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
             : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
-        {framed && at === 'open' && !openThing && <Beside tab={tab} />}
+        {framed && at === 'open' && !openThing && <Beside tab={tab} asks={!!state.card} />}
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <Notices tab={tab} />}</div>} />}
       </div>
       </BehindContext.Provider>

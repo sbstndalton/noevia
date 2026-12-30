@@ -2982,15 +2982,20 @@ html[data-front="next"][data-custom][data-own-glass] {
   --nx-c2: color-mix(in srgb, var(--nx-base) var(--see-strength), transparent);
   --nx-c3: color-mix(in srgb, var(--nx-base) var(--see-float), transparent);
 }
-/* Status colour lifts on next surfaces; muted text uses the concept's own per-surface mixes. */
+/* Danger keeps its lift on next surfaces; warning, success and muted text keep the theme's own values. */
 html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray) {
   --danger: var(--danger-lift);
-  --warning: var(--warning-lift);
-  --success: var(--success-lift);
+}
+/* Undo today's Tinted lifts for text-muted, text-subtle, warning and success where its parts stand inside /next (danger keeps its lift). */
+html[data-front="next"][data-transparency="tinted"]:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float, .nv-glass, .feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"], .msg-u, .code-said > div) {
+  --text-muted: inherit;
+  --text-subtle: inherit;
+  --warning: inherit;
+  --success: inherit;
 }
 /* State light: worked out on the layer itself (written on the root it would keep the root's yellow, and "ready" would look like "needs you"), and under the words, never over them. */
-html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks, .nx-wash) { isolation: isolate; }
-html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before,
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box, .nx-wash) { isolation: isolate; }
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
 html[data-front="next"] .nx-wash::after {
   --nx-state-colour: var(--warning);
   --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow), transparent), transparent 78%);
@@ -3007,7 +3012,7 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
    box itself is glass. A page must end above such a foot, since nothing covers it there. (!important, because every solid rule of the glass is meant to win over a choice, and there is no choice here.)
    High contrast keeps its plain grounds. */
 @media not (forced-colors: active) {
-  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nx-box .composer) {
+  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nxt .run-foot, .nx-box .composer) {
     border-color: transparent !important;
     background: none !important;
     box-shadow: none !important;
@@ -3100,14 +3105,14 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
     --nx-mark-glow-ready: none;
     --nx-badge-glow: none;
   }
-  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
+  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
   html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
-  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
+  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
   html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap) {
     background-color: Canvas;

@@ -11,10 +11,9 @@
 //!   state. When nobody saw the end (the line broke, the app restarted), it is "checking" until her door has said what
 //!   became of that very message ([`settle`]). Nothing is guessed, and nothing is sent to find out.
 //! - Asking her door takes his unlock, which is stored nowhere. So checking waits until he opens her page.
-//! - Kept: his words, the state, the runs, the times, her question with its choices, his answers and the first
-//!   [`RESULT`] letters of what she said. Once her door doesn't say for sure that the Diary was not touched, only his
-//!   first words, the state, the runs and the times stay, for the whole task. The rest is in memory ([`Live`]) and gone
-//!   with a restart.
+//! - Kept: his first words, the state, the runs and the times. Her question with its choices, his answers and what she
+//!   said are in memory ([`Live`]) and gone with a restart; then they are read from her talk again ([`remember`]). They
+//!   would be in the file only if her door vouched that nothing of the Diary can be in that talk ([`VOUCHED`]).
 
 use super::door::{
     self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words,
@@ -56,6 +55,13 @@ const LATER_MS: i64 = 10 * 60_000;
 const KNOWN_MS: i64 = 40 * 3_600_000;
 /// And so long one may still be on its way to it: before that "never came" is believed of nothing.
 const COMES_MS: i64 = 60_000;
+
+/// Whether her door vouches that nothing of the Diary can be in a task's talk. None does: its `diary: false` knows only
+/// what was opened in that talk, and her own memory may bring lines of Our talk into it (Dec 30, 2026). So every task
+/// counts as touched from its first moment. A word of the door's own for this isn't agreed yet; until then it is no.
+///
+/// ONLY SECURITY'S WORD FLIPS THIS, and not before they have checked that new word at her door themselves.
+const VOUCHED: bool = false;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
@@ -204,6 +210,8 @@ struct Live {
     words: HashMap<i64, String>,
     /// The command she wants to run, as her door sent it.
     card: Option<Card>,
+    /// The message whose answer was looked for in her talk again. Once is enough: what isn't there now won't come.
+    looked: Option<i64>,
 }
 
 /// The tasks, and what only this process knows about them.
@@ -244,9 +252,11 @@ struct Task {
     run: Option<String>,
     words: Option<String>,
     sent_at: i64,
+    /// When he last allowed a command in this very message's run.
+    allowed: Option<i64>,
 }
 
-const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at \
+const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at,u.allowed \
  FROM tasks t JOIN turns u ON u.task_id=t.id AND u.n=(SELECT max(n) FROM turns WHERE task_id=t.id) WHERE t.user_id=?1";
 
 fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
@@ -272,6 +282,7 @@ fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
         run: r.get(15)?,
         words: r.get(16)?,
         sent_at: r.get(17)?,
+        allowed: r.get(18)?,
     })
 }
 
@@ -491,6 +502,52 @@ impl Tasks {
         all
     }
 
+    /// He allows a command in this run at `at`. What stood there before comes back, for a clear no.
+    pub async fn allowed(
+        self: &Arc<Self>,
+        id: &str,
+        run: &Id,
+        at: i64,
+    ) -> Result<Option<i64>, Refusal> {
+        let (id, run) = (id.to_owned(), String::from(run.clone()));
+        let was = self.with(move |c| {
+            let tx = c.transaction()?;
+            let of = "SELECT allowed FROM turns WHERE task_id=?1 AND run=?2";
+            let was: Option<i64> = tx.query_row(of, params![id, run], |r| r.get(0))?;
+            let to = "UPDATE turns SET allowed=?3 WHERE task_id=?1 AND run=?2";
+            tx.execute(to, params![id, run, at])?;
+            tx.commit().map(|()| was)
+        });
+        let was = was.await.map_err(|_| Refusal::Lost)?;
+        self.changed();
+        Ok(was)
+    }
+
+    /// Her door has clearly said no to the one of `mine`. If another device has allowed since, that time stays.
+    pub async fn not_allowed(
+        self: &Arc<Self>,
+        id: &str,
+        run: &Id,
+        mine: i64,
+        was: Option<i64>,
+    ) -> Result<(), Refusal> {
+        let (id, run) = (id.to_owned(), String::from(run.clone()));
+        let back = "UPDATE turns SET allowed=?4 WHERE task_id=?1 AND run=?2 AND allowed=?3";
+        let done = self.with(move |c| c.execute(back, params![id, run, mine, was]).map(|_| ()));
+        done.await.map_err(|_| Refusal::Lost)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// She has said something in this task that he should see, and this process doesn't know it.
+    fn lacks(&self, t: &Task) -> bool {
+        let shown = t.asks() || t.state == "ready" && t.why.as_deref() != Some("no_words");
+        let known = |l: &mut Live| {
+            l.looked == Some(t.n) || l.said.as_ref().is_some_and(|(n, ..)| *n == t.n)
+        };
+        shown && t.touched && !self.live(&t.id, known)
+    }
+
     async fn stops(self: &Arc<Self>, id: &str, how: i64) -> Result<(), Unkept> {
         let id = id.to_owned();
         let done = self
@@ -592,6 +649,18 @@ fn open(dir: &Path) -> Result<Connection, Unkept> {
     if version < 1 {
         tx.execute_batch(SCHEMA_SQL)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
+    }
+    // Came later. The number stays: an app from before it goes on with this file, and doesn't miss it.
+    let there = "SELECT 1 FROM pragma_table_info('turns') WHERE name='allowed'";
+    if !tx.prepare(there)?.exists([])? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN allowed INTEGER")?;
+    }
+    // What an app from before that rule had written down goes, too.
+    if !VOUCHED {
+        tx.execute_batch(
+            "UPDATE turns SET words=NULL WHERE words<>'';
+             UPDATE tasks SET touched=1,question=NULL,choices=NULL,result=NULL WHERE touched=0;",
+        )?;
     }
     tx.commit()?;
     Ok(c)
@@ -805,7 +874,7 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     });
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
     json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
-        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at,
+        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
         "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
 
@@ -1010,7 +1079,7 @@ async fn begin(
         .with(move |c| {
             let (tx, now) = (c.transaction()?, identity::now_ms());
             if n == 1 {
-                tx.execute("INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES(?1,?2,?3,?4,'waiting',?5,?5,?5)", params![row.0, row.1, row.2, row.3, now])?;
+                tx.execute("INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at,touched) VALUES(?1,?2,?3,?4,'waiting',?5,?5,?5,?6)", params![row.0, row.1, row.2, row.3, now, !VOUCHED])?;
             } else {
                 tx.execute("UPDATE tasks SET state='waiting',why=NULL,question=NULL,choices=NULL,result=NULL,cut=0,stopping=0,since=?2,updated_at=?2 WHERE id=?1", params![row.0, now])?;
             }
@@ -1041,6 +1110,9 @@ async fn begin(
 
 /// Never "stopped" before her door has said so. When it can't be told, nothing stays behind that would say it later.
 async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) -> Result<(), Not> {
+    // An answer of his in the same moment is either there before this looks, and then its run is stopped, or it comes after
+    // it and finds her question gone. Nothing is asked of her door while this is held.
+    let one = tasks.begins.lock().await;
     let t = tasks.one(&settings.account, id).await?.ok_or(Not::Gone)?;
     if written(tasks, &settings.account, write).await?.is_some() {
         return Ok(());
@@ -1057,6 +1129,7 @@ async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) ->
         tasks.put(&t.id, t.n, bare("stopped", None)).await?;
         return Ok(marked.await?);
     }
+    drop(one);
     if !t.with_her() || t.only_helpers() {
         return Err(Not::MovedOn);
     }
@@ -1345,7 +1418,40 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
                 return;
             }
         }
+        // Only after that, and the newest first: one that is still with her keeps every new one waiting.
+        let said = "t.state IN ('needs_you','ready') ORDER BY t.updated_at DESC";
+        for t in tasks.all(&settings.account, said).await.unwrap_or_default() {
+            if tasks.lacks(&t) && remember(&settings, &tasks, &pass, &t).await.is_err() {
+                return;
+            }
+        }
     });
+}
+
+/// Her question or her answer, read from her talk again: they stand in no file, and this process is newer than they are.
+async fn remember(
+    settings: &Settings,
+    tasks: &Arc<Tasks>,
+    pass: &Pass,
+    t: &Task,
+) -> Result<(), Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let (hers, his) = match her_answer(settings, pass, t, None).await {
+        // This one talk can't be read, now or later: looked at. Whatever else goes wrong is tried again.
+        Err(Refusal::Odd) => (None, Vec::new()),
+        read => read?,
+    };
+    let said = hers.map(|(text, cut)| (read(&text, cut, &his), cut));
+    tasks.live(&t.id, |l| {
+        l.looked = Some(t.n);
+        // What was heard since is newer.
+        let older = l.said.as_ref().is_none_or(|(n, ..)| *n < t.n);
+        if let Some((said, cut)) = said.filter(|_| older) {
+            l.said = Some((t.n, said, cut));
+        }
+    });
+    tasks.changed();
+    Ok(())
 }
 
 /// Sent so lately that her door may not have taken it in yet. "She didn't get it" would let him send it a second time.

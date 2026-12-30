@@ -8,9 +8,9 @@ import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
 import '../i18n/next';
 import '../i18n/shell';
-import type { Nav, NavPlace, PlaceId } from '../shell/nav-list';
+import { TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
-import { useSurface } from '../shell/routes';
+import { useHashParts, useSurface } from '../shell/routes';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
 import { NextIcon, type NextIconName } from './icons';
@@ -145,7 +145,10 @@ function useSays(): { id: string; text: string } | null {
 /** `heading`: it is the page's heading for a screen reader too (one-title.ts). */
 export function NextName({ title, heading = true }: { title: ReactNode; heading?: boolean }) {
   const says = useSays();
+  // Her tasks are hers as the talk is: the header there is hers, and the page's own title says something. A screen reader hears where he is.
+  const parts = useHashParts(), hers = useSurface() === 'agents' && parts[0] === TASKS_SUB;
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
-  return <div className="nx-name"><div className="nx-word" role={heading ? 'heading' : undefined} aria-level={heading ? 1 : undefined}>{title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+  return <div className="nx-name">{/* Inside a task the task's own name is the heading. */}
+    {hers && !parts[1] && <h1 className="sr-only">{title}</h1>}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
 }

@@ -20,11 +20,11 @@ html[data-front="next"] [data-nav="next"].shell-row::before, html[data-front="ne
 .nx-lit-ready { fill: var(--success) }
 
 /* The header: the logo, the page's name, what she is doing. A row of its own; no line, no ground. */
-html[data-front="next"] [data-nav="next"] .top.top { display: flex; align-items: center; gap: 10px; min-height: 54px; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 0 }
+html[data-front="next"] [data-nav="next"] .top.top { display: flex; align-items: center; gap: 10px; min-height: 54px; border: 0; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 0 }
 html[data-front="next"] [data-nav="next"] .top::after { content: none }
 html[data-front="next"] [data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
 /* 34 px to look at, 44 to press. */
-.nx-mark-button { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: -5px; border-radius: var(--radius-full) }
+.nx-mark-button { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: -5px -1px -5px -5px; border-radius: var(--radius-full) }
 .nx-name { flex: 1 1 0; min-width: 0 }
 .nx-word { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.1875rem; font-weight: 600; line-height: 1.1; overflow-wrap: anywhere; text-shadow: var(--nx-text-glow); -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
 .nx-name p { margin: 1px 0 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap }

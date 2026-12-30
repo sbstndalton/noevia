@@ -48,7 +48,7 @@ html[data-front="next"] .nx-box .composer > textarea::placeholder { overflow: hi
 html[data-front="next"] .nx-box .composer > .comp-row { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto }
 html[data-front="next"] .nx-box .nx-chip-main { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
 html[data-front="next"] .nx-box .nx-chip-quiet { background: none; box-shadow: none }
-html[data-front="next"] .nx-box .nt-plus { display: grid; flex: none; place-content: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; color: var(--nx-placeholder); font-size: 1.5rem; font-weight: 400; line-height: 1 }
+html[data-front="next"] .nx-box .nt-plus { display: grid; flex: none; place-content: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; color: var(--text-muted); font-size: 1.5rem; font-weight: 400; line-height: 1 }
 html[data-front="next"] .nx-box .comp-row .nxc-end { flex: 1; flex-wrap: wrap; justify-content: flex-end; gap: 6px }
 html[data-front="next"] .nx-box .nxc-end .nx-chip { min-width: 44px; padding: 0 12px }
 html[data-front="next"] .nxc-told { color: var(--text-muted); font-size: 0.875rem }
@@ -83,5 +83,3 @@ html[data-front="next"] .nt > .nx-lock { min-height: 0 }
 /* #side: the tasks beside the talk, 340 px, only while there is something in it. */
 html[data-front="next"] .nxc-side { display: flex; flex: none; flex-direction: column; width: 340px; min-height: 0 }
 html[data-front="next"] .nxc-side:not(:has([data-next-beside])) { display: none }
-/* It stands beside the talk, under nothing: no fade at its edges (the page of tasks has one, it goes under the header and the box). */
-html[data-front="next"] .nxc-side .nxt-scroll { -webkit-mask-image: none; mask-image: none }

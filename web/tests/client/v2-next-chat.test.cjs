@@ -159,6 +159,18 @@ test('on a computer her tasks stand beside the talk, once; on a phone, on todayâ
   });
 });
 
+test('while she asks for a permission the tasks donâ€™t come in beside the talk and push her question aside; those that stand there stay', async () => {
+  for (const first of ['asks', 'tasks']) await withDom(server, {}, async (d) => {
+    const was = d.w.matchMedia; d.w.matchMedia = (q) => ({ matches: /900px/.test(q), media: q, addEventListener() {}, removeEventListener() {} });
+    try {
+      const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() }, she = first === 'asks' ? { approval: card } : {}, side = () => d.qa('[data-next-beside]').length;
+      const p = await withRows(d, [asksRow({ state: 'working' })], { runs: RUN, she });
+      if (first === 'asks') { await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 0, 'nothing comes in'); return; }
+      await d.waitFor(() => side() === 1, { what: 'the tasks' }); she.approval = card; await d.act(async () => { await p.tab.look(); await tick(2); }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 1, 'and nothing goes');
+    } finally { d.w.matchMedia = was; }
+  });
+});
+
 test('every rule of its stylesheet stands under the mark of the new front end', () => {
   const css = [...['chat/chat', 'chat/box', 'chat/question', 'his-answer']].map((f) => fs.readFileSync(path.join(__dirname, `../../src/v2/next/${f}.css`), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
   for (const rule of css.replace(/@(?:media|supports)[^{]*\{/g, '').split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\](\[data-short-viewport\])?(:root)? /, one);

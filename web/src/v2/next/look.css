@@ -147,7 +147,7 @@ html[data-front="next"] :is(.nx-card, .nx-group) :is(.nx-row-meta, small) {
 }
 html[data-front="next"] .nx-card-needs::before,
 html[data-front="next"] .nx-card-ready::before,
-html[data-front="next"] .nx-box-asks::before,
+html[data-front="next"] .nx-box::before,
 html[data-front="next"] .nx-wash::after {
   content: "";
   position: absolute;
@@ -159,6 +159,7 @@ html[data-front="next"] .nx-wash::after {
 html[data-front="next"] .nx-card-needs::before { opacity: 0.62; }
 html[data-front="next"] .nx-card-ready::before { opacity: 0.5; }
 html[data-front="next"] .nx-box::before {
+  opacity: 0;
   transition: opacity var(--nx-dur-ask);
 }
 html[data-front="next"] .nx-box-asks::before { opacity: 1; }
@@ -453,7 +454,7 @@ html[data-front="next"] .nx-box :is(.nx-btn-quiet, .nx-chip-quiet) {
   background: transparent;
   box-shadow: none;
 }
-html[data-front="next"] .nx-box :is(p, .nx-ask-more, button:not([aria-current]):not(.nx-btn):not(.nx-chip)) {
+html[data-front="next"] .nx-box :is(p, .nx-ask-more, button:not([aria-current]):not(.nx-btn):not(.nx-chip):not(.nx-plus)) {
   color: var(--nx-placeholder);
 }
 html[data-front="next"] .nx-ask {
@@ -500,6 +501,7 @@ html[data-front="next"] .nx-box-row {
 html[data-front="next"] .nx-plus {
   min-width: var(--tap);
   padding: 0;
+  color: var(--text-muted);
   font-size: 1.5rem;
   font-weight: 400;
   line-height: 1;
