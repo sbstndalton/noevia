@@ -11,9 +11,9 @@
 //! - The one thing the door can't know is his Noevia password. Setting that one is refused here, only after the door has
 //!   said that the unlock is a passkey's, and only as often as a sign-in may be tried.
 
-use super::door::{self, Ask, Code, Does, Event, Id, Weakness, With, Words};
-use super::{bad_request, body_of, need, ok, only, place, put_cookie, sender};
-use super::{Him, Pass, Refusal};
+use super::door::{self, Ask, Code, Does, Event, Id, Purpose, Weakness, With, Words};
+use super::{bad_request, body_of, challenge, need, ok, only, place, put_cookie, sender};
+use super::{Credentials, Him, Pass, Refusal};
 use super::{Reply, Settings};
 use crate::serve::Conn;
 use crate::{identity, reply, App};
@@ -102,6 +102,9 @@ enum Step {
     Open,
     Set,
     Remove,
+    /// A new recovery code: one touch for exactly that, then the code, said once. Or with the old one.
+    CodeBegin,
+    Code,
 }
 
 /// Read as one flat thing: a tagged one is kept by the parser in between, and so would the password be.
@@ -119,6 +122,8 @@ struct Said<'a> {
     recovery: Option<&'a RawValue>,
     device: Option<Device>,
     name: Option<String>,
+    challenge_id: Option<Id>,
+    credential: Option<Credentials>,
 }
 
 /// The body, in one place from the start, wiped afterwards. Where a piece is nobody else's, it is wiped too.
@@ -157,12 +162,49 @@ pub async fn serve(
     };
     let (password, old, recovery) = (read(said.password)?, read(said.old)?, read(said.recovery)?);
     let (step, device, name) = (said.step, said.device, said.name);
+    let touch = match (said.challenge_id, said.credential) {
+        (Some(challenge_id), Some(credential)) => Some((challenge_id, credential)),
+        (None, None) => None,
+        _ => return Err(bad_request()),
+    };
     drop(bytes);
     let typed = password.is_some() || old.is_some() || recovery.is_some();
     if typed && !typed_here(app, creds, &parts.headers).await {
         return Err(bad_request());
     }
+    // The touch belongs to a new code and to nothing else here.
+    if touch.is_some() && !matches!(step, Step::Code) {
+        return Err(bad_request());
+    }
     match (step, password, old, recovery, device, name) {
+        (Step::CodeBegin, None, None, None, None, None) => {
+            let _place = place(&settings.shorts).await?;
+            let ask = Ask::new("password", json!({"step": "code_begin", "pass": need(pass)?.secret()}));
+            let event = only(door::once(settings, ask).await?)?;
+            challenge(app, event, Purpose::Recovery).await
+        }
+        (Step::Code, None, None, old, None, None) => {
+            let ask = match (touch, old) {
+                (Some((challenge_id, credential)), None) => Some(Ask::new(
+                    "password",
+                    json!({"step": "code", "pass": need(pass)?.secret(), "challenge_id": challenge_id, "credential": credential.0}),
+                )),
+                (None, Some(old)) => {
+                    let sender = sender_of(app, settings, parts).await;
+                    let mut fields = json!({"step": "code"});
+                    if let Some(o) = fields.as_object_mut() {
+                        o.extend(sender.map(|v| ("sender".into(), json!(v))));
+                    }
+                    Ask::with_secrets("password", fields, &[("recovery", &old.0)])
+                }
+                _ => return Err(bad_request()),
+            };
+            let _place = place(&settings.shorts).await?;
+            match only(door::once(settings, ask.ok_or(Refusal::Odd)?).await?)? {
+                Event::Recovery { code } => ok(json!({"code": code})),
+                _ => Err(Refusal::Odd),
+            }
+        }
         (Step::Can, None, None, None, None, None) => can(settings).await,
         (Step::Does, None, None, None, None, None) => ok(json!({"does": does(settings).await?})),
         (Step::Open, password, None, recovery, Some(device), Some(name)) => {

@@ -52,7 +52,8 @@ const SHAPES = {
   // Section 18: he can open her with a password where no passkey works, and sees what is open.
   password: [[{ step: is('open'), password: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0), sender: text(64) }],
     [{ step: is('open'), recovery: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0), sender: text(64) }],
-    [{ step: is('set'), password: text(4096), ...pass }, { old: text(4096), sender: text(64) }], [{ step: is('remove'), ...pass }], [{ step: is('does') }]],
+    [{ step: is('set'), password: text(4096), ...pass }, { old: text(4096), sender: text(64) }], [{ step: is('remove'), ...pass }], [{ step: is('does') }],
+    [{ step: is('code_begin'), ...pass }], [{ step: is('code'), challenge_id: anId, credential, ...pass }], [{ step: is('code'), recovery: text(4096) }, { sender: text(64) }]],
   sessions: [[{ ...pass }], [{ step: is('close', 'not_me'), session: anId, ...pass }], [{ step: is('close_all', 'seen'), ...pass }],
     [{ step: is('seen'), sessions: (v) => Array.isArray(v) && v.length > 0 && v.length <= 50 && v.every(anId), ...pass }]], // names: only with `seenNames`, as her door has them together with `openings`
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
@@ -474,6 +475,15 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (body.step === 'does') { if (!door.does) throw new Problem('bad_request'); return [{ event: 'password', does: door.does }]; }
       if (!door.does && ['sender', 'old', 'recovery'].some((k) => k in body)) throw new Problem('bad_request'); // an older door
       const plainCode = (v) => v.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+      if (body.step === 'code_begin' || body.step === 'code') {
+        if (!door.does) throw new Problem('bad_request');
+        if (body.step === 'code' && 'recovery' in body) { if (!door.recovery || plainCode(body.recovery) !== plainCode(door.recovery)) throw new Problem('wrong'); }
+        else { needPass(body); needTouch(body); if (body.step === 'code_begin') return [challenge('recovery', [])]; touched(body, 'recovery', []); }
+        const signs = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+        door.recovery = Array.from({ length: 7 }, () => Array.from(crypto.randomBytes(4), (b) => signs[b % 32]).join('')).join('-');
+        misses = 0; paused = 0;
+        return [{ event: 'recovery', code: door.recovery, ...door.falsely?.recovery }];
+      }
       if (body.step === 'open' && 'recovery' in body) {
         if (!door.recovery || plainCode(body.recovery) !== plainCode(door.recovery)) throw new Problem('wrong');
         misses = 0; paused = 0;

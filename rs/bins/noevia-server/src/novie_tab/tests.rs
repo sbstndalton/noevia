@@ -367,11 +367,12 @@ fn his_passkey_never_signs_the_doors_own_bytes() {
         .unwrap()
     };
     let rows = file["what_his_passkey_signs"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     for (row, (name, pressed)) in rows.iter().zip([
         ("unlock", Purpose::Unlock),
         ("once", Purpose::Once),
         ("add-key", Purpose::AddKey),
+        ("recovery", Purpose::Recovery),
     ]) {
         assert_eq!(row["for"], name);
         let door = row["door"].as_str().unwrap();

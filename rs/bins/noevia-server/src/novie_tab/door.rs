@@ -150,6 +150,8 @@ pub enum Purpose {
     Once,
     #[serde(rename = "add-key")]
     AddKey,
+    /// A new recovery code.
+    Recovery,
 }
 
 impl Purpose {
@@ -159,6 +161,7 @@ impl Purpose {
             Purpose::Unlock => "noevia/agents-door/unlock/v1",
             Purpose::Once => "noevia/agents-door/once/v1",
             Purpose::AddKey => "noevia/agents-door/add-key/v1",
+            Purpose::Recovery => "noevia/agents-door/recovery/v1",
         }
     }
 }
@@ -388,6 +391,23 @@ pub struct HasPassword {
 impl HasPassword {
     pub fn does(&self, what: Does) -> bool {
         self.does.as_ref().is_some_and(|all| all.contains(&what))
+    }
+}
+
+/// Seven groups of four, as the door writes them. It goes to the page once; it has no `Debug`, so that it gets into no log.
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RecoveryCode(String);
+
+impl TryFrom<String> for RecoveryCode {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() == 34
+            && v.bytes().enumerate().all(|(i, b)| match i % 5 {
+                4 => b == b'-',
+                _ => b.is_ascii_digit() || b.is_ascii_uppercase(),
+            });
+        good.then_some(RecoveryCode(v)).ok_or("not a code")
     }
 }
 
@@ -852,6 +872,10 @@ pub enum Event {
         #[serde(default, deserialize_with = "known")]
         does: Option<Vec<Does>>,
     },
+    /// A new recovery code. This is the only time it is ever said.
+    Recovery {
+        code: RecoveryCode,
+    },
     /// Everything that is open, the newest first.
     /// The openings are not there with an older door. One that can't be read makes the whole answer unreadable: it could be
     /// the one he has to see.
@@ -1161,6 +1185,7 @@ impl Event {
             Event::Challenge { .. }
             | Event::Unlocked { .. }
             | Event::Password { .. }
+            | Event::Recovery { .. }
             | Event::Sessions { .. }
             | Event::Locked
             | Event::Stopping { .. }

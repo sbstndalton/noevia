@@ -4,7 +4,8 @@
 "what_his_passkey_signs":[
  {"for":"unlock","label":"noevia/agents-door/unlock/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDE","browser":"lk4StUPfcOo4oQ5BewOWJ-CAs8_uV9d3ymhgfe6QdjU"},
  {"for":"once","label":"noevia/agents-door/once/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDI","browser":"MG74zQ-NXNFsKd6rsfDF8lyO8GdyXCpEuz46rXowzKU"},
- {"for":"add-key","label":"noevia/agents-door/add-key/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDQ","browser":"m09iccw_cixwftKVoF9-ix6UgGJ1LJeLN8BNcw54EUs"}
+ {"for":"add-key","label":"noevia/agents-door/add-key/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDQ","browser":"m09iccw_cixwftKVoF9-ix6UgGJ1LJeLN8BNcw54EUs"},
+ {"for":"recovery","label":"noevia/agents-door/recovery/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDU","browser":"FKludiiJ40X68MEYH-LetqZ_znrCxys5JMfcZO7V5jc"}
 ],
 "exchanges":[
 {"name":"unlock begin",

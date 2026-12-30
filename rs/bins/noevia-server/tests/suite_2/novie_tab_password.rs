@@ -598,6 +598,40 @@ async fn the_recovery_code_opens_her() {
     assert_eq!(new.post("/password", both).await.status, 400);
 }
 
+/// A new code with one touch for exactly that, or with the old one; never with the password. It is said once.
+#[tokio::test]
+async fn a_recovery_code_is_made_with_a_touch_or_with_the_old_one() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"password": WORD, "does": []}));
+    let begin = json!({"step": "code_begin"});
+    let there = opened(him.at).await;
+    let said = there.post("/password", begin.clone()).await;
+    assert_eq!(code(&said), (403, "need_passkey".into()));
+    let asked = him.post("/password", begin.clone()).await.json();
+    let with = |asked: &Value| {
+        json!({"step": "code", "challenge_id": asked["challenge_id"], "credential": door.touch(asked)})
+    };
+    let made = him.post("/password", with(&asked)).await;
+    assert_eq!(made.status, 200, "{}", made.text);
+    let first = made.json()["code"].as_str().unwrap().to_owned();
+    assert_eq!(made.json().as_object().unwrap().len(), 1);
+    assert!(made.headers.iter().any(|(k, v)| k == "cache-control" && v.contains("no-store")));
+    // A touch that was for something else.
+    let unlock = him.post("/unlock", json!({"step": "begin"})).await.json();
+    assert_ne!(him.post("/password", with(&unlock)).await.status, 200);
+    // The old one replaces itself, from a page that isn't open too, and is good for nothing then.
+    let new = stranger(him.at);
+    let by = |code: &str| json!({"step": "code", "recovery": code});
+    let second = new.post("/password", by(&first)).await.json()["code"].clone();
+    assert!(second.is_string() && second != json!(first));
+    assert_eq!(code(&new.post("/password", by(&first)).await), (403, "wrong".into()));
+    // Not a code: nobody writes that down.
+    door.set(json!({"falsely": {"recovery": {"code": "<b>none</b>"}}}));
+    let odd = new.post("/password", by(second.as_str().unwrap())).await;
+    assert_eq!(code(&odd), (503, "door_failed".into()));
+    assert!(!odd.text.contains("none"));
+}
+
 /// What is typed is taken from every page of the app's own, however its browser says so, and from no other.
 #[tokio::test]
 async fn what_is_typed_comes_from_the_apps_own_page() {
