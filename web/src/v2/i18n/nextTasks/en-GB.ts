@@ -46,6 +46,5 @@ export const EN_GB_NEXT_TASKS = {
   "nextTasks.s.make": "Make it",
   "nextTasks.s.lost": "The schedules can’t be loaded right now.",
   "nextTasks.s.failed": "That didn’t work.",
-} as const;
-
+};
 export type NextTasksKey = keyof typeof EN_GB_NEXT_TASKS;

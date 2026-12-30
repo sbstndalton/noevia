@@ -1,0 +1,89 @@
+'use strict';
+// Tasks in the new front end (src/v2/next/tasks/) against the made-up server: his order of things, only what is true, and what isn't there yet says so and is no button. What a task does is
+// tested with today's look (v2-novie-tasks.test.cjs); both use the same store, question, box and card. No network, made-up words only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { madeUp, tick } = require('../../qa/made-up-tab.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+const TITLE = 'Frost plan for the balcony';
+const PLANS = [{ id: 's1', kind: 'brief', title: 'Morning brief', prompt: '', rule: 'r', timezone: 'UTC', enabled: true, description: 'Every day at 7' }, { id: 's2', kind: 'task', title: 'Water the basil', prompt: 'x', rule: 'r', timezone: 'UTC', enabled: false, description: 'On Mondays' }];
+/** `plans`: null is a server without schedules, 'broken' one that fails. */
+const answers = (plans, asked = []) => ({ handler: (p, init) => {
+  if (!p.startsWith('/api/agents/')) return undefined;
+  asked.push(`${init?.method ?? 'GET'} ${p}`);
+  if (plans === 'broken') return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
+  if (p === '/api/agents/schedules' && (init?.method ?? 'GET') === 'GET') return plans ? { schedules: plans } : new Response('{}', { status: 404 });
+  const [, id, act] = /schedules\/([^/]+)(?:\/(\w+))?$/.exec(p) ?? [];
+  if (act === 'parse' || id === 'parse') return { parsed: { kind: 'task', rule: 'r9', timezone: 'UTC', description: 'On Fridays at 9', task: 'Tidy up', confirm: 'Every Friday at 9: Tidy up' } };
+  const it = plans.find((x) => x.id === id);
+  if (it && act) { it.enabled = act === 'resume'; return { schedule: it }; }
+  if (it) { plans.splice(plans.indexOf(it), 1); return {}; }
+  if (p === '/api/agents/schedules') { const s = { ...PLANS[1], id: 's9', title: 'Tidy up', enabled: true }; plans.push(s); return { schedule: s }; }
+  return { runId: 'r1' };
+} });
+const settle = async (d, n = 60) => { await d.act(async () => { await tick(n); }); };
+async function show(d, m, id, tab = null) {
+  const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NextTasks } = await d.ssr('/src/v2/next/tasks/NextTasks.tsx'), its = tab ?? new NovieTab('u1', m.deps);
+  if (!tab) { await its.open(); await tick(20); }
+  await d.mount(d.React.createElement(NextTasks, { key: id ?? 'all', tab: its, id })); await settle(d);
+  return its;
+}
+const press = async (d, el) => { await d.click(el); await settle(d); };
+
+test('all tasks: how many need him first and large, the groups in his order, upright bars beside words, and the box adds one and stays', async () => {
+  await withDom(server, answers([...PLANS]), async (d) => {
+    const m = madeUp(), { hers } = m; for (const x of ['Shelf', 'Old photos', 'Water plan', 'Folders', TITLE]) m.its.add(x); hers.is('Shelf', 'done', { result: 'It stands.' }); hers.ends('Old photos', 'Forty are sorted.'); hers.is('Water plan', 'failed', { why: 'model' }); hers.is('Folders', 'waiting', { why: 'asleep' }); hers.asks(TITLE, 'Which one first?', ['Lemon']);
+    const tab = await show(d, m); assert.equal(d.q('h1').textContent, '1 needs you'); assert.equal(d.q('.nxt-list').querySelectorAll('h1').length, 1);
+    assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep.*Not there yet: a waiting line/); assert.match(d.q('.nxt-under').textContent, /None is working/);
+    for (const r of d.qa('[data-task]')) { assert.ok(r.querySelector('.nxt-bar')); assert.ok(r.querySelector('small').textContent.trim(), 'a word beside each bar'); }
+    assert.equal(d.qa('[data-not-yet] button, button [data-not-yet]').length, 0, 'what isn\'t there yet is no button');
+    await d.setValue(d.q('textarea'), 'A packing list'); await press(d, d.q('[data-task-send]')); assert.equal(m.tasks().at(-1).title, 'A packing list'); assert.ok(d.q('.nxt-list')); assert.ok(d.qa('[data-task]').some((r) => /A packing list/.test(r.textContent))); tab.close();
+  });
+  await withDom(server, answers(null), async (d) => { const m = madeUp(); await show(d, m); assert.equal(d.q('h1').textContent, 'Nothing needs you'); assert.ok(d.q('[data-task-none]')); assert.ok(!d.q('[data-task-group=schedule]'), 'no schedules on this server: no such group'); });
+});
+
+test('one task: which of how many and Next, its question first, "You find out" sends just that, and what the server can\'t do says so', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'On Mondays.'); m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil', 'Mint', 'None'], 'I looked.');
+    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('[data-next-all]')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
+    const ask = d.q('[data-task-question]'); assert.equal(ask.querySelector('h2').textContent, 'Which one first?'); assert.equal(d.qa('[data-task-choice]').length, 3); assert.equal(d.q('[data-task-more-choices]').textContent, 'None'); assert.match(ask.querySelector('[data-not-yet=later]').textContent, /Not there yet: “Not yet”/);
+    assert.ok(ask.compareDocumentPosition(d.q('.nk-record')) & 4, 'the question before what was said'); await press(d, d.q('[data-task-find-out]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['You find out', undefined, 1]]); assert.equal(m.posts.some((x) => x.p === '/approval'), false);
+    assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.deepEqual(d.qa('[data-next-task] [data-not-yet]').map((x) => x.dataset.notYet), ['steps', 'crew', 'join']); assert.ok(!d.q('[data-next-task] textarea'), 'no box that would do nothing'); assert.doesNotMatch(d.q('[data-next-task]').textContent, /\d of \d steps|step \d/i);
+    m.hers.ends(TITLE, 'The lemon tree.'); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(d.q('[data-not-yet=versions]')); await press(d, d.q('[data-task-done]')); assert.equal(d.q('[data-next-task]').dataset.state, 'done'); assert.ok(d.q('[data-not-yet=reopen], [data-not-yet=reply]') ?? d.q('[data-not-yet]')); tab.close();
+  });
+});
+
+test('F: a command of this task stands here with the same guarded card, and nothing else here could answer it', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'x'); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task });
+    const tab = await show(d, m, two.task); assert.ok(!d.q('[data-novie-ask]')); await show(d, m, one.task, tab); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/); assert.equal(d.qa('[data-task-question], [data-next-task] textarea').length, 0); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.find((x) => x.p === '/approval').b.task, one.task); tab.close();
+  });
+});
+
+test('locked, out of reach, not kept here: each its own words, never "nothing needs you"', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('h1').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
+    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'locked'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off'); tab.close();
+  });
+});
+
+test('on a schedule: said whose they are; pause, resume, remove only after a second press, a new one is shown back before it is made, and a failure is no empty list', async () => {
+  await withDom(server, answers([...PLANS.map((x) => ({ ...x }))]), async (d) => {
+    const m = madeUp(), tab = await show(d, m), at = (id) => d.q(`[data-schedule=${id}]`), group = () => d.q('[data-task-group=schedule]'); assert.match(group().textContent, /Noevia’s own agent, not with Novie/); assert.match(at('s2').textContent, /On Mondays · Paused/); assert.ok(!at('s2').querySelector('[data-schedule-now]'), 'only the brief can run now');
+    await press(d, at('s2').querySelector('[data-schedule-switch]')); assert.doesNotMatch(at('s2').textContent, /Paused/); await press(d, at('s2').querySelector('[data-schedule-remove]')); assert.ok(at('s2'), 'one press removes nothing'); await press(d, at('s2').querySelector('[data-schedule-remove=sure]')); assert.ok(!at('s2'));
+    await press(d, at('s1').querySelector('[data-schedule-now]')); assert.match(group().textContent, /It has started/); await d.setValue(group().querySelector('input'), 'tidy up on fridays'); await press(d, d.q('[data-schedule-ask]')); assert.match(d.q('[data-schedule-offer]').textContent, /Every Friday at 9: Tidy up/); assert.ok(!at('s9')); await press(d, d.q('[data-schedule-make]')); assert.ok(at('s9')); tab.close();
+  });
+  await withDom(server, answers('broken'), async (d) => { const m = madeUp(), tab = await show(d, m); assert.match(d.q('[data-schedules-lost]').textContent, /can’t be loaded/); tab.close(); });
+});
+
+test('the lights: white only for one she has begun, checking keeps what it had, "completed" only by his press, and nobody knows is no empty list', async () => {
+  await withDom(server, {}, async (d) => {
+    const { taskLights } = await d.ssr('/src/v2/next/tasks/lights.ts'), row = (task, state) => ({ task, state });
+    assert.deepEqual(taskLights([row('a', 'working'), row('b', 'needs_you'), row('c', 'ready'), row('d', 'waiting'), row('e', 'failed'), row('f', 'unclear'), row('g', 'unknown'), row('h', 'done'), row('i', 'stopped')]), { tasks: [{ id: 'a', state: 'working' }, { id: 'b', state: 'needs' }, { id: 'c', state: 'ready' }], completed: ['h'] });
+    assert.deepEqual(taskLights([row('a', 'checking'), row('z', 'checking')], [{ id: 'a', state: 'needs' }]), { tasks: [{ id: 'a', state: 'needs' }], completed: [] }); assert.equal(taskLights(null), null); assert.deepEqual(taskLights([]), { tasks: [], completed: [] });
+  });
+});

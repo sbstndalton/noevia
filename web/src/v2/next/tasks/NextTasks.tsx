@@ -1,7 +1,7 @@
 // Tasks in the new front end (his pack, version 61: noevia.html, `board`, `row` and `inside`): all of them, and one from the inside. What a task is and does is the same as in today's look: the
 // store (data/novie-tasks.ts), her question, the box and the card for a command (surfaces/NovieTasks.tsx, NovieChat.tsx) are used here and not written again. What the server can't do yet
 // stands in its place and says so.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { HerButton } from '../../components/HerButton';
 import { asksNow, asksToRun, BUTTONS, findTasks, groupOf, type NovieTasksStore, type Task, type TaskRow, type TasksState } from '../../data/novie-tasks';
 import type { NovieState, NovieTab } from '../../data/novie-tab';
@@ -17,7 +17,7 @@ import '../../i18n/novie';
 import '../../i18n/nextTasks';
 import './next-tasks.css';
 
-const GROUPS = ['needs_you', 'ready', 'working', 'unknown', 'failed', 'done'] as const;
+const GROUPS = ['needs_you', 'ready', 'working', 'waiting', 'unknown', 'failed', 'done'] as const;
 /** As on the page, from top to bottom: "3 of 7" and "Next" go by it. */
 export const inOrder = (rows: readonly TaskRow[]): TaskRow[] => GROUPS.flatMap((g) => rows.filter((r) => groupOf(r.state) === g));
 const open = (id: string): void => goPath('agents', TASKS_SUB, id);
@@ -77,8 +77,7 @@ function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasks
         {!!list?.rows.length && <input type="search" className="nxt-search" data-task-search="" value={words} placeholder={t('novie.task.search')} aria-label={t('novie.task.search')} onChange={(e) => setWords(e.target.value)} />}
         {list && !lost && !list.rows.length && <p data-task-none="">{t('novie.task.none')}</p>}
         {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
-        {GROUPS.filter((g) => g !== 'done').map((g) => <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} />)}
-        {!words && <section data-task-group="waiting"><h2>{t('nextTasks.g.waiting')}</h2><NotYet name="line" what={t('nextTasks.not.line')} /></section>}
+        {GROUPS.filter((g) => g !== 'done').map((g) => <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} more={g === 'waiting' && !words ? <NotYet name="line" what={t('nextTasks.not.line')} /> : undefined} />)}
         {!words && <Schedules />}
         <Group name="done" rows={rows} at={at} now={lost ? null : now} go={go} />
       </div></div>
@@ -86,13 +85,14 @@ function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasks
     </section>
   );
 }
-function Group({ name, rows, at, now, go }: { name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
+function Group({ name, rows, at, now, go, more }: { /** What isn't there yet of this group: with it the group stands there without a task, too. */ more?: ReactNode; name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
   const t = useT(), mine = rows.filter((r) => groupOf(r.state) === name);
-  if (!mine.length) return null;
+  if (!mine.length && !more) return null;
   return (
     <section data-task-group={name} aria-label={t(`nextTasks.g.${name}`)}>
       <h2>{t(`nextTasks.g.${name}`)}</h2>
-      <ul className="nxt-group">{mine.map((r) => <li key={r.task}><Row row={r} here={r.task === at} now={now} t={t} go={go} /></li>)}</ul>
+      {mine.length > 0 && <ul className="nxt-group">{mine.map((r) => <li key={r.task}><Row row={r} here={r.task === at} now={now} t={t} go={go} /></li>)}</ul>}
+      {more}
     </section>
   );
 }
@@ -123,7 +123,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
     const how = state.lost ? 'lost' : one?.how ?? 'loading';
     return <section className="nxt-one" data-next-task={how}><div className="nxt-scroll run-scroll"><div className="nxt-col">{top}{how === 'lost' ? <Unreached unloaded={state.unloaded || !state.lost} again={async () => { await tab.open(); await store.read(id); }} /> : <p role={how === 'loading' ? 'status' : 'alert'}>{t(how === 'gone' ? 'novie.task.why.gone' : 'common.loading')}</p>}</div></div></section>;
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'working' || it.state === 'checking' || asksToRun(it);
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
   return (
     <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />
