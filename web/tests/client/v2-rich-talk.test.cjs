@@ -224,7 +224,8 @@ test('chat & tasks: his message never renders a card; her aside draws cards clea
   // Her message renders exactly one card (the table).
   assert.equal(d.qa('[data-novie-said] [data-genui]').length, 1);
   // Copy button copies plain words, never JSON.
-  const herCopy = d.q('[data-novie-said] [data-novie-copy]');
+  const herCopy = d.q('[data-novie-message="m_2"] [data-novie-copy]');
+  assert.ok(herCopy, 'copy button on her message');
   await d.click(herCopy);
   await d.settle(20);
   assert.equal(copied, novieMessagePlainText(messages[1].text));
@@ -261,7 +262,8 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
   d.w.IntersectionObserver = global.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
   await d.mount(d.React.createElement(NovieChat, { tab }));
   await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab === 'open', { what: 'open chat' });
-  await d.act(async () => { tab.type('Show chart'); await tab.send(); });
+  let sending;
+  await d.act(async () => { tab.type('Show chart'); sending = tab.send(); });
   await d.waitFor(() => typeof pushEvent === 'function', { what: 'stream started' });
   // Aside card before a tool call draws right inside .nt-aside.
   await d.act(async () => { pushEvent({ event: 'aside', text: fence(CARDS.keyvalue) }); await d.settle(20); });
@@ -271,7 +273,7 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
   assert.equal(d.q('[data-novie-live] [data-novie-card="drawing"]')?.textContent, 'Drawing a chart…');
   assert.ok(!d.q('[data-novie-live]').textContent.includes('{"v":1'));
   // Final reply with full chart draws the chart card cleanly.
-  await d.act(async () => { pushEvent({ event: 'reply', message: 'm_final', at: ago(0), text: `Done:\n\n${fence(CARDS.chart)}`, cut: false }); closeStream(); await d.settle(30); });
+  await d.act(async () => { pushEvent({ event: 'reply', message: 'm_final', at: ago(0), text: `Done:\n\n${fence(CARDS.chart)}`, cut: false }); closeStream(); await sending; await d.settle(30); });
   assert.ok(d.q('[data-line="m_final"] [data-novie-card="chart"] svg'), 'final reply draws chart card');
 }));
 
@@ -296,7 +298,7 @@ test('tasks: her task answer renders cards, his task line stays literal text, an
   await d.mount(d.React.createElement(Talk, { task, store: tab.tasks, tab, older: false }));
   await d.settle(30);
   assert.equal(d.q('[data-entry="l1"] [data-genui]'), null, 'his task line never draws a card');
-  assert.ok(d.q('[data-entry="l2"] [data-novie-card="progress"]'), 'her task answer draws card');
-  assert.ok(d.q('[data-entry="l3"] [data-novie-card="plain"]'), 'cut task line falls back to plain words');
+  assert.ok(d.q('[data-entry="l2"] [data-novie-card="progress"]'), `her task answer draws card (got: ${d.q('[data-entry="l2"]')?.outerHTML || 'MISSING'})`);
+  assert.ok(d.q('[data-entry="l3"] [data-novie-card="plain"]'), `cut task line falls back to plain words (got: ${d.q('[data-entry="l3"]')?.outerHTML || 'MISSING'})`);
 }));
 

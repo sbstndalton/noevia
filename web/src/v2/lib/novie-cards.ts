@@ -291,7 +291,7 @@ export function parseNovieCards(text: string, opts: { streaming?: boolean; cut?:
 }
 
 /** Plain text representation of a message of Novie's for Copy, Quote, and screen-reader export. Never contains raw `noevia-card` JSON. */
-export function novieMessagePlainText(text: string, badCardText = 'This card couldn’t be shown.'): string {
+export function novieMessagePlainText(text: string, badCardText = ''): string {
   if (!text || !text.includes(CARD_LANG)) return dropHidden(text);
   const parts = parseNovieCards(text, { streaming: false });
   return dropHidden(
