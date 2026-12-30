@@ -389,6 +389,12 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowed": "Ciò che hai consentito alle {time} potrebbe essere già stato eseguito.",
   "novie.task.r.allowedOn": "Ciò che hai consentito il {day} alle {time} potrebbe essere già stato eseguito.",
   "novie.task.r.helperGoesOn": "Un aiutante che ha mandato ci sta ancora lavorando.",
+  "novie.task.r.helpersEnded.one": "{count} aiutante è stato fermato.",
+  "novie.task.r.helpersEnded.other": "{count} aiutanti sono stati fermati.",
+  "novie.task.r.helpersLeft.one": "{count} aiutante lavora ancora.",
+  "novie.task.r.helpersLeft.other": "{count} aiutanti lavorano ancora.",
+  "novie.task.r.nothingRuns": "Non è più in corso nulla.",
+  "novie.task.r.helpersUnknown": "Non possiamo dire se un aiutante lavora ancora.",
   "novie.task.why.one_at_a_time": "Novie è su un’altra attività. Le tue parole restano qui finché non ha finito.",
   "novie.task.why.not_kept": "Non è stato possibile salvarla, quindi non è stata inviata.",
 };

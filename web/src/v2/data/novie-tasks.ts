@@ -14,6 +14,8 @@ export interface TaskRow {
   question: string | null; choices: string[]; /** The beginning of what she said. Null: it stands in the talk of the task only. */ result: string | null; cut: boolean;
   /** Her words are written down here, too. `false` once the Diary may have been touched. */ kept: boolean;
   /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number; /** When he last allowed a command in it, since his last message. Null: he hasn't, or an older server. */ allowed: number | null;
+  /** What his Stop did to the helpers she had sent, once her door has said it: `left` null means that nobody can say whether one still works, never that none does. Null as a whole: nothing is known of helpers. */ helpers: { ended: number; left: number | null } | null;
+  /** The kind of step she is at right now, for its picture. Null: at none, or nobody knows. */ step: TaskStep | null;
   can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
 }
 /** One message of the task's own talk. `along`: what was sent before and after his words, letter for letter. */
@@ -106,6 +108,14 @@ const without = <T>(all: Record<string, T>, name: string): Record<string, T> => 
 export const sendable = (text: string): string => text.replace(/\r\n?|[\f\v\u0085]/g, '\n').replace(/[^\P{Cc}\n\t]|\p{Cs}/gu, '');
 
 const word = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+const STEPS = ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'thinking', 'shortening'] as const;
+/** Kinds of steps this page has a word for. Any other is none. */
+export type TaskStep = (typeof STEPS)[number];
+const whole = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+function helpersOf(raw: unknown): TaskRow['helpers'] {
+  const h = raw as Record<string, unknown> | null;
+  return h && typeof h === 'object' && 'left' in h ? { ended: whole(h.ended) ?? 0, left: whole(h.left) } : null;
+}
 /** What the server says of a task. A state this page doesn't know is one it says so of, never a task that isn't there. */
 export function rowOf(raw: unknown): TaskRow | null {
   const r = raw as Record<string, unknown> | null, can = (r?.can ?? {}) as Record<string, unknown>;
@@ -113,7 +123,7 @@ export function rowOf(raw: unknown): TaskRow | null {
   const state = typeof r.state === 'string' && Object.hasOwn(IN, r.state) ? r.state as TaskState : 'unknown', may = (x: unknown) => state !== 'unknown' && x === true, time = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
   return {
     task: r.task, title: r.title, state, why: word(r.why), round: typeof r.round === 'number' ? r.round : 0, question: word(r.question), choices: Array.isArray(r.choices) ? r.choices.filter((c): c is string => word(c) !== null).slice(0, 8) : [],
-    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), allowed: time(r.allowed) || null, can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
+    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), allowed: time(r.allowed) || null, helpers: helpersOf(r.helpers), step: state === 'working' && STEPS.includes(r.step as TaskStep) ? r.step as TaskStep : null, can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
   };
 }
 function lineOf(raw: unknown): TaskLine | null {
