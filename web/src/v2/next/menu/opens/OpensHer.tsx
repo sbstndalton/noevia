@@ -5,9 +5,9 @@ import { Button } from '../../../components/ui/button';
 import { SessionContext } from '../../../data/session';
 import { useNovieTab, type NovieTab } from '../../../data/novie-tab';
 import '../../../i18n/common';
+import '../../../i18n/next';
 import '../../../i18n/nextMenu';
 import '../../../i18n/novie';
-import '../../../i18n/shell';
 import { useT } from '../../../i18n';
 import { formatDay } from '../../../i18n/format';
 import { Name, useKeys } from '../../../surfaces/NovieKeys';
@@ -33,7 +33,7 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
   useOpensHerWanted(tab, here);
   return (
     <div className="nx-page nx-opens" data-nx-opens="">
-      <h1 className="nx-title">{t('rail.hers.keys')}</h1>
+      <h1 className="nx-title">{t('next.menu.opens')}</h1>
       <p className="nx-subtitle">{t('nextMenu.opens.about')}</p>
       {!open || !keys ? (
         <div className="nx-unknown" role="status" data-nx-opens-unknown="">

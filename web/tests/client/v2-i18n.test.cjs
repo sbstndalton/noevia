@@ -646,7 +646,7 @@ test('a converted file imports every catalogue area whose keys it writes (a key 
     const full = read('src', 'v2', c.file);
     const src = c.only ? todo.extractFunctions(full, c.only) : full;
     const used = new Set([...src.matchAll(/\bt(?:Now|Plural)?(?:\.plural)?\(\s*['`]([a-zA-Z]+)\./g)].map((m) => AREA_OF[m[1]] || m[1]));
-    const importedIn = (text) => [...text.matchAll(/import '(?:\.\.\/)+i18n\/([a-z]+)'/g)].map((m) => m[1]);
+    const importedIn = (text) => [...text.matchAll(/import '(?:\.\.\/)+i18n\/([a-zA-Z]+)'/g)].map((m) => m[1]);
     const imported = new Set([...importedIn(full), ...(c.registeredBy ? importedIn(read('src', 'v2', c.registeredBy)) : [])]);
     for (const a of used) if (!imported.has(a)) missing.push(`${c.file} writes ${a}.* keys but does not import '../i18n/${a}'`);
   }
