@@ -33,7 +33,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
   /** Where her question was last, and the room above it (tokens.css). */
-  const asked = useRef<{ y: number; room: number } | null>(null);
+  const stood = useRef<{ y: number; room: number } | null>(null);
   const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   stands.current = !!state.card;
   const look = useRef(() => {
@@ -51,13 +51,12 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current + STEP;
     if (had.current === null || (want < had.current && !owed.current)) put(want);
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
-    // The keyboard takes that room away or gives it back. Without the dots the edge of the talk moves then, and the question with it; here the edge stays, and the page would hold
-    // the question where it was: it goes the same way.
-    const ask = scroll.querySelector('[data-novie-ask]'), room = parseFloat(getComputedStyle(scroll).paddingTop) || 0, y = () => ask!.getBoundingClientRect().top - g.y, last = asked.current;
-    if (ask && last && last.room !== room && !atEnd.current && Math.abs(y() - last.y) < 1) scroll.scrollTop += last.room - room;
-    asked.current = ask ? { y: y(), room } : null;
     it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
   });
+  const standing = (): { y: number; room: number } | null => {
+    const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
+    return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
+  };
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); }, [state.card?.request]);
   useEffect(() => {
@@ -66,10 +65,21 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const { el } = g;
     let asked = 0, from = 0;
     // Once for each frame at most, and only what stands elsewhere than before is drawn again.
-    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; const at = it.current?.ground(), ask = scroll.querySelector('[data-novie-ask]'); if (at && ask && asked.current) asked.current.y = ask.getBoundingClientRect().top - at.y; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
+    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; const now = standing(); if (!now || !stood.current || now.room === stood.current.room) stood.current = now; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
     const both = () => { look.current(); again(); };
-    const sizes = new ResizeObserver(both), changes = new MutationObserver(again);
-    for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
+    // The keyboard takes the room above her question away or gives it back. Without the dots the edge of the talk moves then, and the question with it; here the edge stays, and the
+    // page holds the question where it was: it goes the same way, once the page has done that. The page's own observer comes first, because this one is made a frame later.
+    const follows = () => {
+      const was = stood.current, now = standing();
+      if (was && now && was.room !== now.room && !atEnd.current && Math.abs(now.y - was.y) < 1) scroll.scrollTop += was.room - now.room;
+      stood.current = standing();
+    };
+    let sizes: ResizeObserver | null = null;
+    const changes = new MutationObserver(again);
+    const first = requestAnimationFrame(() => {
+      sizes = new ResizeObserver(() => { follows(); both(); });
+      for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
+    });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
     const scrolls = () => { it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     const down = () => { touches.current = true; }, up = () => { touches.current = false; };
@@ -78,7 +88,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      sizes.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      cancelAnimationFrame(first); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
