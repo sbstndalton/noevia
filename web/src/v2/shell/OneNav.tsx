@@ -20,8 +20,8 @@ import type { Surface } from './routes';
 import '../look.css';
 import './one-nav.css';
 
-const ICON: Record<PlaceId, LucideIcon> = { agent: Bot, tasks: ListChecks, screen: Monitor, classic: MessageCircle, code: Code2, diary: BookOpen, make: LayoutGrid, settings: Settings };
-const HREF: Record<PlaceId, string> = { agent: '#/agents', tasks: `#/agents/${TASKS_SUB}`, screen: workspaceHash('novie-computer'), classic: '#/chat', code: '#/code', diary: '#/diary', make: '#/make', settings: '#/settings' };
+const ICON: Partial<Record<PlaceId, LucideIcon>> = { agent: Bot, tasks: ListChecks, screen: Monitor, classic: MessageCircle, code: Code2, diary: BookOpen, make: LayoutGrid, settings: Settings };
+const HREF: Partial<Record<PlaceId, string>> = { agent: '#/agents', tasks: `#/agents/${TASKS_SUB}`, screen: workspaceHash('novie-computer'), classic: '#/chat', code: '#/code', diary: '#/diary', make: '#/make', settings: '#/settings' };
 
 function usePlaceName(): (id: PlaceId) => string {
   const t = useT();
@@ -33,7 +33,7 @@ type Pick = (place: NavPlace) => void;
 /** Her sign for her own place, a line sign for the others. */
 function Sign({ id }: { id: PlaceId }) {
   const hers = useNovieHome().on && id === 'agent';
-  const Icon = ICON[id];
+  const Icon = ICON[id] ?? Bot;
   return hers ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} aria-hidden />;
 }
 function Says({ id, count }: { id: PlaceId; count?: number }) {

@@ -123,13 +123,13 @@ async function one(browser, touch) {
     }
     // A finger that comes down on an answer and scrolls.
     if (touch && cdp) {
-      const from = await asks('#long'), top = () => card.evaluate((e) => [e, e.querySelector('[data-approval-reads]'), document.querySelector('.nt-scroll')].map((q) => q.scrollTop));
-      const was = await top(), b = await deny.boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2, up = -1;
+      const from = await asks('#long'), top = () => card.evaluate((e) => { let p = e.parentElement; while (p && !/(auto|scroll)/.test(getComputedStyle(p).overflowY)) p = p.parentElement; return p.scrollTop; });
+      const was = await top(), b = await deny.boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2, up = was < 200 ? -1 : 1;
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
       for (let i = 1; i <= 12; i += 1) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + up * i * 12 }] }); await wait(16); }
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(500);
       const now = await top();
-      check(JSON.stringify(now) === JSON.stringify(was) && await card.count() === 1 && await answers(from) === '', 'a finger: it comes down on an answer and slips away: that answers nothing, and what he reads stays', { was, now, got: await answers(from) });
+      check(Math.abs(now - was) > 60 && await card.count() === 1 && await answers(from) === '', 'a finger: scrolling that begins on an answer scrolls, and answers nothing', { was, now, got: await answers(from) });
       check((await his()).focus, 'a finger: and he can go on writing', await his());
     } else if (touch) console.log(`NOTE ${ENGINE}: a finger that scrolls can't be imitated here`);
   } catch (e) { check(false, `${at}: ${String(e.message).split('\n')[0]}`); } finally { await ctx?.close().catch(() => {}); child.kill(); }

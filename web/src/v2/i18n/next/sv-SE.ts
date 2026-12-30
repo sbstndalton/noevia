@@ -56,4 +56,9 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.menu.down": "Körs inte",
   "next.menu.devices.one": "1 väg in",
   "next.menu.devices.other": "{count} vägar in",
+  "next.bar.made": "Gjort",
+  "next.bar.back": "Tillbaka till Noevia",
+  "next.menu.allChannels": "Alla kanaler",
+  "next.bar.screen": "Skärm",
+  "next.screen.none": "Hennes skärm kan inte visas just nu.",
 };

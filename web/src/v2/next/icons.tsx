@@ -6,6 +6,7 @@ const PATHS = {
   code: 'M8.500 6 3 12l5.500 6M15.500 6 21 12l-5.500 6',
   screen: 'M4 5h16v11H4zM2.500 20h19',
   made: 'M4 9h11v11H4zM9 9V4h11v11h-5',
+  back: 'M15 5l-7 7 7 7',
 } as const;
 export type NextIconName = keyof typeof PATHS;
 export const NextIcon = ({ name }: { name: NextIconName }) => <svg className="nx-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[name]} /></svg>;

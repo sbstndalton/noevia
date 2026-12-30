@@ -49,6 +49,7 @@ import { isNext } from '../front';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
+import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useTrying } from '../data/try-new';
@@ -70,14 +71,15 @@ const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurfa
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
-const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
+// The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
+const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
-const fetchNextPages = () => { for (const get of [() => import('../next/chat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
+const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
@@ -94,6 +96,8 @@ import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { openSettingsPage, closeSettingsPage } from './settings-nav';
 
+/** Her places in the next front end. */
+const NEXT_HREF: Partial<Record<NavPlace['id'], string>> = { agent: '#/agents', tasks: `#/agents/${TASKS_SUB}`, made: `#/agents/${MORE_SUB}/made`, screen: workspaceHash('novie-computer') };
 /** The next front end's page of earlier talks. */
 const EARLIER = `#/agents/${MORE_SUB}/earlier`;
 
@@ -329,6 +333,11 @@ function Shell() {
     locked: herAt !== 'open' && herAt !== 'unreachable', closed: herClosed,
   });
   const { home, order } = nav;
+  // Where the way out of Novie's bar leads somebody who came straight to her.
+  const dayHash = surfaceVisible('diary', facts) ? '#/diary' : '#/chat';
+  // Not before it is known what this account has, or the page put behind him would be a guess.
+  const settledHere = next && novie.known && flagsSettled;
+  useEffect(() => (settledHere ? watchSteps(dayHash) : undefined), [settledHere, dayHash]);
   useEffect(() => { if (home) keepHome(userId, home); }, [home, userId]);
   const phoneMenuOn = isMobile && nav.menu.on;
   // Her menu, or while she is locked only its frame.
@@ -397,10 +406,11 @@ function Shell() {
   const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
+    // In the next front end her screen always has its place: the page itself says that there is nothing to show.
+    if (!activeApp || !healthSettled || health[activeApp] || noPage || (next && activeApp === 'novie-computer')) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, noPage, t]);
+  }, [activeApp, healthSettled, health, noPage, t, next]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -552,15 +562,22 @@ function Shell() {
   // The one navigation: a press on any of its places, in the bar or a menu.
   const pickPlace = (place: NavPlace) => {
     const { id } = place;
-    if (id === 'settings') openSettingsPage();
+    // The next front end: Code begins with a small page and its two ways. Today's Code stays at #/code, and every address into it.
+    if (next && novie.on && id === 'code') goPath('agents', MORE_SUB, 'code');
+    // Its two bars (next/steps.ts).
+    else if (next && place.lit && (id === 'agent' || id === 'tasks' || id === 'made' || id === 'screen')) { if (id === 'agent' && withHer) pickTab(id, true); else if (id === 'agent' || (id === 'tasks' && hashParts[1])) toHers(NEXT_HREF[id]!); }
+    // Pressed again, an everyday place leads to its own beginning; her menu has its button.
+    else if (next && place.lit) { if (hashParts.length > 0) window.location.hash = `#/${id === 'classic' ? 'chat' : id}`; }
+    else if (next && id === 'back') backToDay(dayHash);
+    else if (next && id === 'novie') window.location.hash = '#/agents';
+    else if (next && NEXT_HREF[id]) toHers(NEXT_HREF[id]!);
+    else if (id === 'settings') openSettingsPage();
     else if (id === 'tasks') goPath('agents', TASKS_SUB);
     else if (id === 'screen') pickWorkspace('novie-computer');
     else if (id === 'make') go('make');
-    // The next front end: Code is a small page with its two ways. Today's Code stays at #/code, and every address into it.
-    else if (id === 'code' && next && novie.on) goPath('agents', MORE_SUB, 'code');
     // Pressed again: hers goes to the end of the talk, on a phone the others open their menu.
     else if (place.lit && !activeApp && routedMode === id && (isMobile || id === AGENT_MODE)) pickTab(id, true);
-    else startMode.choose(id);
+    else if (id !== 'novie' && id !== 'back' && id !== 'made') startMode.choose(id);
   };
   /** What her menu holds, in the drawer and at the side. */
   const herLines = (onGo?: () => void): HerLinesProps => ({
@@ -652,7 +669,7 @@ function Shell() {
             {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && health[activeApp] ? <Later>{next ? <><Cover title={t('next.menu.screen')}><NovieComputer /></Cover><NextOldBrowser /></> : <NovieComputer />}</Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
               : activeApp
               ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
               : urlSurface === surface || probed ? (

@@ -46,7 +46,7 @@ test('each address of her menu shows its own page', async () => {
   for (const page of ['search', 'made', 'channels', 'earlier', 'code']) {
     await app({ hash: `#/agents/more/${page}` }, async (d) => {
       await d.waitFor(() => d.q(`main [data-next-page="${page}"]`), { what: page });
-      assert.deepEqual(lit(d), page === 'code' ? ['code'] : []);
+      assert.deepEqual(lit(d), ['code', 'made'].includes(page) ? [page] : []);
     });
   }
 });
@@ -60,6 +60,8 @@ test('Code in the bar leads to the small page, and from there to all of today\'s
   await app({ hash: '#/code' }, async (d) => {
     await d.waitFor(() => d.q('[data-code-page], .code-note'), { what: 'today\'s Code' });
     assert.equal(d.q('[data-next-page="code"]'), null); assert.deepEqual(lit(d), ['code']);
+    await d.click(d.q('[data-next-place="code"]')); await d.settle(200);
+    assert.equal(d.w.location.hash, '#/agents/more/code', 'pressed again: where Code begins');
   });
 });
 

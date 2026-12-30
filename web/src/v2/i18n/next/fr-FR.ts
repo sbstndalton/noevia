@@ -1,7 +1,7 @@
 // NEXT strings, fr-FR.
 import type { NextKey } from './en-GB';
 export const FR_FR_NEXT: Record<NextKey, string> = {
-  "next.bar.chat": "Discussion",
+  "next.bar.chat": "Chat",
   "next.bar.tasks": "Tâches",
   "next.menu.open": "Ouvrir le menu",
   "next.menu.name": "Menu",
@@ -56,4 +56,9 @@ export const FR_FR_NEXT: Record<NextKey, string> = {
   "next.menu.down": "À l’arrêt",
   "next.menu.devices.one": "1 accès",
   "next.menu.devices.other": "{count} accès",
+  "next.bar.made": "Créé",
+  "next.bar.back": "Retour à Noevia",
+  "next.menu.allChannels": "Tous les canaux",
+  "next.bar.screen": "Écran",
+  "next.screen.none": "Son écran ne peut pas être affiché pour le moment.",
 };

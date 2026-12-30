@@ -56,4 +56,9 @@ export const ES_ES_NEXT: Record<NextKey, string> = {
   "next.menu.down": "Parado",
   "next.menu.devices.one": "1 acceso",
   "next.menu.devices.other": "{count} accesos",
+  "next.bar.made": "Hecho",
+  "next.bar.back": "Volver a Noevia",
+  "next.menu.allChannels": "Todos los canales",
+  "next.bar.screen": "Pantalla",
+  "next.screen.none": "Ahora mismo no se puede mostrar su pantalla.",
 };

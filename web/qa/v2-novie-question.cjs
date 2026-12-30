@@ -87,7 +87,7 @@ async function one(browser, name, how, run) {
     const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
     await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
     } else await byHand({ page, ctx, door, base });
-    await page.goto(`${base}/#/agents`);
+    await page.goto(`${base}/ui-next.html#/agents`);
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
     if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 });
@@ -100,12 +100,12 @@ async function one(browser, name, how, run) {
 
 const ALLOW = '[data-novie-allow]', DENY = '[data-novie-deny]', ASK = '[data-novie-ask]';
 const look = (page) => page.evaluate(() => {
-  const r = (e) => e?.getClientRects().length ? e.getBoundingClientRect() : null, q = (s) => document.querySelector(s), ask = q('[data-novie-ask]'), text = q('[data-approval-reads]'), box = q('.nt-box .composer'), foot = ask?.querySelector('.nt-acts'), low = window.visualViewport.height;
+  const r = (e) => e?.getClientRects().length ? e.getBoundingClientRect() : null, q = (s) => document.querySelector(s), ask = q('[data-novie-ask]'), text = q('[data-approval-reads]'), box = q('.nt-box'), foot = ask?.querySelector('.nt-acts'), low = window.visualViewport.height;
   const a = r(ask), b = r(box), t = r(text), f = r(foot);
   return { room: ask?.dataset.room, ask: a && [Math.round(a.top), Math.round(a.bottom)], box: b && [Math.round(b.top), Math.round(b.bottom)], text: t && [Math.round(t.top), Math.round(t.bottom)], acts: f && [Math.round(f.top), Math.round(f.bottom)], low, touch: a && b ? Math.round(b.top - a.bottom) : null, over: !!(t && f && t.bottom > f.top + 1), sideways: document.documentElement.scrollWidth - innerWidth, allow: q('[data-novie-allow]') ? !q('[data-novie-allow]').disabled : null, focus: document.activeElement?.matches('[data-novie-box]') ?? false, half: a ? a.height / low : 0 };
 });
 /** He reads the command to its end, by the finger's way: scrolling inside the surface, a little at a time. */
-const reads = async (page) => { await page.evaluate(() => { for (const q of ['[data-novie-ask]', '[data-approval-reads]']) document.querySelector(q).scrollTop = 0; }); await page.waitForTimeout(600); for (let i = 0; i < 160; i += 1) { if (await page.locator(`${ALLOW}:enabled`).count()) return true; await page.evaluate(() => { const a = document.querySelector('[data-novie-ask]'), t = a?.dataset.room === 'low' ? a : document.querySelector('[data-approval-reads]'); if (t) t.scrollTop = t.scrollTop + t.clientHeight >= t.scrollHeight - 2 ? t.scrollTop : t.scrollTop + Math.max(24, t.clientHeight * 0.6); }); await page.waitForTimeout(260); } return false; };
+const reads = async (page) => { await page.evaluate(() => { for (const q of ['[data-novie-ask]', '[data-approval-reads]']) document.querySelector(q).scrollTop = 0; }); await page.waitForTimeout(600); for (let i = 0; i < 260; i += 1) { if (await page.locator(`${ALLOW}:enabled`).count()) return true; await page.evaluate(() => { const a = document.querySelector('[data-novie-ask]'), t = a?.dataset.room === 'low' ? a : document.querySelector('[data-approval-reads]'); if (t) t.scrollTop = t.scrollTop + t.clientHeight >= t.scrollHeight - 2 ? t.scrollTop : t.scrollTop + Math.max(24, t.clientHeight * 0.35); }); await page.waitForTimeout(260); } return false; };
 const until = async (page, fn, ms = 8000, arg) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await page.evaluate(fn, arg)) return true; await page.waitForTimeout(60); } return false; };
 
 const CASES = Object.entries(SIZES).flatMap(([name, how]) => [['short', '#command'], ['long', '#long']].map(([what, word]) => (b) => one(b, `${name} ${what}`, how, async ({ page, door, say, shot }) => {

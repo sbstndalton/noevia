@@ -56,4 +56,9 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.menu.down": "Kjører ikke",
   "next.menu.devices.one": "1 vei inn",
   "next.menu.devices.other": "{count} veier inn",
+  "next.bar.made": "Laget",
+  "next.bar.back": "Tilbake til Noevia",
+  "next.menu.allChannels": "Alle kanaler",
+  "next.bar.screen": "Skjerm",
+  "next.screen.none": "Skjermen hennes kan ikke vises akkurat nå.",
 };

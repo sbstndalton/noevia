@@ -1,6 +1,6 @@
 // What he can do with the words of the talk (surfaces/NovieChat.tsx): see when a message was written and copy it, and take a piece of her answer into the box as a quotation.
 // Nothing of it shows until he points at a message, reaches it with the keyboard, taps it or selects words.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { Check, Copy, Quote as QuoteIcon } from 'lucide-react';
 import type { Line } from '../data/novie-tab';
 import { FloatingButton } from '../components/ui/floating-button';
@@ -12,15 +12,17 @@ import '../i18n/novie';
 import './novie-words.css';
 
 type SaidLine = Extract<Line, { kind: 'said' }>;
+/** The new front end's own row under a message (next/chat/MessageActs.tsx). Then a click opens it as a tap does. */
+export const OwnRow = createContext<((line: SaidLine) => ReactNode) | null>(null);
 
 /** One message, and under or beside it when it was and "Copy". With a finger one tap shows them and another one hides them. */
 export function Message({ line, children, after, tapped }: { line: SaidLine; children: ReactNode; /** What stands between her message and its row. */ after?: ReactNode; /** He has opened or folded it by a tap: nothing else may move for it. */ tapped: (row: HTMLElement | null) => void }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null), told = useRef(false);
   /** A finger that came down on words, with nothing selected: a tap that lets go of a selection is not one for this. */
-  const finger = useRef(false);
+  const finger = useRef(false), own = useContext(OwnRow);
   useLayoutEffect(() => { if (told.current) { told.current = false; tapped(open ? row.current : null); } }, [open, tapped]);
-  const down = (e: PointerEvent) => { finger.current = e.pointerType !== 'mouse' && (window.getSelection()?.isCollapsed ?? true); };
+  const down = (e: PointerEvent) => { finger.current = (!!own || e.pointerType !== 'mouse') && (window.getSelection()?.isCollapsed ?? true); };
   const tap = (e: MouseEvent) => {
     if (!finger.current || !(window.getSelection()?.isCollapsed ?? true)) return;
     if (e.target instanceof Element && e.target.closest('button, a, summary, input, label, video, audio')) return;
@@ -31,7 +33,7 @@ export function Message({ line, children, after, tapped }: { line: SaidLine; chi
     <div className="nt-msg" data-novie-message={line.id} data-who={line.who} data-open={open ? '' : undefined} onPointerDown={down} onClick={tap}>
       {children}
       {after}
-      <Row ref={row} line={line} />
+      {own ? <div ref={row} className="nxc-row" data-novie-row="">{own(line)}</div> : <Row ref={row} line={line} />}
     </div>
   );
 }

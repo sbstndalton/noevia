@@ -1,7 +1,6 @@
 // Her menu in the next front end, in the owner's order: Search, Her screen, What she made, Her place; then Channels, Earlier, Workspace, You; Stop everything at the end, only
 // while something runs. A phone has it in a drawer (HerMenu), a wide screen at its side (HerLines, next/Frame.tsx). Every line is an address, so it opens in a tab of its own too.
 import type { ReactNode } from 'react';
-import { NoeviaMark } from '../components/NoeviaMark';
 import { useAgentChannels } from '../data/agents-channels';
 import { useEngineStats } from '../data/engine-status';
 import { useHer } from '../data/novie-mood';
@@ -16,6 +15,7 @@ import type { Surface } from '../shell/routes';
 import { openSettingsPage } from '../shell/settings-nav';
 import type { PhoneMenuState } from '../shell/use-phone-menu';
 import { NextIcon, type NextIconName } from './icons';
+import { NextLogo } from './NextLogo';
 import { MORE_SUB, menuPageOf, type MenuPage } from './menu/pages';
 import './frame.css';
 
@@ -32,6 +32,8 @@ export interface HerLinesProps {
   places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean };
   /** The other apps that answer. */
   apps: readonly Workspace[];
+  /** At the side of a wide screen: what stands in the groups above isn't said twice. */
+  side?: boolean;
   /** The drawer closes when a line is taken. */
   onGo?: () => void;
 }
@@ -54,7 +56,7 @@ function Latest({ onGo }: { onGo?: () => void }) {
   return chats.filter((c) => !c.archived && c.title).slice(0, 3).map((c) => <Line key={c.id} id={`talk:${c.id}`} to={`#/chat/${encodeURIComponent(c.id)}`} onGo={onGo} small={shortAge(c.updatedAt)}>{c.title}</Line>);
 }
 
-export function HerLines({ hers, locked, page, sub, app, places, apps, onGo }: HerLinesProps) {
+export function HerLines({ hers, locked, page, sub, app, places, apps, side, onGo }: HerLinesProps) {
   const t = useT(), { keys } = useHer(), engine = useEngineStats();
   const at = page === 'agents' ? menuPageOf(sub) : null;
   const on = (surface: Surface) => page === surface;
@@ -65,8 +67,8 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, onGo }: H
       {hers && (
         <>
           <Line id="search" to={more('search')} lit={at === 'search'} onGo={onGo}>{t('next.menu.search')}</Line>
-          {places.screen && <Line id="screen" icon="screen" to={workspaceHash('novie-computer')} lit={app === 'novie-computer'} onGo={onGo}>{t('next.menu.screen')}</Line>}
-          <Line id="made" icon="made" to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Line>
+          {places.screen && !side && <Line id="screen" icon="screen" to={workspaceHash('novie-computer')} lit={app === 'novie-computer'} onGo={onGo}>{t('next.menu.screen')}</Line>}
+          {!side && <Line id="made" icon="made" to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Line>}
           {places.place && <Line id="place" to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Line>}
           <h2 className="nx-cat">{t('next.menu.channels')}</h2>
           {!locked && <Channels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} onGo={onGo} />}
@@ -80,7 +82,7 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, onGo }: H
       {places.projects && <Line id="projects" to="#/projects" lit={on('projects')} onGo={onGo}>{surfaceLabel(t, 'projects')}</Line>}
       {places.spaces && <Line id="spaces" to="#/spaces" lit={on('spaces')} onGo={onGo}>{surfaceLabel(t, 'spaces')}</Line>}
       {places.assistants && <Line id="assistants" to="#/assistants" lit={on('assistants')} onGo={onGo}>{surfaceLabel(t, 'assistants')}</Line>}
-      {hers && <Line id="model" to="#/chat" lit={on('chat')} onGo={onGo}>{t('next.menu.model')}</Line>}
+      {hers && !side && <Line id="model" to="#/chat" lit={on('chat')} onGo={onGo}>{t('next.menu.model')}</Line>}
       <Line id="make" to="#/make" lit={on('make')} onGo={onGo}>{t('shell.make.title')}</Line>
       {!hers && places.agents && <Line id="agents" to="#/agents" lit={on('agents')} onGo={onGo}>{surfaceLabel(t, 'agents')}</Line>}
       {apps.map((w) => <Line key={w.id} id={w.id} to={workspaceHash(w.id)} lit={app === w.id} onGo={onGo}>{w.name}</Line>)}
@@ -102,7 +104,7 @@ export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLines
     <div className="nx-menu" data-open={menu.open ? 'true' : undefined} data-next-menu="">
       <div ref={menu.shade} className="nx-menu-veil" aria-hidden="true" onClick={() => menu.show(false)} />
       <div ref={menu.panel} className="nx-menu-panel" tabIndex={-1} inert={!menu.open} role={menu.open ? 'dialog' : undefined} aria-modal={menu.open || undefined} aria-label={t('next.menu.name')}>
-        <div className="nx-brand"><NoeviaMark className="nx-logo" />Noevia</div>
+        <div className="nx-brand"><NextLogo size={32} />Noevia</div>
         {menu.mounted && <HerLines {...lines} />}
         {/* For a keyboard and a screen reader; a finger taps beside it. */}
         <button type="button" className="phone-menu-close" data-menu-close="" onClick={() => menu.show(false)}>{t('shell.menu.close')}</button>
