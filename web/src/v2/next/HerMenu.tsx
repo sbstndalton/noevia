@@ -1,7 +1,6 @@
 // Her menu in the next front end, in the owner's order: Search, Her screen, What she made, Her place; then Channels, Earlier, Workspace, You; Stop everything at the end, only
 // while something runs. A phone has it in a drawer (HerMenu), a wide screen at its side (HerLines, next/Frame.tsx). Every line is an address, so it opens in a tab of its own too.
 import type { ReactNode } from 'react';
-import { NoeviaMark } from '../components/NoeviaMark';
 import { useAgentChannels } from '../data/agents-channels';
 import { useEngineStats } from '../data/engine-status';
 import { useHer } from '../data/novie-mood';
@@ -16,6 +15,7 @@ import type { Surface } from '../shell/routes';
 import { openSettingsPage } from '../shell/settings-nav';
 import type { PhoneMenuState } from '../shell/use-phone-menu';
 import { NextIcon, type NextIconName } from './icons';
+import { NextLogo } from './NextLogo';
 import { MORE_SUB, menuPageOf, type MenuPage } from './menu/pages';
 import './frame.css';
 
@@ -104,7 +104,7 @@ export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLines
     <div className="nx-menu" data-open={menu.open ? 'true' : undefined} data-next-menu="">
       <div ref={menu.shade} className="nx-menu-veil" aria-hidden="true" onClick={() => menu.show(false)} />
       <div ref={menu.panel} className="nx-menu-panel" tabIndex={-1} inert={!menu.open} role={menu.open ? 'dialog' : undefined} aria-modal={menu.open || undefined} aria-label={t('next.menu.name')}>
-        <div className="nx-brand"><NoeviaMark className="nx-logo" />Noevia</div>
+        <div className="nx-brand"><NextLogo size={32} />Noevia</div>
         {menu.mounted && <HerLines {...lines} />}
         {/* For a keyboard and a screen reader; a finger taps beside it. */}
         <button type="button" className="phone-menu-close" data-menu-close="" onClick={() => menu.show(false)}>{t('shell.menu.close')}</button>

@@ -70,8 +70,8 @@ html[data-front="next"] .nx-page {
 html[data-front="next"] .nx-page-mask {
   --nx-mask-a: calc(100% - var(--nx-foot2, 72px) - 26px);
   --nx-mask-z: calc(100% - var(--nx-foot2, 72px) - 2px);
-  padding-bottom: calc(var(--foot, 150px) + 16px);
-  scroll-padding-bottom: var(--foot, 150px);
+  padding-bottom: calc(var(--nx-foot) + 16px);
+  scroll-padding-bottom: var(--nx-foot);
   -webkit-mask-image: linear-gradient(transparent, var(--nx-veil) var(--nx-mask-top), var(--nx-veil) var(--nx-mask-a), transparent var(--nx-mask-z));
   mask-image: linear-gradient(transparent, var(--nx-veil) var(--nx-mask-top), var(--nx-veil) var(--nx-mask-a), transparent var(--nx-mask-z));
 }
@@ -549,7 +549,7 @@ html[data-front="next"] .nx-bar {
 /* Menu & tray (positioning and deepest blur in tokens.css). */
 html[data-front="next"] .nx-menu {
   visibility: hidden;
-  transition: visibility 0s var(--nx-dur-menu);
+  transition: visibility var(--nx-dur-menu);
 }
 html[data-front="next"] .nx-menu[data-open="true"] {
   visibility: visible;
@@ -644,13 +644,13 @@ html[data-front="next"] :is(.nx-not-yet, .nx-unknown) {
   html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
     transition: none;
   }
-  html[data-front="next"] :is(.nx-page-in, .nx-wash::after) { animation: none; }
+  html[data-front="next"] .nx-page-in, html[data-front="next"] .nx-wash::after { animation: none; }
   html[data-front="next"] .nx-box::before { transition: none; }
   html[data-front="next"] :is(.nx-btn, .nx-chip):active { transform: none; }
 }
 html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
   transition: none;
 }
-html[data-front="next"][data-motion="reduce"] :is(.nx-page-in, .nx-wash::after) { animation: none; }
+html[data-front="next"][data-motion="reduce"] .nx-page-in, html[data-front="next"][data-motion="reduce"] .nx-wash::after { animation: none; }
 html[data-front="next"][data-motion="reduce"] .nx-box::before { transition: none; }
 html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip):active { transform: none; }

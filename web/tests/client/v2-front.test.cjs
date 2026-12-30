@@ -84,7 +84,7 @@ test('two bars of five: every day Diary, Chat, Novie, Tasks, Code; at one of her
   }
   assert.deepEqual(ids(see({ novie: false }, { page: 'chat' }).bar), ['diary', 'classic', 'code'], 'without her there is no way to her');
   assert.deepEqual(ids(see({ novie: false }, { page: 'chat', wide: true }).menu.second), []);
-  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie', 'tasks']); assert.deepEqual(ids(see({ screen: false }, {}).bar), ['back', 'made', 'agent', 'tasks']);
+  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie', 'tasks']); assert.deepEqual(ids(see({ screen: false }, {}).bar), HERS, 'the place stays, and its page says that there is nothing to show');
   const unknown = see({ novie: false, novieKnown: false }, {});
   assert.deepEqual([unknown.bar, unknown.menu.on], [[], true], 'the place is kept, and the menu has the way to Settings');
 });
@@ -225,7 +225,7 @@ test('the cover: while she is locked nothing of the page is there; not known yet
   const src = read('src', 'v2', 'next', 'Cover.tsx');
   assert.match(src, /useNovieHome\(\)\.on \? <Covered/, 'without her nothing is asked');
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
-  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', '<NovieComputer /></Cover>']) assert.ok(shell.includes(what), what);
+  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', "<Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer />"]) assert.ok(shell.includes(what), what);
   assert.equal(shell.match(/<Cover /g).length, 4);
 });
 
@@ -288,8 +288,8 @@ test('Back leads to the everyday page he came from, and so does the phone\'s own
   });
   // Straight to her, by a link or a notice: never to nothing.
   for (const how of ['bar', 'phone']) for (const hash of ['#/agents', '#/agents/our-tasks/t1', '#/workspace/novie-computer']) await app({ hash }, async (d) => {
-    assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); }
-    assert.deepEqual([at(d), has(d)], ['#/diary', false], `${how}: ${hash}`);
+    assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); } await d.waitFor(() => at(d) !== hash, { timeout: 3000, what: `${how} out of ${hash}` });
+    assert.deepEqual([at(d), has(d)], ['#/diary', false], `${how}: ${hash}: ${JSON.stringify(d.w.history.state)} of ${d.w.history.length}`);
   });
   // The mark stands in the step itself, so a reload (the watching begins anew) changes nothing.
   await app({ hash: '#/code' }, async (d) => {
@@ -306,9 +306,9 @@ test('the bar turns in its place: Tasks and every button stay, what changes mean
     assert.deepEqual(col(), ['1', '2', '3', '4', '5']); assert.equal(bar().style.getPropertyValue('--n'), '5');
     await go('novie', 40); assert.deepEqual([out(), slots()[3].querySelector('[data-turns]')], [4, null], 'all but Tasks'); assert.ok(d.qa('[data-turns="out"]').every((x) => x.getAttribute('aria-hidden') === 'true'));
     // Drawn again in the middle of it, it goes on; and a press half way does what is shown.
-    const turning = d.qa('[data-turns]'); d.w.document.documentElement.dispatchEvent(new d.w.Event('noevia:features-changed', { bubbles: true })); await d.settle(40); assert.ok(d.qa('[data-turns]').every((x, i) => x === turning[i]), 'the same signs');
+    const turning = d.qa('[data-turns]'); d.w.dispatchEvent(new d.w.Event('resize')); d.w.dispatchEvent(new d.w.Event('focus')); await d.settle(40); assert.ok(d.qa('[data-turns]').every((x, i) => x === turning[i]), 'the same signs');
     await d.click(d.q('[data-next-place="made"]')); await d.settle(20); assert.equal(d.w.location.hash, '#/agents/more/made'); await d.click(d.q('[data-next-place="agent"]'));
-    await d.settle(400); assert.equal(out(), 0); assert.ok(bar() === same && slots().every((b, i) => b === all[i]), 'the same buttons'); assert.deepEqual([bar().getAttribute('aria-label'), focus(), bar().style.getPropertyValue('--at')], ['Novie', 'agent', '2'], 'her Chat stands where her sign was');
+    await d.waitFor(() => out() === 0, { timeout: 3000, what: 'the old signs to go' }); assert.ok(bar() === same && slots().every((b, i) => b === all[i]), 'the same buttons'); assert.deepEqual([bar().getAttribute('aria-label'), focus(), bar().style.getPropertyValue('--at')], ['Novie', 'agent', '2'], 'her Chat stands where her sign was');
     await go('made'); assert.deepEqual([out(), focus(), bar().style.getPropertyValue('--at')], [0, 'made', '1']);
     await go('back'); assert.deepEqual([d.w.location.hash, bar().getAttribute('aria-label'), focus()], ['#/code', 'Noevia', 'code'], 'not on the Diary, which stands where Back was');
     await go('tasks'); assert.deepEqual([d.w.location.hash, focus(), bar().style.getPropertyValue('--at')], ['#/agents/our-tasks', 'tasks', '3'], 'Tasks stays under the finger');
@@ -333,5 +333,38 @@ test('how high the bar is said to be is always a number, also when the one that 
       await draw(['diary', 'classic', 'novie', 'tasks', 'code']); assert.equal([...watched].filter((x) => x.el.matches?.('.nx-bar')).map((x) => x.el.dataset.nextBar).join(), '', 'then the real one, and only that');
       const say = d.q('#around').style.getPropertyValue('--nx-bar'); d.q('#around').style.setProperty('--nx-bar', '71px'); first.f(); assert.equal(d.q('#around').style.getPropertyValue('--nx-bar'), '71px', 'the one that has gone says nothing'); assert.doesNotMatch(say, /NaN/);
     } finally { global.ResizeObserver = real; }
+  });
+});
+
+test('the logo is drawn in dots for its width, with a light for what is known: she works, something needs him', async () => {
+  const { levelFor, logoInside, dotsOf } = await server.ssrLoadModule('/src/v2/next/logo.ts');
+  assert.deepEqual([20, 27, 44, 66, 150].map(levelFor), ['xs', 's', 'm', 'l', 'xl']);
+  const counts = ['xs', 's', 'm', 'l', 'xl'].map((l) => dotsOf(l).length); assert.ok(counts.every((n, i) => n > 20 && (i === 0 || n > counts[i - 1])), counts.join());
+  for (const l of ['xs', 's', 'm', 'l', 'xl']) {
+    assert.ok(dotsOf(l).every((p) => p.x >= 0 && p.x <= 48 && p.y >= 0 && p.y <= 48 && p.r > 0 && p.r <= 3 && p.part <= 2)); assert.equal(logoInside(l).match(/<circle /g).length, counts[['xs', 's', 'm', 'l', 'xl'].indexOf(l)]);
+    assert.doesNotMatch(logoInside(l), /nx-lit|NaN|undefined/); for (const on of ['working', 'needs', 'ready']) { const s = logoInside(l, { [on]: true }); assert.deepEqual(s.match(/nx-lit-\w+/g), [`nx-lit-${on}`]); assert.doesNotMatch(s, /NaN|undefined/); }
+  }
+  await app({}, async (d) => { const logo = d.q('.nx-mark-button .nx-logo'); assert.deepEqual([logo.getAttribute('width'), logo.dataset.lit, logo.getAttribute('aria-hidden')], ['34', undefined, 'true']); assert.equal(d.q('.nx-brand .nx-logo').getAttribute('width'), '32'); });
+  await app({ hash: '#/diary' }, async (d) => { assert.equal(d.q('[data-next-place="novie"] .nx-logo').getAttribute('width'), '27'); });
+});
+
+test('her screen has its place also where there is none to show, and says so there', async () => {
+  await app({ hash: '#/diary', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
+    await d.click(d.q('[data-next-place="novie"]')); await d.settle(400); await d.click(d.q('[data-next-place="screen"]')); await d.settle(500);
+    assert.equal(d.w.location.hash, '#/workspace/novie-computer'); assert.equal(d.q('[data-next-no-screen]')?.textContent, 'Her screen can’t be shown right now.'); assert.equal(d.q('[data-next-place="screen"]').getAttribute('aria-current'), 'page');
+  });
+});
+
+test('the header names the page: a large title with the same words is not drawn, another stays; one heading of the first level either way', async () => {
+  await withDom(server, {}, async (d) => {
+    markIt(d.w);
+    const E = d.React.createElement, load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name], Tasks = await load('data/active-tasks.tsx', 'ActiveTasksProvider'), Shell = await load('shell/shell-context.tsx', 'ShellContext'), Layout = await load('shell/SurfaceLayout.tsx', 'SurfaceLayout');
+    const shell = { isMobile: true, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openSettings() {}, layout: {}, setLayout() {}, one: { end: null, back: 'agent', onEnd() {} } };
+    const draw = async (title, ...inside) => { await d.mount(E(Tasks, null, E(Shell.Provider, { value: shell }, E(Layout, { title }, ...inside)))); await d.settle(80); };
+    const firsts = () => [...d.qa('h1:not([data-said])'), ...d.qa('[role="heading"][aria-level="1"]')].map((x) => x.textContent);
+    await draw('What she made', E('h1', { key: 1 }, 'What  she made'), E('p', { key: 2 }, 'x')); assert.equal(d.qa('h1[data-said]').length, 1); assert.deepEqual(firsts(), ['What she made']);
+    await draw('Tasks', E('h1', { key: 1 }, '2 need you')); assert.equal(d.qa('h1[data-said]').length, 0); assert.deepEqual(firsts(), ['2 need you']);
+    await draw('Tasks', E('h1', { key: 1 }, 'Tasks')); assert.deepEqual(firsts(), ['Tasks']);
+    await draw('Tasks', E('p', { key: 1 }, 'x')); assert.deepEqual(firsts(), ['Tasks']);
   });
 });

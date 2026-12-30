@@ -2466,7 +2466,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
     & .btn.ink { background: var(--tint-btn-main); color: var(--text); box-shadow: var(--tint-edge); }
     & .composer .chip-btn { background: var(--tint-on-pane); }
     & .composer :is(.chip-btn.on, .chip-btn[aria-pressed="true"]) { background: var(--tint-on2-pane); }
-    & .composer :is(p, textarea::placeholder) { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
+    & .composer p, & .composer textarea::placeholder { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
     & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; }
     & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
@@ -2806,11 +2806,13 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
    The backdrop glow behind the picture is drawn by the dots' engine itself (no .nx-glow layer here). */
 html[data-front="next"] {
   --nx-dur-page: 200ms;
-  --nx-dur-veil: 260ms;
   --nx-dur-slide: 380ms;
+  --nx-dur-veil: 260ms;
   --nx-dur-turn: 300ms;
   --nx-dur-turned: 180ms;
   --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
+  /* From the top of the message box to the end of the page, where a page doesn't measure it. */
+  --nx-foot: 150px;
   --nx-font-ui: Onest, "Onest Stand-in", system-ui, sans-serif;
   --nx-font-display: Kodchasan, "Kodchasan Stand-in", Onest, system-ui, sans-serif;
   --nx-font-mono: ui-monospace, Menlo, monospace;
@@ -2994,7 +2996,8 @@ html[data-front="next"] .nx-wash::after {
   --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow), transparent), transparent 78%);
   z-index: -1;
 }
-html[data-front="next"] :is(.nx-card-ready::before, .nx-wash-ready::after) { --nx-state-colour: var(--success); }
+/* Written out: a ::before inside :is() is no selector, and the whole rule would be dropped. */
+html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after { --nx-state-colour: var(--success); }
 html[data-front="next"] .nx-wash::after { --nx-glow: 74%; }
 /* Readability halo over dots when glow is off or on light themes. */
 html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-title, .nx-subtitle, .nx-heading, .nx-reply, .nx-prose) {
@@ -3011,6 +3014,8 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
+  html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
 /* The row chosen with the arrow keys (Search): the ground of the active place in the menu, a little wider than its words, and the ring of the focus, because the ground alone differs by less than 3:1. The mouse chooses rows too: under it there is the ground only. */
 html[data-front="next"] .nx-row[aria-selected="true"] { position: relative; isolation: isolate; border-bottom-color: transparent; }

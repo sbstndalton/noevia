@@ -10,7 +10,14 @@ html[data-front="next"] { --sky: clamp(190px, 39dvh, 400px); --start: clamp(140p
 [data-nav="next"] :is(.shell-row > main, .phone-page, .phone-page > main) { background: transparent }
 html[data-front="next"] [data-nav="next"].shell-row::before, html[data-front="next"] [data-nav="next"] .shell-row::before { content: none }
 [data-nav="next"] .nx-icon { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: butt }
-[data-nav="next"] .nx-logo { flex: none; width: 34px; height: 34px }
+.nx-logo { display: block; flex: none }
+.nx-logo-body { fill: var(--nx-logo-0) }
+.nx-logo-blush { fill: var(--nx-logo-1) }
+.nx-logo-ring { fill: var(--accent) }
+.nx-logo-line { fill: none; stroke: var(--accent); stroke-opacity: 0.3 }
+.nx-lit-working { fill: var(--text) }
+.nx-lit-needs { fill: var(--warning) }
+.nx-lit-ready { fill: var(--success) }
 
 /* The header: the logo, the page's name, what she is doing. A row of its own; no line, no ground. */
 html[data-front="next"] [data-nav="next"] .top.top { display: flex; align-items: center; gap: 10px; min-height: 54px; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 0 }
@@ -31,6 +38,9 @@ html[data-front="next"] [data-nav="next"] .top + .run { --bar-top: 0px; margin-t
 .nx-waits { display: contents }
 .nx-waits > .nx-chip { flex: none; text-decoration: none }
 
+/* A large title that says what the header says already (one-title.ts). */
+[data-nav="next"] h1[data-said] { display: none }
+
 /* A page comes in. */
 @keyframes nx-in { from { opacity: 0; transform: translateY(6px) } }
 html[data-front="next"] [data-nav="next"] .nv-route-in { animation: nx-in var(--nx-dur-page) var(--ease-standard) }
@@ -49,7 +59,7 @@ html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 56px }
 .nx-back { color: var(--text) }
 .nx-back::after { content: ""; position: absolute; top: 13px; right: 0; bottom: 13px; width: 1px; background: var(--nx-on2-pane) }
 .nx-place-logo { display: block; height: 23px }
-.nx-place-logo > * { width: 27px; height: 27px; margin-top: -2px }
+.nx-place-logo > .nx-logo { margin-top: -2px }
 .nx-face { display: grid; justify-items: center; min-width: 0 }
 .nx-face[data-turns="out"] { position: absolute; inset: 0; place-content: center; opacity: 0; pointer-events: none }
 html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
@@ -57,7 +67,7 @@ html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
   html:not([data-motion="reduce"]) .nx-face[data-turns="in"] { animation: nx-turn-in var(--nx-dur-turn) var(--nx-ease-slide) both }
   html:not([data-motion="reduce"]) .nx-face[data-turns="out"] { animation: nx-turn-out var(--nx-dur-turned) ease-out both }
 }
-.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.6vw) }
+.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.4vw) }
 .nx-place > span:not(.sr-only, .nx-face), .nx-face > span:not(.sr-only, .nx-place-logo) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 :is(.nx-place, .nx-face) > .nx-icon { width: 22px; height: 22px }
 .nx-place[aria-current] { color: var(--text); font-weight: 600 }
@@ -67,7 +77,6 @@ html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
 
 /* Her menu, in the drawer and at the side. */
 .nx-brand { display: flex; flex: none; align-items: center; gap: 10px; padding: 4px 12px 10px; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600 }
-[data-nav="next"] .nx-brand > .nx-logo { width: 32px; height: 32px }
 .nx-lines { display: flex; flex: 1 0 auto; flex-direction: column }
 .nx-line { display: flex; flex: none; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: var(--nx-radius-chip); color: var(--text); text-align: left; text-decoration: none }
 .nx-line > .nx-icon { width: 20px; height: 20px }
@@ -103,7 +112,8 @@ html[data-front="next"] .nx-bar.nx-side { display: flex; flex: none; flex-direct
 @media (pointer: coarse) { .nx-side :is(.nx-line, .nx-place) { min-height: 44px } }
 
 :is(.nx-line, .nx-place, .nx-mark-button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-@media (prefers-reduced-motion: reduce) { html[data-front="next"] :is(.nx-menu[data-next-menu], .nx-menu[data-next-menu] > *, .nx-bar::before) { transition: none } html[data-front="next"] [data-nav="next"] .nv-route-in { animation: none } }
-html[data-front="next"][data-motion="reduce"] :is(.nx-menu[data-next-menu], .nx-menu[data-next-menu] > *, .nx-bar::before) { transition: none }
+@media (prefers-reduced-motion: reduce) { html[data-front="next"] :is(.nx-menu[data-next-menu], .nx-menu[data-next-menu] > *) { transition: none } html[data-front="next"] .nx-bar::before { transition: none } html[data-front="next"] [data-nav="next"] .nv-route-in { animation: none } }
+html[data-front="next"][data-motion="reduce"] :is(.nx-menu[data-next-menu], .nx-menu[data-next-menu] > *) { transition: none }
+html[data-front="next"][data-motion="reduce"] .nx-bar::before { transition: none }
 html[data-front="next"][data-motion="reduce"] [data-nav="next"] .nv-route-in { animation: none }
 @media (forced-colors: active) { .nx-place[aria-current], .nx-line[aria-current] { outline: 2px solid Highlight; outline-offset: -2px } .nx-place em { border: 1px solid CanvasText; color: CanvasText } }

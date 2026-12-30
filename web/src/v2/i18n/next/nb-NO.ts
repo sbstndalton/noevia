@@ -60,4 +60,5 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.bar.back": "Tilbake til Noevia",
   "next.menu.allChannels": "Alle kanaler",
   "next.bar.screen": "Skjerm",
+  "next.screen.none": "Skjermen hennes kan ikke vises akkurat nå.",
 };
