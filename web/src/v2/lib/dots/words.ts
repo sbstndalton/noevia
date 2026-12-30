@@ -48,7 +48,7 @@ export class Words {
 }
 
 /** What has a ground of its own covers the dots anyway; it counts so that the dot of her question is never under it. */
-const SOLID = '[data-novie-ask], .msg-u, .nt-told, .nt-new-key > *, .nt-made > li, .nt-thing-card, .nt-picture, .nt-queue li, .nt-below button';
+const SOLID = '[data-novie-ask], [data-sky-solid], .msg-u, .nt-told, .nt-new-key > *, .nt-made > li, .nt-thing-card, .nt-picture, .nt-queue li, .nt-below button';
 function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom: number) => boolean): Box[] {
   const out: Box[] = [], add = (r: DOMRect) => { if (r.width > 2 && r.height > 2 && seen(r.top, r.bottom)) out.push([Math.round(r.left - x), Math.round(r.top - y), Math.round(r.right - x), Math.round(r.bottom - y)]); };
   const range = document.createRange(), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

@@ -1,6 +1,6 @@
 // Passive finger and mouse listener for background dots on pages using Sky.
 // Moves dots only on bare ground, never blocks scrolling or zooming, and sends a ring on a short tap.
-const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre, [role="button"], [data-novie-ask]';
+const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre, [role="button"], [data-novie-ask], [data-sky-solid]';
 const TAP = { ms: 300, px: 8 } as const;
 
 export interface FingerPoint { x: number; y: number; tap?: boolean }
