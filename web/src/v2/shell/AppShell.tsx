@@ -52,6 +52,7 @@ import { NextBar, NextSide } from '../next/Frame';
 import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
+import { useNextPrefetch, useSettledRoute } from '../next/alive/keep-page';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
@@ -80,8 +81,6 @@ const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
 const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
-/** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
-const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks/NextTasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
@@ -234,7 +233,7 @@ function Shell() {
   const next = isNext();
   const look = next ? 'next' : navLook(tries);
   const one = look !== 'today';
-  useEffect(() => { if (!next) return undefined; const soon = window.setTimeout(fetchNextPages, 1500); return () => window.clearTimeout(soon); }, [next]);
+  useNextPrefetch(next);
   const startMode = useStartMode(userId, canOpenAgent, agentsProbed, one);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
   useState(() => redirectModelsHash());
@@ -314,6 +313,8 @@ function Shell() {
   // There, Chat, Tasks and the pages of her menu are pages of their own: each comes in as one. What lies under the Settings dialog stays.
   const pageParts = overlaid ? parseHash(beneath).rest : hashParts;
   const pageKey = next && pageSurface === 'agents' ? `agents/${pageParts[0] === MORE_SUB ? pageParts.slice(0, 2).join('/') : pageParts[0] ?? ''}` : pageSurface;
+  const pageHash = overlaid ? beneath : typeof window === 'undefined' ? '' : window.location.hash;
+  const settled = useSettledRoute({ pageKey, pageSurface, hash: pageHash }, next && !overlaid);
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
@@ -693,7 +694,9 @@ function Shell() {
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <div key={pageKey} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
+                    <Later fallback={next ? null : undefined}>
+                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></div>
+                    </Later>
                   )}
                   {surface === 'settings' && (
                     <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
