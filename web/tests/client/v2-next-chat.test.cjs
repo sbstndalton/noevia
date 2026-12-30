@@ -214,7 +214,7 @@ test('the box on her other pages: the same draft, his words go as in the talk, h
   await p.enter(); assert.deepEqual(p.did, [['send']], 'the box itself decides about an empty one'); assert.equal(d.q('[data-next-foot-talk]'), null, 'nothing went');
   await p.type('Show me the fern'); await p.enter(); assert.deepEqual(p.did.at(-1), ['send']);
   const way = d.q('.nx-foot-sent[role="status"] > a'); assert.deepEqual([way.getAttribute('href'), way.textContent, d.w.location.hash], ['#/agents', 'Sent. Her answer comes in our talk', '#/agents/more/made']);
-  await d.act(async () => { p.tab.set({ note: { code: 'busy', cameBack: true, retryAfter: null } }); }); assert.equal(d.q('[data-next-foot-talk]'), null, 'it came back: the box says why, and nothing claims that it was sent');
+  await d.act(async () => { p.tab.set({ note: { code: 'lost', cameBack: true, retryAfter: null } }); }); assert.equal(d.q('[data-next-foot-talk]'), null, 'it came back: the box says why, and nothing claims that it was sent');
   await d.act(async () => { p.tab.set({ card: { request: 'q1' } }); }); assert.equal(d.q('[data-next-foot]'), null);
 }));
 test('the box on her other pages: not while she is locked', () => withDom(server, {}, async (d) => { await chat(d, { foot: true, at: 'locked', she: { unlocked: false } }); assert.equal(d.q('[data-next-foot]'), null); }));
