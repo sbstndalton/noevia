@@ -274,12 +274,12 @@ test('replacing [data-sky-scroll] while Sky stays ignores the old scroller, foll
   };
   global.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length; };
   global.cancelAnimationFrame = () => {};
-  const oldScroll = { scrollTop: 0, clientHeight: 300 };
-  const newScroll = { scrollTop: 0, clientHeight: 300 };
+  const oldScroll = { scrollTop: 0, clientHeight: 300, getClientRects: () => [1] };
+  const newScroll = { scrollTop: 0, clientHeight: 300, getClientRects: () => [1] };
   let activeScroll = oldScroll, overCount = 0, placeCount = 0;
   const measuredIn = [];
   const el = {
-    querySelector: (sel) => (sel === '[data-sky-scroll]' ? activeScroll : null),
+    querySelectorAll: (sel) => (sel === '[data-sky-scroll]' ? [activeScroll] : []),
     addEventListener: (name, fn, opts) => { if (name === 'scroll') { scrollListener = fn; scrollOpts = opts; } },
     removeEventListener: (name, fn) => { if (name === 'scroll' && scrollListener === fn) scrollListener = null; },
   };
@@ -588,9 +588,9 @@ test('ten small scrolls in ten frames measure words once at most and collect gla
   global.MutationObserver = class { observe() {} disconnect() {} };
   global.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length; };
   global.cancelAnimationFrame = () => {};
-  const scroller = { scrollTop: 0, clientHeight: 400 };
+  const scroller = { scrollTop: 0, clientHeight: 400, getClientRects: () => [1] };
   const el = {
-    querySelector: (sel) => (sel === '[data-sky-scroll]' ? scroller : null),
+    querySelectorAll: (sel) => (sel === '[data-sky-scroll]' ? [scroller] : []),
     addEventListener: (name, fn) => { if (name === 'scroll') scrollListener = fn; },
     removeEventListener: (name, fn) => { if (name === 'scroll' && scrollListener === fn) scrollListener = null; },
   };
@@ -645,6 +645,7 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
   const root = {
     contains: (n) => children.includes(n),
     querySelector: () => null,
+    querySelectorAll: () => [],
     prepend(n) { children.unshift(n); },
   };
   try {
@@ -671,4 +672,14 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
     global.window.setTimeout = prevSetTimeout;
     global.window.clearTimeout = prevClearTimeout;
   }
+});
+
+test('a page can have a scroller of its own inside the frame\'s, and a list put away beside a task: the one round the room for the picture counts, else the innermost he sees', () => {
+  const box = (seen, closest) => ({ getClientRects: () => (seen ? [1] : []), closest: () => closest ?? null });
+  const outer = box(true), inner = box(true), away = box(false), page = (all) => ({ querySelectorAll: (sel) => all[sel.slice(10, -1)] ?? [] });
+  const room = box(true, inner), roomAway = box(false, away);
+  assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner], stage: [room] })).scroll, inner);
+  assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner, away], stage: [roomAway] })).scroll, inner, 'what is put away counts for nothing');
+  assert.equal(skyBehind.skyParts(page({ scroll: [outer], stage: [box(true, outer)] })).scroll, outer);
+  assert.deepEqual(skyBehind.skyParts(page({})), { scroll: null, stage: null, floor: null });
 });
