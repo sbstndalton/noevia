@@ -1350,6 +1350,29 @@ async fn a_count_that_comes_late_is_not_about_his_next_message() {
     him.until(&task, "stopped").await;
 }
 
+/// Stopped again, and only then comes the count of the Stop before: it takes nothing back of what is known by now.
+#[tokio::test]
+async fn an_old_count_hides_no_helper_after_the_next_stop() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"ownHas": ["stop_helpers"], "counts": {"ms": 4000, "ended": 3, "left": 0}, "helpers": 1}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    let first = std::time::Instant::now();
+    him.until(&task, "stopped").await;
+    him.just("retry", &task).await;
+    him.until(&task, "working").await;
+    door.set(json!({"counts": {"ended": 0, "left": 1}}));
+    him.just("stop", &task).await;
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    assert!(first.elapsed() < Duration::from_millis(3800), "the old one has come already: nothing is proven");
+    while first.elapsed() < Duration::from_millis(5000) {
+        let now = him.task(&task).await;
+        assert_eq!((&now["helpers"], &now["why"]), (&json!({"ended": 0, "left": 1}), &json!("helpers")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Without that first word nothing was taken: he hears that it didn't get through, and nothing says that it stops.
 #[tokio::test]
 async fn a_stop_the_door_has_not_taken_leaves_the_task_as_it_was() {

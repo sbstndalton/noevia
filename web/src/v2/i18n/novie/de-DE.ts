@@ -393,7 +393,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helpersEnded.other": "{count} Helfer wurden beendet.",
   "novie.task.r.helpersLeft.one": "{count} Helfer arbeitet noch.",
   "novie.task.r.helpersLeft.other": "{count} Helfer arbeiten noch.",
-  "novie.task.r.nothingRuns": "Davon läuft nichts mehr.",
+  "novie.task.r.noHelperWorks": "Es arbeitet kein Helfer mehr.",
   "novie.task.r.helpersUnknown": "Wir können nicht sagen, ob noch ein Helfer arbeitet.",
   "novie.task.why.one_at_a_time": "Novie ist an einer anderen Aufgabe. Deine Worte bleiben hier, bis sie fertig ist.",
   "novie.task.why.not_kept": "Es ließ sich nicht speichern und wurde deshalb nicht gesendet.",

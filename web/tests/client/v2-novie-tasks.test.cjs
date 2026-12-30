@@ -166,7 +166,7 @@ test('what a Stop did to her helpers: how many ended stays said, one that works 
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.is(TITLE, 'stopped', { helpers: null }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null; assert.equal(line(), null, 'nothing is known of helpers, and nothing is said');
     for (const [helpers, says, away] of [
-      [{ ended: 2, left: 0 }, '2 helpers ended. Nothing of it runs any more.', '2 helpers ended. Nothing of it runs any more.'], [{ ended: 0, left: 0 }, 'Nothing of it runs any more.', 'Nothing of it runs any more.'],
+      [{ ended: 2, left: 0 }, '2 helpers ended. No helper is working any more.', '2 helpers ended. No helper is working any more.'], [{ ended: null, left: 0 }, 'No helper is working any more.', 'No helper is working any more.'], [{ ended: 0, left: 0 }, null, null],
       [{ ended: 0, left: 1 }, '1 helper is still working.', null], [{ ended: 1, left: 2 }, '1 helper ended. 2 helpers are still working.', '1 helper ended.'],
       [{ ended: 1, left: null }, '1 helper ended. We can’t tell whether a helper is still working.', '1 helper ended.'], [{ ended: null, left: null }, 'We can’t tell whether a helper is still working.', null], [{ ended: 0, left: '0' }, 'We can’t tell whether a helper is still working.', null], [{ ended: 3 }, null, null]]) {
       m.hers.is(TITLE, 'stopped', { helpers, allowed: null }); await look(d, tab); assert.equal(line(), says, JSON.stringify(helpers)); assert.ok(!d.q('[data-task-stop]'), 'there is nothing he could stop');

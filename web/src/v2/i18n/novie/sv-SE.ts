@@ -393,7 +393,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helpersEnded.other": "{count} hjälpare avslutades.",
   "novie.task.r.helpersLeft.one": "{count} hjälpare arbetar fortfarande.",
   "novie.task.r.helpersLeft.other": "{count} hjälpare arbetar fortfarande.",
-  "novie.task.r.nothingRuns": "Inget av det körs längre.",
+  "novie.task.r.noHelperWorks": "Ingen hjälpare arbetar längre.",
   "novie.task.r.helpersUnknown": "Vi kan inte säga om en hjälpare fortfarande arbetar.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",

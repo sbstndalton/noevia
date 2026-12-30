@@ -514,15 +514,26 @@ impl Tasks {
         }
     }
 
-    /// What a Stop did to her helpers. Late it comes in any case, and it is about that message of his alone.
-    fn counted(&self, id: &str, n: i64, count: Count) {
-        self.live(id, |l| {
-            l.count = Some((n, count));
-            // One that still works is asked about with every look, as any other. None does: then nobody asks any more.
-            l.asks_helps = count.left != Some(0);
-            l.helps = count.left.filter(|left| *left > 0).map(|_| Instant::now());
+    /// What a Stop did to her helpers. Late it comes in any case, and it is about that message of his alone: when he has
+    /// gone on since, it changes nothing. His next message is written under the same lock, so it can't come in between.
+    async fn counted(self: &Arc<Self>, id: &str, n: i64, count: Count) {
+        let (it, id) = (Arc::clone(self), id.to_owned());
+        let still = self.with(move |c| {
+            let last = "SELECT max(n) FROM turns WHERE task_id=?1";
+            let last: Option<i64> = c.query_row(last, [&id], |r| r.get(0))?;
+            if last == Some(n) {
+                it.live(&id, |l| {
+                    l.count = Some((n, count));
+                    // One that still works is asked about with every look, as any other. None does: then nobody asks any more.
+                    l.asks_helps = count.left != Some(0);
+                    l.helps = count.left.filter(|left| *left > 0).map(|_| Instant::now());
+                });
+            }
+            Ok(last == Some(n))
         });
-        self.changed();
+        if matches!(still.await, Ok(true)) {
+            self.changed();
+        }
     }
 
     /// A helper nobody has heard of for [`HELPS`] isn't at it any more, for all anybody knows. The page hears of that by
@@ -1364,7 +1375,7 @@ async fn stop_run(
                 let (tasks, id) = (Arc::clone(tasks), id.to_owned());
                 egress::spawn_in_context(async move {
                     let _place = place;
-                    tasks.counted(&id, n, count_of(rest).await);
+                    tasks.counted(&id, n, count_of(rest).await).await;
                 });
             }
             tasks.stops(id, n, 2).await.map_err(|_| Refusal::Lost)

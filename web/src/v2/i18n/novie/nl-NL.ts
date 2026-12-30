@@ -393,7 +393,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helpersEnded.other": "{count} helpers zijn gestopt.",
   "novie.task.r.helpersLeft.one": "{count} helper is nog bezig.",
   "novie.task.r.helpersLeft.other": "{count} helpers zijn nog bezig.",
-  "novie.task.r.nothingRuns": "Er loopt niets meer van.",
+  "novie.task.r.noHelperWorks": "Er is geen helper meer bezig.",
   "novie.task.r.helpersUnknown": "We kunnen niet zeggen of er nog een helper bezig is.",
   "novie.task.why.one_at_a_time": "Novie is met een andere taak bezig. Je woorden blijven hier tot ze klaar is.",
   "novie.task.why.not_kept": "Het kon niet worden opgeslagen en is daarom niet verstuurd.",
