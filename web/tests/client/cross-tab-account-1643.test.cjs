@@ -343,11 +343,12 @@ async function flagReads(tab, answers, fn) {
   };
   const settle = () => new Promise((resolve) => real(resolve, 5));
   const applied = [];
+  let clock = 1_000;
   tab.cache.clearRequestCache(); // an answer kept from before would stand in for the first one here
   try {
-    const stop = tab.in(() => tab.flags.startFlagReads(() => tab.features.fetchFeatureFlags(), (flags, failed = false) => applied.push([flags, failed])));
+    const stop = tab.in(() => tab.flags.startFlagReads(() => tab.features.fetchFeatureFlags(), (flags, failed = false) => applied.push([flags, failed]), () => clock));
     await settle();
-    await fn({ applied, timers, asked: () => asked, again: async () => { timers.shift().run(); await settle(); }, changed: async () => { tab.in(() => tab.env.window.dispatchEvent(new Event('noevia:features-changed'))); await settle(); } });
+    await fn({ applied, timers, asked: () => asked, again: async () => { const t = timers.shift(); clock += t.ms; t.run(); await settle(); }, changed: async () => { tab.in(() => tab.env.window.dispatchEvent(new Event('noevia:features-changed'))); await settle(); } });
     stop();
   } finally { globalThis.setTimeout = real; globalThis.clearTimeout = realClear; globalThis.fetch = realFetch; }
 }
@@ -369,11 +370,12 @@ test('#4585: a server that does not know its switches yet turns nothing off, and
     assert.deepEqual(page.applied.at(-1), [{}, false], 'a real "off" is off');
   })));
 
-test('#4585: a page opened right after a start knows nothing until the server does; one that never does counts as no answer and stops', () => twoTabs(({ tabs }) =>
+test('#4585: a page opened right after a start knows nothing until the server does; one that never does counts as no answer', () => twoTabs(({ tabs }) =>
   flagReads(tabs.a, [NOT_KNOWN], async (page) => {
     for (const ms of [2000, 5000, 10000, 20000, 30000]) { assert.deepEqual(page.applied, []); assert.equal(page.timers[0].ms, ms); await page.again(); }
     assert.deepEqual(page.applied, [[{}, true]], 'then everything is off, and marked as not the server\'s word');
-    assert.equal(page.timers.length, 0, 'and it stops asking automatically');
+    assert.equal(page.timers.length, 1, 'and it goes on asking');
+    assert.equal(page.timers[0].ms, 60_000, 'at the long interval');
   })));
 
 test('#4585: an answer that comes before the next planned try, good or a refusal, cancels that try', () => twoTabs(({ tabs }) => {

@@ -15,9 +15,11 @@ const RETRIES = 10;
 // A read that failed is asked again, less and less often.
 const AGAIN_MAX_MS = 60_000;
 // #4585: for about 20 seconds after a start the server doesn't know its switches yet and says so with this code. That is not "off", so
-// what this page knows stays while it asks again (2, 5, 10, 20, 30 s) and then stops until the tab becomes visible again.
+// what this page knows stays while it asks sooner (2, 5, 10, 20, 30 s; 67 s total), then counts as no answer and keeps asking every 60 s.
+// A hidden tab stays quiet and asks again when it becomes visible.
 const NOT_KNOWN_YET = 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE';
 const NOT_KNOWN_DELAYS = [2000, 5000, 10_000, 20_000, 30_000] as const;
+const GRACE_GIVE_UP_MS = NOT_KNOWN_DELAYS.reduce((a, b) => a + b, 0);
 
 /** No answer at all, or one that says nothing about the flags (a 5xx, too many, a time-out). A 4xx is an answer: this account has none. */
 const noAnswer = (error: unknown): boolean => { const status = (error as { status?: unknown } | null)?.status; return typeof status !== 'number' || status >= 500 || status === 429 || status === 408; };
@@ -30,7 +32,7 @@ function cached(): FeatureFlags {
 }
 
 /** Reads the flags now, again whenever `FEATURES_CHANGED` fires, and after a failure; `failed` says that `{}` is not the server's word. Returns the cleanup. Exported for tests. */
-export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void): () => void {
+export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void, now: () => number = Date.now): () => void {
   const doc = typeof document !== 'undefined' ? document : undefined;
   const isHidden = () => doc?.visibilityState === 'hidden';
   let live = true;
@@ -38,44 +40,60 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
   let attempts = 0;
   let failures = 0;
   let unknownTries = 0;
+  let unknownSince: number | null = null;
   let unknownPending = false;
-  const load = () => read().then((next) => {
-    failures = 0;
-    unknownTries = 0;
-    unknownPending = false;
-    if (live) { clearTimeout(retry); apply(next); }
-  }).catch((error: unknown) => {
-    if (!live) return;
-    // #1643: another tab is signing in and nothing was sent. That says nothing about the flags, so the
-    // last ones stay (switching everything off until a remount is wrong if that sign-in is refused), and
-    // the read is repeated until the sign-in has settled. A changed account reloads the page instead.
-    const refused = error as { name?: string; reason?: string; code?: string } | null;
-    if (refused?.name === 'AccountChangedError') {
-      if (refused.reason === 'signing-in' && attempts++ < RETRIES) { clearTimeout(retry); retry = setTimeout(load, RETRY_MS); }
-      return;
-    }
-    // An answer, good or not, ends the wait: a try still planned from before it would only ask again.
-    if (!noAnswer(error)) { unknownPending = false; unknownTries = 0; clearTimeout(retry); apply({}); return; }
-    if (refused?.code === NOT_KNOWN_YET) {
-      unknownPending = true;
-      clearTimeout(retry);
-      const delay = NOT_KNOWN_DELAYS[unknownTries];
-      if (delay === undefined) { apply({}, true); return; }
-      unknownTries += 1;
-      if (isHidden()) return;
-      retry = setTimeout(() => { if (live && !isHidden()) load(); }, delay);
-      (retry as { unref?: () => void }).unref?.();
-      return;
-    }
-    unknownPending = false;
-    apply({}, true);
+  let inFlight = false;
+  const schedule = (ms: number) => {
     clearTimeout(retry);
-    retry = setTimeout(load, Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
+    retry = setTimeout(() => { if (live && !isHidden()) load(); }, ms);
     (retry as { unref?: () => void }).unref?.();
-  });
+  };
+  const load = () => {
+    inFlight = true;
+    read().then((next) => {
+      inFlight = false;
+      failures = 0;
+      unknownTries = 0;
+      unknownSince = null;
+      unknownPending = false;
+      if (live) { clearTimeout(retry); apply(next); }
+    }).catch((error: unknown) => {
+      inFlight = false;
+      if (!live) return;
+      // #1643: another tab is signing in and nothing was sent. That says nothing about the flags, so the
+      // last ones stay (switching everything off until a remount is wrong if that sign-in is refused), and
+      // the read is repeated until the sign-in has settled. A changed account reloads the page instead.
+      const refused = error as { name?: string; reason?: string; code?: string } | null;
+      if (refused?.name === 'AccountChangedError') {
+        if (refused.reason === 'signing-in' && attempts++ < RETRIES) { clearTimeout(retry); retry = setTimeout(load, RETRY_MS); }
+        return;
+      }
+      // An answer, good or not, ends the wait: a try still planned from before it would only ask again.
+      if (!noAnswer(error)) { unknownPending = false; unknownSince = null; unknownTries = 0; clearTimeout(retry); apply({}); return; }
+      if (refused?.code === NOT_KNOWN_YET) {
+        unknownPending = true;
+        if (unknownSince === null) unknownSince = now();
+        const elapsed = now() - unknownSince;
+        const pastGrace = elapsed >= GRACE_GIVE_UP_MS;
+        if (pastGrace) apply({}, true);
+        clearTimeout(retry);
+        if (isHidden()) return;
+        const delay = pastGrace
+          ? AGAIN_MAX_MS
+          : NOT_KNOWN_DELAYS[Math.min(unknownTries++, NOT_KNOWN_DELAYS.length - 1)]!;
+        schedule(delay);
+        return;
+      }
+      unknownPending = false;
+      unknownSince = null;
+      unknownTries = 0;
+      apply({}, true);
+      schedule(Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
+    });
+  };
   const onChanged = () => { unknownTries = 0; load(); };
   const onVisible = () => {
-    if (!live || !unknownPending || isHidden()) return;
+    if (!live || !unknownPending || inFlight || isHidden()) return;
     clearTimeout(retry);
     load();
   };

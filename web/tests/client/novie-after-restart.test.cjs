@@ -1,6 +1,6 @@
 'use strict';
-// Tests for /api/features startup grace (FEATURE_RUNTIME_CONTEXT_UNAVAILABLE) retries:
-// unknown then yes; unknown then no; plain no asks nothing more; hidden tab doesn't ask (asks again when visible).
+// Tests for /api/features startup grace (FEATURE_RUNTIME_CONTEXT_UNAVAILABLE): asks sooner (2, 5, 10, 20, 30 s),
+// keeps asking every 60 s after 67 s elapsed, decides grace expiry by elapsed time (not switch count), and stays quiet while hidden.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
@@ -15,6 +15,7 @@ async function withFakeTimers(fn) {
   const realSet = globalThis.setTimeout;
   const realClear = globalThis.clearTimeout;
   const timers = [];
+  let clock = 1_000;
   globalThis.setTimeout = (cb, ms) => {
     const t = { cb, ms, cleared: false };
     timers.push(t);
@@ -29,10 +30,13 @@ async function withFakeTimers(fn) {
   try {
     await fn({
       timers,
+      now: () => clock,
+      advance: (ms) => { clock += ms; },
       flush,
       runNext: async () => {
         const next = timers.shift();
         assert.ok(next, 'expected a scheduled retry timer');
+        clock += next.ms;
         next.cb();
         await flush();
       },
@@ -43,7 +47,7 @@ async function withFakeTimers(fn) {
   }
 }
 
-test('novie after restart: unknown then yes shows Novie without reload', async () => {
+test('asks sooner: unknown then yes shows Novie without reload (first retry at 2 s, earlier than main 3 s)', async () => {
   let asked = 0;
   const answers = [NOT_KNOWN, NOT_KNOWN, [200, { flags: { novieTab: true } }]];
   const handler = (rel) => {
@@ -59,7 +63,7 @@ test('novie after restart: unknown then yes shows Novie without reload', async (
     const { fetchFeatureFlags } = await d.ssr('/src/shared/features/api.ts');
     const applied = [];
     await withFakeTimers(async (ft) => {
-      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]));
+      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
       await ft.flush();
       assert.equal(asked, 1);
       assert.deepEqual(applied, []);
@@ -79,7 +83,7 @@ test('novie after restart: unknown then yes shows Novie without reload', async (
   });
 });
 
-test('novie after restart: unknown then no settles as off and asks nothing more', async () => {
+test('asks sooner: unknown then no settles as off and asks nothing more', async () => {
   let asked = 0;
   const answers = [NOT_KNOWN, [200, { flags: {} }]];
   const handler = (rel) => {
@@ -95,7 +99,7 @@ test('novie after restart: unknown then no settles as off and asks nothing more'
     const { fetchFeatureFlags } = await d.ssr('/src/shared/features/api.ts');
     const applied = [];
     await withFakeTimers(async (ft) => {
-      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]));
+      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
       await ft.flush();
       assert.equal(ft.timers[0].ms, 2000);
       await ft.runNext();
@@ -107,7 +111,7 @@ test('novie after restart: unknown then no settles as off and asks nothing more'
   });
 });
 
-test('novie after restart: plain no (200 or 403) asks nothing more', async () => {
+test('asks sooner: plain no (200 or 403) asks nothing more', async () => {
   for (const ans of [[200, { flags: {} }], [403, { error: 'no' }]]) {
     let asked = 0;
     const handler = (rel) => {
@@ -123,12 +127,11 @@ test('novie after restart: plain no (200 or 403) asks nothing more', async () =>
       const { fetchFeatureFlags } = await d.ssr('/src/shared/features/api.ts');
       const applied = [];
       await withFakeTimers(async (ft) => {
-        const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]));
+        const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
         await ft.flush();
         assert.equal(asked, 1);
         assert.deepEqual(applied, [[{}, false]]);
         assert.equal(ft.timers.length, 0);
-        // Becoming visible again must not trigger an extra request for a plain "no".
         d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
         await ft.flush();
         assert.equal(asked, 1);
@@ -138,7 +141,41 @@ test('novie after restart: plain no (200 or 403) asks nothing more', async () =>
   }
 });
 
-test('novie after restart: hidden tab does not retry; becoming visible retries; 5 retries stop automatically', async () => {
+test('asks sooner: six returns to the tab within 10 s leave everything as it was', async () => {
+  let asked = 0;
+  const handler = (rel) => {
+    if (rel === '/api/features') {
+      asked += 1;
+      return new Response(JSON.stringify(NOT_KNOWN[1]), { status: NOT_KNOWN[0], headers: { 'content-type': 'application/json' } });
+    }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { startFlagReads } = await d.ssr('/src/shared/features/useFeatureFlags.ts');
+    const { fetchFeatureFlags } = await d.ssr('/src/shared/features/api.ts');
+    const applied = [];
+    await withFakeTimers(async (ft) => {
+      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
+      await ft.flush();
+      assert.equal(asked, 1);
+      for (let i = 0; i < 6; i += 1) {
+        Object.defineProperty(d.w.document, 'visibilityState', { value: 'hidden', configurable: true });
+        d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
+        ft.advance(1_500);
+        Object.defineProperty(d.w.document, 'visibilityState', { value: 'visible', configurable: true });
+        d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
+        await ft.flush();
+      }
+      // 9 s elapsed (< 67 s grace): nothing turned off, and a retry timer is still scheduled.
+      assert.deepEqual(applied, []);
+      assert.equal(ft.timers.length, 1);
+      stop();
+    });
+  });
+});
+
+test('asks sooner: hidden tab stays quiet; after 67 s marks failed and keeps asking every 60 s', async () => {
   let asked = 0;
   let answer = NOT_KNOWN;
   const handler = (rel) => {
@@ -155,32 +192,51 @@ test('novie after restart: hidden tab does not retry; becoming visible retries; 
     Object.defineProperty(d.w.document, 'visibilityState', { value: 'hidden', configurable: true });
     const applied = [];
     await withFakeTimers(async (ft) => {
-      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]));
+      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
       await ft.flush();
       assert.equal(asked, 1);
       assert.equal(ft.timers.length, 0, 'hidden tab schedules no retry');
 
-      // Tab becomes visible again -> retries immediately.
       Object.defineProperty(d.w.document, 'visibilityState', { value: 'visible', configurable: true });
       d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
       await ft.flush();
       assert.equal(asked, 2);
 
-      // Exhaust remaining retries: 5000, 10000, 20000, 30000, then stops.
-      for (const ms of [5000, 10_000, 20_000, 30_000]) {
-        assert.equal(ft.timers[0].ms, ms);
-        await ft.runNext();
-      }
-      assert.equal(ft.timers.length, 0, 'stops after 30 s retry');
+      // Walk the full 67 s grace window: 5000 + 10000 + 20000 + 30000 (+ final 30000 to cross 67 s).
+      while (applied.length === 0) await ft.runNext();
       assert.deepEqual(applied, [[{}, true]]);
+      assert.equal(ft.timers.length, 1, 'keeps asking after marking failed');
+      assert.equal(ft.timers[0].ms, 60_000);
 
-      // Becoming visible again after stopping asks once more and picks up novieTab: true.
       answer = [200, { flags: { novieTab: true } }];
-      d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
-      await ft.flush();
+      await ft.runNext();
       assert.deepEqual(applied.at(-1), [{ novieTab: true }, false]);
       assert.equal(ft.timers.length, 0);
       stop();
     });
+  });
+});
+
+test('asks sooner: useAskNovieHome flips to on=true, known=true when the 2 s retry answers yes', async () => {
+  let asked = 0;
+  const handler = (rel) => {
+    if (rel === '/api/features') {
+      asked += 1;
+      const [status, body] = asked === 1 ? NOT_KNOWN : [200, { flags: { novieTab: true } }];
+      return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { useAskNovieHome } = await d.ssr('/src/v2/shell/novie-home.ts');
+    const E = d.React.createElement;
+    function Probe() {
+      const h = useAskNovieHome();
+      return E('div', { 'data-probe': `${h.known}:${h.on}:${Boolean(h.failed)}` });
+    }
+    await d.mount(E(Probe, null));
+    await d.waitFor(() => d.q('[data-probe="true:true:false"]'), { what: 'novie home became known+on' });
+    assert.equal(asked, 2);
   });
 });
