@@ -90,4 +90,9 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.unknown": "Det går ikke å si akkurat nå hva som åpner henne.",
   "nextMenu.opens.locked": "Novie er låst",
   "nextMenu.opens.locked.about": "Tilgangsnøkkelen din åpner samtalen deres, oppgavene hennes og skjermen hennes.",
+  "nextMenu.opens.locked.deny": "Noevia spør én gang når den åpnes. Hvis du blir spurt på et annet tidspunkt uten å ha trykket på noe, trykker du Avslå.",
+  "nextMenu.opens.rowDevices": "Legg til en enhet, eller telefonen din",
+  "nextMenu.opens.rowPassword": "Et passord der ingen tilgangsnøkkel virker",
+  "nextMenu.opens.rowOpen": "Hva som er åpent nå, og lukk alle andre",
+  "nextMenu.opens.back": "Hva som åpner henne",
 };

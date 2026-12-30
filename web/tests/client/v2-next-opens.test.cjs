@@ -60,6 +60,10 @@ test('locked, nothing of the page behind is there; the passkey is first, then th
   assert.ok(passkey && phone && password);
   assert.ok(passkey.compareDocumentPosition(phone) & 4 && phone.compareDocumentPosition(password) & 4, 'in this order');
   assert.equal(d.qa('[data-nx-locked] input').length, 0, 'no box before he asks for it');
+  assert.equal(d.q('[data-agent-stop]'), null, 'Stop earlier tasks is not on the locked page');
+  const deny = d.q('[data-novie-first]');
+  assert.ok(deny && /press Deny\./.test(deny.textContent));
+  assert.ok(password.compareDocumentPosition(deny) & 4, 'Deny line stands below the buttons');
   await d.click(passkey);
   await d.waitFor(() => d.q('[data-hers]'), { what: 'the page behind' });
   assert.equal(!!d.q('[data-nx-locked]'), false);
@@ -113,19 +117,30 @@ test('that she can’t be reached is no lock: the page behind says that itself',
   assert.deepEqual([!!d.q('[data-hers]'), !!d.q('[data-nx-locked]')], [true, false]);
 }));
 
-test('what opens her: her keys, the password and what is open, and "Close all others" closes the others', () => withDom(server, {}, async (d) => {
+test('what opens her: three rows in one card; each opens its own page; "Close all others" closes the others; older door hides rows 2 and 3', () => withDom(server, {}, async (d) => {
   const m = madeUp({ unlocked: true }), tab = await mount(d, m, opens(d));
   assert.equal(d.q('[data-nx-opens] h1').textContent, 'What opens her');
+  assert.deepEqual(d.qa('[data-nx-opens-rows] .nx-row-title').map((e) => e.textContent), ['Add a device, or your phone', 'A password where no passkey works', 'What is open now, and close all others']);
+  await d.click(d.q('[data-nx-opens-row="devices"]'));
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
   assert.deepEqual(d.qa('[data-novie-keys] .nx-row-title').map((e) => e.textContent), ['Set up on Novie’s machine', 'iPhone']);
+  assert.doesNotMatch(d.q('[data-novie-keys]').textContent, /No day was noted/);
   assert.match(d.q('[data-nx-opens-add]').textContent, /it offers “Add this device”/);
+  await d.click(d.q('[data-nx-opens-back]'));
+  await d.click(d.q('[data-nx-opens-row="password"]'));
+  await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'password view' });
+  await d.click(d.q('[data-nx-opens-back]'));
+  await d.click(d.q('[data-nx-opens-row="open"]'));
   await d.waitFor(() => d.q('[data-novie-sessions="3"]'), { what: 'what is open' });
-  assert.ok(d.q('[data-novie-password-change]'));
   await d.click(d.q('[data-novie-close-others]')); await d.settle(30);
   assert.deepEqual(m.steps('/sessions close').map((b) => b.session), ['s_pc', 's_tab']);
   assert.ok(d.q('[data-novie-sessions="1"]'));
-  // Today's notices ask for the list with `show`: that ends here and opens no window over the page.
+  // Today's notices ask for the list with `show`: that ends on the first page and opens no window over it.
   await d.act(async () => { tab.keys.show(); }); await d.settle(20);
-  assert.deepEqual([tab.keys.snapshot().listed, !!d.q('[role="dialog"]')], [false, false]);
+  assert.deepEqual([tab.keys.snapshot().listed, !!d.q('[role="dialog"]'), !!d.q('[data-nx-opens-rows]')], [false, false, true]);
+  // Older door without passwords: only row 1 is shown.
+  await mount(d, madeUp({ unlocked: true, can: false }), opens(d));
+  assert.deepEqual(d.qa('[data-nx-opens-rows] .nx-row-title').map((e) => e.textContent), ['Add a device, or your phone']);
 }));
 
 test('what opens her, while she is locked or nobody can say it', () => withDom(server, {}, async (d) => {
@@ -134,10 +149,10 @@ test('what opens her, while she is locked or nobody can say it', () => withDom(s
   for (const more of [{ unlocked: true, keys: null }, { down: true }]) {
     const m = madeUp(more); await mount(d, m, opens(d));
     assert.match(d.q('[data-nx-opens-unknown]').textContent, /Can’t tell right now what opens her/);
-    assert.equal(d.qa('[data-novie-keys] li').length, 0);
+    assert.equal(d.qa('[data-nx-opens-rows] button').length, 0);
     Object.assign(m.she, { unlocked: true, down: false, keys: madeUp().she.keys });
     await d.click(d.q('[data-nx-opens-unknown] button'));
-    await d.waitFor(() => d.qa('[data-novie-keys] li').length === 2, { what: 'the keys' });
+    await d.waitFor(() => d.qa('[data-nx-opens-rows] button').length === 3, { what: 'the three rows' });
   }
 }));
 

@@ -90,4 +90,9 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.unknown": "Det går inte att säga just nu vad som öppnar henne.",
   "nextMenu.opens.locked": "Novie är låst",
   "nextMenu.opens.locked.about": "Din passnyckel öppnar ert samtal, hennes uppgifter och hennes skärm.",
+  "nextMenu.opens.locked.deny": "Noevia frågar en gång när den öppnas. Om du får en fråga vid ett annat tillfälle utan att ha tryckt på något, tryck Neka.",
+  "nextMenu.opens.rowDevices": "Lägg till en enhet eller din telefon",
+  "nextMenu.opens.rowPassword": "Ett lösenord där ingen passnyckel fungerar",
+  "nextMenu.opens.rowOpen": "Vad som är öppet nu och stäng alla andra",
+  "nextMenu.opens.back": "Vad som öppnar henne",
 };

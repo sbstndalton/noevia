@@ -90,4 +90,9 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.unknown": "Wat haar opent, is nu niet te zeggen.",
   "nextMenu.opens.locked": "Novie is vergrendeld",
   "nextMenu.opens.locked.about": "Je toegangssleutel opent jullie gesprek, haar taken en haar scherm.",
+  "nextMenu.opens.locked.deny": "Noevia vraagt één keer bij het openen. Wordt het op een ander moment gevraagd zonder dat je iets indrukte, druk dan op Weigeren.",
+  "nextMenu.opens.rowDevices": "Een apparaat of je telefoon toevoegen",
+  "nextMenu.opens.rowPassword": "Een wachtwoord waar geen toegangssleutel werkt",
+  "nextMenu.opens.rowOpen": "Wat nu open staat, en alle andere sluiten",
+  "nextMenu.opens.back": "Wat haar opent",
 };

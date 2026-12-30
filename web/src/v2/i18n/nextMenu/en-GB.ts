@@ -89,5 +89,10 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.opens.unknown": "Can’t tell right now what opens her.",
   "nextMenu.opens.locked": "Novie is locked",
   "nextMenu.opens.locked.about": "Your passkey opens her talk, her tasks and her screen.",
+  "nextMenu.opens.locked.deny": "Noevia asks once when it opens. If you’re asked at another time and didn’t press anything, press Deny.",
+  "nextMenu.opens.rowDevices": "Add a device, or your phone",
+  "nextMenu.opens.rowPassword": "A password where no passkey works",
+  "nextMenu.opens.rowOpen": "What is open now, and close all others",
+  "nextMenu.opens.back": "What opens her",
 };
 export type NextMenuKey = keyof typeof EN_GB_NEXTMENU;

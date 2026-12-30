@@ -8,7 +8,7 @@ html[data-front="next"] .nx-lock-middle > .nx-subtitle { margin: 0 0 var(--sp-2)
 html[data-front="next"] .nx-lock-middle > .nx-subtitle:empty, html[data-front="next"] .nx-lock-why:empty { display: none }
 html[data-front="next"] .nx-lock-why { color: var(--danger); font-size: 0.875rem }
 html[data-front="next"] .nx-lock-key { color: var(--text-muted); font-size: 0.9375rem; line-height: 1.5; text-wrap: pretty }
-html[data-front="next"] .nx-lock-heard { padding: var(--sp-3) var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge); font-size: 0.9375rem; line-height: 1.5; text-wrap: pretty }
+html[data-front="next"] .nx-lock-heard { margin: var(--sp-1) 0 0; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-wrap: pretty }
 html[data-front="next"] .nx-lock-ways { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); width: 100%; min-width: 0 }
 html[data-front="next"] .nx-lock-middle > [data-novie-ask] { width: 100%; text-align: start }
 html[data-front="next"] .nx-lock-stop { flex: none; align-self: center; padding: var(--sp-2) var(--sp-4) var(--sp-3) }
