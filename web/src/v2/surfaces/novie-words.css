@@ -2,7 +2,7 @@
    be seen it waits until he points at the message or taps it, and nothing moves when it comes. */
 .nt-msg { display: flex; flex-direction: column; min-width: 0; -webkit-tap-highlight-color: transparent }
 .nt-msg > .nt-over { margin-top: var(--sp-3) }
-.nt-row { display: flex; align-items: center; gap: var(--sp-1); color: var(--text-muted); font-size: 13px; line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none }
+.nt-row { display: flex; align-items: center; gap: var(--sp-1); color: var(--text-muted); font-size: 0.8125rem; line-height: 1.25rem; white-space: nowrap; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none }
 .nt-row button { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: var(--radius-sm); color: var(--text-muted) }
 .nt-row button:focus-visible, .nt-jump button:focus-visible, .nt-quote:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 /* His: beside the bubble, at its foot. Hers: in the gap below her words. */
@@ -10,12 +10,14 @@
 .nt-msg > .msg-u { flex: 0 1 auto; max-width: 80% }
 .nt-msg[data-who="him"] > .nt-row { flex: 1 1 0; justify-content: flex-end; width: 0; min-width: 0; margin-inline-end: var(--sp-2) }
 .nt-msg[data-who="novie"] > .nt-row { height: 0; align-items: flex-start }
-.nt-msg[data-who="novie"] > .nt-row > time { line-height: 24px }
+.nt-msg[data-who="novie"] > .nt-row > time { line-height: 1.5rem }
 @media (hover: hover) and (pointer: fine) {
   .nt-row { opacity: 0; transition: opacity var(--dur-fast) ease }
   .nt-row button:hover { background: var(--hover); color: var(--text) }
   :is(.nt-msg:hover, .nt-msg[data-open]) > .nt-row, .nt-row:has(:focus-visible), .nt-row[data-told] { opacity: 1 }
 }
+/* The gap below her words holds the row at every size of letters. */
+@media (hover: hover) and (pointer: fine) and (min-width: 768px) { .nt .nt-col { gap: max(var(--sp-6), 1.5rem) } }
 /* With a finger: a row of its own under the message, for one tap. */
 @media not all and (hover: hover) and (pointer: fine) {
   .nt-msg[data-who="him"] { flex-direction: column }
@@ -24,10 +26,12 @@
   .nt-msg:not([data-open]) > .nt-row:not(:has(:focus-visible), [data-told]) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
 }
 @media (max-width: 767px) { .nt-msg > .msg-u { max-width: 88% } }
+/* Very large letters on a computer: the time beside his message, which shows under the mouse, needs more of the line. */
+@media (hover: hover) and (pointer: fine) and (max-width: 40rem) { .nt-msg[data-who="him"] > .msg-u { max-width: 70% } }
 /* The name of a code block and its button are the page's, not hers: they are never selected with her words. */
 .nt .md-code-bar { -webkit-user-select: none; user-select: none }
 
-.nt-quote { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--elevated, var(--surface)); color: var(--text); font-size: 14px; font-weight: 600; white-space: nowrap; -webkit-user-select: none; user-select: none; touch-action: manipulation }
+.nt-quote { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--elevated, var(--surface)); color: var(--text); font-size: 0.875rem; font-weight: 600; white-space: nowrap; -webkit-user-select: none; user-select: none; touch-action: manipulation }
 
 /* To his message before, and back to the end: only while he is further up. The keyboard and a screen reader find it always; after a press with a finger or the mouse it goes. */
 .nt-jump { position: relative; flex: none; width: 100%; height: 0; max-width: var(--prose-max); margin-inline: auto }

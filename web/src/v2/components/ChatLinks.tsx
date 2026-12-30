@@ -112,7 +112,7 @@ export function ChatLinks({ chat, chats, onOpen }: { chat: ChatRow; chats: reado
     <ul className="flex flex-col gap-0.5">
       {items.map((c) => (
         <li key={c.id}>
-          <button type="button" onClick={() => onOpen(c.id)} title={c.title} className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover">
+          <button type="button" onClick={() => onOpen(c.id)} title={c.title} className="flex h-line-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover">
             <MessageCircle className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
             <span className="min-w-0 flex-1 truncate">{c.title || t('chat.links.untitled')}</span>
           </button>
