@@ -11,8 +11,9 @@ export const HIS_WORDS = { notYet: 'Not yet', findOut: 'You find out' } as const
 const LONGEST = 80;
 /** Her choices as buttons: all of them or none. */
 export const asButtons = (choices: readonly string[]): boolean => choices.length > 0 && choices.length <= BUTTONS && choices.every((c) => !!c.trim() && c.length <= LONGEST && !/[\n\r]/.test(c));
-export function HisAnswer({ store, task, round }: { store: NovieTasksStore; task: string; round: number }) {
-  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task);
+/** `off`: her question takes no answer just now, and neither do these. */
+export function HisAnswer({ store, task, round, off = false }: { store: NovieTasksStore; task: string; round: number; off?: boolean }) {
+  const t = useT(), state = useTasksOf(store), busy = off || state.lost || store.busy('answer', task);
   return (
     <div className="nx-his" role="group" aria-label={t('nextChat.yours')}>
       <span aria-hidden>{t('nextChat.yours')}</span>

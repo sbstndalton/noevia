@@ -31,7 +31,7 @@ async function chat(d, { next = true, runs = [], waiting = [], steer = true, tas
   };
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), tab = new NovieTab('u1', deps);
   const added = [], did = [];
-  if (tasks) { const was = tab.tasks.snapshot(); tab.tasks.snapshot = () => tab.tasks.fake ?? (tab.tasks.fake = { ...was, on: true }); tab.tasks.add = (text) => { added.push(text); }; }
+  if (tasks) { const was = tab.tasks.snapshot(); tab.tasks.snapshot = () => tab.tasks.fake ?? (tab.tasks.fake = { ...was, on: true }); tab.tasks.add = (text) => { added.push(text); tab.tasks.fake = { ...tab.tasks.fake, tries: [{ write: 'w_1', act: 'add', task: null, body: { text }, at: 1, how: 'going' }] }; for (const fn of [...tab.tasks.listeners]) fn(); }; }
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'); // the header of the new front end counts what waits
   await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(NovieChat, { tab }))); await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab === at, { what: 'the talk' });
   for (const name of ['send', 'tellNow', 'stop', 'takeBack', 'allow', 'deny']) tab[name] = async (...a) => { did.push([name, ...a]); };
@@ -106,9 +106,10 @@ test('without the mark today’s page is what it was: nothing of this shows', ()
 
 const asksRow = (more = {}) => ({ task: 't_1', title: 'Photos for the first listing', state: 'needs_you', why: null, round: 3, question: 'Which picture should come first?', choices: ['The dark one', 'The bright one'], result: null, cut: false, kept: true, stopping: false, since: 5, updated: 5, can: { reply: true, stop: true, retry: false, done: false }, ...more });
 /** Chat with these tasks of hers. What he answers is written down, and nothing is asked of a server. */
-async function withRows(d, rows, more = {}) {
+async function withRows(d, rows, { gap = 0, ...more } = {}) {
+  (await d.ssr('/src/v2/lib/question-room.ts')).GAP.ms = gap;
   const p = await chat(d, more), store = p.tab.tasks, said = []; store.answer = (...a) => { said.push(a); }; store.busy = () => d.busy ?? false;
-  const put = (list, over = {}) => d.act(async () => { store.set({ on: true, list: { rows: list, needs: list.length, number: 1, at: 1 }, ...over }); await tick(2); }); await put(rows);
+  const put = (list, over = {}) => d.act(async () => { store.set({ on: true, list: { rows: list, needs: list.length, number: 1, at: 1 }, ...over }); await tick(2); }); await put(rows); if (!gap) await d.waitFor(() => !d.q('[data-next-his]')?.disabled, { what: 'that it takes a press' });
   return { ...p, said, put, ask: () => d.q('[data-next-ask]'), choices: () => d.qa('button[data-next-choice]').map((b) => b.textContent), his: (w) => d.q(`[data-next-his="${w}"]`) };
 }
 
@@ -144,6 +145,31 @@ test('buttons only while the question is open: off while an answer is under way,
   d.busy = true; await p.put([asksRow()]); assert.equal(d.qa('[data-next-ask] .nx-actions button, [data-next-his]').every((b) => b.disabled), true);
   d.busy = false; await p.put([asksRow({ state: 'working' })]); assert.ok(p.ask() === null); await p.put([asksRow({ state: 'needs_you', question: null })]); assert.ok(p.ask() === null);
 }));
+
+test('a second tap never answers the next question: one that has just come takes no press, neither on her choices nor on his, and after a moment it does', () => withDom(server, {}, async (d) => {
+  const next = asksRow({ task: 't_2', since: 9, question: 'Later?' }), p = await withRows(d, [asksRow(), next], { gap: 250 }), choice = () => d.q('[data-next-choice="0"]');
+  await d.click(choice()); await d.click(p.his('notYet')); assert.deepEqual(p.said, [], 'the first one neither, when it comes'); await d.waitFor(() => !choice().disabled, { what: 'that it takes a press' });
+  await d.click(choice()); await p.put([next]); assert.equal(p.ask().dataset.nextAsk, 't_2', 'the next one stands in its place'); await d.click(choice()); await d.click(p.his('findOut'));
+  assert.deepEqual(p.said, [['t_1', 3, { choice: 0 }]], 'the second tap of a double tap answers nothing');
+  await p.put([asksRow({ ...next, round: 4 })]); assert.equal(choice().disabled && p.his('notYet').disabled, true, 'another question about the same task is a new one too');
+  await d.waitFor(() => !choice().disabled, { what: 'the second one takes a press' }); await d.click(choice()); assert.deepEqual(p.said.at(-1), ['t_2', 4, { choice: 0 }]);
+}));
+
+test('"Make it a task" says what became of it, and goes on saying it: refused, no word he types afterwards makes it a task', () => withDom(server, {}, async (d) => {
+  const p = await withRows(d, []), store = p.tab.tasks, at = () => p.of('m_1').querySelector('[data-next-task]').dataset.nextTask, set = (...each) => d.act(async () => { for (const x of each) store.set(x); await tick(2); });
+  store.add = (text) => store.set({ tries: [{ write: 'w_1', act: 'add', task: null, body: { text }, at: 1, how: 'going' }], why: {} });
+  await d.click(p.of('m_1').querySelector('button[data-next-task]')); assert.equal(at(), 'taskGoing');
+  // As the store does it when the server says no: first the try goes, then the reason comes; and typing takes the reason away.
+  await set({ tries: [] }, { why: { '': 'limit' } }); assert.equal(at(), 'taskBack'); await d.act(async () => { store.type('', 'Something else'); await tick(2); }); assert.deepEqual([store.snapshot().why, at()], [{}, 'taskBack']);
+}));
+
+test('"Make it a task": made, it says so; left while nobody could tell, it says that his words are back', async () => {
+  for (const [how, want] of [['going', 'taskMade'], ['lost', 'taskBack']]) await withDom(server, {}, async (d) => {
+    const p = await withRows(d, []), store = p.tab.tasks, is = () => p.of('m_1').querySelector('[data-next-task]').dataset.nextTask, it = (text) => ({ write: 'w_1', act: 'add', task: null, body: { text }, at: 1, how });
+    store.add = (text) => store.set({ tries: [it(text)], why: {} }); await d.click(p.of('m_1').querySelector('button[data-next-task]')); assert.equal(is(), how === 'lost' ? 'taskLost' : 'taskGoing');
+    await d.act(async () => { store.set({ tries: [] }); await tick(2); }); assert.equal(is(), want);
+  });
+});
 
 test('never for a permission: none of these buttons stands at an Allow, whether a task asks for it or she does in the talk', () => withDom(server, {}, async (d) => {
   const p = await withRows(d, [asksRow({ why: 'approval' })]); assert.ok(p.ask() === null);

@@ -8,16 +8,17 @@ import { goPath } from '../../shell/routes';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { useT } from '../../i18n';
 import { asButtons, HisAnswer } from '../HisAnswer';
+import { useTooSoon } from './too-soon';
 import '../../i18n/novie';
 import '../../i18n/nextChat';
 
-/** The question that has waited longest. One at a time. */
+/** The question that has waited longest. One at a time: once it is answered the next stands in its place, and takes no press for a moment (too-soon.ts). */
 export const nextAsk = (rows: readonly TaskRow[] | undefined): TaskRow | null => (rows ?? []).filter((r) => asksNow(r) && r.question).sort((a, b) => a.since - b.since || (a.task < b.task ? -1 : 1))[0] ?? null;
 
 export function useTaskAsk(tab: NovieTab): TaskRow | null { return nextAsk(useTasksOf(tab.tasks).list?.rows); }
 
 export function TaskAsk({ tab, row }: { tab: NovieTab; row: TaskRow }) {
-  const t = useT(), store = tab.tasks, state = useTasksOf(store), busy = state.lost || store.busy('answer', row.task), why = state.why[row.task], buttons = asButtons(row.choices);
+  const t = useT(), store = tab.tasks, state = useTasksOf(store), busy = useTooSoon(`${row.task} ${row.round}`) || state.lost || store.busy('answer', row.task), why = state.why[row.task], buttons = asButtons(row.choices);
   return (
     <section className="nxc-ask" data-next-ask={row.task} aria-label={t('nextChat.asks')}>
       <p><span className="nx-mark" data-state="needs" aria-hidden /><button type="button" onClick={() => goPath('agents', TASKS_SUB, row.task)}><bdi>{showDirectionControls(row.title)}</bdi></button></p>
@@ -25,7 +26,7 @@ export function TaskAsk({ tab, row }: { tab: NovieTab; row: TaskRow }) {
       {buttons
         ? <div className="nx-actions" data-next-choices="">{row.choices.map((c, i) => <button key={i} type="button" className="nx-chip" data-next-choice={i} disabled={busy} dir="auto" onClick={() => store.answer(row.task, row.round, { choice: i })}>{showDirectionControls(c)}</button>)}</div>
         : row.choices.length > 0 && <ul data-next-choices="text">{row.choices.map((c, i) => <li key={i} dir="auto">{showDirectionControls(c)}</li>)}</ul>}
-      <HisAnswer store={store} task={row.task} round={row.round} />
+      <HisAnswer store={store} task={row.task} round={row.round} off={busy} />
       {why && <p role="alert">{t(`novie.task.why.${why}`)}</p>}
     </section>
   );

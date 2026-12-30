@@ -1,7 +1,7 @@
 // A tap on a message: Copy, Quote, and on his own "Make it a task" (UI-MAP, "Copy, quote a message"). A task is made by the page of tasks' own way (data/novie-tasks.ts); without tasks on her side it says so.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Line, NovieTab } from '../../data/novie-tab';
-import { sendable, useTasksOf } from '../../data/novie-tasks';
+import { sendable, useTasksOf, type TaskTry } from '../../data/novie-tasks';
 import { quoteIntoBox } from '../../surfaces/NovieWords';
 import { dropHidden } from '../../../shared/visible-controls';
 import { useT } from '../../i18n';
@@ -33,12 +33,15 @@ export function MessageActs({ line, tab }: { line: SaidLine; tab: NovieTab }) {
   );
 }
 
-/** One press, one task. What became of it stands where the button was. */
+type Became = 'taskMade' | 'taskBack';
+/** One press, one task. What became of it stands where the button was. It is noted in the moment the press is over: what he types into the box for a new task takes the store's own word away (`why`). */
 function MakeTask({ text, tab }: { text: string; tab: NovieTab }) {
-  const t = useT(), store = tab.tasks, state = useTasksOf(store), [pressed, setPressed] = useState(false);
-  const mine = sendable(text), its = state.tries.find((x) => x.act === 'add' && x.body.text === mine);
+  const t = useT(), store = tab.tasks, state = useTasksOf(store), [became, setBecame] = useState<Became | null>(null), was = useRef<TaskTry | null>(null);
+  const mine = sendable(text), its = state.tries.find((x) => x.act === 'add' && x.body.text === mine) ?? null, back = !!state.why[''];
+  // Left while nobody knew: his words are in the box again.
+  useEffect(() => { const before = was.current; was.current = its; if (before && !its) setBecame(back || before.how === 'lost' ? 'taskBack' : 'taskMade'); }, [its, back]);
   if (!state.on) return <span data-next-task="off">{t('nextChat.taskNot')}</span>;
-  if (!pressed && !its) return <button type="button" className="nx-chip" data-next-task="" disabled={store.busy('add')} onClick={() => { setPressed(true); store.add(text); }}>{t('nextChat.task')}</button>;
-  const how = its ? (its.how === 'lost' ? 'taskLost' : 'taskGoing') : state.why[''] ? 'taskBack' : 'taskMade';
+  if (!its && !became) return <button type="button" className="nx-chip" data-next-task="" disabled={store.busy('add')} onClick={() => store.add(text)}>{t('nextChat.task')}</button>;
+  const how = its ? (its.how === 'lost' ? 'taskLost' : 'taskGoing') : became!;
   return <span role="status" data-next-task={how}>{t(`nextChat.${how}`)}</span>;
 }
