@@ -186,6 +186,8 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; }
+.nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; }
+.nxt-no-line { width: 100%; max-width: var(--prose-max); margin: 0 auto 8px; padding-inline: 16px; }
 .nxt-acts {
   display: flex;
   flex-wrap: wrap;
