@@ -18,6 +18,7 @@ import {
   type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme, isLightPage,
 } from './theme';
 import { canBlur } from './glass';
+import { MovingBackgroundRow } from './MovingBackgroundRow';
 import './appearance.css';
 
 const GROUPS = APPEARANCE_GROUPS;
@@ -79,7 +80,7 @@ function UndoLine({ name, onUndo }: { name: string; onUndo: () => void }) {
   return <div><button type="button" data-ap-undo={name} className="ap-text" onClick={onUndo}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.mods.undo')}</button></div>;
 }
 
-/** Settings > Appearance: five quiet rows, what is chosen now on the right, one open at a time. `restore` is "Restore defaults", which asks first. */
+/** Settings > Appearance: the moving background below five quiet rows, what is chosen now on the right, one open at a time. `restore` is "Restore defaults", which asks first. */
 export function AppearancePage({ themeState, modsState, restore, asked = null }: {
   themeState: ReturnType<typeof useTheme>; modsState: ReturnType<typeof useMods>; restore: ReactNode;
   /** The group a search in Settings was after; `n` counts, so that asking twice opens it twice. */
@@ -247,6 +248,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
           </section>
         ))}
       </div>
+      <MovingBackgroundRow />
       <TryNew />
     </div>
   );

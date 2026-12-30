@@ -21,7 +21,7 @@ async function waitUp(base) {
   throw new Error('stub server did not start');
 }
 const DE = { locale: 'de-DE', phone: true };
-const SIZES = { '320-de': { w: 320, h: 568, ...DE }, '393-light': { w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, 'sideways-de': { w: 568, h: 320, ...DE }, 840: { w: 840, h: 700, locale: 'en-GB' }, 1280: { w: 1280, h: 800, locale: 'en-GB' } };
+const SIZES = { '320-de': { w: 320, h: 568, ...DE }, '393-light': { w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, 'sideways-de': { w: 568, h: 320, ...DE }, '393-dots': { w: 393, h: 852, locale: 'en-GB', phone: true, dots: true }, 840: { w: 840, h: 700, locale: 'en-GB' }, 1280: { w: 1280, h: 800, locale: 'en-GB' } };
 
 /** Whether he sees this one whole and a press on it lands there. */
 const inReach = (page, what) => page.evaluate((sel) => {
@@ -46,7 +46,7 @@ async function one(browser, name, how, run) {
     ctx = await browser.newContext({ viewport: { width: how.w, height: how.h }, isMobile: !!how.phone, hasTouch: !!how.phone, colorScheme: how.light ? 'light' : 'dark', locale: how.locale, reducedMotion: 'reduce', deviceScaleFactor: 2 });
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
-    await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
+    await ctx.addInitScript(([l, dots]) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); if (dots) localStorage.setItem('noevia.v2.movingBackground', 'true'); } catch { /* no storage */ } }, [!!how.light, !!how.dots]);
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
     let engine = null, asks = 0;
     await ctx.route('**/api/engine/devices', (r) => { asks += 1; return engine ? r.fulfill({ json: { measuredAt: new Date().toISOString(), ...engine } }) : r.fulfill({ status: 404, json: {} }); });
@@ -94,6 +94,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   const title = await page.evaluate(() => { const el = document.querySelector('.nt-bar b, .nt-bar h1'), r = document.createRange(); r.selectNodeContents(el); const t = r.getBoundingClientRect(); return { left: t.left, right: t.right, mid: (t.left + t.right) / 2 }; });
   check(title.right <= size.left && (!how.phone || Math.abs(title.mid - how.w / 2) <= 2), `${name}: her name stays in the middle, clear of it`, JSON.stringify(title));
 
+  if (how.dots) check(await page.locator('[data-moving-background]').waitFor({ state: 'attached', timeout: 9000 }).then(() => true, () => false), `${name}: the moving background is on`);
   // Where he left the talk.
   await page.evaluate(() => { const el = document.querySelector('.nt-scroll'); el.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); el.scrollTop = 260; }); await quiet(page); await page.waitForTimeout(200);
   const was = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop);

@@ -4,6 +4,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.nav.chat": "Chat",
   "shell.nav.projects": "Prosjekter",
   "shell.nav.diary": "Dagbok",
+  "shell.nav.next": "Ny Chat og Kode",
   "shell.nav.engine": "Modeller",
   "shell.nav.spaces": "Områder",
   "shell.nav.assistants": "Assistenter",

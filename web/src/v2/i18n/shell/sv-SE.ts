@@ -4,6 +4,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.nav.chat": "Chatt",
   "shell.nav.projects": "Projekt",
   "shell.nav.diary": "Dagbok",
+  "shell.nav.next": "Ny Chatt och Kod",
   "shell.nav.engine": "Modeller",
   "shell.nav.spaces": "Utrymmen",
   "shell.nav.assistants": "Assistenter",
