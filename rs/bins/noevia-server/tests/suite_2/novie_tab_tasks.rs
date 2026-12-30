@@ -608,6 +608,19 @@ async fn while_a_helper_is_at_it_nothing_is_ready() {
     him.until(&task, "ready").await;
 }
 
+/// Her door takes no more just now: that is said, his words are still the task, and he can try again.
+#[tokio::test]
+async fn a_door_that_is_full_is_called_busy() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"full": true}));
+    let task = him.add("Plan the shelf").await;
+    let failed = him.until(&task, "failed").await;
+    assert_eq!((&failed["why"], &failed["can"]["retry"]), (&json!("busy"), &json!(true)));
+    door.set(json!({"full": false}));
+    him.just("retry", &task).await;
+    him.until(&task, "ready").await;
+}
+
 /// Whatever her door says of a message, and when it can say nothing.
 #[tokio::test]
 async fn after_a_restart_only_her_doors_word_counts() {

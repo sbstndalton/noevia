@@ -377,6 +377,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.g.waiting": "Väntar",
   "novie.task.s.waiting": "Hon har den, men har inte börjat",
   "novie.task.r.behind": "Något annat kommer först.",
+  "novie.task.r.busy": "Hon var upptagen och tog den inte. Försök igen om en stund.",
   "novie.task.r.helpers": "Hennes svar finns, men en hjälpare håller fortfarande på.",
   "novie.task.r.noWords": "Hon har svarat, men hennes ord går inte att hitta just nu.",
   "novie.task.r.unclear": "Ingen kan säga hur det här slutade. Titta i samtalet. Försöker du igen gör hon det kanske två gånger.",
