@@ -266,8 +266,13 @@ html[data-front="next"] .nx-mark {
   border-radius: var(--nx-radius-mark);
   align-self: center;
   justify-self: center;
-  background: var(--text);
+  background: transparent;
+  opacity: 0;
+}
+html[data-front="next"] .nx-mark[data-state="waiting"] {
   opacity: 0.35;
+  background: var(--text);
+  box-shadow: none;
 }
 html[data-front="next"] .nx-mark[data-state="working"] {
   opacity: 1;
