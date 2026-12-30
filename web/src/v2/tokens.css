@@ -3131,6 +3131,17 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }
   html[data-front="next"] [data-settings-modal] [data-lazy-loading] { display: none !important; }
 }
+/* Phone Settings full-screen legible frost so the living sky softens behind the Appearance header and fields. */
+html[data-front="next"] [data-shell="phone"] main:has([data-settings-page]) {
+  background: color-mix(in srgb, var(--bg) 56%, transparent) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  backdrop-filter: blur(8px) !important;
+}
+html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"]) [data-shell="phone"] main:has([data-settings-page]) {
+  background: var(--bg) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */
 html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) {
   --nx-card: var(--surface);

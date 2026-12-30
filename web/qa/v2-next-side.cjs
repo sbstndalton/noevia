@@ -443,6 +443,18 @@ async function runPhone(browser) {
       await page.waitForTimeout(250);
     }
 
+    // Phone Settings Appearance page carries the frosted veil over the living sky.
+    await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+    await page.waitForTimeout(600);
+    const phoneSettingsVeil = await page.evaluate(() => {
+      const m = document.querySelector('[data-shell="phone"] main');
+      if (!m) return null;
+      const cs = getComputedStyle(m);
+      return { bg: cs.backgroundColor, backdrop: cs.backdropFilter || cs.webkitBackdropFilter || 'none' };
+    });
+    check(phoneSettingsVeil && phoneSettingsVeil.backdrop !== 'none', 'phone Settings Appearance page carries frosted veil over sky', phoneSettingsVeil);
+    await page.screenshot({ path: path.join(OUT, 'phone-settings-appearance-dark.png') });
+
     // Landscape 844x390 (on wide landscape breakpoint, either the 236px side bar is shown or the phone sheet opens).
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; location.hash = '#/agents'; });
