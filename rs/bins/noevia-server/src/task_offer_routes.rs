@@ -35,6 +35,7 @@ use std::{sync::Arc, time::Duration};
 
 /// Strict environment flag enabling `POST /api/chat/task-offer` (`"1"` = on, absent/`"0"` = off).
 pub const SWITCH: &str = "NOEVIA_TASK_OFFER";
+pub const FLAG: &str = "taskOffer";
 pub const PATH: &str = "/api/chat/task-offer";
 pub const BODY_LIMIT: usize = 32 * 1024;
 pub const RATE_LIMIT: u64 = 30;

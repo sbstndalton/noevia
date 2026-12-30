@@ -416,6 +416,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
+                viewer_may_try_new && app.config.task_offer,
+                &request.method,
+                &request.path,
+                crate::task_offer_routes::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
                 viewer_may_connect_mail,
                 &request.method,
                 &request.path,
