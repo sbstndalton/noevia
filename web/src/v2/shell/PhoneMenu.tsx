@@ -49,11 +49,15 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
   const title = mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(mode === 'agents' ? agentLabel : MODE_LABEL.classic);
   const to = (s: Surface) => { go(s); onClose(); };
   const make = <RailRow icon={LayoutGrid} label={t(AGENTS_MAKE_LABEL)} collapsed={false} active={surface === 'make'} onClick={() => to('make')} />;
-  const extra: ReactNode = mode === 'agents' ? (
+  const closing = (row?: RailPlace): RailPlace | undefined => row && { ...row, go: () => { row.go(); onClose(); } };
+  const place = closing(places.place), computer = closing(places.computer);
+  // Novie's menu puts her computer and her place itself (Rail.tsx, HerList), in the same order as on a computer.
+  const hers = places.novie && mode === 'agents';
+  const extra: ReactNode = hers ? null : mode === 'agents' ? (
     <>
-      {places.place && <RailRow icon={Waves} label={places.place.name} collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
-      {places.computer && <RailRow icon={Monitor} label={places.computer.name} collapsed={false} active={places.computer.open} onClick={() => { places.computer?.go(); onClose(); }} />}
-      {!places.novie && make}
+      {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
+      {make}
     </>
   ) : mode === 'chat' ? (
     <>
@@ -88,7 +92,7 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
           </div>
           )}
           <div className="phone-menu-scroll">
-            {!noList && <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />}
+            {!noList && <RailList {...(hers ? { place, computer } : {})} mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />}
             {below}
           </div>
           {mode === 'agents' && !noList && <AgentStopSection collapsed={false} />}

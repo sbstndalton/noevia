@@ -9,9 +9,9 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const WANTED = 'noevia.v2.oneNav.u1', PAGE = 'noevia.v2.lastPage.u1';
+const WANTED = 'noevia.v2.tryNew.nav.u1', PAGE = 'noevia.v2.lastPage.u1', TASKS = 'noevia.v2.tryNew.tasks.u1';
 const soon = () => new Date(Date.now() + 300000).toISOString();
-const BOTH = { agents: true, novieTab: true, oneNav: true, codeHarness: true, workspaceNovieComputer: true };
+const BOTH = { agents: true, novieTab: true, tryNew: true, codeHarness: true, workspaceNovieComputer: true };
 
 /** The whole app. `flags`: the server's switches (a promise: not answered yet; 'none': no answer at all). */
 async function app({ flags = BOTH, phone = true, hash = '', store = { [WANTED]: true }, open = true, role = 'admin' }, fn) {
@@ -48,7 +48,7 @@ const at = (d) => d.w.location.hash;
 
 test('it is there only for an account the server names, and only once it is switched on; no answer is today\'s look', async () => {
   for (const phone of [true, false]) {
-    for (const [what, given] of [['not named', { flags: { ...BOTH, oneNav: undefined } }], ['named, not switched on', { store: {} }], ['named, something odd stored', { store: { [WANTED]: 'yes' } }], ['no answer', { flags: 'none' }]]) {
+    for (const [what, given] of [['not named', { flags: { ...BOTH, tryNew: undefined } }], ['named, not switched on', { store: {} }], ['named, something odd stored', { store: { [WANTED]: 'yes' } }], ['no answer', { flags: 'none' }]]) {
       await app({ phone, ...given }, async (d) => {
         assert.equal(d.q('[data-nav="one"], [data-one-bar], [data-one-side], [data-one-settings]'), null, what);
         assert.ok(old(d) > 0, `${what}: today's navigation`);
@@ -61,7 +61,7 @@ test('it is there only for an account the server names, and only once it is swit
 test('her tasks: their place and number as they are told, the place again before anybody has told it, and no number then', async () => {
   const badge = (d) => d.q('[data-phone-tab="tasks"] .one-badge')?.textContent ?? null;
   const tell = async (d, what) => { const { tellNavTasks } = await d.ssr('/src/v2/shell/nav-tasks.ts'); await d.act(async () => { tellNavTasks(what); }); };
-  await app({ hash: '#/agents' }, async (d) => {
+  await app({ hash: '#/agents', store: { [WANTED]: true, [TASKS]: true } }, async (d) => {
     await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
     assert.ok(!bar(d).includes('tasks'), 'nobody has said that there are any');
     await tell(d, { on: true, count: 2 });
@@ -74,10 +74,11 @@ test('her tasks: their place and number as they are told, the place again before
     assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.hasTasks.u1')), false);
     await tell(d, null);
   });
-  await app({ hash: '#/diary', store: { [WANTED]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => {
+  await app({ hash: '#/diary', store: { [WANTED]: true, [TASKS]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => {
     assert.deepEqual([bar(d).includes('tasks'), badge(d)], [true, null], 'there before he has unlocked her, without a number');
   });
-  await app({ hash: '#/diary', flags: { oneNav: true }, store: { [WANTED]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => assert.ok(!bar(d).includes('tasks'), 'without Novie never'));
+  await app({ hash: '#/diary', flags: { tryNew: true }, store: { [WANTED]: true, [TASKS]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => assert.ok(!bar(d).includes('tasks'), 'without Novie never'));
+  await app({ hash: '#/diary', store: { [WANTED]: true, 'noevia.v2.hasTasks.u1': true } }, async (d) => assert.ok(!bar(d).includes('tasks'), 'the tasks have a switch of their own'));
 });
 
 test('a phone: her bar with Code beside it, Settings at the end of the header, and every press leads where it says', async () => {
@@ -148,7 +149,7 @@ test('a wide screen: one menu, always open, and no slim menu beside it', async (
 });
 
 test('somebody without Novie has Chat and the Diary in the bar, and nothing says her name', async () => {
-  await app({ flags: { oneNav: true }, role: 'member', hash: '#/chat' }, async (d) => {
+  await app({ flags: { tryNew: true }, role: 'member', hash: '#/chat' }, async (d) => {
     assert.deepEqual(bar(d), ['classic', 'diary']);
     assert.doesNotMatch(d.text(), /Novie/);
   });
@@ -180,12 +181,12 @@ test('it opens on the last page; of the Diary nothing but that is kept, and what
 
 test('Settings, Appearance: the switch is there only for a named account; one press there and one press back', async () => {
   const at390 = { hash: '#/settings/appearance' };
-  await app({ ...at390, flags: { ...BOTH, oneNav: undefined }, store: {} }, async (d) => {
+  await app({ ...at390, flags: { ...BOTH, tryNew: undefined }, store: {} }, async (d) => {
     await d.waitFor(() => d.q('[data-appearance-page]'), { what: 'Appearance' });
-    assert.equal(d.q('[data-one-nav-switch]'), null);
+    assert.equal(d.q('[data-try-new="nav"]'), null);
   });
   await app({ ...at390, store: {} }, async (d) => {
-    const press = async () => { await d.click(await d.waitFor(() => d.q('[data-one-nav-switch] [role="switch"]'), { what: 'the switch' })); await d.settle(100); };
+    const press = async () => { await d.click(await d.waitFor(() => d.q('[data-try-new="nav"] [role="switch"]'), { what: 'the switch' })); await d.settle(100); };
     await press();
     assert.ok(d.q('[data-one-bar]'), 'on at once');
     assert.ok(d.q('[data-appearance-page]'), 'and he is still where he pressed it');

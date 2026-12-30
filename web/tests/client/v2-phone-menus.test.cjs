@@ -50,7 +50,8 @@ const now = Date.now();
 const handler = (rel) => {
   if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Allotment' }], freeChats: [{ id: 'c1', title: 'Before the train', updatedAt: now, createdAt: 1 }, { id: 'c2', title: 'An old list', updatedAt: 1, createdAt: 1, archived: true }] };
   if (rel === '/api/features') return { flags: { agents: true, workspaceHermes: true, workspaceNoviesPlace: true, workspaceNovieComputer: true }, features: [] };
-  if (rel === '/app/hermes/' || rel === '/app/novies-place/') return { ok: true };
+  if (rel === '/app/hermes/') return { ok: true };
+  if (rel === '/app/novies-place/') return new Response('<title>x</title>', { status: 200, headers: { 'x-noevia-workspace': 'novies-place', 'x-noevia-snapshot-state': 'ok' } });
   if (rel === '/api/specialists') return { specialists: [] };
   if (rel === '/api/channels') return { channels: [{ id: 'ch1', name: 'garden' }] };
   if (rel.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running: 0, since: now, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } };

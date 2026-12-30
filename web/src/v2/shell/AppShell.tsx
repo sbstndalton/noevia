@@ -44,7 +44,8 @@ import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth }
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } from './novie-home';
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
-import { useNavLook } from './nav-look';
+import { navLook } from './nav-look';
+import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
@@ -163,8 +164,8 @@ function Shell() {
   const { failed: agentsFailed } = useAgentsProbeError();
   const userId = sessionUser?.id ?? '';
   const last = lastHome(userId);
-  // The one navigation, where the server offers it and this device has it switched on (nav-look.ts). Everybody else has today's.
-  const { look } = useNavLook(userId);
+  // The one navigation, where the server offers it and this device has it switched on (data/try-new.ts). Everybody else has today's.
+  const look = navLook(useTrying('nav'));
   const one = look === 'one';
   const startMode = useStartMode(userId, canOpenAgent, agentsProbed, one);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
@@ -186,10 +187,10 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
-  const { on: hasTasks, count } = useNavTasks(userId);
+  const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
-    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks, count, last,
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, last,
   };
   // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
@@ -322,12 +323,14 @@ function Shell() {
     if (!activeApp) lastNoevia.current = window.location.hash.startsWith('#/') ? window.location.hash : '#/chat';
     window.location.hash = workspaceHash(id);
   }, [activeApp]);
+  // An old link to her page while there is none: its own place says so, with the way back to the talk.
+  const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp]) return;
+    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, t]);
+  }, [activeApp, healthSettled, health, noPage, t]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -570,7 +573,7 @@ function Shell() {
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
               : activeApp
-              ? (healthSettled && health[activeApp] ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

@@ -245,6 +245,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.task.readFailed": "Der Status der Aufgabe ist gerade nicht verfügbar. Es wird weiter versucht.",
   "projects.task.cancelFailed": "Die Aufgabe konnte nicht abgebrochen werden. Versuche es noch einmal.",
   "projects.approval.plan": "Der vorgeschlagene Plan",
+  "projects.approval.besidePlan": "Das steht im Plan oben nicht genauso:",
   "projects.approval.permission": "Eine Berechtigung",
   "projects.approval.asking": "Die Aufgabe bittet um Erlaubnis",
   "projects.approval.command": "Befehl",

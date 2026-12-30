@@ -249,8 +249,8 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionLabel": "Laatste bezoek",
   "shell.workspaces.noviesPlace.captionFallback": "Zonder titel",
   "shell.workspaces.noviesPlace.loading": "Momentopname laden…",
-  "shell.workspaces.noviesPlace.empty": "Nog geen momentopname. Het volgende bezoek verschijnt hier.",
-  "shell.workspaces.noviesPlace.invalid": "De laatste momentopname kon niet veilig worden weergegeven.",
+  "shell.workspaces.noviesPlace.empty": "Er is hier nog geen pagina van haar.",
+  "shell.workspaces.noviesPlace.invalid": "Haar nieuwste pagina kan niet veilig worden getoond.",
   "shell.workspaces.noviesPlace.stale": "Momentopname is {age} oud",
   "shell.workspaces.noviesPlace.ageJustNow": "zojuist",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "{count} min geleden",
@@ -344,4 +344,5 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.newKey": "Nieuwe sleutel",
   "shell.one.tasks": "Taken",
   "shell.one.screen": "Scherm",
+  "rail.hers.tasks": "Onze taken",
 };

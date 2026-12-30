@@ -12,7 +12,7 @@ import { useColorSource } from './color-source';
 import type { ThemeModTokens, useMods } from './mods';
 import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
-import { useNavLook } from './nav-look';
+import { TryNew } from './TryNew';
 import {
   contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
   type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme, isLightPage,
@@ -130,7 +130,6 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     setSyncFailed(false);
     void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
   };
-  const nav = useNavLook(session.user.id);
   const toggle = (g: Group) => {
     const beside = (root.current?.clientWidth ?? 0) >= BESIDE_PX;
     setOpen(open === g && !beside ? null : g);
@@ -248,12 +247,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
           </section>
         ))}
       </div>
-      {nav.offered && (
-        <label className="ap-line" data-one-nav-switch="">
-          <span className="min-w-0 flex-1">{t('settings.oneNav.title')}<small id={`${id}-nav`} className="block text-sm text-fg-muted">{t('settings.oneNav.note')}</small></span>
-          <Switch aria-label={t('settings.oneNav.title')} aria-describedby={`${id}-nav`} checked={nav.look === 'one'} onCheckedChange={nav.choose} />
-        </label>
-      )}
+      <TryNew />
     </div>
   );
 }

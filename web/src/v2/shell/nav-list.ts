@@ -90,7 +90,7 @@ const ORDER: Record<Home, readonly ModeIntent[]> = {
 };
 /** The pages in Chat's menu. */
 const CHATS: readonly (Surface | null)[] = ['chat', 'projects', 'assistants', 'make'];
-/** Her tasks, and one of them (`#/agents/tasks` is the older agents' list). */
+/** Her tasks, and one of them (`#/agents/our-tasks/<id>`; `#/agents/tasks` is the older agents' list). */
 export const TASKS_SUB = 'our-tasks';
 
 export const homeOf = (who: NavWho): Home | null => (who.novie ? 'novie' : who.novieKnown && who.agentsKnown && !who.agentsFailed ? (who.agents ? 'agents' : 'chat') : null);

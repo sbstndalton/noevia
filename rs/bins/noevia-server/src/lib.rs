@@ -291,13 +291,13 @@ pub mod mail_connect;
 pub mod novie_screen;
 pub mod novie_tab;
 pub mod novies_place_routes;
-pub mod one_nav;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
 pub mod task_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod text_write_op;
+pub mod try_new;
 pub mod tool_approval_routes;
 pub mod tool_runner;
 #[cfg(feature = "rust-storage-reads")]

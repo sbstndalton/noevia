@@ -9,6 +9,7 @@ export interface NavTasks {
   /** How many wait for his answer. Null: locked, out of reach, or not known. Then no number is shown. */
   count: number | null;
 }
+export { TASKS_SUB } from './nav-list';
 const HAS = 'hasTasks.';
 let told: NavTasks | null = null;
 const readers = new Set<() => void>();

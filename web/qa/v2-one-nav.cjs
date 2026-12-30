@@ -21,7 +21,7 @@ const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; conso
 
 async function stub(env) {
   const port = takePort();
-  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_ONE_NAV: '1', ...env }, stdio: 'ignore' });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_TRY_NEW: '1', ...env }, stdio: 'ignore' });
   const base = `http://localhost:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('stub server did not start');
@@ -40,7 +40,7 @@ async function open(browser, base, size, { focus = true, one = true } = {}) {
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: size.scheme || 'dark', isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
   const { user } = await (await ctx.request.get(`${base}/api/auth/session`)).json();
   await ctx.addInitScript(({ s, f, id, o, l }) => {
-    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); if (o && !localStorage.getItem(`noevia.v2.oneNav.${id}`)) localStorage.setItem(`noevia.v2.oneNav.${id}`, 'true'); } catch { /* none */ }
+    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); if (o && !localStorage.getItem(`noevia.v2.tryNew.nav.${id}`)) localStorage.setItem(`noevia.v2.tryNew.nav.${id}`, 'true'); } catch { /* none */ }
     Document.prototype.hasFocus = () => f;
     if (l) document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${l}%`; });
   }, { s: size.scheme || 'dark', f: focus, id: user.id, o: one, l: size.letters });
@@ -174,9 +174,9 @@ async function walk(browser, size) {
     const s = page.locator('main [data-one-settings]').first();
     if (size.phone) await s.tap(); else await s.click();
     await page.waitForTimeout(900); await fits(page, 'Settings'); await shot(page, '12-settings');
-    await page.evaluate(() => { location.hash = '#/settings/appearance'; }); await page.locator('[data-one-nav-switch]').waitFor({ timeout: 8000 });
-    await page.locator('[data-one-nav-switch]').scrollIntoViewIfNeeded(); await page.waitForTimeout(300); await shot(page, '13-switch');
-    if (!size.letters) { await page.locator('[data-one-nav-switch] [role="switch"]').click(); await page.waitForTimeout(500); check((await look(page)).old > 0 && await page.locator('[data-nav="one"]').count() === 0, `${at}: one press and today's navigation is back`); await shot(page, '14-back'); }
+    await page.evaluate(() => { location.hash = '#/settings/appearance'; }); await page.locator('[data-try-new="nav"]').waitFor({ timeout: 8000 });
+    await page.locator('[data-try-new="nav"]').scrollIntoViewIfNeeded(); await page.waitForTimeout(300); await shot(page, '13-switch');
+    if (!size.letters) { await page.locator('[data-try-new="nav"] [role="switch"]').click(); await page.waitForTimeout(500); check((await look(page)).old > 0 && await page.locator('[data-nav="one"]').count() === 0, `${at}: one press and today's navigation is back`); await shot(page, '14-back'); }
     // The end of the header is where it was on every page (the pages of a phone; a wide page has it at the corner).
     const settled = ends.filter((e) => !/menu|Settings/.test(e.what)), right = new Set(settled.map((e) => e.r)), mid = new Set(settled.map((e) => Math.round(e.y + e.h / 2)));
     check(settled.length >= 5 && right.size <= 2 && Math.max(...mid) - Math.min(...mid) <= (size.phone ? 12 : 20), `${at}: the header's end stands at one place`, settled);

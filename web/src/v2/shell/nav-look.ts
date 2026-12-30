@@ -1,25 +1,14 @@
-// Which look the navigation has here. The one navigation is offered to the accounts the server names (`oneNav`, rs one_nav.rs), and on only where one of them has
-// switched it on, on this device. Everybody else has today's.
-import { useCallback, useRef, useSyncExternalStore } from 'react';
-import { useFeature } from '../data/features';
+// Which look the navigation has here, and the page the next visit opens on. The one navigation is one of the things not everybody has yet (data/try-new.ts, `nav`).
+import type { Trying } from '../data/try-new';
 import { readPref, writePref } from '../lib/persist';
 import type { NavLook } from './nav-list';
 import { parseHash } from './routes';
 import { workspaceFromHash } from '../data/workspaces';
 
-const WANTED = 'oneNav.', PAGE = 'lastPage.';
-const readers = new Set<() => void>();
+const PAGE = 'lastPage.';
 
-export function useNavLook(userId: string): { look: NavLook; offered: boolean; choose: (one: boolean) => void } {
-  const { on, known, failed } = useFeature('oneNav');
-  // A question that got no answer takes back none that was there.
-  const last = useRef<boolean | null>(null);
-  if (known && !failed) last.current = on;
-  const wanted = useSyncExternalStore((fn) => { readers.add(fn); return () => { readers.delete(fn); }; }, () => readPref<unknown>(WANTED + userId, false) === true, () => false);
-  const choose = useCallback((one: boolean) => { writePref(WANTED + userId, one); for (const fn of [...readers]) fn(); }, [userId]);
-  // Not said yet: his choice holds, and until then nothing stands in the bar. No answer at all: today's.
-  return { look: wanted && (last.current ?? !failed) ? 'one' : 'today', offered: last.current === true, choose };
-}
+/** While the server hasn't said yet, his choice holds, and until then nothing stands in the bar. No answer at all: today's. */
+export const navLook = ({ wanted, offered, failed }: Pick<Trying, 'wanted' | 'offered' | 'failed'>): NavLook => (wanted && (offered ?? !failed) ? 'one' : 'today');
 
 /** The page the next visit opens on, as an address, or null for one that isn't kept. Of the Diary only that it was the Diary: a note's address holds its name. */
 export function pageToKeep(hash: string): string | null {

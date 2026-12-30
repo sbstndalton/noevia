@@ -249,8 +249,8 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionLabel": "Última visita",
   "shell.workspaces.noviesPlace.captionFallback": "Sin título",
   "shell.workspaces.noviesPlace.loading": "Cargando instantánea…",
-  "shell.workspaces.noviesPlace.empty": "Aún no hay ninguna instantánea. La próxima visita aparecerá aquí.",
-  "shell.workspaces.noviesPlace.invalid": "La última instantánea no se pudo mostrar de forma segura.",
+  "shell.workspaces.noviesPlace.empty": "Aquí todavía no hay ninguna página suya.",
+  "shell.workspaces.noviesPlace.invalid": "Su página más reciente no se puede mostrar de forma segura.",
   "shell.workspaces.noviesPlace.stale": "La instantánea tiene {age}",
   "shell.workspaces.noviesPlace.ageJustNow": "ahora mismo",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "hace {count} min",
@@ -344,4 +344,5 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "rail.hers.newKey": "Llave nueva",
   "shell.one.tasks": "Tareas",
   "shell.one.screen": "Pantalla",
+  "rail.hers.tasks": "Nuestras tareas",
 };
