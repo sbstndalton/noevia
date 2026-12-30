@@ -49,7 +49,9 @@ function nextVars({ mode, preset = 'burgundy', oled = false, nxOwn = null }) {
       ? ['html[data-front="next"][data-nx-own="on"]:root:root']
       : [
           preset === 'burgundy'
-            ? `html[data-front="next"][data-theme="${mode}"]:is(:not([data-preset]):not([data-custom]):not([data-nx-own]), [data-preset="burgundy"])`
+            ? (mode === 'dark'
+                ? 'html[data-front="next"][data-theme="dark"]:is(:not([data-preset]):not([data-custom]), [data-preset="burgundy"])'
+                : 'html[data-front="next"][data-theme="light"]:is(:not([data-preset]):not([data-custom]):not([data-nx-own]), [data-preset="burgundy"])')
             : `html[data-front="next"][data-theme="${mode}"][data-preset="${preset}"]`,
         ]),
   ];

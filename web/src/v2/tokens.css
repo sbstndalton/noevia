@@ -2924,8 +2924,7 @@ html[data-front="next"] {
     --nx-start: 118px;
   }
 }
-html[data-front="next"][data-theme="dark"][data-preset="slate"],
-html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="slate"] {
+html[data-front="next"][data-theme="dark"][data-preset="slate"] {
   --surface: #16282e;
   --elevated: #1e3138;
   --black-surface: #16282e;
@@ -2946,27 +2945,44 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="slate"] {
   --nx-bubble: var(--bubble);
   --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
 }
-html[data-front="next"][data-theme="dark"]:is(:not([data-preset]):not([data-custom]):not([data-nx-own]), [data-preset="burgundy"]),
+html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="slate"] {
+  --surface: #16282e;
+  --elevated: #1e3138;
+  --bubble: #345a67;
+  --text: #eff4f6;
+  --accent: #93c7da;
+  --nx-logo-0: #f1f8fa;
+  --nx-logo-1: #b5d9e6;
+  --nx-logo-2: #6fa3b6;
+  --nx-logo-3: #3f6b7b;
+  --nx-base: color-mix(in srgb, #16282e 46%, #000000);
+  --nx-c1: color-mix(in srgb, var(--nx-base) 48%, transparent);
+  --nx-c2: color-mix(in srgb, var(--nx-base) 68%, transparent);
+  --nx-rim: color-mix(in srgb, #b5d9e6 15%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #345a67 26%, transparent), color-mix(in srgb, #16282e 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #294650 44%, transparent), color-mix(in srgb, #1e3138 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #93c7da 15%, transparent), transparent), color-mix(in srgb, #345a67 84%, transparent);
+}
+html[data-front="next"][data-theme="dark"]:is(:not([data-preset]):not([data-custom]), [data-preset="burgundy"]) {
+  --nx-go: color-mix(in srgb, var(--accent) 74%, #000000);
+}
 html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="burgundy"] {
   --surface: #290c13;
   --elevated: #34131a;
-  --black-surface: #290c13;
-  --black-elevated: #34131a;
-  --border: #5d2b36;
-  --border-strong: #956e75;
   --bubble: #68132d;
   --text: #f7f2f3;
-  --text-muted: #cbb8bb;
-  --text-subtle: #b19d9f;
   --accent: #df7b90;
-  --accent-fg: #15090b;
   --nx-logo-0: #fdf3f1;
   --nx-logo-1: #f2b9c1;
   --nx-logo-2: #c9697f;
   --nx-logo-3: #8a3a4e;
-  --nx-base: color-mix(in srgb, var(--surface) 46%, #000000);
-  --nx-bubble: var(--bubble);
-  --nx-go: color-mix(in srgb, var(--accent) 74%, #000000);
+  --nx-base: color-mix(in srgb, #290c13 46%, #000000);
+  --nx-c1: color-mix(in srgb, var(--nx-base) 48%, transparent);
+  --nx-c2: color-mix(in srgb, var(--nx-base) 68%, transparent);
+  --nx-rim: color-mix(in srgb, #f2b9c1 14%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, #68132d 26%, transparent), color-mix(in srgb, #290c13 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, #4b1322 44%, transparent), color-mix(in srgb, #34131a 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, #df7b90 15%, transparent), transparent), color-mix(in srgb, #68132d 84%, transparent);
 }
 /* Eight optional /next glass palettes (dark): each tuned by eye for base, panes, bubble, chips, edge light, glow and logo.
    Yellow (--warning), green (--success), red (--danger) and the Allow card stay untouched in every palette. */
@@ -3182,22 +3198,23 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="matcha"] {
 html[data-front="next"][data-nx-own="on"]:root:root,
 html[data-front="next"] .nx-swatch[data-nx-own="on"] {
   color-scheme: dark;
-  --surface: color-mix(in srgb, var(--nx-own, #2f7d5b) 20%, #000000);
-  --elevated: color-mix(in srgb, var(--nx-own, #2f7d5b) 25%, #000000);
-  --black-surface: color-mix(in srgb, var(--nx-own, #2f7d5b) 20%, #000000);
-  --black-elevated: color-mix(in srgb, var(--nx-own, #2f7d5b) 25%, #000000);
-  --border: color-mix(in srgb, var(--nx-own, #2f7d5b) 46%, #111111);
-  --border-strong: color-mix(in srgb, var(--nx-own, #2f7d5b) 52%, #666666);
-  --bubble: color-mix(in srgb, var(--nx-own, #2f7d5b) 32%, #000000);
+  --nx-own: #2f7d5b;
+  --surface: color-mix(in srgb, var(--nx-own) 20%, #000000);
+  --elevated: color-mix(in srgb, var(--nx-own) 25%, #000000);
+  --black-surface: color-mix(in srgb, var(--nx-own) 20%, #000000);
+  --black-elevated: color-mix(in srgb, var(--nx-own) 25%, #000000);
+  --border: color-mix(in srgb, var(--nx-own) 46%, #111111);
+  --border-strong: color-mix(in srgb, var(--nx-own) 52%, #666666);
+  --bubble: color-mix(in srgb, var(--nx-own) 32%, #000000);
   --text: #f7f2f3;
   --text-muted: #cbb8bb;
   --text-subtle: #b19d9f;
-  --accent: color-mix(in srgb, var(--nx-own, #2f7d5b) 55%, #ffffff);
+  --accent: color-mix(in srgb, var(--nx-own) 55%, #ffffff);
   --accent-fg: #0b0b0b;
-  --nx-logo-0: color-mix(in srgb, var(--nx-own, #2f7d5b) 12%, #ffffff);
-  --nx-logo-1: color-mix(in srgb, var(--nx-own, #2f7d5b) 42%, #ffffff);
-  --nx-logo-2: color-mix(in srgb, var(--nx-own, #2f7d5b) 72%, #ffffff);
-  --nx-logo-3: color-mix(in srgb, var(--nx-own, #2f7d5b) 70%, #222222);
+  --nx-logo-0: color-mix(in srgb, var(--nx-own) 12%, #ffffff);
+  --nx-logo-1: color-mix(in srgb, var(--nx-own) 42%, #ffffff);
+  --nx-logo-2: color-mix(in srgb, var(--nx-own) 72%, #ffffff);
+  --nx-logo-3: color-mix(in srgb, var(--nx-own) 70%, #222222);
   --nx-base: color-mix(in srgb, var(--surface) 46%, #000000);
   --nx-bubble: var(--bubble);
   --nx-rim: color-mix(in srgb, color-mix(in srgb, var(--accent) 45%, #ffffff) 13%, transparent);
@@ -3225,8 +3242,7 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) {
   --nx-mark-glow-ready: none;
   --nx-badge-glow: none;
 }
-html[data-front="next"][data-theme="light"],
-html[data-front="next"] .nx-swatch[data-theme="light"] {
+html[data-front="next"][data-theme="light"] {
   --nx-logo-0: #5a1026;
   --nx-logo-1: #881f38;
   --nx-logo-2: #b04a63;
@@ -3255,6 +3271,16 @@ html[data-front="next"] .nx-swatch[data-theme="light"] {
   --nx-filter-pane: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
   --nx-filter-top: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
   --nx-filter-cap: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
+}
+html[data-front="next"] .nx-swatch[data-theme="light"] {
+  --nx-base: #ffffff;
+  --nx-hi: #ffffff;
+  --nx-c1: color-mix(in srgb, #ffffff 48%, transparent);
+  --nx-c2: color-mix(in srgb, #ffffff 68%, transparent);
+  --nx-rim: color-mix(in srgb, var(--accent) 16%, transparent);
+  --nx-card: linear-gradient(180deg, rgba(255, 255, 255, 0.66), color-mix(in srgb, var(--surface) 44%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, rgba(255, 255, 255, 0.7), color-mix(in srgb, var(--surface) 72%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-me: color-mix(in srgb, var(--bubble) 88%, transparent);
 }
 html[data-front="next"][data-theme="light"]:is(:not([data-preset]):not([data-custom]):not([data-nx-own]), [data-preset="burgundy"]),
 html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="burgundy"] {
@@ -3353,6 +3379,8 @@ html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="matcha"] {
 }
 /* Mini real-app preview tiles in /next's colour chooser: glass card, message bubble, pane bar and constellation dots. */
 html[data-front="next"] .nx-swatch {
+  --nx-c1: color-mix(in srgb, var(--nx-base) 48%, transparent);
+  --nx-c2: color-mix(in srgb, var(--nx-base) 68%, transparent);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -3437,6 +3465,14 @@ html[data-front="next"] .nx-own-pill {
 html[data-front="next"] .nx-own-pill[data-active="true"] {
   outline: 2px solid var(--mini-ring);
   outline-offset: 2px;
+}
+html[data-front="next"] .nx-own-mini.nx-swatch {
+  height: 32px;
+  width: 42px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  outline: 0;
 }
 html[data-front="next"][data-theme="light"][data-custom] { --nx-bubble: var(--surface); }
 html[data-front="next"][data-custom][data-own-glass] {

@@ -94,7 +94,7 @@ export const THEME_KEY = 'theme', NEXT_THEME_KEY = 'themeNext';
 export const APPEARANCE_KEY = 'appearance', NEXT_APPEARANCE_KEY = 'appearanceNext';
 
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
-export const DEFAULT_NX_OWN = '#2f7d5b';
+export const DEFAULT_NX_OWN = toHex([47, 125, 91])!;
 
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 

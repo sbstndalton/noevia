@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Captures phone screenshots (390x844) of /next Chat and Tasks across every colour (Burgundy, Slate, Paper,
-// Cobalt, Terracotta, Pine, Violet, Espresso, Rose, Graphite, Matcha, and Any color #2f7d5b), plus the chooser,
-// and builds side-by-side comparison grids inside QA_SHOTS.
+// Captures phone screenshots (390x844) of real Novie Chat (with dot sky, glow, user bubble & reply)
+// and Tasks across every /next colour (Burgundy, Slate, Paper, Cobalt, Terracotta, Pine, Violet,
+// Espresso, Rose, Graphite, Matcha, and Any color #2f7d5b), plus the Settings > Appearance chooser,
+// and stitches side-by-side comparison grids inside QA_SHOTS.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,7 +31,7 @@ const COLOURS = [
 async function stub() {
   const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
-    env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_TRY_NEW: '1', QA_NEXT: '1' },
+    env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_NEXT: '1' },
     stdio: 'ignore',
   });
   const base = `http://localhost:${port}`;
@@ -41,9 +42,28 @@ async function stub() {
   throw new Error('stub server did not start');
 }
 
+const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(set ? { set } : {}),
+})).json();
+
+async function passkey(ctx, page, base) {
+  const { key } = await door(base);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  await cdp.send('WebAuthn.addCredential', {
+    authenticatorId,
+    credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 },
+  });
+}
+
 async function waitPaint(page) {
-  await page.waitForTimeout(400);
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.waitForTimeout(600);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
 }
 
 async function stitch(browser, title, items, outFile) {
@@ -76,9 +96,21 @@ async function stitch(browser, title, items, outFile) {
   const chatItems = [];
   const taskItems = [];
   try {
-    await fetch(`${base}/api/auth/login/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) });
+    const at = new Date(Date.now() - 60000).toISOString();
+    await door(base, {
+      history: [
+        { message: 'm_1', at, who: 'him', text: 'Compare two backup plans for the home box.', cut: false, pictures: 0 },
+        { message: 'm_2', at, who: 'novie', text: 'I am checking both against the disks you already have. One clear pick shortly.', cut: false, pictures: 0 },
+      ],
+      tasks: [
+        { id: 't_plan', title: 'Compare two backup plans', state: 'working', area: 'Server', updated_at: at },
+        { id: 't_pic', title: 'Photos for the first listing', state: 'needs', area: 'Shop', question: 'Which picture should come first?', options: ['The dark one', 'The bright one'], updated_at: at },
+        { id: 't_list', title: 'Reading list for the course', state: 'ready', area: 'School', result: 'Five short texts, easiest first.', updated_at: at },
+      ],
+    });
     for (const c of COLOURS) {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: c.theme, isMobile: true, deviceScaleFactor: 1, hasTouch: true, reducedMotion: 'reduce' });
+      if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
       await ctx.addInitScript(({ col }) => {
         localStorage.setItem('noevia.v2.themeNext', JSON.stringify(col.theme));
         localStorage.setItem('noevia.v2.appearanceNext', JSON.stringify({
@@ -95,14 +127,20 @@ async function stitch(browser, title, items, outFile) {
         localStorage.setItem('noevia.v2.movingBackgroundNext', JSON.stringify(true));
       }, { col: c });
       const page = await ctx.newPage();
-      await page.goto(`${base}/next#/agents`, { waitUntil: 'networkidle' });
+      await passkey(ctx, page, base);
+      await page.goto(`${base}/ui-next.html#/agents`);
+      await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
+      if (await page.locator('[data-novie-unlock]').count()) {
+        await page.locator('[data-novie-unlock]').click({ timeout: 5000 }).catch(() => {});
+        await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 }).catch(() => {});
+      }
       await waitPaint(page);
       const chatFile = path.join(OUT, `chat-${c.id}.png`);
       await page.screenshot({ path: chatFile });
       chatItems.push({ label: c.label, file: chatFile });
       console.log(`PASS: captured chat-${c.id}`);
 
-      await page.goto(`${base}/next#/agents/our-tasks`, { waitUntil: 'networkidle' });
+      await page.goto(`${base}/ui-next.html#/agents/our-tasks`);
       await waitPaint(page);
       const taskFile = path.join(OUT, `tasks-${c.id}.png`);
       await page.screenshot({ path: taskFile });
@@ -110,7 +148,7 @@ async function stitch(browser, title, items, outFile) {
       console.log(`PASS: captured tasks-${c.id}`);
 
       if (c.id === 'burgundy') {
-        await page.goto(`${base}/next#/settings/appearance`, { waitUntil: 'networkidle' });
+        await page.goto(`${base}/ui-next.html#/settings/appearance`);
         await waitPaint(page);
         await page.screenshot({ path: path.join(OUT, 'chooser-burgundy.png') });
         console.log('PASS: captured chooser-burgundy');
