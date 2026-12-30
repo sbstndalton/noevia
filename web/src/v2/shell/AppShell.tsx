@@ -254,10 +254,13 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
+  const activeTasks = useActiveTasks();
   const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
+  const codeCount = canOpenCode && activeTasks.loaded && !activeTasks.error ? activeTasks.needsYou : null;
+  const codeUnknown = canOpenCode && activeTasks.error;
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
-    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, last,
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, codeCount, codeUnknown, last,
   };
   // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
@@ -337,7 +340,6 @@ function Shell() {
     setEngineDrawerMounted(true);
     setEngineDrawerOpenState((v) => !v);
   }, []);
-  const activeTasks = useActiveTasks();
   // What the bar, the menu and the header hold is decided in one place, for everybody and both widths (nav-list.ts).
   // The Settings dialog lies over a page: in the one navigation that page is where he still is.
   const beneathDialog = one && settingsDialog;

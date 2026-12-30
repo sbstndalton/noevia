@@ -7,7 +7,6 @@ export const NL_NL_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.nothing": "Niets heeft je nodig",
   "nextTasks.working.one": "Ze is bezig met {count}.",
   "nextTasks.working.other": "Ze is bezig met {count}.",
-  "nextTasks.workingWait": "De rest wacht op zijn beurt.",
   "nextTasks.idle": "Er loopt geen taak.",
   "nextTasks.cantTell": "Nu niet te zeggen",
   "nextTasks.add": "Taak toevoegen",

@@ -41,7 +41,7 @@ test('all tasks: how many need him first and large, the groups in his order, upr
     const rolls = d.q('[data-sky-scroll]'), room = d.q('[data-sky-stage]'); assert.equal(rolls.firstElementChild.firstElementChild, room, 'the planet has the first row'); assert.equal(room.getAttribute('aria-hidden'), 'true'); assert.equal(room.textContent, '');
     assert.deepEqual(d.qa('[data-sky-floor]').map((x) => x.dataset.taskBox), ['new']);
     assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep/); assert.match(d.q('.nx-subtitle').textContent, /No task is running\./);
-    hers.is('Shelf', 'working'); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('.nx-subtitle').textContent, /^She is on 1\. The rest wait their turn\.$/);
+    hers.is('Shelf', 'working'); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('.nx-subtitle').textContent, /^She is on 1\.$/);
     hers.is('Shelf', 'done', { result: 'It stands.' }); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('.nx-subtitle').textContent, /No task is running\./);
     for (const r of d.qa('[data-task]')) { assert.ok(r.querySelector('.nx-mark')); assert.ok(r.querySelector('small').textContent.trim(), 'a word beside each bar'); }
     // What isn't there is left out. That there is no waiting line he hears when he tries a second one, beside the refusal.

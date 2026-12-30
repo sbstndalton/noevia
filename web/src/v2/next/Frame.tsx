@@ -32,13 +32,14 @@ function usePlaceName(): (id: PlaceId) => string {
 }
 /** What stands on a place: its sign, its name, and how many need him. The way back is a sign alone. */
 function Face({ place }: { place: NavPlace }) {
-  const t = useT(), nameOf = usePlaceName(), { id, count = 0 } = place;
+  const t = useT(), nameOf = usePlaceName(), { id, count = 0, unknown } = place;
   if (id === 'back') return <NextIcon name="back" />;
   return (
     <>
       {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NextLogo size={27} /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
       <span>{nameOf(id)}</span>
       {count > 0 && <><span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span><em aria-hidden="true">{formatCount(count)}</em></>}
+      {!count && unknown && <><span className="sr-only">, {t('shell.waiting.unknown')}</span><em aria-hidden="true">?</em></>}
     </>
   );
 }

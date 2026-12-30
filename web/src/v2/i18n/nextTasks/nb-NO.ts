@@ -7,7 +7,6 @@ export const NB_NO_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.nothing": "Ingenting trenger deg",
   "nextTasks.working.one": "Hun jobber med {count}.",
   "nextTasks.working.other": "Hun jobber med {count}.",
-  "nextTasks.workingWait": "Resten venter på tur.",
   "nextTasks.idle": "Ingen oppgave kjører.",
   "nextTasks.cantTell": "Kan ikke si det nå",
   "nextTasks.add": "Legg til en oppgave",

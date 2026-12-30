@@ -7,7 +7,6 @@ export const SV_SE_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.nothing": "Inget behöver dig",
   "nextTasks.working.one": "Hon jobbar med {count}.",
   "nextTasks.working.other": "Hon jobbar med {count}.",
-  "nextTasks.workingWait": "Resten väntar på sin tur.",
   "nextTasks.idle": "Ingen uppgift körs.",
   "nextTasks.cantTell": "Går inte att säga just nu",
   "nextTasks.add": "Lägg till en uppgift",
