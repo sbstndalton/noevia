@@ -10,7 +10,7 @@ function SelectTrigger({ className, children, ...props }: React.ComponentProps<t
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
-      className={cn('inline-flex h-8 phone:min-h-touch items-center gap-1 rounded-md px-2 text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring', className)}
+      className={cn('inline-flex h-line-8 phone:min-h-touch items-center gap-1 rounded-md px-2 text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring', className)}
       {...props}
     >
       {children}

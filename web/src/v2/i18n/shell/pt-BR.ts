@@ -301,6 +301,8 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endLost": "A conexão caiu, então está com a Novie de novo.",
   "shell.novieComputer.endDiary": "Seu diário foi lido no Noevia, então por enquanto você só pode assistir.",
   "shell.novieComputer.endPasskey": "O computador dela não aceitou essa chave de acesso.",
+  "shell.novieComputer.endHere": "Este aparelho não conseguiu usar sua chave de acesso.",
+  "shell.novieComputer.noPasskeys": "Chaves de acesso não funcionam neste navegador ou aplicativo, então aqui você só pode assistir. Para assumir o controle, abra o Noevia no navegador do aparelho ou em outro aparelho.",
   "shell.novieComputer.endUnable": "Não dá para assumir o controle agora. Assistir ainda funciona.",
   "shell.novieComputer.pasteLong": "É longo demais para colar. No máximo 4.000 caracteres.",
   "shell.novieComputer.pasteNo": "Seu navegador não permite colar aqui. Use o teclado.",
@@ -343,4 +345,6 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.keys": "O que a abre",
   "rail.hers.newKey": "Chave nova",
   "rail.hers.tasks": "Nossas tarefas",
+  "shell.waiting.hers": "Novie pergunta algo a você",
+  "rail.hers.asks": "pergunta algo a você",
 };
