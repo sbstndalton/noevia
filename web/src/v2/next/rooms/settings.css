@@ -206,6 +206,47 @@ html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-s
   box-shadow: var(--nx-edge), var(--nx-drop);
   color: var(--text);
 }
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(button.bg-surface:hover, a.bg-surface:hover) {
+  background: var(--nx-on2);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(section.bg-brand\/10, div.bg-warning\/10, p.bg-warning\/10, div.bg-danger\/10) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface > button {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface > button[aria-checked="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+@media (pointer: coarse) {
+  html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface > button {
+    min-height: var(--tap);
+  }
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) kbd[data-keys] {
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
 html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.border-border, .border-t) {
   border-color: var(--nx-line);
 }
@@ -233,7 +274,7 @@ html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-s
 html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea):focus-visible {
   box-shadow: var(--nx-focus-ring);
 }
-html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button:not([role="switch"], [role="radio"], [role="checkbox"]) {
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button:not([role="switch"], [role="radio"], [role="checkbox"], .bg-surface) {
   border-radius: var(--nx-radius-chip);
 }
 @media (pointer: coarse), (max-width: 767px) {
@@ -252,7 +293,7 @@ html[data-front="next"][data-motion="reduce"] [data-settings-page] .snav button 
   transition: none;
 }
 @media (forced-colors: active) {
-  html[data-front="next"] [data-settings-page] :is(.snav-list .snav-group, .seg, .ap-mode, [data-settings-search]) {
+  html[data-front="next"] [data-settings-page] :is(.snav-list .snav-group, .seg, .ap-mode, [data-settings-search], [role="radiogroup"].bg-surface, kbd[data-keys], output, pre) {
     background-color: Canvas;
     background-image: none;
     box-shadow: none;

@@ -133,7 +133,7 @@ html[data-front="next"] .nxm-ground [data-column="page"] [data-project-chat-row]
   background: var(--nx-on);
 }
 
-/* Inside a Space: page list rows. */
+/* Inside a Space: page list rows and write/preview segmented switch. */
 html[data-front="next"] .nxm-ground [data-column="page"] ul > li > button.bg-surface {
   min-height: var(--tap);
   padding: 12px 14px;
@@ -141,6 +141,50 @@ html[data-front="next"] .nxm-ground [data-column="page"] ul > li > button.bg-sur
 }
 html[data-front="next"] .nxm-ground [data-column="page"] ul > li > button.bg-surface:hover {
   background: var(--nx-on2);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) > button {
+  min-height: 40px;
+  padding-inline: 16px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) > button[aria-pressed="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) > button {
+    min-height: var(--tap);
+  }
+}
+
+/* Inside a Project: drag-drop target, image thumbnails and skill accordion rows. */
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="card"][data-drop="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-focus-ring), var(--nx-drop);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="card"] img.bg-field {
+  border-radius: var(--nx-radius-seg);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-skill] > div > button {
+  padding-inline: 8px;
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-skill] > div > button:hover {
+  background: var(--nx-on);
 }
 
 /* Inside an Assistant: live run panel (interrupt approval cards keep their warning contrast untouched). */
@@ -187,7 +231,7 @@ html[data-front="next"][data-motion="reduce"] .nxm-ground [data-column="page"] .
   transform: none;
 }
 @media (forced-colors: active) {
-  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], textarea.bg-field, div.bg-field, pre.bg-bg) {
+  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], textarea.bg-field, div.bg-field, pre.bg-bg, [role="group"]:has(> button[aria-pressed])) {
     background-color: Canvas;
     background-image: none;
     box-shadow: none;
