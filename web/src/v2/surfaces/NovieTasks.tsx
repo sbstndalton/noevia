@@ -215,7 +215,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
 /** What she says before her question, whole. The question itself stands below, with its buttons. */
 const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUESTION:'); return (at < 0 ? text : text.slice(0, at)).trim(); };
 /** This line is the question she asks now, with everything she offers. An older one of hers, or a talk that couldn't be read since, is not. */
-const holds = (l: TaskLine | undefined, task: Task): boolean => l?.who === 'novie' && asksNow(task) && !!task.question && l.text.includes(`TASK-QUESTION: ${task.question}`) && task.choices.every((c) => l.text.includes(`\n- ${c}`));
+const holds = (l: TaskLine | undefined, task: Task): boolean => l?.who === 'novie' && asksNow(task) && !!task.question && ['TASK-QUESTION:', task.question, ...task.choices].every((x) => l.text.includes(x));
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
 function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
