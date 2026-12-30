@@ -61,9 +61,7 @@ pub struct PlainLine<const MOST: usize>(String);
 impl<const MOST: usize> TryFrom<String> for PlainLine<MOST> {
     type Error = &'static str;
     fn try_from(v: String) -> Result<Self, Self::Error> {
-        let good = visible(&v)
-            && v.chars().count() <= MOST
-            && !v.chars().any(is_disallowed_char);
+        let good = visible(&v) && v.chars().count() <= MOST && !v.chars().any(is_disallowed_char);
         good.then_some(PlainLine(v)).ok_or("bad plain line")
     }
 }
@@ -303,7 +301,10 @@ impl From<ListItems> for Vec<ListItem> {
 
 /// Checked list of item texts inside `last` (up to 200 each).
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(try_from = "Vec<PlainLine<MAX_ITEM_TEXT>>", into = "Vec<PlainLine<MAX_ITEM_TEXT>>")]
+#[serde(
+    try_from = "Vec<PlainLine<MAX_ITEM_TEXT>>",
+    into = "Vec<PlainLine<MAX_ITEM_TEXT>>"
+)]
 pub struct LastLines(Vec<PlainLine<MAX_ITEM_TEXT>>);
 
 impl TryFrom<Vec<PlainLine<MAX_ITEM_TEXT>>> for LastLines {
@@ -339,7 +340,10 @@ pub struct ThingValue(ListItems);
 
 /// Checked flat `values` map (names `[a-z][a-z0-9_]{0,31}`, up to 200 entries).
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(try_from = "BTreeMap<VarName, ThingValue>", into = "BTreeMap<VarName, ThingValue>")]
+#[serde(
+    try_from = "BTreeMap<VarName, ThingValue>",
+    into = "BTreeMap<VarName, ThingValue>"
+)]
 pub struct Values(BTreeMap<VarName, ThingValue>);
 
 impl TryFrom<BTreeMap<VarName, ThingValue>> for Values {
@@ -443,8 +447,7 @@ fn check_snapshot(raw: RawSnapshot) -> Result<CheckedThing, Refusal> {
         return Err(Refusal::code(Code::BadThing));
     }
     let (look, values) = validate_thing(raw.look, raw.values)?;
-    let last: Last =
-        serde_json::from_value(raw.last).map_err(|_| Refusal::code(Code::BadThing))?;
+    let last: Last = serde_json::from_value(raw.last).map_err(|_| Refusal::code(Code::BadThing))?;
     Ok(CheckedThing {
         thing: raw.thing,
         rev: raw.rev,
@@ -782,9 +785,8 @@ mod tests {
         let values = json!({
             "todo": [{"text": hostile, "done": false}]
         });
-        let (checked_look, checked_values) = validate_thing(look, values)
-            .map_err(|e| e.word())
-            .unwrap();
+        let (checked_look, checked_values) =
+            validate_thing(look, values).map_err(|e| e.word()).unwrap();
         assert_eq!(String::from(checked_look.title), hostile);
         let map: BTreeMap<VarName, ThingValue> = checked_values.into();
         assert_eq!(map.len(), 1);
@@ -815,7 +817,8 @@ mod tests {
         );
 
         // Unknown fields on look, part, item, and last are refused.
-        let extra_look = json!({"title": "A", "parts": [{"kind": "list", "name": "a"}], "css": "body{}"});
+        let extra_look =
+            json!({"title": "A", "parts": [{"kind": "list", "name": "a"}], "css": "body{}"});
         assert_eq!(
             bad(validate_thing(extra_look, json!({"a": []}))),
             Some("bad_thing")
@@ -888,7 +891,14 @@ mod tests {
         assert_eq!(bad(validate_thing(big_look, big_values)), Some("bad_thing"));
 
         // Bad variable names
-        for bad_name in ["", "1abc", "Upper", "with-dash", "with space", &"a".repeat(33)] {
+        for bad_name in [
+            "",
+            "1abc",
+            "Upper",
+            "with-dash",
+            "with space",
+            &"a".repeat(33),
+        ] {
             let mut m = serde_json::Map::new();
             m.insert(bad_name.into(), json!([]));
             assert_eq!(
@@ -909,9 +919,15 @@ mod tests {
         assert_eq!(bad(validate_look(dup_list)), Some("bad_thing"));
 
         // Mismatch between look.parts and values keys
-        assert_eq!(bad(validate_thing(sample_look(), json!({}))), Some("bad_thing"));
         assert_eq!(
-            bad(validate_thing(sample_look(), json!({"items": [], "extra": []}))),
+            bad(validate_thing(sample_look(), json!({}))),
+            Some("bad_thing")
+        );
+        assert_eq!(
+            bad(validate_thing(
+                sample_look(),
+                json!({"items": [], "extra": []})
+            )),
             Some("bad_thing")
         );
 
@@ -1024,15 +1040,31 @@ mod tests {
     /// What a page is told of a mark, and that no word of hers costs him the list.
     #[test]
     fn a_mark_is_his_hers_or_unknown_and_together_has_none() {
-        let told = |whose: Value| json!(list(json!([{"text": "Lamp", "done": false, "whose": whose}])))["items"][0].clone();
+        let told = |whose: Value| {
+            json!(list(
+                json!([{"text": "Lamp", "done": false, "whose": whose}])
+            ))["items"][0]
+                .clone()
+        };
         assert_eq!(told(json!("him"))["whose"], "him");
         assert_eq!(told(json!("her"))["whose"], "her");
         assert_eq!(told(json!("both")), json!({"text": "Lamp", "done": false}));
-        for odd in [json!("them"), json!("Him"), json!(""), json!(null), json!(7), json!(["him"]), json!({"a": "him"})] {
+        for odd in [
+            json!("them"),
+            json!("Him"),
+            json!(""),
+            json!(null),
+            json!(7),
+            json!(["him"]),
+            json!({"a": "him"}),
+        ] {
             assert_eq!(told(odd.clone())["whose"], "unknown", "{odd}");
         }
         // An old list is told as it always was.
-        assert_eq!(json!(list(sample_values()["items"].clone())), sample_values());
+        assert_eq!(
+            json!(list(sample_values()["items"].clone())),
+            sample_values()
+        );
     }
 
     #[test]
@@ -1080,27 +1112,76 @@ mod tests {
             v[1]["done"] = json!(true);
         })
         .unwrap();
-        let marks: Vec<_> = kept["items"].as_array().unwrap().iter().map(|i| i["whose"].clone()).collect();
-        assert_eq!(marks, [json!(null), json!("him"), json!("her"), json!({"of": "them"})]);
+        let marks: Vec<_> = kept["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["whose"].clone())
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                json!(null),
+                json!("him"),
+                json!("her"),
+                json!({"of": "them"})
+            ]
+        );
 
         type Edit = Box<dyn Fn(&mut Vec<Value>)>;
         let refused: Vec<(&str, Edit)> = vec![
             ("ticks hers", Box::new(|v| v[2]["done"] = json!(true))),
-            ("unticks an unknown one", Box::new(|v| v[3]["done"] = json!(false))),
-            ("says hers is his, and ticks it", Box::new(|v| { v[2]["whose"] = json!("him"); v[2]["done"] = json!(true); })),
-            ("leaves her mark out, and ticks it", Box::new(|v| { v[2].as_object_mut().unwrap().remove("whose"); v[2]["done"] = json!(true); })),
-            ("makes a common one his", Box::new(|v| v[0]["whose"] = json!("him"))),
+            (
+                "unticks an unknown one",
+                Box::new(|v| v[3]["done"] = json!(false)),
+            ),
+            (
+                "says hers is his, and ticks it",
+                Box::new(|v| {
+                    v[2]["whose"] = json!("him");
+                    v[2]["done"] = json!(true);
+                }),
+            ),
+            (
+                "leaves her mark out, and ticks it",
+                Box::new(|v| {
+                    v[2].as_object_mut().unwrap().remove("whose");
+                    v[2]["done"] = json!(true);
+                }),
+            ),
+            (
+                "makes a common one his",
+                Box::new(|v| v[0]["whose"] = json!("him")),
+            ),
             ("gives his away", Box::new(|v| v[1]["whose"] = json!("her"))),
-            ("adds one for her", Box::new(|v| v.push(json!({"text": "X", "done": false, "whose": "her"})))),
-            ("adds one with an unknown mark", Box::new(|v| v.push(json!({"text": "X", "done": false, "whose": "x"})))),
+            (
+                "adds one for her",
+                Box::new(|v| v.push(json!({"text": "X", "done": false, "whose": "her"}))),
+            ),
+            (
+                "adds one with an unknown mark",
+                Box::new(|v| v.push(json!({"text": "X", "done": false, "whose": "x"}))),
+            ),
             ("rewrites one", Box::new(|v| v[0]["text"] = json!("Else"))),
-            ("takes one away", Box::new(|v| { v.pop(); })),
+            (
+                "takes one away",
+                Box::new(|v| {
+                    v.pop();
+                }),
+            ),
         ];
         for (what, edit) in refused {
             assert_eq!(change(&*edit).err(), Some("bad_thing"), "{what}");
         }
-        let other = validate_values(json!({"other": []})).map_err(|e| e.word()).unwrap();
-        assert_eq!(his_change(&list(now.clone()), other).map_err(|e| e.word()).err(), Some("bad_thing"));
+        let other = validate_values(json!({"other": []}))
+            .map_err(|e| e.word())
+            .unwrap();
+        assert_eq!(
+            his_change(&list(now.clone()), other)
+                .map_err(|e| e.word())
+                .err(),
+            Some("bad_thing")
+        );
     }
 
     #[test]

@@ -3624,11 +3624,31 @@ async fn her_private_time_cannot_be_told_from_none() {
             lines(3),
         ),
         ("a round without words", with(3, 1, mute(0, 1)), lines(3)),
-        ("the last of all without words", with(3, 3, mute(2, 2)), lines(3)),
-        ("in the middle of a page without words", with(250, 50, mute(49, 3)), lines(250)),
-        ("where a page ends without words", with(250, 100, mute(99, 2)), lines(250)),
-        ("only one without words behind a full page", with(100, 100, mute(99, 1)), lines(100)),
-        ("more than a page without words", with(150, 40, mute(39, 230)), lines(150)),
+        (
+            "the last of all without words",
+            with(3, 3, mute(2, 2)),
+            lines(3),
+        ),
+        (
+            "in the middle of a page without words",
+            with(250, 50, mute(49, 3)),
+            lines(250),
+        ),
+        (
+            "where a page ends without words",
+            with(250, 100, mute(99, 2)),
+            lines(250),
+        ),
+        (
+            "only one without words behind a full page",
+            with(100, 100, mute(99, 1)),
+            lines(100),
+        ),
+        (
+            "more than a page without words",
+            with(150, 40, mute(39, 230)),
+            lines(150),
+        ),
         ("nothing but rounds without words", mute(1, 130), vec![]),
         ("blank words are none", with(3, 1, blank), lines(3)),
         (
