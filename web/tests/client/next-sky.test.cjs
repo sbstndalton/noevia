@@ -640,7 +640,7 @@ test('behind what she made stands the paper boat, still, and it isn\'t the one t
   const { boat, sleep, rest } = parts.PICTURES; assert.ok(parts.sound(boat)); assert.equal(boat.move, undefined); assert.equal(skyBehind.resolveSkyPicture('boat', rest, true), boat); assert.equal(skyBehind.resolveSkyPicture('boat', rest, false), rest, 'nobody can tell: the last one stays');
   const low = (p) => p.dots.filter((d) => d.v > 0.6).length; assert.ok(low(sleep) > 200, `water under the one asleep: ${low(sleep)}`); assert.ok(low(boat) < 20, `none here: ${low(boat)}`);
   assert.notDeepEqual(boat.dots, rest.dots); assert.ok(boat.dots.every((d) => d.v > -0.75 && Math.abs(d.u) < 1.25), 'it fits');
-  assert.match(read('next/menu/index.tsx'), /props\.page === 'made' \? 'boat' : null/);
+  assert.match(read('next/menu/index.tsx'), /page === 'made' \? 'boat' : page === 'search' \? 'look' : null/);
 });
 test('behind the other pages of her menu stands what she is doing, as the header says it, else the sun; never the moon, whatever stood there before', async () => {
   const { behindHer } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
@@ -654,6 +654,29 @@ test('behind the other pages of her menu stands what she is doing, as the header
   for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
   assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
-  const page = read('next/menu/index.tsx'); assert.match(page, /<Sky picture=\{own \?\? her\.picture\} works=\{!own && her\.works\} calm=\{!own && !!her\.between\} \/>/); assert.doesNotMatch(page, /'last'|'moon'/);
+  const page = read('next/menu/index.tsx'); assert.match(page, /<Sky picture=\{own \?\? her\.picture\} works=\{works\} calm=\{!own && !!her\.between\} \/>/); assert.doesNotMatch(page, /'last'|'moon'/);
   assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;/);
+});
+
+test('every next page maps to its own picture: search shows the magnifying glass, made the boat, code its lines, diary the moon with no lights, tasks the planet', async () => {
+  const { menuPicture } = await server.ssrLoadModule('/src/v2/next/menu/index.tsx');
+  assert.equal(menuPicture('search'), 'look');
+  assert.equal(menuPicture('made'), 'boat');
+  assert.equal(menuPicture('code'), 'code');
+  assert.equal(menuPicture('channels'), null);
+  assert.equal(menuPicture('earlier'), null);
+  assert.equal(menuPicture('opens'), null);
+  assert.ok(parts.sound(parts.PICTURES.look));
+  assert.ok(parts.sound(parts.PICTURES.boat));
+  assert.ok(parts.sound(parts.PICTURES.code));
+  assert.ok(parts.sound(parts.PICTURES.planet));
+  assert.deepEqual(parts.PICTURES.look.line, [12, 0.5, 0.7]);
+  assert.deepEqual(parts.PICTURES.boat.line, [12, 0.5, 0.7]);
+  assert.deepEqual(parts.PICTURES.code.line, [0, 0.5, 1]);
+  assert.deepEqual(parts.PICTURES.planet.line, [4, 0.5, 0.9]);
+  assert.deepEqual(parts.MOON_LINE, [20, 0.74, 0.6]);
+  assert.match(read('next/tasks/NextTasks.tsx'), /<Sky picture="planet"/);
+  assert.match(read('next/diary/index.tsx'), /<Sky picture="moon"/);
+  assert.match(read('next/menu/screen/index.tsx'), /<Sky picture="last"/);
+  assert.deepEqual(skyBehind.resolveSkyTasks('moon', [{ id: 'a', state: 'working' }], [{ id: 'b', state: 'needs' }], true), []);
 });
