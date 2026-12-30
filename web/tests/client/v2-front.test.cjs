@@ -412,3 +412,9 @@ test('her screen while he watches: under her picture stand the two ways on, to t
   });
   await app({ next: false, hash: '#/workspace/novie-computer' }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-screen-back], [data-framed]').length, 0, 'today\'s page has neither'); });
 });
+
+test('the message box stands on Her screen and What she made, and on no other page of the menu; never in today\'s', async () => {
+  for (const hash of ['#/workspace/novie-computer', '#/agents/more/made']) await app({ hash }, async (d) => { await d.waitFor(() => d.q('[data-next-foot] [data-novie-box]'), { what: `the box at ${hash}` }); assert.equal(d.qa('[data-novie-box]').length, 1); });
+  for (const hash of ['#/agents/more/search', '#/agents/more/opens', '#/agents/more/earlier']) await app({ hash }, async (d) => { await d.settle(300); assert.equal(d.q('[data-next-foot]'), null, hash); });
+  await app({ next: false, hash: '#/workspace/novie-computer' }, async (d) => { await d.settle(300); assert.equal(d.q('[data-next-foot]'), null); });
+});

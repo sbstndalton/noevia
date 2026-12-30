@@ -20,6 +20,7 @@ export const EN_GB_NEXT = {
   "next.unknown": "Can’t tell right now",
   "next.starting": "Starting…",
   "next.screen.back": "Back to our talk",
+  "next.foot.sent": "Sent. Her answer comes in our talk",
   "next.her.locked": "Locked",
   "next.her.away": "Can’t be reached right now",
   "next.her.asks": "Asks you something",

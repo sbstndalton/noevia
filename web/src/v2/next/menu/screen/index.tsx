@@ -8,6 +8,7 @@ import '../../../i18n/shell';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { RemoteDesktop, useRemoteBrowserEnabled } from '../../../surfaces/Agents';
 import { NovieComputer } from '../../../surfaces/NovieComputer';
+import { HerFoot } from '../../chat/HerFoot';
 import { NextHead } from '../../Head';
 import { Sky } from '../../Sky';
 import { SkyRoom } from '../../sky-room';
@@ -27,7 +28,7 @@ export function NextOldBrowser() {
 /** `there`: her computer answers. Without it the page says so, and the way back to her is there. */
 export function NextScreen({ there }: { there: boolean }) {
   const t = useT();
-  if (there) return <><NextHead title={t('next.menu.screen')} /><NovieComputer framed back={t('next.screen.back')} /></>;
+  if (there) return <><NextHead title={t('next.menu.screen')} /><NovieComputer framed back={t('next.screen.back')} /><HerFoot /></>;
   return (
     <div className="nxm-ground"><Sky picture="last" /><SkyRoom.Provider value>
       <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page">

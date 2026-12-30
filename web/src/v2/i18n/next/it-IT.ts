@@ -21,6 +21,7 @@ export const IT_IT_NEXT: Record<NextKey, string> = {
   "next.unknown": "Al momento non si sa",
   "next.starting": "Avvio in corso…",
   "next.screen.back": "Torna alla nostra conversazione",
+  "next.foot.sent": "Inviato. La sua risposta arriva nella nostra conversazione",
   "next.her.locked": "Bloccata",
   "next.her.away": "Non raggiungibile al momento",
   "next.her.asks": "Ti chiede qualcosa",
