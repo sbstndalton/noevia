@@ -226,6 +226,21 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     }
     check(shapes[0] === shapes[1], 'off: the rest of the page is the same with and without it', shapes.map((s) => s.length));
   };
+  /** Two points drawn for one of the page, and three, on a screen that has three: the same picture at its true size, and what one costs on a processor slowed down four times. */
+  const sharp = async () => {
+    for (const points of [2, 3]) {
+      let changed = 0;
+      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(2,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
+      try {
+        await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(3000); await it.shot('book');
+        const has = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); return [c.width / c.getBoundingClientRect().width, c.width * c.height * 4 / 1e6]; }); check(changed === 1 && Math.abs(has[0] - points) < 0.02, `sharp: ${points} points drawn for each`, [changed, has]);
+        await page.evaluate(() => { window.cost = []; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => raf((t) => { const n = window.qa.pictures, from = performance.now(); f(t); if (window.qa.pictures > n) window.cost.push(performance.now() - from); }); });
+        if (!WEBKIT) await (await it.ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 4 });
+        await wait(1500); await page.evaluate(() => { window.cost = []; window.from = window.qa.pictures; }); await wait(15_000); const [cost, n] = await page.evaluate(() => [window.cost.sort((x, y) => x - y), window.qa.pictures - window.from]);
+        console.log(`     sharp: ${points} points: ${(n / 15).toFixed(1)} pictures in a second, ${cost[cost.length >> 1]?.toFixed(1)} ms each in the middle, ${cost[Math.floor(cost.length * 0.95)]?.toFixed(1)} ms at most for 95 of 100, ${has[1].toFixed(1)} MB`);
+      } finally { await it.end(); }
+    }
+  };
   /** Without a reload: this mark would be gone. */
   const switching = async () => {
     const it = await open(PHONE, { on: false }), { page } = it, there = () => page.locator('[data-moving-background]').count();
@@ -310,6 +325,9 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(PHONE), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, iphone, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
+  // QA_PART=still: only what doesn't depend on where the picture stands.
+  if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
+  else if (!WEBKIT) jobs.push(sharp);
   const left = jobs.entries();
   await Promise.all(Array.from({ length: Number(process.env.QA_AT_ONCE || 4) }, async () => { for (const [i, job] of left) await job().catch((e) => check(false, `job ${i}: ${String(e).split('\n')[0]}`)); }));
   await browser.close();
