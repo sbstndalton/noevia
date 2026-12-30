@@ -271,6 +271,18 @@ test('a project deleted from its own page leaves the focus on New project in the
   });
 });
 
+test('while somebody knows a better place, the page itself never takes the focus, not even for a moment', async () => {
+  await withDom(server, {}, async (d) => {
+    const { focusAfterRemoval } = await d.ssr('/src/v2/lib/focus-return.ts'), n = await nested(d), card = d.w.document.createElement('div'), page = [];
+    d.w.document.body.append(card); d.w.document.addEventListener('focusin', (e) => { if (e.target.matches('main, h1')) page.push(e.target.tagName); });
+    // The question closes, the button it came from is gone, and what is deleted is still on the page.
+    await n.open(); await n.ask(); await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60);
+    focusAfterRemoval(card, () => d.q('#box')); await n.shut();
+    assert.deepEqual([page, at(d)], [[], d.w.document.body], 'it waits for the better place');
+    card.remove(); await n.comes('the better place', () => d.q('#box')); assert.deepEqual(page, []);
+  });
+});
+
 test('focus he has put somewhere himself is not taken away', async () => {
   await withDom(server, {}, async (d) => {
     const { focusAfterRemoval } = await d.ssr('/src/v2/lib/focus-return.ts');
