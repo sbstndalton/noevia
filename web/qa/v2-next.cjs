@@ -47,6 +47,16 @@ async function open(browser, base, size, focus = true) {
   return { ctx, page };
 }
 
+/** The lights of tasks that need him, as anybody sees them: yellow in the dots, each with its tail as one. */
+const yellows = (page) => page.evaluate(() => {
+  const c = document.querySelector('canvas[data-dots="back"]'); if (!c || !c.width) return null;
+  const k = c.width / c.getBoundingClientRect().width, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, at = [];
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) at.push([(i / 4 % c.width) / k, Math.floor(i / 4 / c.width) / k]);
+  const groups = [];
+  for (const p of at) { const near = groups.filter((g) => g.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 14)); const one = [p, ...near.flat()]; for (const g of near) groups.splice(groups.indexOf(g), 1); groups.push(one); }
+  return groups.map((g) => ({ x: Math.round(g.reduce((s, p) => s + p[0], 0) / g.length), y: Math.round(g.reduce((s, p) => s + p[1], 0) / g.length), n: g.length }));
+});
+
 /** What anybody can see of the frame as it stands. */
 const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
@@ -182,6 +192,13 @@ async function walk(browser, size) {
       const three = await ctx.newPage(); await three.goto(`${base}/next#/workspace/novie-computer`); await three.locator('[data-next-place="back"]').waitFor({ timeout: 15000 }); await three.waitForTimeout(900);
       if (how === 'bar') await three.locator('[data-next-place="back"]').tap(); else await three.goBack(); await three.waitForTimeout(900);
       check(await three.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: straight to her screen, and ${how === 'bar' ? 'Back' : 'the phone\'s back'} leads to the Diary`, await three.evaluate(() => location.pathname + location.hash)); await three.close();
+    }
+    // Two tasks need him: two yellow lights on Chat, though nobody has opened Tasks in this tab, and on what her menu opens. None in the Diary.
+    await door(base, { tasks: [['add', 'Frost plan'], ['asks', 'Frost plan', 'Which plant comes in first?', ['The lemon', 'The fig']], ['add', 'Old photos'], ['asks', 'Old photos', 'By year or by place?', ['By year', 'By place']]] });
+    await page.goto('about:blank'); await page.goto(`${base}/next#/agents`); await page.locator('[data-novie-said]').first().waitFor({ timeout: 20000 });
+    for (const [id, hash, n] of [['Chat', '#/agents', 2], ['What she made', '#/agents/more/made', 2], ['the Diary', '#/diary', 0], ['Chat again', '#/agents', 2]]) {
+      await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(2600); const seen = await yellows(page);
+      check(seen?.length === n, `${at}: two tasks need him, ${n} yellow lights: ${id}`, seen); await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
     }
     // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
     const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });

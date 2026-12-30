@@ -9,13 +9,18 @@ import { NextEarlierPage } from './earlier';
 import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
 import type { MenuPage } from './pages';
+import { Sky } from '../Sky';
 import { OpensHer } from './opens/OpensHer';
 import './menu.css';
 
 export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
 
-/** `rest`: what stands after the page's name in the address. */
-export function NextMenuPage({ page, rest }: { page: MenuPage; rest: readonly string[] }) {
+/** Behind these pages the picture goes on that was there before, with the lights of her tasks. `rest`: what stands after the page's name in the address. */
+export function NextMenuPage(props: { page: MenuPage; rest: readonly string[] }) {
+  return <div className="nxm-ground"><Sky picture={props.page === 'code' ? 'code' : 'last'} /><Page {...props} /></div>;
+}
+
+function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {
   const t = useT();
   if (page === 'code') return <NextCodePage />;
   if (page === 'search') return <NextSearchPage />;
