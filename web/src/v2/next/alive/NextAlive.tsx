@@ -149,7 +149,7 @@ export function NextAlive() {
       glideRaf = requestAnimationFrame(() => {
         glideRaf = 0;
         const ws = document.querySelector('.nxt-ws');
-        if (!ws || hasApprovalGuard(ws)) return;
+        if (!ws || hasApprovalGuard(ws)) { lastTaskSnap = new Map(); return; } // older places would be wrong ones later
         if (lastTaskSnap.size > 0) {
           glideTo(ws, lastTaskSnap, false, false);
         }

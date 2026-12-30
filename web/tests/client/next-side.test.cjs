@@ -209,3 +209,13 @@ test('WCAG contrast math validates >= 7:1 body and >= 4.5:1 notes over brightest
     assert.ok(lNote >= 4.5, `light/${preset} note ${lNote.toFixed(2)} < 4.5`);
   }
 });
+
+test('a question over Settings lies over the side bar, and her screen keeps the room once he has it', () => {
+  const read = (f) => fs.readFileSync(path.resolve(__dirname, '../../src/v2', f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const raised = [...read('tokens.css').matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((r) => /\[data-next-side\]\s*$/.test(r[1]) && /pointer-events: auto|z-index/.test(r[2]));
+  assert.ok(raised.length, 'the bar is raised beside Settings');
+  for (const r of raised) assert.match(r[1], /:not\(:has\(\[data-slot="alert-dialog-content"\], \[data-slot="dialog-content"\]:not\(\[data-settings-modal\]\)\)\)/, r[1].trim());
+  const foot = read('next/chat/foot.css');
+  assert.match(foot, /\.nx-screen-scroll:has\(\.her-screen:is\(\[data-full\], \[data-typing\], \[data-has-it="mine"\]\)\)\) ~ \.nx-foot \{ display: none \}/);
+  assert.match(foot, /max-height: 480px\) \{ [^{]*\.nx-screen-scroll:has\(\.her-screen\)\) ~ \.nx-foot \{ display: none \}/);
+});

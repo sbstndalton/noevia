@@ -248,3 +248,11 @@ test('prefetchNextPages invokes all loaders safely without throwing on failures'
   assert.match(shell, /useSettledRoute\(\{[^}]*\},\s*next\s*&&\s*!overlaid\)/);
   assert.match(shell, /<Later fallback=\{next \? null : undefined\}>/);
 });
+
+test('he has scrolled between two changes of the list: no row glides for it, only what really moved', () => {
+  const scroller = { scrollTop: 0 }, row = (id, at) => { const calls = [], el = { at, calls, dataset: {}, className: 'nxt-row', textContent: id, getAttribute: (k) => (k === 'data-task' ? id : null), matches: () => false, querySelector: () => null, closest: (q) => (q === '.nxt-scroll' ? scroller : null),
+    getBoundingClientRect: () => ({ left: 16, top: el.at - scroller.scrollTop, width: 320, height: 60 }), animate: (frames) => { calls.push(frames); return {}; } }; return el; };
+  const a = row('a', 100), b = row('b', 160), root = { querySelectorAll: () => [a, b] }, before = glide.snapshotBoxes(root);
+  scroller.scrollTop = 200; assert.deepEqual(glide.glideTo(root, before, false, false), { moved: 0, arrived: 0, skipped: 0 });
+  b.at = 220; assert.equal(glide.glideTo(root, before, false, false).moved, 1); assert.equal(a.calls.length, 0); assert.match(b.calls[0][0].transform, /translate\(0px, -60px\)/);
+});
