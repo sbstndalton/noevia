@@ -378,6 +378,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       ];
       for (const [kind, ms] of all) { if (run.stopped) break; await uses(kind, kind, kind, null, ms); }
     }
+    for (const [, kind] of his.matchAll(/#step-([a-z]+)/g)) { if (run.stopped) break; await uses(kind, kind, kind, null, 1500); }
     if (has('tillstop')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // until he stops it
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
