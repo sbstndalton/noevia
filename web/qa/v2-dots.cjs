@@ -258,6 +258,15 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     }
     console.log(`     stays: ${went[true]} px with the dots, ${went[false]} without`); check(Math.abs(went[true] - went[false]) <= 1, 'returns: scrolled while the keyboard was open, he stays there as he does without the dots', seen);
   };
+  /** The talk still scrolls by itself (a swipe, or the way to the end) when the free top is due: it waits until that is over, and stops nothing. */
+  const drifts = async () => {
+    const it = await open(PHONE, { set: { history: Array.from({ length: 12 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
+    try {
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 700; }); await wait(400); await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(300);
+      const said = await page.evaluate(() => new Promise((ok) => { const e = document.querySelector('.nt-scroll'), from = performance.now(); let was = e.scrollTop, most = 0, n = 0; const step = () => { most = Math.max(most, Math.abs(e.scrollTop - was)); if (performance.now() - from > 3400) { ok([n, Math.round(most)]); return; } e.scrollTop += 2; was = e.scrollTop; n += 1; requestAnimationFrame(step); }; step(); }));
+      check(said[0] > 40 && said[1] <= 3, `drifts: ${said[0]} steps of the talk, and nothing jumps while it goes on`, said); await wait(3200); check((await it.look()).free === 243, 'drifts: and once it is quiet the top is free again'); check(!it.wrong.length, 'drifts: no errors', it.wrong);
+    } finally { await it.end(); }
+  };
   /** What stands in the fade at the top doesn't count as seen. And the planted fault: with the strip over the fade taken away it does, or this check would prove nothing. */
   const fades = (size) => async () => {
     const said = {};
@@ -561,8 +570,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, stays, counting(false), off, switching, inARow, ...BROKEN()]
-    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, stays, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
+    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, stays, drifts, counting(false), off, switching, inARow, ...BROKEN()]
+    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, stays, drifts, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
@@ -570,7 +579,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   if (process.env.QA_PART === 'keys') jobs.splice(0, Infinity, question(PHONE, true, '#command'), question(PHONE, true, '#long #command'), question(SMALL, false, '#long #command'), question(SMALL, true, '#command'), question(SMALL, true, '#long #command'));
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
-  if (process.env.QA_PART === 'returns') jobs.splice(0, Infinity, returns, stays, goes('a long talk'), long('dark'));
+  if (process.env.QA_PART === 'returns') jobs.splice(0, Infinity, returns, stays, drifts, goes('a long talk'), long('dark'));
   // How a stroke runs is measured alone: with other pages beside it, it would be their load. QA_PART=stroke: only that.
   const alone = !WEBKIT && (!process.env.QA_PART || process.env.QA_PART === 'stroke'); if (process.env.QA_PART === 'stroke') jobs.splice(0);
   const left = jobs.entries();

@@ -11,6 +11,8 @@ import { measure, Words } from '../lib/dots/words';
 const SHOWN_MS = 1200;
 /** Room comes back only after so much quiet, never under his finger. */
 const QUIET_MS = 2000;
+/** And never while the talk still scrolls. */
+const GOES_ON_MS = 300;
 /** The talk fades over so many px at its top (tokens.css). */
 const FADE = 24;
 /** Where his finger moves no dots: whatever can be pressed or has a ground of its own. */
@@ -37,7 +39,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }), told = useRef<Behind['picture']>('rest');
   if (now) told.current = now.picture;
   const shown = useShown(now ?? { picture: told.current, works: false });
-  const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
+  const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), went = useRef(-Infinity), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
   /** Which words stand at the top of the view while the free top goes or comes: how far they are below its end, less than nothing where he sees some of it. `at`: where the talk stands
@@ -73,7 +75,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
     owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current + STEP;
     if (had.current === null || (want < had.current && !owed.current)) put(want);
-    else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
+    else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current && performance.now() - went.current > GOES_ON_MS) put(want); look.current(); }, QUIET_MS); // a swipe goes on by itself after his finger has left
     it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
   });
   const standing = (): { y: number; room: number } | null => {
@@ -111,15 +113,15 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
-    const scrolls = () => { went = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
     const writes = () => document.documentElement.hasAttribute('data-short-viewport') && !!document.activeElement?.matches('input, textarea, [contenteditable="true"]');
     const ground = (x: number, y: number): boolean => { if (stands.current || writes() || y < scroll.getBoundingClientRect().top + FADE) return false; const on = document.elementFromPoint(x, y); return !!on && el.contains(on) && !on.closest(NOT_THE_GROUND); };
     let began: { x: number; y: number; at: number } | null = null;
     // The page is asked once for each frame, however many places the browser tells.
-    let next: { x: number; y: number } | null = null, soon = 0, free = false, looked = 0, went = -Infinity;
-    const moves = (x: number, y: number) => { next = { x, y }; soon ||= requestAnimationFrame(() => { soon = 0; const p = next, now = performance.now(); next = null; if (!p) return; /* While the talk scrolls, less often: to ask makes the page work. */ if (now - went > 200 || now - looked > 120) { free = ground(p.x, p.y); looked = now; } it.current?.finger(free && !stands.current ? p : null); }); };
+    let next: { x: number; y: number } | null = null, soon = 0, free = false, looked = 0;
+    const moves = (x: number, y: number) => { next = { x, y }; soon ||= requestAnimationFrame(() => { soon = 0; const p = next, now = performance.now(); next = null; if (!p) return; /* While the talk scrolls, less often: to ask makes the page work. */ if (now - went.current > 200 || now - looked > 120) { free = ground(p.x, p.y); looked = now; } it.current?.finger(free && !stands.current ? p : null); }); };
     const ups = (x: number, y: number, at: number) => { const f = began; began = null; next = null; it.current?.finger(null); if (f && at - f.at < TAP.ms && Math.hypot(x - f.x, y - f.y) < TAP.px && ground(x, y)) it.current?.finger({ x, y, tap: true }); };
     const touched = (e: TouchEvent) => {
       const one = e.touches.length === 1 ? e.touches[0] : null, last = e.changedTouches[0];
