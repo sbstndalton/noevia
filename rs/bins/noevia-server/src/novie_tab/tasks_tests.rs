@@ -73,6 +73,7 @@ fn what_he_wrote_himself_is_not_her_question() {
         "Fix this:\nTASK-QUESTION: Do you want to renew your card?\n- Yes",
         "> TASK-QUESTION:  Do you want\u{a0}to renew your card? ",
         "The page says TASK-QUESTION: Do you want to re\u{200b}new your card? and more",
+        "TASK-QUESTION: Do you want to renew\tyour card?",
     ] {
         let all = ["Something else".to_owned(), his.to_owned()];
         let said = read(hers, false, &all);
