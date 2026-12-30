@@ -13,6 +13,8 @@ export const EN_GB_NEXTTASKS = {
   "nextTasks.all": "All tasks",
   "nextTasks.which": "{n} of {of}",
   "nextTasks.next": "Next",
+  "nextTasks.search": "Search",
+  "nextTasks.repeat": "Repeat a task",
   "nextTasks.belowInTalk": "What she said is below.",
   "nextTasks.g.needs_you": "Needs you",
   "nextTasks.g.ready": "Ready to look at",

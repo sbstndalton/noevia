@@ -263,18 +263,20 @@ export function Question({ task, store }: { task: Task; store: NovieTasksStore }
 /** The longest the server takes. */
 const MOST = 16 * 1024;
 /** The box at the foot, for a new task or for words to one. What he types stays his until it is with her. */
-export function TaskBox({ store, state, name, placeholder, asks = null, floor, busy, send }: { /** The lowest thing in view: the sky of the new front end ends above it. */ floor?: boolean; /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
-  const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > MOST, box = useRef<HTMLTextAreaElement>(null);
+export function TaskBox({ store, state, name, placeholder, asks = null, floor, busy, send }: { /** Only the new front end says it, and gets the box of its look: whether this is the lowest thing in view, above which the sky ends. */ floor?: boolean; /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
+  const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > MOST, box = useRef<HTMLTextAreaElement>(null), next = floor !== undefined;
   const go = () => { if (draft.trim() && !busy && !long && !state.lost) { send(draft); if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) box.current?.focus(); } };
   return (
-    <div className="nk-box" data-sky-floor={floor ? '' : undefined} data-task-box={name || 'new'}>
+    <div className={next ? `nx-box nxt-box${asks === null ? '' : ' nx-box-asks'}` : 'nk-box'} data-sky-floor={floor ? '' : undefined} data-sky-glass={next && asks === null ? 'thick' : undefined} data-task-box={name || 'new'}>
       <Way task={name} store={store} why={long ? 'too_large' : state.why[name]} />
       <Meant writing={!!draft.trim()} asks={asks} />
       <LeftOpen store={store} state={state} />
-      <form onSubmit={(e) => { e.preventDefault(); go(); }}>
-        <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className="nk-field" onChange={(e) => store.type(name, e.target.value)}
+      <form className={next ? 'nx-box-row' : undefined} onSubmit={(e) => { e.preventDefault(); go(); }}>
+        <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className={next ? 'nx-box-input' : 'nk-field'} onChange={(e) => store.type(name, e.target.value)}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
-        <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!draft.trim() || busy || long || state.lost} />
+        {next
+          ? <button type="submit" className="nx-chip nx-chip-main" data-task-send="" disabled={!draft.trim() || busy || long || state.lost}>{t('common.send')}</button>
+          : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!draft.trim() || busy || long || state.lost} />}
       </form>
     </div>
   );
