@@ -195,7 +195,8 @@ test('all she made: tiles with drawn sheets, newest first, a page at a time; dat
     assert.deepEqual(p.names(), ['plan 1.md', 'boat.png', 'page.html']); assert.deepEqual(p.asked, ['/api/novie-tab/made-all?limit=30'], 'no file is fetched before he presses');
     assert.equal(d.qa('.nxm-made time').length, 0, 'no date on the tile');
     assert.equal(d.qa('.nxm-made [data-novie-made-save]').length, 0, 'no download button on the tile');
-    assert.equal(d.qa('.nxm-made svg.nxm-art').length, 3, 'drawn sheet for text, picture and web page');
+    assert.equal(d.qa('.nxm-made svg.nxm-art').length, 2, 'drawn sheet for text and web page');
+    assert.equal(d.qa('.nxm-made span.nxm-art-unknown').length, 1, 'plain picture sign for image');
     assert.doesNotMatch(d.q('.nxm-made').textContent, /4 B/, 'no size on the tile');
     assert.ok(!d.q('[data-next-made-older]'));
     await p.press('[data-next-made-more]'); assert.equal(p.asked[1], '/api/novie-tab/made-all?limit=30&before=a_3'); assert.deepEqual(p.names(), ['plan 1.md', 'boat.png', 'page.html', 'plan 4.md']); assert.ok(!d.q('[data-next-made-more]')); assert.ok(d.w.document.activeElement === d.q('.nxm-made'), 'the focus stays with the list');

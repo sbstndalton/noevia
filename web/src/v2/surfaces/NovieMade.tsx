@@ -104,14 +104,7 @@ function MadeArt({ type, gone }: { type: MadeType; gone: boolean }) {
       </svg>
     );
   }
-  return (
-    <svg className="nxm-art" viewBox="0 0 150 96" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <rect width="150" height="96" fill="#0a1024" />
-      <circle cx="118" cy="24" r="9" fill="#f0d9a8" />
-      <path d="M0 62h150v34H0z" fill="#142a55" />
-      <path d="M52 66l-10-12h34l-9 12zM59 53V34l13 19z" fill="#f4ead6" />
-    </svg>
-  );
+  return <span className="nxm-art nxm-art-unknown" aria-hidden="true"><Image className="size-7" strokeWidth={1.75} /></span>;
 }
 
 /** The one that is open. It stands beside the talk, not in it: a line that is drawn anew must not shut what he reads. */
