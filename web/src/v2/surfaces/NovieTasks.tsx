@@ -41,26 +41,26 @@ export function lasts(since: number, now: number, locale = activeLocale()): stri
 /** Under a minute nobody needs a number. */
 const aMinute = (since: number, now: number): boolean => now - since >= 60_000;
 /** The server's time, a little newer every few seconds. */
-function useClock(clock: () => number): number {
+export function useClock(clock: () => number): number {
   const [now, setNow] = useState(clock);
   useEffect(() => { const every = window.setInterval(() => setNow(clock()), 10_000); return () => window.clearInterval(every); }, [clock]);
   return now;
 }
 /** How it stands, in words. Out of reach there is no clock: nobody knows how long it goes on. */
-function standing(r: TaskRow, now: number | null, t: Translate): string {
+export function standing(r: TaskRow, now: number | null, t: Translate): string {
   if (r.stopping) return t('novie.task.stopping');
   if (r.state === 'working' && now !== null && aMinute(r.since, now)) return t('novie.task.workingFor', { time: lasts(r.since, now) });
   return t(`novie.task.s.${r.state}`);
 }
 const REASONS = { asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
 /** Why it stands so, where there is more to say than the state. */
-function reason(r: TaskRow, t: Translate): string | null {
+export function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
 /** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */
-const nextOf = (r: TaskRow, t: Translate): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
-const plain = (words: string): string => showDirectionControls(words);
+export const nextOf = (r: TaskRow, t: Translate): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
+export const plain = (words: string): string => showDirectionControls(words);
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
 export function useHers(given?: NovieTab): { tab: NovieTab; her: NovieState; open: boolean; store: NovieTasksStore; state: TasksState } {
@@ -119,7 +119,7 @@ export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
 }
 
 /** Out of reach: what is here is the last that was known, and when that was. */
-function Known({ state: { lost, unloaded, list } }: { state: TasksState }) {
+export function Known({ state: { lost, unloaded, list } }: { state: TasksState }) {
   const t = useT();
   return <p role="status" className="nk-says nk-lost" data-task-lost={lost ? '' : undefined}>{lost && list && t(unloaded ? 'novie.task.unloadedOld' : 'novie.task.lost', { time: formatTime(new Date(list.at)) })}</p>;
 }
@@ -206,7 +206,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
 }
 
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
-function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
+export function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
   if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(task.result)}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
   // Her question stands below, with its buttons: here only what she said before it.
@@ -232,7 +232,7 @@ function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: Nov
   );
 }
 /** Exactly what went to her along with his words, message by message. Nothing is hidden from him, and nothing of it stands in his way. */
-function Along({ lines }: { lines: TaskLine[] }) {
+export function Along({ lines }: { lines: TaskLine[] }) {
   const t = useT(), [out, setOut] = useState(false), id = useId(), his = lines.filter((l) => l.along);
   if (!his.length) return null;
   return (
@@ -244,7 +244,7 @@ function Along({ lines }: { lines: TaskLine[] }) {
 }
 
 /** Her question about a task, as text and nothing else. A press is an answer, and never an "Allow": that is another card, with its own rules (ApprovalCard), and shares nothing with this one. */
-function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
+export function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
   const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId();
   return (
     <section className="nk-question" data-task-question={task.round} aria-labelledby={head}>
@@ -259,7 +259,7 @@ function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
 /** The longest the server takes. */
 const MOST = 16 * 1024;
 /** The box at the foot, for a new task or for words to one. What he types stays his until it is with her. */
-function TaskBox({ store, state, name, placeholder, asks = null, busy, send }: { /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
+export function TaskBox({ store, state, name, placeholder, asks = null, busy, send }: { /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
   const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > MOST, box = useRef<HTMLTextAreaElement>(null);
   const go = () => { if (draft.trim() && !busy && !long && !state.lost) { send(draft); if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) box.current?.focus(); } };
   return (
@@ -299,7 +299,7 @@ function Meant({ writing, asks }: { writing: boolean; asks: number | null }) {
   return <p role="status" className="nt-note" data-task-meant={other ? '' : undefined}>{other && t(asks ? 'novie.task.asksNow' : 'novie.task.askedNot')}</p>;
 }
 /** What became of the last thing he did here: on its way, nobody knows, or why it didn't count. */
-function Way({ task, store, why }: { task: string; store: NovieTasksStore; why: TasksState['why'][string] | undefined }) {
+export function Way({ task, store, why }: { task: string; store: NovieTasksStore; why: TasksState['why'][string] | undefined }) {
   const t = useT(), state = useTasksOf(store), tries = state.tries.filter((x) => (x.task ?? '') === task), lost = tries.find((x) => x.how === 'lost'), words = lost?.body.text;
   return (
     <>

@@ -1,0 +1,46 @@
+/* Tasks in the new front end (NextTasks.tsx). The order of things and the upright bars are those of noevia.html, version 61. Colours come from the theme; the glass and the glow are the look's own
+   (next/look.css), which finds the panels by .nxt-group and .nxt-ask. */
+.nxt { display: flex; flex: 1; min-width: 0; min-height: 0 }
+.nxt-list, .nxt-one { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0 }
+.nxt-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+.nxt-col { display: flex; flex-direction: column; gap: var(--sp-3); width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: var(--sp-4) var(--sp-4) var(--sp-6) }
+.nxt-say { margin: auto; padding: var(--sp-4); text-align: center }
+.nxt-big { overflow-wrap: anywhere; font-size: 2rem; font-weight: 600; line-height: 1.1; text-wrap: balance; outline: none }
+.nxt-one .nxt-big { font-size: 1.6875rem }
+.nxt-under, .nxt-not, .nxt small { color: var(--text-muted) }
+.nxt h2 { font-size: 1rem; font-weight: 600 }
+.nxt small { font-size: .875rem }
+.nxt-not { font-size: .875rem; line-height: 1.45 }
+.nxt-search { width: 100%; min-height: 44px; padding-inline: var(--sp-3); border: 0; border-radius: var(--radius-lg); background: var(--surface); color: var(--text); font-size: max(1rem, 16px) }
+.nxt-search::placeholder { color: var(--text-muted) }
+.nxt-group { margin-top: var(--sp-2); padding: 2px var(--sp-3); border-radius: var(--radius-xl); background: var(--surface) }
+.nxt-group > li + li { border-top: 1px solid var(--border) }
+.nxt-row { display: grid; grid-template-columns: 3px minmax(0, 1fr); gap: 0 var(--sp-3); width: 100%; min-height: 44px; padding: 11px 0; text-align: start }
+.nxt-row[aria-current] { margin-inline: calc(var(--sp-2) * -1); padding-inline: var(--sp-2); width: calc(100% + var(--sp-2) * 2); border-radius: var(--radius-lg); background: var(--elevated) }
+.nxt-words { display: grid; min-width: 0 }
+.nxt-words > * { overflow-wrap: anywhere }
+.nxt-words b, .nxt-planned b { font-weight: 600 }
+.nxt-words small + small:not([data-whole]) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+/* Upright, never round. */
+.nxt-bar { flex: none; width: 3px; height: 15px; margin-top: 4px; border-radius: 2px; background: var(--text) }
+.nxt-bar[data-state="needs_you"] { background: var(--warning) }
+.nxt-bar[data-state="ready"] { background: var(--success) }
+.nxt-bar[data-state="failed"] { background: var(--danger) }
+.nxt-bar:is([data-state="checking"], [data-state="stopped"], [data-state="unclear"], [data-state="unknown"], [data-state="done"]) { opacity: .35 }
+.nxt-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3) }
+.nxt-top > span { color: var(--text-muted); font-size: .875rem }
+.nxt-state { display: flex; align-items: center; gap: var(--sp-2) }
+.nxt-state .nxt-bar { margin-top: 0 }
+.nxt-state b { font-weight: 600 }
+.nxt-ask { display: grid; gap: var(--sp-3); padding: var(--sp-4); border-radius: var(--radius-xl); background: var(--surface) }
+.nxt-ask h2 { overflow-wrap: anywhere; white-space: pre-wrap; font-size: 1.125rem; line-height: 1.35 }
+.nxt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
+.nxt-planned { display: grid; padding: 11px 0 }
+.nxt-plan { display: flex; gap: var(--sp-2); margin-top: var(--sp-2) }
+.nxt-foot { width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: var(--sp-2) var(--sp-4) var(--sp-4) }
+.nxt :is(.nxt-row, .nxt-search):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+/* A phone shows one of the two; a computer the list beside the task. */
+.nxt[data-inside] > .nxt-list { display: none }
+@media (min-width: 900px) { .nxt[data-inside] > .nxt-list { display: flex; flex: 0 1 22rem } .nxt[data-inside] [data-next-all] { display: none } }
+@media (max-height: 620px) { .nxt-big { font-size: 1.625rem } }
+@media (forced-colors: active) { .nxt-group, .nxt-ask { border: 1px solid } .nxt-bar { forced-color-adjust: none } }

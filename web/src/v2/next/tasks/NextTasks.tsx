@@ -1,0 +1,178 @@
+// Tasks in the new front end (his pack, version 61: noevia.html, `board`, `row` and `inside`): all of them, and one from the inside. What a task is and does is the same as in today's look: the
+// store (data/novie-tasks.ts), her question, the box and the card for a command (surfaces/NovieTasks.tsx, NovieChat.tsx) are used here and not written again. What the server can't do yet
+// stands in its place and says so.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { HerButton } from '../../components/HerButton';
+import { asksNow, asksToRun, BUTTONS, findTasks, groupOf, type NovieTasksStore, type Task, type TaskRow, type TasksState } from '../../data/novie-tasks';
+import type { NovieState, NovieTab } from '../../data/novie-tab';
+import { goPath } from '../../shell/routes';
+import { TASKS_SUB } from '../../shell/nav-tasks';
+import { activeLocale, useT, type Translate } from '../../i18n';
+import { NovieMadeOpen } from '../../surfaces/NovieMade';
+import { Ask } from '../../surfaces/NovieChat';
+import { Along, Known, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
+import { Schedules } from './Schedules';
+import '../../i18n/common';
+import '../../i18n/novie';
+import '../../i18n/nextTasks';
+import './next-tasks.css';
+
+const GROUPS = ['needs_you', 'ready', 'working', 'unknown', 'failed', 'done'] as const;
+/** As on the page, from top to bottom: "3 of 7" and "Next" go by it. */
+export const inOrder = (rows: readonly TaskRow[]): TaskRow[] => GROUPS.flatMap((g) => rows.filter((r) => groupOf(r.state) === g));
+const open = (id: string): void => goPath('agents', TASKS_SUB, id);
+/** Where he was in the list when he opened a task. It lives as long as the page. */
+let left: { top: number; task: string } | null = null;
+
+/** An upright bar, never a round mark: yellow needs him, green is ready, white works. Beside a word that says the same. */
+const Bar = ({ state }: { state: TaskRow['state'] }) => <span aria-hidden className="nxt-bar" data-state={state} />;
+
+/** Something of the plan that isn't there yet. It says so, and is no button. */
+function NotYet({ what, name }: { what: string; name: string }) {
+  const t = useT();
+  return <p className="nxt-not" data-not-yet={name}>{t('nextTasks.notYet', { what })}</p>;
+}
+
+export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
+  const { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on;
+  useEffect(() => store.looks(), [store]);
+  if (!shown) return <Closed her={her} tab={tab} state={state} />;
+  // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
+  return (
+    <div className="nxt" data-next-tasks="" data-inside={id ? '' : undefined}>
+      <Board state={state} store={store} tab={tab} at={id ?? null} />
+      {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}
+    </div>
+  );
+}
+
+/** Locked, out of reach, not kept on this server, or not said yet: each its own sentence, and never "no tasks". */
+function Closed({ her, tab, state }: { her: NovieState; tab: NovieTab; state: TasksState }) {
+  const t = useT();
+  if (her.at === 'locked') return <div className="nxt-say" data-next-tasks="locked"><p className="nxt-big">{t('nextTasks.locked')}</p><HerButton kind="go" onClick={() => goPath('agents')}>{t('nextTasks.unlock')}</HerButton></div>;
+  if (state.none) return <p className="nxt-say" data-next-tasks="off">{t('novie.task.off')}</p>;
+  if (her.at === 'unreachable' || state.lost) return <div data-next-tasks="lost"><Unreached unloaded={her.at === 'open' && state.unloaded} again={() => tab.open()} /></div>;
+  return <p role="status" className="nxt-say" data-next-tasks="soon">{t('common.loading')}</p>;
+}
+
+function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null }) {
+  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => store.watch(), [store]);
+  const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), ready = !!list;
+  // Back from a task: the same place, with the focus on its row.
+  useLayoutEffect(() => {
+    if (!ready || at || !left || !scroll.current) return;
+    const { top, task } = left, row = scroll.current.querySelector<HTMLElement>(`[data-task="${task}"]`);
+    left = null; scroll.current.scrollTop = top; row?.focus({ preventScroll: true });
+  }, [ready, at]);
+  const go = (task: string) => { left = { top: scroll.current?.scrollTop ?? 0, task }; open(task); };
+  const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
+  return (
+    <section className="nxt-list" aria-label={t('nextTasks.title')}>
+      <div ref={scroll} className="nxt-scroll run-scroll"><div className="nxt-col">
+        <h1 className="nxt-big" data-next-count={lost ? undefined : list?.needs}>{!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}</h1>
+        {list && !lost && <p className="nxt-under">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
+        <Known state={state} />
+        {!list && (lost ? <Unreached unloaded={state.unloaded} again={() => tab.open()} /> : <p role="status">{t('common.loading')}</p>)}
+        {!!list?.rows.length && <input type="search" className="nxt-search" data-task-search="" value={words} placeholder={t('novie.task.search')} aria-label={t('novie.task.search')} onChange={(e) => setWords(e.target.value)} />}
+        {list && !lost && !list.rows.length && <p data-task-none="">{t('novie.task.none')}</p>}
+        {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
+        {GROUPS.filter((g) => g !== 'done').map((g) => <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} />)}
+        {!words && <section data-task-group="waiting"><h2>{t('nextTasks.g.waiting')}</h2><NotYet name="line" what={t('nextTasks.not.line')} /></section>}
+        {!words && <Schedules />}
+        <Group name="done" rows={rows} at={at} now={lost ? null : now} go={go} />
+      </div></div>
+      <TaskBox store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} />
+    </section>
+  );
+}
+function Group({ name, rows, at, now, go }: { name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
+  const t = useT(), mine = rows.filter((r) => groupOf(r.state) === name);
+  if (!mine.length) return null;
+  return (
+    <section data-task-group={name} aria-label={t(`nextTasks.g.${name}`)}>
+      <h2>{t(`nextTasks.g.${name}`)}</h2>
+      <ul className="nxt-group">{mine.map((r) => <li key={r.task}><Row row={r} here={r.task === at} now={now} t={t} go={go} /></li>)}</ul>
+    </section>
+  );
+}
+function Row({ row, here, now, t, go }: { row: TaskRow; here: boolean; now: number | null; t: Translate; go: (task: string) => void }) {
+  const next = nextOf(row, t);
+  return (
+    <button type="button" data-row="" className="nxt-row" data-task={row.task} data-state={row.state} aria-current={here || undefined} onClick={() => go(row.task)}>
+      <Bar state={row.state} />
+      <span className="nxt-words"><b dir="auto">{plain(row.title)}</b><small>{standing(row, now, t)}</small>{next && <small dir="auto" data-whole={asksNow(row) ? '' : undefined}>{plain(next)}</small>}</span>
+    </button>
+  );
+}
+
+/** One task from the inside: its question or result first, then what the two of them said about it, and nothing else. */
+function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; tab: NovieTab; store: NovieTasksStore; state: TasksState }) {
+  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
+  useEffect(() => store.watch(id), [store, id]);
+  useEffect(() => { if (here) title.current?.focus({ preventScroll: true }); }, [here, id]);
+  const all = inOrder(state.list?.rows ?? []), n = all.findIndex((r) => r.task === id), next = all.length > 1 && n >= 0 ? all[(n + 1) % all.length]! : null;
+  const top = (
+    <nav className="nxt-top" aria-label={t('nextTasks.title')}>
+      <HerButton kind="pill" data-next-all="" onClick={() => goPath('agents', TASKS_SUB)}>{t('nextTasks.all')}</HerButton>
+      <span>{n >= 0 && t('nextTasks.which', { n: String(n + 1), of: String(all.length) })}</span>
+      {next ? <HerButton kind="pill" data-next-next="" onClick={() => open(next.task)}>{t('nextTasks.next')}</HerButton> : <span />}
+    </nav>
+  );
+  if (!it) {
+    const how = state.lost ? 'lost' : one?.how ?? 'loading';
+    return <section className="nxt-one" data-next-task={how}><div className="nxt-scroll run-scroll"><div className="nxt-col">{top}{how === 'lost' ? <Unreached unloaded={state.unloaded || !state.lost} again={async () => { await tab.open(); await store.read(id); }} /> : <p role={how === 'loading' ? 'status' : 'alert'}>{t(how === 'gone' ? 'novie.task.why.gone' : 'common.loading')}</p>}</div></div></section>;
+  }
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'working' || it.state === 'checking' || asksToRun(it);
+  return (
+    <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
+      <NovieMadeOpen store={tab.made} />
+      <div className="nxt-scroll run-scroll"><div className="nxt-col">
+        {top}
+        <h1 ref={title} tabIndex={-1} className="nxt-big" dir="auto">{plain(it.title)}</h1>
+        <p className="nxt-state" data-task-stands=""><Bar state={it.state} /><b data-state={it.state}>{standing(it, at, t)}</b></p>
+        <p role="status" className="sr-only">{standing(it, null, t)}</p>
+        <Known state={state} />
+        {!state.lost && one!.how === 'lost' && <p role="status" data-task-stale="">{t('novie.task.stale')}</p>}
+        {says && <p data-task-line="">{says}</p>}
+        {/* The same card with the same guard as in Chat, and only for the command of this very task. */}
+        {her.card?.task === id && <Ask key={her.card.request} card={her.card} state={her} tab={tab} />}
+        {asks && <Asked task={it} store={store} lost={state.lost} />}
+        {it.state === 'ready' && !it.result && it.why !== 'no_words' && <p>{t('nextTasks.belowInTalk')}</p>}
+        {(it.can.stop || it.can.retry || it.can.done) && (
+          <div className="nxt-acts">
+            {it.can.done && <HerButton kind="go" data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</HerButton>}
+            {it.can.retry && <HerButton kind="pill" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
+            {it.can.stop && <HerButton kind="pill" data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
+          </div>
+        )}
+        {it.state === 'ready' && <NotYet name="versions" what={t('nextTasks.not.versions')} />}
+        {works && <><NotYet name="steps" what={t('nextTasks.not.steps')} /><NotYet name="crew" what={t('nextTasks.not.crew')} /><p data-task-chat-waits="">{t('novie.task.chatWaits')}</p></>}
+        <Talk task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} />
+        <Along lines={it.talk ?? []} />
+      </div></div>
+      <Foot it={it} id={id} store={store} state={state} works={works} t={t} />
+    </section>
+  );
+}
+/** Her question first, in words that lead nowhere by themselves. A press is an answer to this one question, and never an "Allow". */
+function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost: boolean }) {
+  const t = useT(), busy = lost || store.busy('answer', task.task), say = (said: { choice: number } | { text: string }) => store.answer(task.task, task.round, said);
+  return (
+    <section className="nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
+      <h2 dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
+      <div className="nxt-acts">
+        {task.choices.slice(0, BUTTONS).map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => say({ choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}
+        {/* His words, as they are sent: she gets exactly this sentence. */}
+        <HerButton kind="text" data-task-find-out="" disabled={busy} onClick={() => say({ text: t('nextTasks.findOut') })}>{t('nextTasks.findOut')}</HerButton>
+      </div>
+      {task.choices.length > BUTTONS && <ul data-task-more-choices="">{task.choices.slice(BUTTONS).map((c, i) => <li key={i} dir="auto">{plain(c)}</li>)}</ul>}
+      <NotYet name="later" what={t('nextTasks.not.later')} />
+    </section>
+  );
+}
+function Foot({ it, id, store, state, works, t }: { it: Task; id: string; store: NovieTasksStore; state: TasksState; works: boolean; t: Translate }) {
+  const asks = asksNow(it);
+  if (asks || it.can.reply) return <TaskBox store={store} state={state} name={id} placeholder={t(asks ? 'novie.task.answer' : 'nextTasks.reply')} asks={asks ? it.round : null} busy={store.busy(asks ? 'answer' : 'reply', id)} send={(text) => { if (asks) store.answer(id, it.round, { text }); else store.reply(id, text); }} />;
+  return <div className="nxt-foot"><Way task={id} store={store} why={state.why[id]} />{(works || it.state === 'done') && <NotYet name="reply" what={t(works ? 'nextTasks.not.join' : 'nextTasks.not.reopen')} />}</div>;
+}
