@@ -24,6 +24,8 @@ export const MAX_TASKS = 8;
 export const SWARM = 14;
 export const TAIL: Record<'needs' | 'ready', number> = { needs: 9, ready: 14 };
 export const ROOM = 27;
+/** So far apart stand the lights that have to wait at the edge: more than a tail is long. */
+export const EDGE = 34;
 export const BURST = 230;
 export const ARRIVE_FLOW = { speed: 170, band: 90, life: 1.7 } as const;
 export const DONE_FLOW = { speed: 150, band: 95, life: 3.6 } as const;
@@ -93,6 +95,8 @@ export function steerTask(k: TaskLight, box: SkyBox, out: DotTargets): void {
   if (!planet && !free(at(k.shift))) for (let n = 1; n < 9; n++) if (free(at((k.shift + n) % 9))) { k.shift = (k.shift + n) % 9; break; }
   if (planet) k.shift = 0;
   head[0] = at(k.shift);
+  // No free place at all: at the edge beside the words, one below the other, or two would look like one.
+  if (!planet && !free(head[0])) head[1] = Math.min(box.H - 24, s.y + 26 + EDGE * k.place + 3 * Math.cos(t * 0.11 + k.place)); // they hardly drift there, so they never meet
   const beside = words.beside(head[0], head[1], s.x, s.x + s.w);
   k.aside = beside !== head[0];
   k.behind = !one && head[2];
