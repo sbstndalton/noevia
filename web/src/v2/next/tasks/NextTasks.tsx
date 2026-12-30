@@ -190,6 +190,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       <section className="nxt-one" data-next-task={how}>
         <div data-sky-scroll="" className="nxt-scroll run-scroll">
           <div className="nxt-tv">
+            <div data-sky-stage="" aria-hidden="true" />
             {top}
             {how === 'lost' ? <Unreached unloaded={state.unloaded || !state.lost} again={async () => { await tab.open(); await store.read(id); }} /> : <p role={how === 'loading' ? 'status' : 'alert'}>{t(how === 'gone' ? 'novie.task.why.gone' : 'common.loading')}</p>}
           </div>
@@ -203,6 +204,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       <NovieMadeOpen store={tab.made} />
       <div data-sky-scroll="" className="nxt-scroll run-scroll">
         <div className="nxt-tv">
+          <div data-sky-stage="" aria-hidden="true" />
           {top}
           <h1 ref={title} tabIndex={-1} className="nxt-name" dir="auto">{plain(it.title)}</h1>
           <p className="nxt-state" data-task-stands=""><em className="nxt-em" data-state={it.state}>{standing(it, at, t)}</em></p>
