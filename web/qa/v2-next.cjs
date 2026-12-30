@@ -57,6 +57,29 @@ const yellows = (page) => page.evaluate(() => {
   return groups.map((g) => ({ x: Math.round(g.reduce((s, p) => s + p[0], 0) / g.length), y: Math.round(g.reduce((s, p) => s + p[1], 0) / g.length), n: g.length }));
 });
 
+/** She asks to allow something, and in a task she asks a question, with everything joined: the page stays, here and on another page, and he can answer both. */
+async function sheAsks(page, base, at, size, shot) {
+  const hit = (l) => (size.phone ? l.tap({ timeout: 15000 }) : l.click({ timeout: 15000 })), go = async (hash) => { await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(1200); };
+  const frame = () => page.evaluate(() => { const seen = (e) => !!e && e.getClientRects().length > 0; return { bar: seen(document.querySelector('[data-next-bar]:not([data-next-bar="kept"]), [data-next-side]')), name: seen(document.querySelector('main .nx-word')), her: document.querySelector('main [data-next-her]')?.dataset.nextHer ?? null, lit: [...document.querySelectorAll('.nx-logo')].filter(seen).map((e) => e.dataset.lit ?? '') }; });
+  const stands = async (what, her) => { const f = await frame(); check(f.bar && f.name && f.lit.length > 0 && f.lit.every((x) => x.includes('needs')) && (!her || f.her === her), `${at}: ${what}: the page stays, and the logo has its light`, f); };
+  await go('#/agents'); await page.locator('[data-novie-box]').fill('#command'); await hit(page.locator('[data-novie-send]'));
+  const card = page.locator('[data-novie-ask]').first(); await card.waitFor({ timeout: 15000 }); await page.waitForTimeout(900);
+  const request = await card.getAttribute('data-novie-ask'); await stands('she asks for an Allow', 'next.her.asks'); await shot(page, '9-asks-allow');
+  await go('#/diary'); await stands('she asks, and he is in the Diary'); await go('#/agents/our-tasks'); await stands('she asks, and he is at Tasks', 'next.her.asks');
+  await go('#/agents'); await card.waitFor({ timeout: 8000 }); const allow = page.locator('[data-novie-allow]:visible').first();
+  check(await page.locator('[data-novie-deny]:visible').first().isEnabled(), `${at}: "Deny" can be pressed`);
+  // He reads it to its end; then "Allow" is there for him. It is earned as ever: nothing here helps it along.
+  for (let i = 0; i < 12 && !(await allow.isEnabled().catch(() => false)); i += 1) { await card.evaluate((e) => { for (const x of [e, ...e.querySelectorAll('*')]) if (x.scrollHeight > x.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(x).overflowY)) x.scrollBy(0, x.clientHeight * 0.8); }); await page.waitForTimeout(700); }
+  const from = (await door(base)).heard.length; await page.waitForTimeout(800); await hit(allow);
+  const gone = await card.waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false), said = (await door(base)).heard.slice(from).filter((x) => x.do === 'approval').map((x) => `${x.step} ${x.choice} ${x.request}`);
+  check(gone && said.join() === `begin once ${request},answer once ${request}`, `${at}: he allows it once, and she hears it once`, { gone, said }); await page.waitForTimeout(900); await stands('allowed');
+  // A question of hers in a task.
+  await go('#/agents/our-tasks'); await hit(page.locator('[data-task]', { hasText: 'Frost plan' }).first()); await page.locator('[data-task-question]').waitFor({ timeout: 8000 }); await page.waitForTimeout(700);
+  const f = await frame(); check(f.bar && f.lit.every((x) => x.includes('needs')), `${at}: she asks in a task: the page stays`, f); await shot(page, '9-asks-question');
+  await hit(page.locator('[data-task-choice="0"]')); const over = await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false);
+  check(over && (await page.locator('[data-next-task="here"]').getAttribute('data-state')) === 'working', `${at}: he answers it, and she works on it`); check((await frame()).bar, `${at}: answered: the page stays`); await shot(page, '9-asks-answered');
+}
+
 /** What anybody can see of the frame as it stands. */
 const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
@@ -200,6 +223,7 @@ async function walk(browser, size) {
       await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(2600); const seen = await yellows(page);
       check(seen?.length === n, `${at}: two tasks need him, ${n} yellow lights: ${id}`, seen); await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
     }
+    try { await sheAsks(page, base, at, size, shot); } catch (e) { check(false, `${at}: she asks: stopped: ${String(e.message).split('\n')[0]}`); await shot(page, '9-asks-stopped').catch(() => {}); }
     // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
     const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });
     await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); await page.waitForTimeout(1500);
