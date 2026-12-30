@@ -3537,7 +3537,8 @@ async fn her_private_time_cannot_be_told_from_none() {
         e
     };
     let hers = |n: usize, minutes: i64, more: Value| {
-        let mut e = json!({"entry": format!("e_private{n:03}"), "kind": "private", "at": time(minutes)});
+        let mut e =
+            json!({"entry": format!("e_private{n:03}"), "kind": "private", "at": time(minutes)});
         for (k, v) in more.as_object().unwrap() {
             e[k] = v.clone();
         }
@@ -3560,16 +3561,56 @@ async fn her_private_time_cannot_be_told_from_none() {
     let turned = round.clone();
     let of_it = json!({"open": true, "of": "e_round00001"});
     let cases = [
-        ("now", with(3, 0, vec![hers(1, -5, json!({"open": true}))]), lines(3)),
-        ("yesterday, the last of all", with(3, 3, vec![hers(1, 1500, json!({"seconds": 1500}))]), lines(3)),
-        ("in the middle of a page", with(250, 50, some(49, 3)), lines(250)),
+        (
+            "now",
+            with(3, 0, vec![hers(1, -5, json!({"open": true}))]),
+            lines(3),
+        ),
+        (
+            "yesterday, the last of all",
+            with(3, 3, vec![hers(1, 1500, json!({"seconds": 1500}))]),
+            lines(3),
+        ),
+        (
+            "in the middle of a page",
+            with(250, 50, some(49, 3)),
+            lines(250),
+        ),
         ("where a page ends", with(250, 100, some(99, 2)), lines(250)),
-        ("the only one behind a full page", with(100, 100, some(99, 1)), lines(100)),
-        ("more than a page of it", with(150, 40, some(39, 230)), lines(150)),
+        (
+            "the only one behind a full page",
+            with(100, 100, some(99, 1)),
+            lines(100),
+        ),
+        (
+            "more than a page of it",
+            with(150, 40, some(39, 230)),
+            lines(150),
+        ),
         ("nothing else", some(1, 130), vec![]),
-        ("one that says too much", with(3, 1, vec![hers(1, 5, json!({"end": "done", "line": MARKER.repeat(40)}))]), lines(3)),
-        ("a round that hasn't ended is no line, private or not", with(3, 0, vec![round]), lines(3)),
-        ("a round of hers that has turned private", with(3, 0, vec![hers(1, 0, of_it), turned]), lines(3)),
+        (
+            "one that says too much",
+            with(
+                3,
+                1,
+                vec![hers(
+                    1,
+                    5,
+                    json!({"end": "done", "line": MARKER.repeat(40)}),
+                )],
+            ),
+            lines(3),
+        ),
+        (
+            "a round that hasn't ended is no line, private or not",
+            with(3, 0, vec![round]),
+            lines(3),
+        ),
+        (
+            "a round of hers that has turned private",
+            with(3, 0, vec![hers(1, 0, of_it), turned]),
+            lines(3),
+        ),
     ];
     for (n, (why, tells, plain)) in cases.into_iter().enumerate() {
         // The older door's own number is higher, as every private line has made it.
@@ -3581,7 +3622,10 @@ async fn her_private_time_cannot_be_told_from_none() {
         assert_eq!(older, plain, "{why}, an older door");
         assert_eq!(since, plain, "{why}, the door since then");
         let all = plain.concat();
-        assert!(!all.contains("private") && !all.contains("seconds"), "{why}");
+        assert!(
+            !all.contains("private") && !all.contains("seconds"),
+            "{why}"
+        );
         let (number, older, since) = tokio::join!(
             shown_number(&silent, &third),
             shown_number(&telling, &him),
@@ -3600,10 +3644,7 @@ async fn her_private_time_cannot_be_told_from_none() {
     .enumerate()
     {
         telling.set(json!({"log": {"number": 5000 + n, "entries": with(3, 0, own)}}));
-        said.push((
-            shown_number(&telling, &him).await,
-            whole_log(&him).await,
-        ));
+        said.push((shown_number(&telling, &him).await, whole_log(&him).await));
     }
     assert!(said.iter().all(|s| *s == said[0]));
     // A round that ends comes at the time it began: in its place on the second page, and it is another number.
