@@ -134,6 +134,9 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       for (const y of [0, 60, 200, 9999, 30, 9999]) { await page.evaluate((to) => { document.querySelector('.nt-scroll').scrollTop = to; }, y); await page.evaluate(() => new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); })); const l = await it.look(); check(!l.strong.length, `${at}: scrolled to ${y}: every word can be read`, l.strong); }
       await it.says(doing(null)); await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: she is done: the sun, and it stands still`);
       await it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 }); await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: asleep, the boat lies still`); await good('asleep', 'sleep'); await it.shot('8-boat');
+      // Away without a time: nobody can tell, so the last picture stays, and stands still.
+      await it.says({ ...doing('reading'), novie: 'awake', wakes: null }); await page.locator('[data-moving-background="read"][data-works]').waitFor({ state: 'attached', timeout: 25_000 }); await it.says({ ...doing(null), novie: 'away', wakes: null });
+      await page.locator('[data-moving-background="read"]:not([data-works])').waitFor({ state: 'attached', timeout: 25_000 }).catch(() => {}); await wait(2500); check((await it.look()).picture === 'read' && await settled(page), `${at}: away, and nobody knows until when: the last picture, still`, (await it.look()).picture);
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };

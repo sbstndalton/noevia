@@ -34,7 +34,9 @@ function useShown(now: Behind): Behind {
 }
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
-  const shown = useShown(pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }));
+  const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }), told = useRef<Behind['picture']>('rest');
+  if (now) told.current = now.picture;
+  const shown = useShown(now ?? { picture: told.current, works: false });
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
