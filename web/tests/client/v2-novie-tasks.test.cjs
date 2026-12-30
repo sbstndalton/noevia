@@ -422,7 +422,7 @@ test('a lock and an unlock send no Stop again; a refusal as locked shows the loc
   });
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); m.line.cut = 'before'; await press(d, d.q('[data-task-stop]')); assert.match(d.q('[data-task-why]').textContent, /may still be working/); m.line.cut = null;
-    m.tasks()[0].stopping = true; m.its.changed(m.tasks()[0]); await look(d, tab); assert.equal(d.q('[data-task-why]').textContent, ''); assert.match(d.q('[data-task-stands]').textContent, /Stopping/, 'not "Working" while a Stop is under way'); tab.close();
+    m.tasks()[0].stopping = true; m.its.changed(m.tasks()[0]); await look(d, tab); assert.ok(!d.q('[data-task-why]')); assert.match(d.q('[data-task-stands]').textContent, /Stopping/, 'not "Working" while a Stop is under way'); tab.close();
   });
 });
 
