@@ -149,7 +149,7 @@ test('Projects, Spaces and Assistants share the sky ground and unified main New 
 test('her screen that can\'t be shown says so, with the way back to her', async () => {
   await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
     await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
-    assert.equal(d.q('main .nx-word').textContent, 'Novie'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
+    assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
   });
 });
 

@@ -150,14 +150,13 @@ function useSays(): { id: string; text: string } | null {
 /** `heading`: it is the page's heading for a screen reader too (one-title.ts). */
 export function NextName({ title, heading = true }: { title: ReactNode; heading?: boolean }) {
   const says = useSays();
-  // Her talk's siblings (Tasks, Made, Screen) wear "Novie" in the header; the page's own name stands below.
+  // Her talk's siblings (Tasks, Made) wear "Novie" in the header; the page's own name stands below. Her screen has no heading below, so the header names it ("Her screen", concept line 1225).
   const surface = useSurface(), parts = useHashParts(), app = workspaceFromHash(useHash());
   const isTasks = surface === 'agents' && parts[0] === TASKS_SUB;
   const isMade = !app && surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'made';
-  const isScreen = app === 'novie-computer';
-  const hers = isTasks || isMade || isScreen;
+  const hers = isTasks || isMade;
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
   return <div className="nx-name">{/* Inside a task the task's own name is the heading; Made has its own visible h1. */}
-    {(isTasks && !parts[1]) || (isScreen && heading) ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+    {isTasks && !parts[1] ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
 }
