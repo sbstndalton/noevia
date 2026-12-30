@@ -19,25 +19,37 @@ async function mountChannels(d, props = {}) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { NextChannelsPage } = await d.ssr('/src/v2/next/menu/channels/index.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
   const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
   const E = d.React.createElement;
-  await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(NextChannelsPage, props))))));
+  await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(AgentsAvailabilityProvider, null, E(NextChannelsPage, props)))));
 }
 
-test('channels list: honest notice, filter channels, create channel, no Everything link', async () => {
-  const channels = [{ id: 'ch1', name: 'ops', personaPrompt: 'Server care', createdAt: 1 }];
+test('channels list: honest notice, filter says Nothing with that word, create opens today page, needs/working/waiting marks, no Everything link', async () => {
+  const channels = [
+    { id: 'ch1', name: 'ops', personaPrompt: 'Server care', createdAt: 1 },
+    { id: 'ch2', name: 'build', personaPrompt: '', createdAt: 2 },
+    { id: 'ch3', name: 'queue', personaPrompt: '', createdAt: 3 },
+  ];
+  let failCreate = true;
   const handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: { agents: true }, features: ['agents'] };
     if (rel === '/api/agents/summary') return { runs: [] };
-    if (rel === '/api/agents/runs') return { runs: [] };
-    if (rel === '/api/agents/feed') return { items: [] };
-    if (rel === '/api/code/active') return { tasks: [], total: 0 };
+    if (rel.startsWith('/api/agents/runs')) {
+      return {
+        runs: [
+          { id: 'r1', title: 'Check', channel: 'ops', state: 'needs-input', bucket: 'needs-you', elapsedMs: 1000 },
+          { id: 'r2', title: 'Run', channel: 'build', state: 'running', bucket: 'active', elapsedMs: 2000 },
+          { id: 'r3', title: 'Wait', channel: 'queue', state: 'queued', bucket: 'active', elapsedMs: 0 },
+        ],
+      };
+    }
+    if (rel.startsWith('/api/agents/feed')) return { items: [] };
     if (rel === '/api/channels' && method === 'GET') return { channels };
     if (rel === '/api/channels' && method === 'POST') {
-      const created = { id: 'ch2', name: body.name, personaPrompt: body.personaPrompt || '', createdAt: 2 };
+      if (failCreate) return jsonRes({ error: 'Name taken' }, 409);
+      const created = { id: 'ch4', name: body.name, personaPrompt: body.personaPrompt || '', createdAt: 4 };
       channels.push(created);
       return { channel: created };
     }
@@ -47,35 +59,61 @@ test('channels list: honest notice, filter channels, create channel, no Everythi
     await mountChannels(d);
     await d.waitFor(() => d.q('[data-next-channel-row="ops"]'), { what: 'ops channel row' });
     assert.match(d.q('[data-next-channels-not-yet]').textContent, /The old agents answer here, not Novie\. Not there yet: channels with Novie\./);
-    assert.equal(d.q('[data-next-channel-row="ops"] a').getAttribute('href'), '#/agents/more/channels/ops');
-    assert.equal(d.q('[data-next-channel-row="ops"] .nx-mark').getAttribute('data-state'), null);
+    assert.equal(d.q('[data-next-channel-row="ops"] a').getAttribute('href'), '#/agents/channels/ops');
+    await d.waitFor(() => d.q('[data-next-channel-row="ops"] .nx-mark').getAttribute('data-state') === 'needs', { what: 'needs mark' });
+    assert.equal(d.q('[data-next-channel-row="build"] .nx-mark').getAttribute('data-state'), 'working');
+    assert.equal(d.q('[data-next-channel-row="queue"] .nx-mark').getAttribute('data-state'), 'waiting');
     assert.doesNotMatch(d.w.document.body.textContent, /Back to Everything/);
 
-    // Filter channels
+    // Filter with no match says Nothing with that word, not No channels yet.
     await d.click(d.q('[data-next-channels-filter-toggle]'));
     await d.setValue(d.q('[data-next-channels-filter]'), 'zzz');
     await d.waitFor(() => d.q('[data-next-channels="empty"]'), { what: 'filtered empty' });
+    assert.match(d.q('[data-next-channels="empty"]').textContent, /Nothing with that word\./);
     await d.setValue(d.q('[data-next-channels-filter]'), '');
     await d.waitFor(() => d.q('[data-next-channel-row="ops"]'), { what: 'ops restored' });
 
-    // Create channel
+    // Refused create shows error and keeps what was typed.
     await d.click(d.q('[data-next-channels-add]'));
     await d.setValue(d.q('[data-next-channels-name]'), 'notes');
     await d.setValue(d.q('[data-next-channels-persona]'), 'Daily summaries');
     await d.click(d.q('[data-next-channels-create]'));
-    await d.waitFor(() => d.w.location.hash === '#/agents/more/channels/notes', { what: 'navigated to created channel' });
+    await d.waitFor(() => d.q('[data-next-channels-form-error]'), { what: 'create refusal error' });
+    assert.equal(d.q('[data-next-channels-name]').value, 'notes');
+    assert.equal(d.q('[data-next-channels-persona]').value, 'Daily summaries');
+
+    // Create channel succeeds and opens today's channel page (#/agents/channels/<name>).
+    failCreate = false;
+    await d.click(d.q('[data-next-channels-create]'));
+    await d.waitFor(() => d.w.location.hash === '#/agents/channels/notes', { what: 'navigated to created channel' });
   });
 });
 
-test('channels list: error shows Can’t tell right now and Try again recovers', async () => {
+test('channels list: unreadable runs shows honest line', async () => {
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+    if (rel === '/api/features') return { flags: { agents: true }, features: ['agents'] };
+    if (rel === '/api/agents/summary') return { runs: [] };
+    if (rel.startsWith('/api/agents/runs')) return jsonRes({ error: 'down' }, 500);
+    if (rel.startsWith('/api/agents/feed')) return { items: [] };
+    if (rel === '/api/channels') return { channels: [{ id: 'ch1', name: 'ops', personaPrompt: '', createdAt: 1 }] };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/channels', handler }, async (d) => {
+    await mountChannels(d);
+    await d.waitFor(() => d.q('[data-next-channels-runs-error]'), { what: 'runs error line' });
+    assert.match(d.q('[data-next-channels-runs-error]').textContent, /Can’t tell right now which ones are at work\./);
+  });
+});
+
+test('channels list: unreadable list shows Can’t tell right now and Try again recovers', async () => {
   let fail = true;
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: { agents: true }, features: ['agents'] };
     if (rel === '/api/agents/summary') return { runs: [] };
-    if (rel === '/api/agents/runs') return { runs: [] };
-    if (rel === '/api/agents/feed') return { items: [] };
-    if (rel === '/api/code/active') return { tasks: [], total: 0 };
+    if (rel.startsWith('/api/agents/runs')) return { runs: [] };
+    if (rel.startsWith('/api/agents/feed')) return { items: [] };
     if (rel === '/api/channels') return fail ? jsonRes({ error: 'down' }, 500) : { channels: [{ id: 'ch1', name: 'ops', personaPrompt: '', createdAt: 1 }] };
     return undefined;
   };
@@ -90,35 +128,80 @@ test('channels list: error shows Can’t tell right now and Try again recovers',
   });
 });
 
-test('single channel view: not-found shows Back to channels; valid channel mounts EverythingFeed', async () => {
+test('channels list: direct slug redirects to today’s page #/agents/channels/<slug>', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: { agents: true }, features: ['agents'] };
     if (rel === '/api/agents/summary') return { runs: [] };
     if (rel.startsWith('/api/agents/runs')) return { runs: [] };
     if (rel.startsWith('/api/agents/feed')) return { items: [] };
-    if (rel.startsWith('/api/channels')) return { channels: [{ id: 'ch1', name: 'ops', personaPrompt: 'Server care', createdAt: 1 }] };
-    if (rel === '/api/code/active') return { tasks: [], total: 0 };
+    if (rel.startsWith('/api/channels')) return { channels: [] };
     return undefined;
   };
-  await withDom(server, { role: 'admin', hash: '#/agents/more/channels/missing', handler }, async (d) => {
-    await mountChannels(d, { rest: ['missing'] });
-    await d.waitFor(() => d.q('[data-next-channels="not-found"]'), { what: 'not found state' });
-    assert.equal(d.q('[data-next-channels-back]').getAttribute('href'), '#/agents/more/channels');
-  });
-
   await withDom(server, { role: 'admin', hash: '#/agents/more/channels/ops', handler }, async (d) => {
     await mountChannels(d, { rest: ['ops'] });
-    await d.waitFor(() => d.q('[data-next-channel-open="ops"]'), { what: 'channel view opened' });
-    assert.equal(d.q('[data-next-channels-back]').getAttribute('href'), '#/agents/more/channels');
-    assert.match(d.q('[data-next-channels-not-yet]').textContent, /The old agents answer here, not Novie\./);
+    await d.waitFor(() => d.w.location.hash === '#/agents/channels/ops', { what: 'redirected to today channel page' });
+  });
+});
+
+test('channels list: delete Cancel sends nothing, refusal keeps row, Delete sends once', async () => {
+  const deletes = [];
+  let failDelete = true;
+  const handler = (rel, method) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+    if (rel === '/api/features') return { flags: { agents: true }, features: ['agents'] };
+    if (rel === '/api/agents/summary') return { runs: [] };
+    if (rel.startsWith('/api/agents/runs')) return { runs: [] };
+    if (rel.startsWith('/api/agents/feed')) return { items: [] };
+    if (rel === '/api/channels' && method === 'GET') return { channels: [{ id: 'ch1', name: 'ops', personaPrompt: '', createdAt: 1 }] };
+    if (rel === '/api/channels/ch1' && method === 'DELETE') {
+      deletes.push(rel);
+      return failDelete ? jsonRes({ error: 'Refused' }, 500) : { ok: true };
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/channels', handler }, async (d) => {
+    await mountChannels(d);
+    await d.waitFor(() => d.q('[data-next-channel-row="ops"] [data-row-menu]'), { what: 'channel row menu' });
+
+    const openDeleteDialog = async () => {
+      const btn = d.q('[data-next-channel-row="ops"] [data-row-menu]');
+      btn.dispatchEvent(new d.w.PointerEvent('pointerdown', { button: 0, bubbles: true }));
+      btn.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true }));
+      await d.waitFor(() => d.q('[data-next-channel-delete="ops"]'), { what: 'delete menu item' });
+      await d.click(d.q('[data-next-channel-delete="ops"]'));
+      await d.waitFor(() => d.w.document.querySelector('[role="alertdialog"]'), { what: 'delete confirm dialog' });
+    };
+
+    // Cancel sends nothing.
+    await openDeleteDialog();
+    const cancelBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((el) => /Cancel/.test(el.textContent));
+    await d.click(cancelBtn);
+    await d.waitFor(() => !d.w.document.querySelector('[role="alertdialog"]'), { what: 'dialog closed on cancel' });
+    assert.equal(deletes.length, 0);
+    assert.ok(d.q('[data-next-channel-row="ops"]'));
+
+    // Refused Delete shows error and row stays.
+    await openDeleteDialog();
+    let confirmBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((el) => /Delete/.test(el.textContent));
+    await d.click(confirmBtn);
+    await d.waitFor(() => d.q('[data-next-channels-form-error]'), { what: 'delete refusal error' });
+    assert.equal(deletes.length, 1);
+    assert.ok(d.q('[data-next-channel-row="ops"]'));
+
+    // Allowed Delete sends once more.
+    failDelete = false;
+    await openDeleteDialog();
+    confirmBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((el) => /Delete/.test(el.textContent));
+    await d.click(confirmBtn);
+    await d.waitFor(() => deletes.length === 2, { what: 'DELETE sent on retry' });
   });
 });
 
 test('channels page: all nine nextMenu locales define every nextMenu.channels key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/^\s*"(nextMenu\.channels\.[^"]+)":/gm)].map((m) => m[1]);
-  assert.ok(keys.length >= 9, `expected nextMenu.channels keys, got ${keys.length}`);
+  assert.ok(keys.length >= 11, `expected nextMenu.channels keys, got ${keys.length}`);
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const src = read(`src/v2/i18n/nextMenu/${loc}.ts`);
     for (const k of keys) {

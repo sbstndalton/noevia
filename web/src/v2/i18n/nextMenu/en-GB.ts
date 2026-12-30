@@ -77,5 +77,7 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.channels.unavailable": "Channels aren’t available right now.",
   "nextMenu.channels.empty": "No channels yet.",
   "nextMenu.channels.notFound": "That channel wasn’t found.",
+  "nextMenu.channels.emptyMatch": "Nothing with that word.",
+  "nextMenu.channels.runsUnknown": "Can’t tell right now which ones are at work.",
 };
 export type NextMenuKey = keyof typeof EN_GB_NEXTMENU;

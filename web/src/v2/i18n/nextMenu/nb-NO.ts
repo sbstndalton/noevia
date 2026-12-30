@@ -78,4 +78,6 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.unavailable": "Kanaler er ikke tilgjengelige akkurat nå.",
   "nextMenu.channels.empty": "Ingen kanaler ennå.",
   "nextMenu.channels.notFound": "Fant ikke den kanalen.",
+  "nextMenu.channels.emptyMatch": "Ingenting med det ordet.",
+  "nextMenu.channels.runsUnknown": "Kan ikke si akkurat nå hvilke som jobber.",
 };

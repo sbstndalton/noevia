@@ -78,4 +78,6 @@ export const FR_FR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.unavailable": "Les canaux ne sont pas disponibles pour le moment.",
   "nextMenu.channels.empty": "Aucun canal pour le moment.",
   "nextMenu.channels.notFound": "Ce canal est introuvable.",
+  "nextMenu.channels.emptyMatch": "Rien avec ce mot.",
+  "nextMenu.channels.runsUnknown": "Impossible à dire pour le moment lesquels travaillent.",
 };

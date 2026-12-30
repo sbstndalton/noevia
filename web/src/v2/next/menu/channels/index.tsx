@@ -1,7 +1,6 @@
-// Channels page for the next front end: honest notice that old agents answer here, full list controls, and single-channel view mounting EverythingFeed whole.
-import { useMemo, useState } from 'react';
-import { ArrowLeft, Hash, MoreHorizontal, Plus, Search, Trash2 } from 'lucide-react';
-import { WholeDiff } from '../../../components/ApprovalCard';
+// Channels list page for the next front end: honest notice that old agents answer here, full list controls; each channel opens today's page (#/agents/channels/<name>).
+import { useEffect, useState } from 'react';
+import { Hash, MoreHorizontal, Plus, Search, Trash2 } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,7 +17,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../../components/ui/dropdown-menu';
-import { useAgentsBackend, type ApiAgentRun, type ApiFeedItemBase } from '../../../data/agents-api';
+import { useAgentsBackend } from '../../../data/agents-api';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../../../data/agents-availability';
 import {
   createAgentChannel,
@@ -27,87 +26,14 @@ import {
   useAgentChannels,
   type AgentChannel,
 } from '../../../data/agents-channels';
-import type { AgentTask } from '../../../data/agents-types';
-import { useAreas } from '../../../data/areas';
 import { plainError } from '../../../lib/errors';
 import { goPath } from '../../../shell/routes';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
-import { EverythingFeed } from '../../../surfaces/EverythingFeed';
-import type { EverythingFeedItem } from '../../../surfaces/everything-feed-model';
 import { useT } from '../../../i18n';
-import { formatClock, formatMonthDay } from '../../../i18n/format';
 import '../../../i18n/agents';
 import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
-
-function formatFeedWhen(epochMs: number): string {
-  const d = new Date(epochMs);
-  if (Number.isNaN(d.getTime())) return '';
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  return sameDay ? formatClock(d) : formatMonthDay(d);
-}
-
-function formatElapsedMs(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '0s';
-  const totalSec = Math.floor(ms / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s < 10 ? '0' : ''}${s}s`;
-  return `${s}s`;
-}
-
-function apiFeedToFeedItem(item: ApiFeedItemBase, agentFallback: string): EverythingFeedItem {
-  const base = {
-    id: item.id,
-    runId: item.runId,
-    createdAt: item.createdAt,
-    channel: item.channel,
-    when: formatFeedWhen(item.createdAt),
-    title: item.title,
-    readAt: item.readAt,
-    dismissedAt: item.dismissedAt,
-  };
-  if (item.kind === 'briefing') {
-    return { ...base, kind: 'briefing', points: item.points ?? [], links: item.links ?? [] };
-  }
-  if (item.kind === 'alert') {
-    return { ...base, kind: 'alert', body: item.body ?? '', source: item.source ?? '', links: item.links ?? [] };
-  }
-  if (item.kind === 'approval') {
-    return {
-      ...base,
-      kind: 'approval',
-      agent: item.agent ?? agentFallback,
-      action: item.action ?? item.title,
-      detail: item.detail ?? '',
-      arguments: item.arguments,
-      browser: item.browser,
-      diff: item.diff,
-      approval: item.approval,
-    };
-  }
-  return { ...base, kind: 'update', body: item.body ?? '', links: item.links ?? [] };
-}
-
-function apiRunToTask(run: ApiAgentRun, queuedLabel: string, reasonOverride?: string): AgentTask {
-  return {
-    id: run.id,
-    title: run.title,
-    channel: run.channel,
-    state: run.state,
-    elapsed: run.state === 'queued' ? queuedLabel : formatElapsedMs(run.elapsedMs),
-    bucket: run.bucket,
-    reason: reasonOverride ?? run.reason,
-    archived: run.archived,
-  };
-}
 
 export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const t = useT();
@@ -116,8 +42,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const agentsSettled = useAgentsProbeSettled();
   const agentsProbeError = useAgentsProbeError();
   const channelState = useAgentChannels();
-  const backend = useAgentsBackend(channelSlug);
-  const personasAvailable = useAreas().assistants;
+  const backend = useAgentsBackend(null);
 
   const [adding, setAdding] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
@@ -128,143 +53,17 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const [filterQuery, setFilterQuery] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<AgentChannel | null>(null);
 
-  const liveRuns = useMemo(
-    () => backend.runs.map((r) => apiRunToTask(r, t('agents.tasks.queuedElapsed'), backend.queuedReasons[r.id])),
-    [backend.runs, backend.queuedReasons, t],
-  );
-  const liveFeedItems = useMemo(
-    () => backend.feed.map((item) => apiFeedToFeedItem(item, t('agents.agentFallback'))),
-    [backend.feed, t],
-  );
+  const openChannel = (slug: string) => goPath('agents', 'channels', slug);
 
-  const backToChannels = () => goPath('agents', 'more', 'channels');
-  const openChannel = (slug: string) => goPath('agents', 'more', 'channels', slug);
-  const onTask = (id: string) => goPath('agents', 'tasks', id);
+  // One channel stays today's page (#/agents/channels/<name>).
+  useEffect(() => {
+    if (channelSlug) goPath('agents', 'channels', channelSlug);
+  }, [channelSlug]);
 
   const agentsFailed = !agentsAvailable && agentsProbeError.failed;
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (agentsAvailable && channelState.loaded && !channelState.allowed);
 
-  const notice = (
-    <p className="nx-not-yet" data-next-channels-not-yet="">
-      {t('nextMenu.channels.notYet')}
-    </p>
-  );
-
-  const backLink = (
-    <div className="nx-actions">
-      <a
-        href="#/agents/more/channels"
-        className="nx-btn nx-btn-quiet"
-        data-next-channels-back=""
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-          e.preventDefault();
-          backToChannels();
-        }}
-      >
-        <ArrowLeft className="size-4" aria-hidden />
-        <span>{t('nextMenu.channels.backToChannels')}</span>
-      </a>
-    </div>
-  );
-
-  // Single channel view (#/agents/more/channels/<slug>)
-  if (channelSlug) {
-    const activeChannel = channelState.channels.find((c) => c.name === channelSlug) ?? null;
-
-    if (agentsLoading || (agentsAvailable && !channelState.loaded)) {
-      return (
-        <SurfaceLayout title={`#${channelSlug}`} ownHeading>
-          <div className="nx-page" data-next-page="channels">
-            {backLink}
-            <h1 className="nx-title">#{channelSlug}</h1>
-            {notice}
-            <p className="nx-empty" role="status" data-next-channels="loading">
-              {t('nextMenu.channels.loading')}
-            </p>
-          </div>
-        </SurfaceLayout>
-      );
-    }
-
-    if (agentsFailed || (agentsAvailable && channelState.error && !activeChannel)) {
-      return (
-        <SurfaceLayout title={`#${channelSlug}`} ownHeading>
-          <div className="nx-page" data-next-page="channels">
-            {backLink}
-            <h1 className="nx-title">#{channelSlug}</h1>
-            {notice}
-            <div className="nx-unknown" role="alert" data-next-channels="error">
-              <p className="nx-row-title">{t('nextMenu.channels.unknown')}</p>
-              <div className="nx-actions">
-                <button
-                  type="button"
-                  className="nx-btn"
-                  data-next-channels-retry=""
-                  onClick={() => (agentsFailed ? agentsProbeError.retry() : void channelState.refresh())}
-                >
-                  {t('nextMenu.channels.retry')}
-                </button>
-              </div>
-            </div>
-          </div>
-        </SurfaceLayout>
-      );
-    }
-
-    if (agentsOff) {
-      return (
-        <SurfaceLayout title={`#${channelSlug}`} ownHeading>
-          <div className="nx-page" data-next-page="channels">
-            {backLink}
-            <h1 className="nx-title">#{channelSlug}</h1>
-            {notice}
-            <p className="nx-not-yet" data-next-channels="unavailable">
-              {t('nextMenu.channels.unavailable')}
-            </p>
-          </div>
-        </SurfaceLayout>
-      );
-    }
-
-    if (channelState.loaded && !activeChannel) {
-      return (
-        <SurfaceLayout title={`#${channelSlug}`} ownHeading>
-          <div className="nx-page" data-next-page="channels">
-            {backLink}
-            <h1 className="nx-title">#{channelSlug}</h1>
-            {notice}
-            <p className="nx-empty" data-next-channels="not-found">
-              {t('nextMenu.channels.notFound')}
-            </p>
-          </div>
-        </SurfaceLayout>
-      );
-    }
-
-    return (
-      <SurfaceLayout title={`#${channelSlug}`} bare runs ownHeading>
-        <div className="nx-page" data-next-page="channels" data-next-channel-open={channelSlug}>
-          {backLink}
-          {notice}
-        </div>
-        <EverythingFeed
-          backend={backend}
-          feedItems={liveFeedItems}
-          runs={liveRuns}
-          summary={backend.summary}
-          onTask={onTask}
-          renderDiff={(diff) => <WholeDiff {...diff} />}
-          personasAvailable={personasAvailable}
-          activeChannel={activeChannel}
-          channels={channelState.channels}
-        />
-      </SurfaceLayout>
-    );
-  }
-
-  // List view (#/agents/more/channels)
   const needle = filterQuery.trim().toLowerCase();
   const visible = needle
     ? channelState.channels.filter((c) => c.name.toLowerCase().includes(needle))
@@ -300,10 +99,11 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
     }
   };
 
-  const channelStateMark = (name: string): 'needs' | 'working' | undefined => {
+  const channelStateMark = (name: string): 'needs' | 'working' | 'waiting' | undefined => {
     const mine = backend.runs.filter((r) => r.channel === name);
     if (mine.some((r) => r.state === 'needs-input')) return 'needs';
-    if (mine.some((r) => r.state === 'running' || r.state === 'queued')) return 'working';
+    if (mine.some((r) => r.state === 'running')) return 'working';
+    if (mine.some((r) => r.state === 'queued')) return 'waiting';
     return undefined;
   };
 
@@ -311,7 +111,9 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
     <SurfaceLayout title={t('nextMenu.channels.title')} ownHeading>
       <div className="nx-page" data-next-page="channels">
         <h1 className="nx-title">{t('nextMenu.channels.title')}</h1>
-        {notice}
+        <p className="nx-not-yet" data-next-channels-not-yet="">
+          {t('nextMenu.channels.notYet')}
+        </p>
 
         {agentsLoading && (
           <p className="nx-empty" role="status" data-next-channels="loading">
@@ -446,6 +248,12 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
               </div>
             )}
 
+            {backend.error && (
+              <div className="nx-unknown" role="alert" data-next-channels-runs-error="">
+                <p className="m-0">{t('nextMenu.channels.runsUnknown')}</p>
+              </div>
+            )}
+
             {!channelState.loaded && (
               <p className="nx-empty" role="status" data-next-channels="loading">
                 {t('nextMenu.channels.loading')}
@@ -470,7 +278,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
 
             {channelState.loaded && !channelState.error && visible.length === 0 && (
               <p className="nx-empty" data-next-channels="empty">
-                {t('nextMenu.channels.empty')}
+                {needle ? t('nextMenu.channels.emptyMatch') : t('nextMenu.channels.empty')}
               </p>
             )}
 
@@ -481,7 +289,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                   return (
                     <div key={ch.id} data-next-channel-row={ch.name} className="flex items-center gap-1">
                       <a
-                        href={`#/agents/more/channels/${encodeURIComponent(ch.name)}`}
+                        href={`#/agents/channels/${encodeURIComponent(ch.name)}`}
                         className="nx-row flex-1 min-w-0 no-underline"
                         onClick={(e) => {
                           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
