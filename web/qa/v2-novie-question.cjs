@@ -127,6 +127,24 @@ CASES.push((b) => one(b, 'zoomed-in', { w: 320, h: 568, locale: GER, ...PH }, as
   await zoom(2); check(await until(page, () => document.querySelector('[data-novie-allow]')?.disabled && !!document.querySelector('[data-novie-ask-shut="zoom"]')?.textContent), 'zoomed in: "Allow" is off, and it says why'); await page.waitForTimeout(900); check((await look(page)).allow === false && await page.locator(`${DENY}:enabled`).count() === 1, 'and stays off, "Deny" works'); await shot('1-zoomed');
   await zoom(1); check(await reads(page), 'zoomed out: he reads it and can allow');
 }));
+// What else stands above the box: two files going along and two messages that wait. None of it lies over her question, and he can read and answer it.
+for (const name of ['393-en', '320-de', 'sideways-de']) CASES.push((b) => one(b, `${name} with-files-and-waiting`, SIZES[name], async ({ page, say, shot }) => {
+  const box = page.locator('[data-novie-box]'); await say('#slow'); await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+  for (const words of ['#long', 'And then the letters']) { await box.fill(words); await page.locator('[data-novie-send="later"]').evaluate((e) => e.click()); await page.waitForTimeout(300); }
+  await page.locator('[data-novie-files]').setInputFiles([{ name: 'made-up-lemon.txt', mimeType: 'text/plain', buffer: Buffer.from('lemon') }, { name: 'a-made-up-list-with-a-long-name.txt', mimeType: 'text/plain', buffer: Buffer.from('soil') }]); await page.waitForTimeout(500);
+  await page.locator(ASK).waitFor({ timeout: 25000 }); await page.waitForTimeout(700); await page.evaluate(() => document.activeElement?.blur()); await page.waitForTimeout(400); await shot('1-asks');
+  const s = await look(page), no = await inReach(page, DENY); check(!no && s.allow === false && !s.over && s.ask[1] <= s.low, `${name}, files and waiting messages: "Deny" is in reach, unread "Allow" waits`, no || JSON.stringify(s));
+  const over = await page.evaluate(() => { const a = document.querySelector('[data-novie-ask]').getBoundingClientRect(); return [...document.querySelectorAll('.nt-files, .nt-queue, .nt-box, .nt-below button, .nt-jump')].filter((e) => e.getClientRects().length).filter((e) => { const r = e.getBoundingClientRect(); return r.height > 1 && r.top < a.bottom - 1 && r.bottom > a.top + 1; }).map((e) => e.className); }); check(!over.length, `${name}, files and waiting messages: none of them lies over her question`, over.join());
+  check(await reads(page), `${name}, files and waiting messages: read, it can be allowed`, JSON.stringify(await look(page))); await shot('2-read'); await page.locator(DENY).click(); await page.waitForTimeout(700); check(await page.locator('[data-novie-file]').count() === 2, `${name}, files and waiting messages: his files are still there`);
+}));
+// He answers it on another device: here it says so, both answers are dead at once, and a press sends nothing.
+CASES.push((b) => one(b, 'two-devices', { w: 393, h: 852, locale: EN, ...PH }, async ({ page, say, shot }) => {
+  await say('#command'); await page.locator(ASK).waitFor({ timeout: 15000 }); check(await reads(page), 'two devices: read here');
+  const there = await page.context().newPage(); await there.goto(page.url()); await there.locator(ASK).waitFor({ timeout: 15000 }); await there.waitForTimeout(900); const posts = []; page.on('request', (r) => { if (/novie-tab\/approval/.test(r.url())) posts.push(r.url()); });
+  await there.locator(DENY).click(); check(await until(page, () => document.querySelector('[data-novie-ask]')?.dataset.ended !== undefined, 15000), 'two devices: answered there, it stays here and is over'); await shot('1-answered-there');
+  const s = await look(page), place = await page.locator('.nt-acts').first().boundingBox(); check(s.allow === false && await page.locator(`${DENY}:enabled`).count() === 0 && /This question is over/.test(await page.locator(`${ASK} .nt-left`).innerText()), 'two devices: both answers are dead, and it says so', JSON.stringify(s));
+  await page.touchscreen.tap(place.x + 40, place.y + 22); await page.waitForTimeout(500); check(!posts.length && await page.locator(ASK).count() === 0, 'two devices: a press there sends nothing, and it goes', posts.join());
+}));
 
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error('build first'); process.exit(2); }
