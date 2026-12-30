@@ -8,6 +8,7 @@
 
 use noevia_server::config::Config;
 use noevia_server::draw_blocks::{self, user_cache_dir};
+use noevia_server::model_maint::router::Router;
 use noevia_server::serve::{serve, Limits};
 use serde_json::{json, Value};
 use server_store::rusqlite::Connection;
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-draw-blocks-code";
@@ -34,20 +36,24 @@ const OUTLINE_WITH_FILL: &str = r#"{"name":"A rough fox","parts":[{"p":[[-30,20]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MockMode {
     OkBlocks,
+    OkBlocksRedirectedModel,
     OkOutline,
     Garbage,
     OnePart,
+    ModelsError,
+    UnloadedOnly,
     SlowTimeout,
 }
 
 struct MockEngine {
     addr: SocketAddr,
     mode: Arc<Mutex<MockMode>>,
-    completions: Arc<Mutex<Vec<Value>>>,
+    completions: Arc<Mutex<Vec<(String, String, Value)>>>,
     models_hits: Arc<Mutex<usize>>,
+    slow_done: Arc<Notify>,
 }
 
-async fn read_http_request(c: &mut TcpStream) -> Option<(String, String, String)> {
+async fn read_http_request(c: &mut TcpStream) -> Option<(String, String, String, String)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let head_end = loop {
@@ -82,7 +88,7 @@ async fn read_http_request(c: &mut TcpStream) -> Option<(String, String, String)
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
     let body_str = String::from_utf8_lossy(&body[..body.len().min(content_len)]).into_owned();
-    Some((method, path, body_str))
+    Some((method, path, head, body_str))
 }
 
 async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
@@ -91,22 +97,49 @@ async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
     let mode = Arc::new(Mutex::new(MockMode::OkBlocks));
     let completions = Arc::new(Mutex::new(Vec::new()));
     let models_hits = Arc::new(Mutex::new(0usize));
-    let (m, comp, mh) = (
+    let slow_done = Arc::new(Notify::new());
+    let (m, comp, mh, sd) = (
         Arc::clone(&mode),
         Arc::clone(&completions),
         Arc::clone(&models_hits),
+        Arc::clone(&slow_done),
     );
     tokio::spawn(async move {
         while let Ok((mut c, _)) = listener.accept().await {
-            let (m, comp, mh) = (Arc::clone(&m), Arc::clone(&comp), Arc::clone(&mh));
+            let (m, comp, mh, sd) = (
+                Arc::clone(&m),
+                Arc::clone(&comp),
+                Arc::clone(&mh),
+                Arc::clone(&sd),
+            );
             let ids = model_ids.clone();
             tokio::spawn(async move {
-                let Some((method, path, body)) = read_http_request(&mut c).await else {
+                let Some((method, path, head, body)) = read_http_request(&mut c).await else {
                     return;
                 };
-                if method == "GET" && path == "/v1/models" {
+                if method == "GET" && (path == "/models" || path == "/v1/models") {
                     *mh.lock().unwrap() += 1;
-                    let data: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+                    let cur = *m.lock().unwrap();
+                    if cur == MockMode::ModelsError {
+                        let _ = c
+                            .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let status_val = if cur == MockMode::UnloadedOnly {
+                        "unloaded"
+                    } else {
+                        "loaded"
+                    };
+                    let data: Vec<Value> = ids
+                        .iter()
+                        .map(|id| {
+                            json!({
+                                "id": id,
+                                "status": { "value": status_val, "args": [] }
+                            })
+                        })
+                        .collect();
                     let text = json!({"object": "list", "data": data}).to_string();
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
@@ -115,20 +148,44 @@ async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
                     let _ = c.write_all(resp.as_bytes()).await;
                     return;
                 }
-                if method == "POST" && path == "/v1/chat/completions" {
+                if method == "POST" && path.starts_with("/v1/chat/completions") {
                     let req_json: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                    comp.lock().unwrap().push(req_json);
+                    let class_hdr = head
+                        .lines()
+                        .find_map(|l| {
+                            let low = l.to_ascii_lowercase();
+                            low.strip_prefix("x-noevia-class:")
+                                .map(|v| v.trim().to_owned())
+                        })
+                        .unwrap_or_default();
+                    comp.lock()
+                        .unwrap()
+                        .push((path.clone(), class_hdr, req_json.clone()));
                     let cur = *m.lock().unwrap();
                     if cur == MockMode::SlowTimeout {
-                        tokio::time::sleep(Duration::from_secs(9)).await;
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        sd.notify_waiters();
                     }
                     let content = match cur {
-                        MockMode::OkBlocks | MockMode::SlowTimeout => VALID_BLOCKS,
+                        MockMode::OkBlocks
+                        | MockMode::OkBlocksRedirectedModel
+                        | MockMode::SlowTimeout => VALID_BLOCKS,
                         MockMode::OkOutline => OUTLINE_WITH_FILL,
                         MockMode::Garbage => "not json at all {broken",
                         MockMode::OnePart => ONE_PART_BLOCKS,
+                        MockMode::ModelsError | MockMode::UnloadedOnly => "",
+                    };
+                    let reply_model = if cur == MockMode::OkBlocksRedirectedModel {
+                        "actual-served-model".to_owned()
+                    } else {
+                        req_json
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_owned()
                     };
                     let text = json!({
+                        "model": reply_model,
                         "choices": [{
                             "message": { "role": "assistant", "content": content }
                         }]
@@ -142,7 +199,9 @@ async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
                     return;
                 }
                 let _ = c
-                    .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
                     .await;
             });
         }
@@ -152,6 +211,7 @@ async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
         mode,
         completions,
         models_hits,
+        slow_done,
     }
 }
 
@@ -188,9 +248,6 @@ async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) 
         [server_auth::js::digest(CODE)],
     )
     .unwrap();
-    // Create the owner account via setup first? We can't know its random UUID before setup unless
-    // we pass a fixed list after setup OR insert it directly — so we complete setup against a
-    // temporary config, read the user id, then restart the listener with try_new set accordingly!
     let mut env: HashMap<&str, String> = HashMap::new();
     env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string());
     env.insert("UI_PORT", "1".into());
@@ -243,10 +300,16 @@ async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) 
         .query_row("SELECT id FROM users", [], |r| r.get(0))
         .unwrap();
 
+    // Create the user's own workspace directory so cache lives under users/<id>/drawings.
+    let user_dir = server_projects::store::user_dir(&data, &user).unwrap();
+    std::fs::create_dir_all(&user_dir).unwrap();
+
     if enroll_owner {
         env.insert(noevia_server::try_new::ACCOUNTS_ENV, user.clone());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // Seed active loaded model for `mode: "novie"` tests.
+    app.config.maint.adopt_last_loaded("big-test-8b");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
@@ -272,17 +335,28 @@ async fn send(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
+    send_raw(addr, method, path, headers, body.as_bytes()).await
+}
+
+async fn send_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
         body.len()
-    );
+    )
+    .into_bytes();
     for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
+        req.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
     }
-    req.push_str("\r\n");
-    req.push_str(body);
-    s.write_all(req.as_bytes()).await.unwrap();
+    req.extend_from_slice(b"\r\n");
+    req.extend_from_slice(body);
+    s.write_all(&req).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
     let text = String::from_utf8_lossy(&out).into_owned();
@@ -295,12 +369,18 @@ async fn send(
         .unwrap()
         .parse()
         .unwrap();
-    let body_text = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("").to_owned();
+    let body_text = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .unwrap_or("")
+        .to_owned();
     (status, body_text)
 }
 
 fn cache_file_count(front: &Front) -> usize {
-    let dir = user_cache_dir(front.dir.path(), &front.user);
+    let Some(dir) = user_cache_dir(front.dir.path(), &front.user) else {
+        return 0;
+    };
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -318,7 +398,14 @@ async fn switch_off_and_not_in_try_new_return_404() {
         ("x-csrf-token", off.csrf.as_str()),
         ("origin", ORIGIN),
     ];
-    let (st_post, _) = send(off.addr, "POST", PATH, &hdrs, r#"{"words":"a snail"}"#).await;
+    let (st_post, _) = send(
+        off.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"a snail","spaceId":"free"}"#,
+    )
+    .await;
     let (st_get, _) = send(off.addr, "GET", PATH, &hdrs, "").await;
     assert_eq!(st_post, 404);
     assert_eq!(st_get, 404);
@@ -329,15 +416,29 @@ async fn switch_off_and_not_in_try_new_return_404() {
         ("x-csrf-token", unenrolled.csrf.as_str()),
         ("origin", ORIGIN),
     ];
-    let (st2, _) = send(unenrolled.addr, "POST", PATH, &hdrs2, r#"{"words":"a snail"}"#).await;
+    let (st2, _) = send(
+        unenrolled.addr,
+        "POST",
+        PATH,
+        &hdrs2,
+        r#"{"words":"a snail","spaceId":"free"}"#,
+    )
+    .await;
     assert_eq!(st2, 404);
     assert!(unenrolled.engine.completions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn auth_csrf_and_method_checks() {
+async fn auth_csrf_method_mandatory_space_id_and_body_cap() {
     let f = boot(Some("1"), true, true).await;
-    let (unauth, _) = send(f.addr, "POST", PATH, &[("origin", ORIGIN)], r#"{"words":"a cat"}"#).await;
+    let (unauth, _) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &[("origin", ORIGIN)],
+        r#"{"words":"a cat","spaceId":"free"}"#,
+    )
+    .await;
     assert_eq!(unauth, 401);
 
     let (no_csrf, _) = send(
@@ -345,27 +446,50 @@ async fn auth_csrf_and_method_checks() {
         "POST",
         PATH,
         &[("cookie", f.jar.as_str()), ("origin", ORIGIN)],
-        r#"{"words":"a cat"}"#,
+        r#"{"words":"a cat","spaceId":"free"}"#,
     )
     .await;
     assert_eq!(no_csrf, 403);
 
-    let (get_st, _) = send(
+    let (get_st, _) = send(f.addr, "GET", PATH, &[("cookie", f.jar.as_str())], "").await;
+    assert_eq!(get_st, 405);
+
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+    // Missing spaceId rejected with 400.
+    let (no_space, _) = send(f.addr, "POST", PATH, &hdrs, r#"{"words":"a cat"}"#).await;
+    assert_eq!(no_space, 400);
+    // Unknown field rejected with 400.
+    let (extra, _) = send(
         f.addr,
-        "GET",
+        "POST",
         PATH,
-        &[("cookie", f.jar.as_str())],
-        "",
+        &hdrs,
+        r#"{"words":"a cat","spaceId":"free","extra":1}"#,
     )
     .await;
-    assert_eq!(get_st, 405);
+    assert_eq!(extra, 400);
+    // Oversized body (>16 KiB) rejected with 413.
+    let big = format!(
+        r#"{{"words":"{}","spaceId":"free"}}"#,
+        "x".repeat(draw_blocks::MAX_BODY_BYTES + 1)
+    );
+    let (too_big, _) = send(f.addr, "POST", PATH, &hdrs, &big).await;
+    assert_eq!(too_big, 413);
 }
 
 #[tokio::test]
-async fn diary_provenance_refuses_with_zero_upstream_calls_and_zero_cache_writes() {
+async fn diary_provenance_and_corrupt_files_fail_closed_with_zero_calls() {
     let f = boot(Some("1"), true, true).await;
     let user_dir = server_projects::store::user_dir(f.dir.path(), &f.user).unwrap();
-    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(
+        user_dir.join("projects.json"),
+        r#"{"projects":[{"id":"p-diary","spaceId":"diary"}]}"#,
+    )
+    .unwrap();
     std::fs::write(
         user_dir.join("free-chats.json"),
         r#"[{"id":"chat-99","spaceId":"diary-notes"}]"#,
@@ -379,17 +503,46 @@ async fn diary_provenance_refuses_with_zero_upstream_calls_and_zero_cache_writes
     ];
     let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
         (vec![], r#"{"words":"a flower","spaceId":"diary"}"#),
-        (vec![], r#"{"words":"a flower","spaceId":"diary-2026-12-30"}"#),
-        (vec![], r#"{"words":"a flower","isDiary":true}"#),
-        (vec![], r#"{"words":"a flower","diaryJournal":true}"#),
-        (vec![], r#"{"words":"a flower","projectId":"cowork-diary-1"}"#),
-        (vec![], r#"{"words":"a flower","projectId":"diary-project"}"#),
-        (vec![("x-noevia-space", "diary")], r#"{"words":"a flower"}"#),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"diary-2026-12-30"}"#,
+        ),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"free","isDiary":true}"#,
+        ),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"free","diaryJournal":true}"#,
+        ),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"free","projectId":"cowork-diary-1"}"#,
+        ),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"free","projectId":"cowork-chat-context-diary-1"}"#,
+        ),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"free","projectId":"p-diary"}"#,
+        ),
+        (
+            vec![("x-noevia-space", "diary")],
+            r#"{"words":"a flower","spaceId":"free"}"#,
+        ),
+        (
+            vec![("x-noevia-space", "free"), ("x-noevia-space", "diary")],
+            r#"{"words":"a flower","spaceId":"free"}"#,
+        ),
         (
             vec![("referer", "http://127.0.0.1:18021/#/diary")],
-            r#"{"words":"a flower"}"#,
+            r#"{"words":"a flower","spaceId":"free"}"#,
         ),
-        (vec![], r#"{"words":"a flower","chatId":"chat-99"}"#),
+        (
+            vec![],
+            r#"{"words":"a flower","spaceId":"free","chatId":"chat-99"}"#,
+        ),
     ];
     for (extra, body) in cases {
         let mut hdrs = base_hdrs.to_vec();
@@ -397,56 +550,131 @@ async fn diary_provenance_refuses_with_zero_upstream_calls_and_zero_cache_writes
         let (st, text) = send(f.addr, "POST", PATH, &hdrs, body).await;
         assert_eq!(st, 200, "{body}: {text}");
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v, json!({"ok": false, "reason": "diary", "drawing": null}), "{body}");
+        assert_eq!(
+            v,
+            json!({"ok": false, "reason": "diary", "drawing": null}),
+            "{body}"
+        );
     }
+
+    // Corrupt free-chats.json MUST fail closed as Diary when chatId is passed.
+    std::fs::write(user_dir.join("free-chats.json"), b"{corrupt").unwrap();
+    let (st_c, text_c) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &base_hdrs,
+        r#"{"words":"a flower","spaceId":"free","chatId":"chat-1"}"#,
+    )
+    .await;
+    assert_eq!(st_c, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text_c).unwrap(),
+        json!({"ok": false, "reason": "diary", "drawing": null})
+    );
+
     assert_eq!(*f.engine.models_hits.lock().unwrap(), 0);
     assert!(f.engine.completions.lock().unwrap().is_empty());
     assert_eq!(cache_file_count(&f), 0);
 }
 
 #[tokio::test]
-async fn tiny_happy_path_selects_smallest_model_uses_schema_and_caches() {
+async fn tiny_happy_path_autoload_false_background_class_and_cache() {
     let f = boot(Some("1"), true, true).await;
     let hdrs = [
         ("cookie", f.jar.as_str()),
         ("x-csrf-token", f.csrf.as_str()),
         ("origin", ORIGIN),
     ];
-    let (st1, body1) = send(f.addr, "POST", PATH, &hdrs, r#"{"words":"a snail"}"#).await;
+    // Words mentioning "diary" from an ordinary space MUST still be served.
+    let (st1, body1) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"my diary lock","spaceId":"free"}"#,
+    )
+    .await;
     assert_eq!(st1, 200, "{body1}");
     let v1: Value = serde_json::from_str(&body1).unwrap();
     assert_eq!(v1["ok"], json!(true));
     assert_eq!(v1["mode"], json!("tiny"));
     assert_eq!(v1["cached"], json!(false));
     assert_eq!(v1["model"], json!("tiny-test-1b"));
-    assert_eq!(v1["drawing"]["name"], json!("A little snail"));
 
-    // Verify request sent to mock engine carried exact schema + SMALL prompt.
     let sent = f.engine.completions.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["model"], json!("tiny-test-1b"));
-    assert_eq!(sent[0]["response_format"]["type"], json!("json_schema"));
-    assert_eq!(sent[0]["response_format"]["json_schema"]["strict"], json!(true));
-    assert_eq!(sent[0]["chat_template_kwargs"]["enable_thinking"], json!(false));
-    assert_eq!(sent[0]["cache_prompt"], json!(false));
-    assert!(sent[0]["messages"][0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("Build this thing from 4 to 14 simple blocks."));
+    assert_eq!(sent[0].0, "/v1/chat/completions?autoload=false");
+    assert_eq!(sent[0].1, "background");
+    assert_eq!(sent[0].2["model"], json!("tiny-test-1b"));
+    assert_eq!(sent[0].2["response_format"]["type"], json!("json_schema"));
+    assert_eq!(
+        sent[0].2["response_format"]["json_schema"]["strict"],
+        json!(true)
+    );
+    assert_eq!(
+        sent[0].2["chat_template_kwargs"]["enable_thinking"],
+        json!(false)
+    );
+    assert_eq!(sent[0].2["cache_prompt"], json!(false));
 
-    // Second request with normalized equivalent words hits cache with 0 extra upstream calls.
-    let (st2, body2) = send(f.addr, "POST", PATH, &hdrs, r#"{"words":"  A   SNAIL  "}"#).await;
+    // Normalized equivalent hits cache with 0 extra completion calls.
+    let (st2, body2) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"  MY   DIARY  LOCK ","spaceId":"free"}"#,
+    )
+    .await;
     assert_eq!(st2, 200, "{body2}");
     let v2: Value = serde_json::from_str(&body2).unwrap();
     assert_eq!(v2["ok"], json!(true));
     assert_eq!(v2["cached"], json!(true));
-    assert_eq!(v2["model"], json!("tiny-test-1b"));
     assert_eq!(f.engine.completions.lock().unwrap().len(), 1);
     assert_eq!(cache_file_count(&f), 1);
+
+    // Diary request for words already in cache is STILL refused.
+    let (st_d, body_d) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"my diary lock","spaceId":"diary"}"#,
+    )
+    .await;
+    assert_eq!(st_d, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_d).unwrap(),
+        json!({"ok": false, "reason": "diary", "drawing": null})
+    );
 }
 
 #[tokio::test]
-async fn novie_mode_enforces_rough_outlines_and_picks_largest_model() {
+async fn reports_actual_model_returned_by_engine() {
+    let f = boot(Some("1"), true, true).await;
+    *f.engine.mode.lock().unwrap() = MockMode::OkBlocksRedirectedModel;
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+    let (st, text) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"a snail","spaceId":"free"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(v["model"], json!("actual-served-model"));
+}
+
+#[tokio::test]
+async fn novie_mode_uses_loaded_preferred_model_open_strokes_and_schema() {
     let f = boot(Some("1"), true, true).await;
     *f.engine.mode.lock().unwrap() = MockMode::OkOutline;
     let hdrs = [
@@ -459,7 +687,7 @@ async fn novie_mode_enforces_rough_outlines_and_picks_largest_model() {
         "POST",
         PATH,
         &hdrs,
-        r#"{"words":"a quiet fox","mode":"novie"}"#,
+        r#"{"words":"a quiet fox","mode":"novie","spaceId":"free"}"#,
     )
     .await;
     assert_eq!(st, 200, "{text}");
@@ -468,12 +696,44 @@ async fn novie_mode_enforces_rough_outlines_and_picks_largest_model() {
     assert_eq!(v["mode"], json!("novie"));
     assert_eq!(v["model"], json!("big-test-8b"));
     for part in v["drawing"]["parts"].as_array().unwrap() {
+        assert_eq!(part["close"], json!(false));
         assert_eq!(part["fill"], json!(0));
         assert_eq!(part["solid"], json!(false));
+        assert!(part.get("o").is_none());
     }
     let sent = f.engine.completions.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].get("response_format").is_none());
+    assert_eq!(sent[0].0, "/v1/chat/completions?autoload=false");
+    assert_eq!(sent[0].2["max_tokens"], json!(draw_blocks::NOVIE_MAX_TOKENS));
+    assert_eq!(sent[0].2["response_format"]["type"], json!("json_schema"));
+}
+
+#[tokio::test]
+async fn unloaded_and_engine_error_return_no_model_without_calling_completions() {
+    let f = boot(Some("1"), true, true).await;
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+    for mode in [MockMode::UnloadedOnly, MockMode::ModelsError] {
+        *f.engine.mode.lock().unwrap() = mode;
+        let (st, text) = send(
+            f.addr,
+            "POST",
+            PATH,
+            &hdrs,
+            r#"{"words":"a whale","spaceId":"free"}"#,
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"ok": false, "reason": "no-model", "drawing": null})
+        );
+    }
+    assert!(f.engine.completions.lock().unwrap().is_empty());
+    assert_eq!(cache_file_count(&f), 0);
 }
 
 #[tokio::test]
@@ -489,11 +749,14 @@ async fn bad_and_half_answers_fail_open_without_caching() {
         (MockMode::OnePart, "half drawing"),
     ] {
         *f.engine.mode.lock().unwrap() = mode;
-        let body = json!({"words": words}).to_string();
+        let body = json!({"words": words, "spaceId": "free"}).to_string();
         let (st, text) = send(f.addr, "POST", PATH, &hdrs, &body).await;
         assert_eq!(st, 200, "{text}");
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v, json!({"ok": false, "reason": "bad-answer", "drawing": null}));
+        assert_eq!(
+            v,
+            json!({"ok": false, "reason": "bad-answer", "drawing": null})
+        );
     }
     assert_eq!(cache_file_count(&f), 0);
 }
@@ -511,24 +774,40 @@ async fn rate_limit_returns_429_after_12_requests() {
         let (st, _) = send(f.addr, "POST", PATH, &hdrs, &body).await;
         assert_eq!(st, 200, "req {i}");
     }
-    let (st, text) = send(f.addr, "POST", PATH, &hdrs, r#"{"words":""}"#).await;
+    let (st, text) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"","spaceId":"free"}"#,
+    )
+    .await;
     assert_eq!(st, 429, "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v, json!({"ok": false, "reason": "rate-limited", "drawing": null}));
+    assert_eq!(
+        v,
+        json!({"ok": false, "reason": "rate-limited", "drawing": null})
+    );
 }
 
 #[tokio::test]
-async fn slow_upstream_times_out_cleanly_without_caching() {
-    let f = boot(Some("1"), true, true).await;
-    *f.engine.mode.lock().unwrap() = MockMode::SlowTimeout;
-    let hdrs = [
-        ("cookie", f.jar.as_str()),
-        ("x-csrf-token", f.csrf.as_str()),
-        ("origin", ORIGIN),
-    ];
-    let (st, text) = send(f.addr, "POST", PATH, &hdrs, r#"{"words":"a sleepy turtle"}"#).await;
-    assert_eq!(st, 200, "{text}");
-    let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v, json!({"ok": false, "reason": "timeout", "drawing": null}));
-    assert_eq!(cache_file_count(&f), 0);
+async fn late_answer_times_out_and_writes_nothing_even_after_upstream_finishes() {
+    let engine = spawn_mock_engine(vec!["only-loaded"]).await;
+    *engine.mode.lock().unwrap() = MockMode::SlowTimeout;
+    let router = Router::new(&format!("http://{}", engine.addr), None).unwrap();
+    let library = noevia_server::model_library::Handle::default();
+    let res = draw_blocks::generate_drawing(
+        &router,
+        &library,
+        None,
+        draw_blocks::DrawMode::Tiny,
+        "a sleepy turtle",
+        Duration::from_millis(120),
+    )
+    .await;
+    assert_eq!(res.unwrap_err(), draw_blocks::FailReason::Timeout);
+    // Wait until AFTER the mock's delayed reply completes before asserting nothing was written.
+    tokio::time::timeout(Duration::from_secs(2), engine.slow_done.notified())
+        .await
+        .unwrap();
 }

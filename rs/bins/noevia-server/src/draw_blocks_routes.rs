@@ -7,12 +7,15 @@
 //! 3. `try_new` allow-list (`app.config.try_new.has(&user)`): when not enrolled, return `404`.
 //! 4. Method check: anything except `POST` returns `405`.
 //! 5. Per-user rate limit (`12/min`): `429 {"ok":false,"reason":"rate-limited","drawing":null}`.
-//! 6. Body read capped at `16 KiB` and JSON field validation.
-//! 7. Diary provenance refusal BEFORE any cache lookup or model call.
-//! 8. Per-user cache hit -> return immediately (`cached: true`).
-//! 9. Local inference call with strict timeout + validation -> cache on success only -> return.
+//! 6. Body read capped at `16 KiB` (`413` when oversized) and strict JSON validation (unknown
+//!    fields rejected; non-empty `spaceId` is MANDATORY because browsers strip `#/diary` from
+//!    `Referer` headers).
+//! 7. Diary provenance refusal BEFORE empty check, cache lookup, or model call (and again right
+//!    before cache write).
+//! 8. Cache hit / in-flight coalescing / concurrency-bounded non-evicting generation
+//!    (`?autoload=false`, `X-Noevia-Class: background`).
 
-use crate::draw_blocks::{self, DrawMode, FailReason, Provenance};
+use crate::draw_blocks::{self, DrawMode, FailReason, InflightClaim, Provenance};
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
@@ -24,6 +27,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const RATE_LIMITED_BODY: &str = r#"{"ok":false,"reason":"rate-limited","drawing":null}"#;
+const ALLOWED_BODY_KEYS: &[&str] = &[
+    "words",
+    "mode",
+    "spaceId",
+    "projectId",
+    "chatId",
+    "isDiary",
+    "diaryJournal",
+];
 
 fn fail_open(reason: FailReason) -> Response<Body> {
     let body = json!({
@@ -49,7 +61,7 @@ fn success_body(mode: DrawMode, cached: bool, model: &str, drawing: &Value) -> R
 struct ParsedRequest {
     words: String,
     mode: DrawMode,
-    space_id: Option<String>,
+    space_id: String,
     project_id: Option<String>,
     chat_id: Option<String>,
     is_diary: bool,
@@ -59,6 +71,12 @@ struct ParsedRequest {
 fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
     let val: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid request")?;
     let obj = val.as_object().ok_or("Invalid request")?;
+    if !obj
+        .keys()
+        .all(|k| ALLOWED_BODY_KEYS.contains(&k.as_str()))
+    {
+        return Err("unexpected field");
+    }
     let words = obj
         .get("words")
         .and_then(Value::as_str)
@@ -70,11 +88,13 @@ fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
         Some(Value::String(s)) if s == "novie" => DrawMode::Novie,
         _ => return Err("invalid mode"),
     };
-    let space_id = match obj.get("spaceId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.clone()),
-        _ => return Err("invalid spaceId"),
-    };
+    let space_id = obj
+        .get("spaceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("spaceId required")?
+        .to_owned();
     let project_id = match obj.get("projectId") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
@@ -106,21 +126,58 @@ fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
     })
 }
 
-fn inference_base_url(app: &App) -> Option<String> {
-    app.config
-        .maint
-        .gate
-        .as_ref()
-        .map(|g| g.base().to_owned())
-        .or_else(|| app.config.maint.router.as_ref().map(|r| r.base().to_owned()))
+fn collect_headers(parts: &axum::http::request::Parts) -> (Vec<String>, bool, Vec<String>) {
+    let mut header_spaces = Vec::new();
+    let mut invalid_space_utf8 = false;
+    for val in parts.headers.get_all("x-noevia-space") {
+        match std::str::from_utf8(val.as_bytes()) {
+            Ok(s) => header_spaces.push(s.to_owned()),
+            Err(_) => invalid_space_utf8 = true,
+        }
+    }
+    let referers = parts
+        .headers
+        .get_all("referer")
+        .iter()
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .collect();
+    (header_spaces, invalid_space_utf8, referers)
 }
 
-fn request_timeout() -> Duration {
-    draw_blocks::DEFAULT_TIMEOUT
-}
-
-fn header_str<'a>(parts: &'a axum::http::request::Parts, name: &str) -> Option<&'a str> {
-    parts.headers.get(name).and_then(|v| v.to_str().ok())
+async fn check_diary_blocking(
+    user: &str,
+    parsed: &ParsedRequest,
+    header_spaces: &[String],
+    header_space_invalid_utf8: bool,
+    referers: &[String],
+    data_dir: &Option<std::path::PathBuf>,
+) -> bool {
+    let user_c = user.to_owned();
+    let space_c = parsed.space_id.clone();
+    let project_c = parsed.project_id.clone();
+    let chat_c = parsed.chat_id.clone();
+    let h_spaces_c = header_spaces.to_vec();
+    let refs_c = referers.to_vec();
+    let dir_c = data_dir.clone();
+    let is_diary = parsed.is_diary;
+    let diary_journal = parsed.diary_journal;
+    tokio::task::spawn_blocking(move || {
+        let prov = Provenance {
+            is_diary,
+            diary_journal,
+            space_id: Some(space_c.as_str()),
+            project_id: project_c.as_deref(),
+            header_spaces: &h_spaces_c,
+            header_space_invalid_utf8,
+            referers: &refs_c,
+            chat_id: chat_c.as_deref(),
+            data_dir: dir_c.as_deref(),
+            user_id: &user_c,
+        };
+        draw_blocks::is_diary_provenance(&prov)
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// Serves `POST /api/draw/blocks` (and 404/401/403/405 for disabled, unauthorized, or wrong methods).
@@ -178,7 +235,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     )
     .await
     {
-        Ok(Ok(b)) if !b.over => b.bytes,
+        Ok(Ok(b)) if b.over => {
+            return reply::error(StatusCode::PAYLOAD_TOO_LARGE, "request too large", true);
+        }
+        Ok(Ok(b)) => b.bytes,
         _ => return reply::error(StatusCode::BAD_REQUEST, "Invalid request", true),
     };
 
@@ -187,38 +247,18 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Err(msg) => return reply::error(StatusCode::BAD_REQUEST, msg, true),
     };
 
-    // Diary provenance refusal happens BEFORE empty check, cache lookup, or model call.
-    let header_space = header_str(&parts, "x-noevia-space").map(str::to_owned);
-    let referer = header_str(&parts, "referer").map(str::to_owned);
+    let (header_spaces, invalid_space_utf8, referers) = collect_headers(&parts);
     let data_dir = app.config.data_dir.clone();
-    let diary_hit = {
-        let user_c = user.clone();
-        let space_c = parsed.space_id.clone();
-        let project_c = parsed.project_id.clone();
-        let chat_c = parsed.chat_id.clone();
-        let h_space_c = header_space.clone();
-        let ref_c = referer.clone();
-        let dir_c = data_dir.clone();
-        let is_diary = parsed.is_diary;
-        let diary_journal = parsed.diary_journal;
-        tokio::task::spawn_blocking(move || {
-            let prov = Provenance {
-                is_diary,
-                diary_journal,
-                space_id: space_c.as_deref(),
-                project_id: project_c.as_deref(),
-                header_space: h_space_c.as_deref(),
-                referer: ref_c.as_deref(),
-                chat_id: chat_c.as_deref(),
-                data_dir: dir_c.as_deref(),
-                user_id: &user_c,
-            };
-            draw_blocks::is_diary_provenance(&prov)
-        })
-        .await
-        .unwrap_or(true)
-    };
-    if diary_hit {
+    if check_diary_blocking(
+        &user,
+        &parsed,
+        &header_spaces,
+        invalid_space_utf8,
+        &referers,
+        &data_dir,
+    )
+    .await
+    {
         return fail_open(FailReason::Diary);
     }
 
@@ -227,7 +267,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return fail_open(FailReason::Empty);
     }
 
-    // Cache lookup (blocking I/O on spawn_blocking).
+    // Fast-path cache hit.
     if let Some(dir) = data_dir.clone() {
         let user_c = user.clone();
         let words_c = trimmed_words.to_owned();
@@ -241,20 +281,83 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
     }
 
-    let Some(base_url) = inference_base_url(app) else {
+    let Some(router) = app.config.maint.router.as_ref() else {
         return fail_open(FailReason::NoModel);
     };
 
+    let total_timeout = parsed.mode.default_timeout();
+    let key_hex = draw_blocks::cache_key_hex(parsed.mode, trimmed_words);
+
+    // Coalesce concurrent identical requests for the same user so each drawing is made once.
+    let _leader_guard = match draw_blocks::claim_inflight(&user, &key_hex) {
+        InflightClaim::Follower(notify) => {
+            let _ = tokio::time::timeout(total_timeout, notify.notified()).await;
+            if let Some(dir) = data_dir.clone() {
+                let user_c = user.clone();
+                let words_c = trimmed_words.to_owned();
+                let mode = parsed.mode;
+                if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || {
+                    draw_blocks::cache_get(&dir, &user_c, mode, &words_c)
+                })
+                .await
+                {
+                    return success_body(parsed.mode, true, &hit.model, &hit.drawing);
+                }
+            }
+            return fail_open(FailReason::Error);
+        }
+        InflightClaim::Leader(guard) => guard,
+    };
+
+    let Ok(_permit) = tokio::time::timeout(
+        total_timeout,
+        draw_blocks::concurrency_semaphore().acquire(),
+    )
+    .await
+    .map_err(|_| FailReason::Timeout)
+    .and_then(|r| r.map_err(|_| FailReason::Error)) else {
+        return fail_open(FailReason::Timeout);
+    };
+
+    // Re-check cache once holding the slot.
+    if let Some(dir) = data_dir.clone() {
+        let user_c = user.clone();
+        let words_c = trimmed_words.to_owned();
+        let mode = parsed.mode;
+        if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || {
+            draw_blocks::cache_get(&dir, &user_c, mode, &words_c)
+        })
+        .await
+        {
+            return success_body(parsed.mode, true, &hit.model, &hit.drawing);
+        }
+    }
+
+    let preferred = app.config.maint.last_loaded();
     match draw_blocks::generate_drawing(
-        &base_url,
+        router,
         &app.config.model_library,
+        preferred.as_deref(),
         parsed.mode,
         trimmed_words,
-        request_timeout(),
+        total_timeout,
     )
     .await
     {
         Ok(gen) => {
+            // Re-check Diary provenance before persisting to cache.
+            if check_diary_blocking(
+                &user,
+                &parsed,
+                &header_spaces,
+                invalid_space_utf8,
+                &referers,
+                &data_dir,
+            )
+            .await
+            {
+                return fail_open(FailReason::Diary);
+            }
             if let Some(dir) = data_dir {
                 let user_c = user.clone();
                 let words_c = trimmed_words.to_owned();

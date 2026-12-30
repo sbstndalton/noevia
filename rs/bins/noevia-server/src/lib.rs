@@ -102,9 +102,9 @@ pub mod diary_backup;
 pub mod diary_place;
 pub mod diary_routes;
 pub mod diary_tag_suggest;
+pub mod document_workers;
 pub mod draw_blocks;
 pub mod draw_blocks_routes;
-pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
@@ -1371,7 +1371,7 @@ fn uses_model(method: &axum::http::Method, path: &str) -> bool {
     }
     if matches!(
         path,
-        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest"
+        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest" | "/api/draw/blocks"
     ) {
         return true;
     }
