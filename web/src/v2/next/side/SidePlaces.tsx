@@ -3,7 +3,7 @@
 // - Locked Novie: ONLY names of places, zero channel names, zero talk titles, zero passkey/task counts, zero mood/state.
 // - Diary: strictly dates only (never a word, title, or word count), fetched only while inside Diary, discarded immediately.
 // - Tasks: true counts only when unlocked and loaded; 0 or unknown = no number at all.
-import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
 import { useAgentChannels } from '../../data/agents-channels';
@@ -98,6 +98,12 @@ function DiaryRecentDays({ query, onGo }: { query: string; onGo?: () => void }) 
   const t = useT();
   const [dates, setDates] = useState<string[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const told = useRef(new Map<string, boolean>());
+  const withTold = (list: readonly string[]) =>
+    diaryDatesOnly([
+      ...list.filter((d) => told.current.get(d) !== false),
+      ...[...told.current].filter(([, has]) => has).map(([d]) => d),
+    ]).slice(0, 14);
 
   useEffect(() => {
     let live = true;
@@ -116,19 +122,17 @@ function DiaryRecentDays({ query, onGo }: { query: string; onGo?: () => void }) 
           collected.push(...keys);
         }
         if (!live) return;
-        setDates(diaryDatesOnly(collected).slice(0, 14));
+        setDates(withTold(diaryDatesOnly(collected)));
       })
       .catch(() => { if (live) { setFailed(true); setDates([]); } });
     return () => { live = false; };
   }, []);
 
   // Live updates when a day is saved or deleted inside the Diary: only a date and boolean pass here.
+  // Keep null as null while still reading, and apply queued day signals once the months arrive.
   useEffect(() => onDiaryDay((day, has) => {
-    setDates((prev) => {
-      const base = prev ?? [];
-      if (has) return diaryDatesOnly([day, ...base]).slice(0, 14);
-      return base.filter((d) => d !== day);
-    });
+    told.current.set(day, has);
+    setDates((prev) => (prev ? withTold(prev) : null));
   }), []);
 
   const visibleDates = useMemo(() => {
