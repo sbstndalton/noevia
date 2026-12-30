@@ -379,7 +379,10 @@ async fn a_password_needs_https_or_this_very_computer() {
     door.set(json!({"password": WORD}));
     let body = open(WORD).to_string();
     let same = ("sec-fetch-site", "same-origin");
-    let (http, https) = (("x-forwarded-proto", "http"), ("x-forwarded-proto", "https"));
+    let (http, https) = (
+        ("x-forwarded-proto", "http"),
+        ("x-forwarded-proto", "https"),
+    );
     let (taken, unread, unknown) = ((200, ""), (403, "need_https"), (403, "invalid CSRF token"));
     let cases = [
         ("https://app.example", vec![], taken),
@@ -400,7 +403,10 @@ async fn a_password_needs_https_or_this_very_computer() {
     for (origin, more, (status, why)) in cases {
         for trusts in ["true", "false"] {
             let mut env = environment(data.path(), Some(&door));
-            env.insert("PUBLIC_ORIGIN", if origin.is_empty() { OURS } else { origin }.into());
+            env.insert(
+                "PUBLIC_ORIGIN",
+                if origin.is_empty() { OURS } else { origin }.into(),
+            );
             env.insert("TRUST_PROXY", trusts.into());
             let at = front_of(env).await;
             let mut cookie = stranger(at).cookie;
@@ -417,14 +423,21 @@ async fn a_password_needs_https_or_this_very_computer() {
             let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
             let what = format!("{origin} {more:?} {trusts}: {}", said.text);
             assert_eq!(said.status, status, "{what}");
-            assert!(said.text.contains(why) && !said.text.contains("kettles"), "{what}");
+            assert!(
+                said.text.contains(why) && !said.text.contains("kettles"),
+                "{what}"
+            );
             assert_eq!(said.cookies().is_empty(), status != 200, "{what}");
             let reached = heard(&door, "open").len() - before;
             assert_eq!(reached, usize::from(status == 200), "{what}");
             // Without a password nothing changes: whether the door knows them, taking it away.
             let can = json!({"step": "can"}).to_string();
             let said = call(at, "POST", "/api/novie-tab/password", &headers, &can).await;
-            assert_eq!(said.status, if why == unknown.1 { 403 } else { 200 }, "{what}");
+            assert_eq!(
+                said.status,
+                if why == unknown.1 { 403 } else { 200 },
+                "{what}"
+            );
         }
     }
 }
