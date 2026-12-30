@@ -31,7 +31,7 @@ const COLOURS = [
 async function stub() {
   const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
-    env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_NEXT: '1' },
+    env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_TRY_NEW: '1', QA_NEXT: '1' },
     stdio: 'ignore',
   });
   const base = `http://localhost:${port}`;
@@ -98,6 +98,7 @@ async function stitch(browser, title, items, outFile) {
   try {
     const at = new Date(Date.now() - 60000).toISOString();
     await door(base, {
+      withTasks: true,
       history: [
         { message: 'm_1', at, who: 'him', text: 'Compare two backup plans for the home box.', cut: false, pictures: 0 },
         { message: 'm_2', at, who: 'novie', text: 'I am checking both against the disks you already have. One clear pick shortly.', cut: false, pictures: 0 },
@@ -113,8 +114,10 @@ async function stitch(browser, title, items, outFile) {
     for (const c of COLOURS) {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: c.theme, isMobile: true, deviceScaleFactor: 1, hasTouch: true, reducedMotion: 'reduce' });
       if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
-      await ctx.addInitScript(({ col }) => {
+      const { user } = await (await ctx.request.get(`${base}/api/auth/session`)).json();
+      await ctx.addInitScript(({ col, uid }) => {
         localStorage.setItem('noevia.v2.themeNext', JSON.stringify(col.theme));
+        localStorage.setItem(`noevia.v2.tryNew.tasks.${uid}`, 'true');
         localStorage.setItem('noevia.v2.appearanceNext', JSON.stringify({
           preset: col.preset,
           custom: null,
@@ -127,7 +130,7 @@ async function stitch(browser, title, items, outFile) {
           radius: 'default',
         }));
         localStorage.setItem('noevia.v2.movingBackgroundNext', JSON.stringify(true));
-      }, { col: c });
+      }, { col: c, uid: user.id });
       const page = await ctx.newPage();
       await passkey(ctx, page, base);
       await page.goto(`${base}/ui-next.html#/agents`);
