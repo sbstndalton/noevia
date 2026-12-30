@@ -85,8 +85,8 @@ export class NoeviaDots {
   private hurry = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
-  /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second with three gets two, once and for as long as the page is open. */
-  private points = 3; private span = 0; private shown = 0; private skySlow = false;
+  /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second drops softness, then points, then sky pace, once each. */
+  private points = 3; private span = 0; private shown = 0; private softOff = false; private skySlow = false;
   private dust: string | null = null; private started = false; private known = false; private away = false; private leftAt = -Infinity;
   private o: Dot = { u: 0, v: 0, s: 1.75, a: 1 };
   private readonly pen: CanvasRenderingContext2D;
@@ -422,9 +422,14 @@ export class NoeviaDots {
     if (this.span < 4000) return;
     const held = this.shown / (this.span / 1000);
     if (this.gentle) { if (held < MOTION.skyFps * 0.7) this.tired = true; }
-    else {
-      if (this.concept && !this.skySlow && held < MOTION.slow) this.skySlow = true;
-      if (this.points > 2 && held < MOTION.slow) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
+    else if (held < MOTION.slow) {
+      if (this.concept) {
+        if (!this.softOff) this.softOff = true;
+        else if (this.points > 2) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
+        else if (!this.skySlow) this.skySlow = true;
+      } else if (this.points > 2) {
+        this.points = 2; this.place(this.W, this.H, this.stage, this.floor);
+      }
     }
     this.span = this.shown = 0;
   }
@@ -498,7 +503,7 @@ export class NoeviaDots {
       x = clamp(x, 2, this.W - 2); y = clamp(y, 2, this.H - 2); a = Math.min(1, a) * this.fade;
       if (!leaving) a = Math.max(MOTION.dim, a);
       if (!(x >= 0 && y >= 0 && x <= this.W && y <= this.H)) st.outside++;
-      const m = !mine && this.lens.length ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
+      const m = !this.softOff && !mine && this.lens.length ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
       const baseIndex = i < PICTURE && this.picColour[i] === 1 ? 1 : 0;
       const frostStamp = m ? this.frost[tint > 0.4 ? hue : baseIndex] : null;
       if (m && frostStamp) {
@@ -511,7 +516,7 @@ export class NoeviaDots {
         if (leaving) { pen.globalAlpha = a; pen.fillStyle = dust; pen.fillRect(x - s / 2, y - s / 2, s, s); } else quiet.push(x, y, s);
       } else {
         const hi = this.dotColour[i];
-        if (this.glow > 0 && mine && (hi === 2 || hi === 3) && this.s[i] > 3.85 && this.halo[hi]) {
+        if (!this.softOff && this.glow > 0 && mine && (hi === 2 || hi === 3) && this.s[i] > 3.85 && this.halo[hi]) {
           const z = 46 + 22 * this.glow;
           pen.globalAlpha = Math.min(1, a * 0.5 * this.glow);
           pen.drawImage(this.halo[hi]!, x - z / 2, y - z / 2, z, z);

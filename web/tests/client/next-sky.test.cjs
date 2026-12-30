@@ -398,14 +398,37 @@ test('through() draws soft frost stamps behind glass and halo rounds merged head
   }
 });
 
-test('concept sky draws at 30 fps and drops to 15 fps when the device stays below 24 fps for 4 seconds', () => {
-  const { e, run } = start();
-  e.concept = true;
-  e.tasks([{ id: 'w1', state: 'working' }]);
-  run(1000, 60);
-  const fast = run(2000, 60);
-  assert.ok(fast >= 50 && fast <= 66, `concept sky runs near 30 fps: ${fast} in 2 s`);
-  run(5000, 18);
-  const slowed = run(2000, 60);
-  assert.ok(slowed >= 24 && slowed <= 34, `slow device drops sky to 15 fps: ${slowed} in 2 s`);
+test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 30 -> 15 fps sky', () => {
+  const prevDpr = global.window.devicePixelRatio;
+  global.window.devicePixelRatio = 3;
+  try {
+    const { e, run } = start();
+    e.concept = true;
+    e.glow = 0.8;
+    e.tasks([{ id: 'w1', state: 'working' }]);
+    const startR = e.R;
+    run(1000, 60);
+    assert.equal(e.softOff, false);
+    assert.equal(e.points, 3);
+    assert.equal(e.skySlow, false);
+    // Step 1: 4 s below 24 fps turns softness (frost + halo) off first.
+    run(4500, 18);
+    assert.equal(e.softOff, true, 'step 1: softness off');
+    assert.equal(e.points, 3, 'points unchanged after step 1');
+    assert.equal(e.skySlow, false, 'sky pace unchanged after step 1');
+    // Step 2: next 4 s drops 3 points to 2.
+    run(4500, 18);
+    assert.equal(e.points, 2, 'step 2: 3 -> 2 points');
+    assert.equal(e.skySlow, false, 'sky pace unchanged after step 2');
+    // Step 3: next 4 s drops sky from 30 to 15 fps.
+    run(4500, 18);
+    assert.equal(e.skySlow, true, 'step 3: sky 30 -> 15 fps');
+    const slowed = run(2000, 60);
+    assert.ok(slowed >= 24 && slowed <= 34, `slowed sky runs near 15 fps: ${slowed} in 2 s`);
+    assert.equal(e.R, startR, 'picture size never changes');
+    assert.equal(e.check().min, engine.COUNT, 'dot count never changes');
+    assert.equal(e.check().max, engine.COUNT, 'dot count never changes');
+  } finally {
+    global.window.devicePixelRatio = prevDpr;
+  }
 });
