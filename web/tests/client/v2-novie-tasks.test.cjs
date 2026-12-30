@@ -383,6 +383,83 @@ test('both switches: off on this device, or not offered to this account, nothing
   });
 });
 
+// ── Each of these was found by a planted fault that nothing else noticed ──
+
+/** `status` as it comes, changed on the way. */
+const statusWith = (m, change, tasksAnswer = null) => { const { fetch } = m.deps; m.deps.fetch = async (u, i) => { if (tasksAnswer && u.endsWith('/tasks')) return tasksAnswer(); const res = await fetch(u, i); if (!u.endsWith('/status')) return res; return new Response(JSON.stringify(change(await res.json())), { status: 200, headers: { date: new Date().toUTCString() } }); }; };
+
+test('a write is kept before it goes out, holds only what her door takes, and one that never comes back is sent again as the same', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'); m.line.hangs = true; await d.act(async () => { tab.tasks.add('Water\f the\r\n\u0007 basil'); await tick(30); });
+    const [{ write, text }] = m.writes('add'), kept = JSON.parse(d.w.localStorage.getItem('noevia.v2.novieTasks.u1:t1')); assert.deepEqual(kept.map((x) => x.write), [write], 'nothing has come back yet'); assert.equal(text, 'Water\n the\n basil');
+    for (let i = 0; i < 3 && tab.tasks.snapshot().tries.length; i += 1) await d.act(async () => { await m.later(); }); assert.ok(m.writes('add').length > 1, 'not "Sending" for ever'); assert.equal(ids(m, 'add').size, 1); assert.equal(m.tasks().length, 1); assert.equal(tab.tasks.snapshot().tries.length, 0); tab.close();
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'x'); const tab = await show(d, m, 'NovieTask', { id }); m.line.hangs = true; await d.act(async () => { tab.tasks.done(id); tab.tasks.done(id); await tick(30); }); assert.equal(m.writes('done').length, 1, 'a second press is the same press'); tab.close(); });
+});
+
+test('two of his texts under way: the second takes nothing from the first; a session that ends keeps both what he typed and that nobody knows of the one under way', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); let now = Date.now(); m.deps.now = () => now; const tab = await show(d, m, 'NovieTasks'); m.line.cut = 'before'; await d.act(async () => { tab.tasks.add('Buy soil'); await tick(30); }); now += 700_000; await d.act(async () => { await m.later(); }); assert.equal(tab.tasks.snapshot().tries[0].how, 'lost');
+    await d.act(async () => { tab.tasks.add('Buy pots'); await tick(30); }); assert.deepEqual(tab.tasks.snapshot().tries.map((x) => x.body.text), ['Buy soil', 'Buy pots']); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'), { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'); tab.tasks.type('', 'Half a thou'); m.line.hangs = true; await d.act(async () => { tab.tasks.add('Will it freeze?'); await tick(30); });
+    await d.act(async () => { tab.tasks.type('', 'Half a thought'); }); const left = tab.unsent(); assert.equal(left.tasks.tries.length, 1); assert.deepEqual(left.tasks.drafts, { '': 'Half a thought' });
+    // He signs in again. Its first try had arrived; the next one is refused, and still his words don't come back as if nothing had counted.
+    tab.close(); m.line.refuse = { code: 'bad_request' }; const again = new NovieTab('u1', m.deps, left); await again.open(); await tick(60); for (let i = 0; i < 3; i += 1) await m.later();
+    const s = again.tasks.snapshot(); assert.deepEqual(s.drafts, { '': 'Half a thought' }); assert.equal(s.tries.length, 0); assert.equal(m.tasks().length, 1); again.close();
+  });
+});
+
+test('a lock and an unlock send no Stop again; a refusal as locked shows the lock at once; one that got through after all is no "may still be working"', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); m.line.hangs = true; await d.act(async () => { tab.tasks.stop(id); await tick(20); }); assert.equal(m.writes('stop').length, 1);
+    m.lock(); await look(d, tab); m.unlock(); await look(d, tab); assert.equal(m.writes('stop').length, 1); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'); await halfSent(d, m, tab, 'Will it freeze?'); m.line.refuse = { code: 'locked' }; m.its.asked.length = 0;
+    for (let i = 0; i < 3 && tab.snapshot().at !== 'locked' && !m.posts.filter((x) => x.p === '/task')[1]; i += 1) await d.act(async () => { await m.later(); }); assert.ok(!m.its.asked.includes('GET /task-write'), 'locked: nothing more is asked'); assert.equal(tab.tasks.snapshot().tries.length, 1); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); m.line.cut = 'before'; await press(d, d.q('[data-task-stop]')); assert.match(d.q('[data-task-why]').textContent, /may still be working/); m.line.cut = null;
+    m.tasks()[0].stopping = true; m.its.changed(m.tasks()[0]); await look(d, tab); assert.equal(d.q('[data-task-why]').textContent, ''); assert.match(d.q('[data-task-stands]').textContent, /Stopping/, 'not "Working" while a Stop is under way'); tab.close();
+  });
+});
+
+test('an answer nobody can read: how the task stands is asked at once, before anything is said of it', async () => {
+  await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'x'); const tab = await show(d, m, 'NovieTask', { id }); m.its.asked.length = 0; m.line.refuse = { code: 'door_failed' }; await d.act(async () => { tab.tasks.done(id); await tick(30); }); assert.ok(m.its.asked.includes('GET /tasks') && m.its.asked.includes('GET /task'), m.its.asked.join()); tab.close(); });
+});
+
+test('nobody can say: tasks that can\'t be read are not "none", what hasn\'t been said yet is not either, and out of reach an empty list says nothing and takes no press', async () => {
+  const noTasks = ({ tasks: _, ...s }) => s;
+  await withDom(server, {}, async (d) => { const m = madeUp(); statusWith(m, noTasks, () => new Response(JSON.stringify({ event: 'error', code: 'door_failed' }), { status: 503 })); const tab = await show(d, m, 'OurTasks'); assert.ok(d.q('[data-task-unreached]')); assert.ok(!d.q('[data-task-off]')); tab.close(); });
+  await withDom(server, {}, async (d) => { const m = madeUp(); statusWith(m, noTasks, () => new Promise(() => {})); const tab = await show(d, m, 'OurTasks'); assert.ok(d.q('[data-task-soon]')); assert.ok(!d.q('[data-task-off]')); tab.close(); });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'); assert.ok(d.q('[data-task-none]')); await d.setValue(box(d), 'Buy soil'); assert.equal(d.q('[data-task-send]').disabled, false);
+    m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.ok(!d.q('[data-task-none]')); assert.equal(d.q('[data-task-send]').disabled, true); assert.equal(box(d).value, 'Buy soil'); tab.close();
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(), tab = await show(d, m, 'NovieTasks'); m.line.tries = false; m.its.asked.length = 0; await d.act(async () => { await tab.tasks.load(); }); assert.deepEqual(m.its.asked, [], 'switched off: not even when it is asked to'); tab.close(); });
+  await withDom(server, {}, async (d) => { const m = madeUp(); m.lock(); const tab = await show(d, m, 'OurTasks'); assert.ok(d.q('[data-novie-unlock]'), 'locked, her lock stands here'); tab.close(); });
+});
+
+test('only the buttons the server gives; while he writes and she asks no more it says so; a device that asks is said above his tasks', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); assert.ok(!d.q('[data-task-retry]')); m.hers.asks(TITLE, 'Which one?', ['Lemon']); await look(d, tab); await d.setValue(box(d), 'The le'); assert.ok(!d.q('[data-task-meant]'));
+    m.hers.ends(TITLE, 'The lemon tree.'); await look(d, tab); assert.ok(d.q('[data-task-done]')); assert.ok(!d.q('[data-task-retry]')); assert.ok(d.q('[data-task-meant]').textContent.trim()); assert.equal(box(d).value, 'The le'); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), at = new Date().toISOString(); statusWith(m, (s) => ({ ...s, keys: { most: 8, asking: { ask: `n_${'a'.repeat(22)}`, name: 'Edge, Windows', from: 'home', at, until: new Date(Date.now() + 300_000).toISOString() }, list: [{ ask: null, name: null, at: null, noted: true }] } }));
+    const tab = await show(d, m, 'OurTasks'); assert.ok(tab.keys.snapshot().asking, 'the made-up device is a good one'); assert.ok(d.q('[data-novie-behind=device]')); tab.close();
+  });
+});
+
+test('F: the same words under the same number in another task are another question', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.wantsToRun(TITLE); m.ask(COMMAND(one.task)); const tab = await show(d, m, 'NovieTask', { id: one.task }); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(tab.snapshot().card, null);
+    m.hers.is(TITLE, 'working'); m.hers.wantsToRun('Water plan'); m.ask(COMMAND(two.task)); await look(d, tab); assert.equal(tab.snapshot().card?.task, two.task); tab.close();
+  });
+});
+
 test('nine languages have all the words, and the sentence with a time keeps its place for it', async () => {
   const fs = require('node:fs'), dir = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n', 'novie'), read = (l) => Object.fromEntries([...fs.readFileSync(path.join(dir, `${l}.ts`), 'utf8').matchAll(/^ {2}"(novie\.task\.[^"]+)": "(.*)",$/gm)].map((x) => [x[1], x[2]]));
   const base = read('en-GB'), holes = (s) => (s.match(/\{\w+\}/g) ?? []).sort().join();
