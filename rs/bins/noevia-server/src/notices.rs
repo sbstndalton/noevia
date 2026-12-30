@@ -1194,6 +1194,16 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
 // Session-end hooks
 // ---------------------------------------------------------------------------
 
+/// The session a request names, as the store has it. `old_names`: whether this install still takes the old cookie names.
+pub fn session_of(creds: &Creds, old_names: bool) -> Option<String> {
+    match creds.session_cookie(old_names) {
+        server_auth::request::AuthCookie::Value { value, .. } if !value.is_empty() => {
+            Some(server_auth::js::digest(&value))
+        }
+        _ => None,
+    }
+}
+
 /// Remove subscriptions bound to `session_hash` (called on sign-out, session delete, or expiry).
 pub fn on_session_ended(app: &App, session_hash: &str) {
     if let Some(svc) = app.notices.as_ref() {

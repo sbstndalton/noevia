@@ -258,11 +258,11 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     };
     let ending_session_hash =
         if app.notices.is_some() && path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
-            request
-                .creds
-                .cookie("cowork_session")
-                .filter(|v| !v.is_empty())
-                .map(|raw| server_auth::js::digest(&raw))
+            let old_names = app
+                .identity
+                .authenticator()
+                .is_none_or(|a| a.config().old_cookie_names);
+            crate::notices::session_of(&request.creds, old_names)
         } else {
             None
         };

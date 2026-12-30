@@ -1198,7 +1198,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
 
     let feat_req = Request::get("/api/features")
         .header("origin", "https://noevia.example.test")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::empty())
         .unwrap();
     let conn = crate::serve::Conn {
@@ -1232,7 +1232,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     let _ctrl_on = register_features(&app_on);
     let feat_req_on = Request::get("/api/features")
         .header("origin", "https://noevia.example.test")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::empty())
         .unwrap();
     let feat_res_on =
@@ -1244,7 +1244,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
 
     // Non-owner account u2 sees empty kinds and cannot subscribe to novie-wrote.
     let get_u2 = Request::get("/api/notices")
-        .header("cookie", "cowork_session=s3; cowork_csrf=csrf3")
+        .header("cookie", "__Host-noevia_session=s3; __Host-noevia_csrf=csrf3")
         .body(Body::empty())
         .unwrap();
     let c_u2 = knock(&app_on, &get_u2).unwrap();
@@ -1266,7 +1266,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     let post_u2 = Request::post("/api/notices/devices")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf3")
-        .header("cookie", "cowork_session=s3; cowork_csrf=csrf3")
+        .header("cookie", "__Host-noevia_session=s3; __Host-noevia_csrf=csrf3")
         .body(Body::from(bad_kind_body.clone()))
         .unwrap();
     let c = knock(&app_on, &post_u2).unwrap();
@@ -1278,7 +1278,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     // Missing CSRF or foreign Origin refused.
     let no_csrf = Request::post("/api/notices/devices")
         .header("origin", "https://noevia.example.test")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(bad_kind_body.clone()))
         .unwrap();
     let c = knock(&app_on, &no_csrf).unwrap();
@@ -1290,7 +1290,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     let bad_origin = Request::post("/api/notices/devices")
         .header("origin", "https://evil.example")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(bad_kind_body))
         .unwrap();
     let c = knock(&app_on, &bad_origin).unwrap();
@@ -1316,7 +1316,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         let req = Request::post("/api/notices/devices")
             .header("origin", "https://noevia.example.test")
             .header("x-csrf-token", "csrf1")
-            .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+            .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
             .body(Body::from(body))
             .unwrap();
         let c = knock(&app_on, &req).unwrap();
@@ -1351,7 +1351,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         let req = Request::get("/api/notices")
             .header(
                 "cookie",
-                format!("cowork_session={sid}; cowork_csrf={csrf}"),
+                format!("__Host-noevia_session={sid}; __Host-noevia_csrf={csrf}"),
             )
             .body(Body::empty())
             .unwrap();
@@ -1377,7 +1377,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     let del_u2 = Request::delete(format!("/api/notices/devices/{dev_id}"))
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf3")
-        .header("cookie", "cowork_session=s3; cowork_csrf=csrf3")
+        .header("cookie", "__Host-noevia_session=s3; __Host-noevia_csrf=csrf3")
         .body(Body::empty())
         .unwrap();
     let c = knock(&app_on, &del_u2).unwrap();
@@ -1390,7 +1390,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     let here_req = Request::post("/api/notices/here")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(r#"{"kind":"novie-wrote"}"#))
         .unwrap();
     let c = knock(&app_on, &here_req).unwrap();
@@ -1902,7 +1902,7 @@ async fn fresh_dir_does_not_create_cowork_db_and_features_uses_app_notices() {
     };
     let req = Request::get("/api/features")
         .header("origin", "https://noevia.example.test")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::empty())
         .unwrap();
     let res = crate::account_routes::serve(&app_disabled, conn, req, "/api/features".into()).await;
@@ -2099,7 +2099,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     for site in ["cross-site", "same-site"] {
         let req = Request::get("/api/notices")
             .header("sec-fetch-site", site)
-            .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+            .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
             .body(Body::empty())
             .unwrap();
         let c = knock(&app, &req).unwrap();
@@ -2115,7 +2115,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let big_req = Request::post("/api/notices/devices")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(big))
         .unwrap();
     let c = knock(&app, &big_req).unwrap();
@@ -2149,7 +2149,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
             .header("x-csrf-token", csrf)
             .header(
                 "cookie",
-                format!("cowork_session={sid}; cowork_csrf={csrf}"),
+                format!("__Host-noevia_session={sid}; __Host-noevia_csrf={csrf}"),
             )
             .body(Body::empty())
             .unwrap()
@@ -2180,7 +2180,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let del_own = Request::delete(format!("/api/notices/devices/{dev_id}"))
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::empty())
         .unwrap();
     let c = knock(&app, &del_own).unwrap();
@@ -2210,7 +2210,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let cap_req = Request::post("/api/notices/devices")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(
             serde_json::json!({
                 "endpoint": "http://127.0.0.1:9/cap_overflow",
@@ -2287,7 +2287,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let req_409 = Request::post("/api/notices/devices")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(
             serde_json::json!({
                 "endpoint": "http://127.0.0.1:9/overflow",
@@ -2332,7 +2332,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let del_sess = Request::delete(format!("/api/auth/sessions/{s2_hash}"))
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::empty())
         .unwrap();
     let del_sess_res = crate::account_routes::serve(
@@ -2374,7 +2374,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let disable_req = Request::put("/api/admin/users/u2/disabled")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::from(r#"{"disabled":true}"#))
         .unwrap();
     let disable_res = crate::account_routes::serve(
@@ -2415,12 +2415,22 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let logout_req = Request::post("/api/auth/logout")
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
-        .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
+        .header("cookie", "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1")
         .body(Body::empty())
         .unwrap();
     let logout_res =
         crate::account_routes::serve(&app, conn, logout_req, "/api/auth/logout".into()).await;
     assert_eq!(logout_res.status(), StatusCode::OK);
+    // Gone at once: `list_devices` below would tidy up by itself.
+    let left: i64 = Connection::open(server_store::db_path(dir.path()))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM push_subscriptions WHERE id = ?1",
+            [&d_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
     assert!(!app
         .notices
         .as_ref()
@@ -2593,4 +2603,19 @@ async fn an_alarm_comes_also_while_he_is_here_right_after_another_and_to_a_devic
     };
     svc.process_job(job, now + QUIET_AFTER_HERE_MS + 1).await;
     assert_eq!(topics(&seen).len(), 3);
+}
+
+#[test]
+fn a_session_is_known_by_the_cookie_of_this_install() {
+    let of = |cookie: &str, old_names: bool| {
+        let creds = Creds::from_headers("POST", [("cookie", cookie.as_bytes())]);
+        session_of(&creds, old_names)
+    };
+    let s1 = Some(server_auth::js::digest("s1"));
+    assert_eq!(of("__Host-noevia_session=s1", false), s1);
+    assert_eq!(of("__Host-noevia_session=s1", true), s1);
+    assert_eq!(of("cowork_session=s1", true), s1);
+    assert_eq!(of("cowork_session=s1", false), None);
+    assert_eq!(of("__Host-noevia_session=", true), None);
+    assert_eq!(of("theme=dark", true), None);
 }

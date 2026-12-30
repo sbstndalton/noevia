@@ -78,10 +78,7 @@ impl WriterLayer {
         let Some(auth) = auth else {
             return (None, None);
         };
-        let session_hash = creds
-            .cookie("cowork_session")
-            .filter(|v| !v.is_empty())
-            .map(|raw| server_auth::js::digest(&raw));
+        let session_hash = crate::notices::session_of(creds, auth.config().old_cookie_names);
         match self
             .writer()
             .and_then(|w| auth.upkeep_seen(&w, creds, now_ms))
