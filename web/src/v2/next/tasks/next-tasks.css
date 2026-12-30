@@ -51,7 +51,7 @@
 /* Concept .board .cols */
 .nxt-cols { display: block; }
 .nxt-col { min-width: 0; }
-.nxt-h2 {
+html[data-front="next"] .nxt-h2 {
   margin: 20px 0 4px;
   font-family: var(--display-font);
   font-size: 1rem;
@@ -151,10 +151,10 @@
 /* Concept one task (.tv, .tk, .ask, .acts) */
 /* Inside a task the words begin higher (.intask). */
 html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px); }
-@media (min-width: 900px) { html[data-front="next"] .nxt[data-inside] { --start: clamp(96px, 17dvh, 190px); } }
 .nxt-tv { width: 100%; max-width: 760px; margin-inline: auto; padding: 14px max(16px, calc((100% - 680px) / 2)) 18px; }
-/* Where the stage has its row, --start stands in the place of the page's own room at the top. */
-.nxt-board-page:has(> [data-sky-stage]), .nxt-tv:has(> [data-sky-stage]) { padding-top: 0; }
+/* Where the stage has its row, --start stands in the place of the page's own room at the top. Without a picture (data-sky-on) the first line begins below the fade under the header (34px, frame.css). */
+.nxt-board-page:has(> [data-sky-stage]), .nxt-tv:has(> [data-sky-stage]) { padding-top: 34px; }
+[data-sky-on] :is(.nxt-board-page, .nxt-tv):has(> [data-sky-stage]) { padding-top: 0; }
 .nxt-top {
   display: flex;
   align-items: center;
@@ -192,7 +192,7 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   gap: 8px;
   margin: 8px 0 12px;
 }
-.nxt-ask {
+html[data-front="next"] .nxt-ask {
   padding: 10px 14px 12px;
   margin-bottom: 14px;
 }
@@ -244,6 +244,9 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
   /* Beside an open task only the groups; a search that is open keeps its way to be closed. */
   .nxt[data-inside] .nxt-chips:not(:has([aria-expanded="true"])) { display: none; }
   .nxt[data-inside] .nxt-cols { display: block; }
+  /* The list begins as far down as the task beside it: the picture is over both. */
+  [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
+  html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
   /* The cards reach 4 px over the edge of their words on both sides. */
   .nxt[data-inside] .nxt-list { margin-inline: -4px; }
   .nxt[data-inside] .nxt-board-page { padding-inline: 4px; }

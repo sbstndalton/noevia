@@ -143,13 +143,13 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
 function Group({ name, rows, at, now, go, more }: { /** What isn't there yet of this group: with it the group stands there without a task, too. */ more?: ReactNode; name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
   const t = useT(), mine = rows.filter((r) => groupOf(r.state) === name);
   if (!mine.length && !more) return null;
-  // The dots go on softly behind the glass of a card, never behind what she asks.
+  // The dots go on softly behind every card, also behind her question: without the glass they would stand sharp behind its words.
   const washClass = name === 'needs_you' ? ' nx-card-needs' : name === 'ready' ? ' nx-card-ready' : '';
   return (
     <section className="nxt-col" data-task-group={name} aria-label={t(`nextTasks.g.${name}`)}>
       <h2 className="nx-heading nxt-h2">{t(`nextTasks.g.${name}`)}</h2>
       {mine.length > 0 && (
-        <ul data-sky-glass={name === 'needs_you' ? undefined : ''} className={`nx-group nxt-group${washClass}`}>
+        <ul data-sky-glass="" className={`nx-group nxt-group${washClass}`}>
           {mine.map((r) => (
             <li key={r.task}>
               <Row row={r} here={r.task === at} now={now} t={t} go={go} />
@@ -241,7 +241,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
 function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost: boolean }) {
   const t = useT(), busy = lost || store.busy('answer', task.task);
   return (
-    <section className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
+    <section data-sky-glass="" className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
       <h2 dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
       {asButtons(task.choices)
         ? <div className="nx-actions nxt-acts">{task.choices.map((c, i) => <Chip key={i} data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></Chip>)}</div>
