@@ -401,5 +401,14 @@ export const EN_GB_NOVIE = {
   "novie.task.askAgain": "Ask again",
   "novie.task.r.putOffAt": "Put off at {time}.",
   "novie.task.r.putOffOn": "Put off on {day} at {time}.",
+  "novie.card.drawing": "Drawing a card…",
+  "novie.card.drawing.checklist": "Drawing a checklist…",
+  "novie.card.drawing.chart": "Drawing a chart…",
+  "novie.card.drawing.table": "Drawing a table…",
+  "novie.card.drawing.progress": "Drawing progress…",
+  "novie.card.drawing.keyvalue": "Drawing a summary…",
+  "novie.card.drawing.diagram": "Drawing a diagram…",
+  "novie.card.bad": "This card couldn’t be shown.",
+  "novie.card.localOnly": "Ticks stay on this device only. For a list you both keep, ask Novie for a shared list.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

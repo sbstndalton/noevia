@@ -402,4 +402,13 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.askAgain": "Fråga igen",
   "novie.task.r.putOffAt": "Uppskjuten kl. {time}.",
   "novie.task.r.putOffOn": "Uppskjuten {day} kl. {time}.",
+  "novie.card.drawing": "Ritar ett kort…",
+  "novie.card.drawing.checklist": "Ritar en checklista…",
+  "novie.card.drawing.chart": "Ritar ett diagram…",
+  "novie.card.drawing.table": "Ritar en tabell…",
+  "novie.card.drawing.progress": "Ritar framsteg…",
+  "novie.card.drawing.keyvalue": "Ritar en översikt…",
+  "novie.card.drawing.diagram": "Ritar en skiss…",
+  "novie.card.bad": "Det här kortet kunde inte visas.",
+  "novie.card.localOnly": "Markeringar stannar bara på den här enheten. Be Novie om en delad lista om ni ska hålla den tillsammans.",
 };

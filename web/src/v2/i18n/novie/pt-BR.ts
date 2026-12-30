@@ -402,4 +402,13 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.task.askAgain": "Perguntar de novo",
   "novie.task.r.putOffAt": "Adiada às {time}.",
   "novie.task.r.putOffOn": "Adiada em {day} às {time}.",
+  "novie.card.drawing": "Desenhando um cartão…",
+  "novie.card.drawing.checklist": "Desenhando uma lista…",
+  "novie.card.drawing.chart": "Desenhando um gráfico…",
+  "novie.card.drawing.table": "Desenhando uma tabela…",
+  "novie.card.drawing.progress": "Desenhando o progresso…",
+  "novie.card.drawing.keyvalue": "Desenhando um resumo…",
+  "novie.card.drawing.diagram": "Desenhando um diagrama…",
+  "novie.card.bad": "Não foi possível mostrar este cartão.",
+  "novie.card.localOnly": "As marcações ficam apenas neste dispositivo. Para uma lista compartilhada, peça a Novie.",
 };

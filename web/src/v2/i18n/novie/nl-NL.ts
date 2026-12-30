@@ -402,4 +402,13 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.askAgain": "Opnieuw vragen",
   "novie.task.r.putOffAt": "Uitgesteld om {time}.",
   "novie.task.r.putOffOn": "Uitgesteld op {day} om {time}.",
+  "novie.card.drawing": "Kaart wordt getekend…",
+  "novie.card.drawing.checklist": "Checklist wordt getekend…",
+  "novie.card.drawing.chart": "Grafiek wordt getekend…",
+  "novie.card.drawing.table": "Tabel wordt getekend…",
+  "novie.card.drawing.progress": "Voortgang wordt getekend…",
+  "novie.card.drawing.keyvalue": "Overzicht wordt getekend…",
+  "novie.card.drawing.diagram": "Diagram wordt getekend…",
+  "novie.card.bad": "Deze kaart kon niet worden getoond.",
+  "novie.card.localOnly": "Vinkjes blijven alleen op dit apparaat. Vraag Novie om een gedeelde lijst als jullie hem samen willen bijhouden.",
 };

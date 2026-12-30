@@ -402,4 +402,13 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.task.askAgain": "Chiedi di nuovo",
   "novie.task.r.putOffAt": "Rimandata alle {time}.",
   "novie.task.r.putOffOn": "Rimandata il {day} alle {time}.",
+  "novie.card.drawing": "Disegno della scheda…",
+  "novie.card.drawing.checklist": "Disegno della lista…",
+  "novie.card.drawing.chart": "Disegno del grafico…",
+  "novie.card.drawing.table": "Disegno della tabella…",
+  "novie.card.drawing.progress": "Disegno dei passaggi…",
+  "novie.card.drawing.keyvalue": "Disegno del riepilogo…",
+  "novie.card.drawing.diagram": "Disegno dello schema…",
+  "novie.card.bad": "Non è stato possibile mostrare questa scheda.",
+  "novie.card.localOnly": "I segni di spunta restano solo su questo dispositivo. Per una lista condivisa, chiedila a Novie.",
 };

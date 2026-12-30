@@ -402,4 +402,13 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.task.askAgain": "Nochmal fragen",
   "novie.task.r.putOffAt": "Aufgeschoben um {time}.",
   "novie.task.r.putOffOn": "Aufgeschoben am {day} um {time}.",
+  "novie.card.drawing": "Karte wird gezeichnet…",
+  "novie.card.drawing.checklist": "Checkliste wird gezeichnet…",
+  "novie.card.drawing.chart": "Diagramm wird gezeichnet…",
+  "novie.card.drawing.table": "Tabelle wird gezeichnet…",
+  "novie.card.drawing.progress": "Fortschritt wird gezeichnet…",
+  "novie.card.drawing.keyvalue": "Übersicht wird gezeichnet…",
+  "novie.card.drawing.diagram": "Ablauf wird gezeichnet…",
+  "novie.card.bad": "Diese Karte konnte nicht angezeigt werden.",
+  "novie.card.localOnly": "Haken bleiben nur auf diesem Gerät. Für eine gemeinsame Liste bitte Novie um eine geteilte Liste.",
 };

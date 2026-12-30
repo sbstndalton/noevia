@@ -402,4 +402,13 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.task.askAgain": "Redemander",
   "novie.task.r.putOffAt": "Reportée à {time}.",
   "novie.task.r.putOffOn": "Reportée le {day} à {time}.",
+  "novie.card.drawing": "Création d’une carte…",
+  "novie.card.drawing.checklist": "Création d’une liste…",
+  "novie.card.drawing.chart": "Création d’un graphique…",
+  "novie.card.drawing.table": "Création d’un tableau…",
+  "novie.card.drawing.progress": "Création de la progression…",
+  "novie.card.drawing.keyvalue": "Création d’un résumé…",
+  "novie.card.drawing.diagram": "Création d’un schéma…",
+  "novie.card.bad": "Cette carte n’a pas pu être affichée.",
+  "novie.card.localOnly": "Les coches restent uniquement sur cet appareil. Pour une liste partagée, demande-la à Novie.",
 };
