@@ -50,7 +50,7 @@ test('what is offered in Settings has something behind it', async () => {
 });
 
 /** The whole app, her talk open. */
-async function app({ flags = HERS, store = {}, phone = true }, fn) {
+async function app({ flags = HERS, store = {}, phone = true, unlocked = true }, fn) {
   const handler = (p) => {
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
     if (p === '/api/features') return features(flags);
@@ -59,7 +59,7 @@ async function app({ flags = HERS, store = {}, phone = true }, fn) {
     if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
     if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
     if (p === '/api/channels') return { channels: [] };
-    if (p === '/api/novie-tab/status') return { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null };
+    if (p === '/api/novie-tab/status') return { unlocked, until: unlocked ? soon() : null, novie: 'awake', wakes: null, runs: [], approval: null };
     if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: soon(), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
     return undefined;
   };
@@ -95,5 +95,5 @@ test('no row for anybody who has not switched it on, or whom the server doesn\'t
   for (const [what, given] of [['not switched on', {}], ['switched on, not named', { flags: { agents: true, novieTab: true }, store: { [TASKS]: true } }], ['only the navigation', { store: { [NAV]: true } }]]) {
     await app(given, async (d) => { await d.tell({ on: true, count: 3 }); assert.equal(d.row(), null, what); });
   }
-  await app({ store: { [TASKS]: true, [HAS]: true } }, async (d) => { assert.ok(d.row()); assert.equal(d.count(), null); });
+  await app({ unlocked: false, store: { [TASKS]: true, [HAS]: true } }, async (d) => { assert.ok(d.row()); assert.equal(d.count(), null); });
 });

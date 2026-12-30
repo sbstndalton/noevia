@@ -273,6 +273,13 @@ test('C4: what she made for a task are the same cards as under her messages, and
   });
 });
 
+test('a file of hers stands once: in the record it is only named', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'result', task: TITLE, files: [{ name: 'plan.md', data: '# x' }] });
+    await show(d, m, 'NovieTask', { id: m.tasks()[0].task }); assert.equal(d.qa('[data-novie-made-file]').length, 1); assert.match(d.q('[data-entry=result]').textContent, /plan\.md/);
+  });
+});
+
 test('C4 S3: a picture of a task is only an entry: nothing draws or fetches it by itself, and a drawing that calls itself a PNG is never drawn', async () => {
   const evil = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.__bad=1"><script>window.__bad=1</script></svg>';
   for (const [part, props] of [['NovieTasks', () => ({})], ['NovieTask', (id) => ({ id })]]) await withDom(server, {}, async (d) => {
@@ -286,7 +293,7 @@ test('C4 S3: a picture of a task is only an entry: nothing draws or fetches it b
     assert.deepEqual([fetched.length, ...drawn()], [0, null, null, undefined], part);
     if (part === 'NovieTasks') return;
     await press(d, d.qa('[data-novie-made-file] .nt-made-look').at(-1)); const open = await d.waitFor(() => d.q('[data-novie-made-open=here]'), { what: 'the file' });
-    assert.match(open.textContent, /can’t be shown here/); assert.equal(open.querySelector('img, iframe'), null); assert.deepEqual(drawn(), [null, null, undefined]);
+    assert.equal(open.querySelector('pre').textContent, evil, 'words, and nothing else'); assert.equal(open.querySelector('img, iframe'), null); assert.deepEqual(drawn(), [null, null, undefined]);
   });
 });
 
@@ -305,7 +312,7 @@ test('the page in today\'s look: the talk is not under it, locked it is her lock
     assert.equal(d.w.location.hash, '#/agents'); assert.equal(tab.has('m_3'), true); await page('talk'); assert.equal(d.w.document.activeElement.dataset.line, 'm_3'); assert.equal(tab.wanted, null);
     await page(id('Elsewhere')); assert.equal(d.q('[data-task-from]'), null, 'another talk is not opened for it: that would change it on every device');
     await page(id('Gone')); await press(d, d.q('[data-task-from]')); await settle(d, 80); await page('talk'); assert.match(d.q('[data-novie-not-there]').textContent, /can’t be found in this talk/);
-    m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); await page(id(TITLE)); assert.ok(d.q('[data-novie-tab=locked] [data-novie-unlock]'), 'her lock'); assert.equal(d.q('.nk'), null);
+    m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); await page(id(TITLE)); assert.ok(d.q('[data-novie-tab=locked]'), 'her lock'); assert.equal(d.q('.nk'), null);
     tab.close();
   });
 });

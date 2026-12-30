@@ -36,7 +36,7 @@
   /* Tasks: the list, one task, and what a task leaves in the talk (surfaces/NovieTasks.tsx) */
   --look-task-held: var(--tone-2);
   --look-task-over: var(--tone-2);
-  --look-task-question: color-mix(in oklab, var(--warning) 11%, var(--bg));
+  --look-task-question: color-mix(in srgb, var(--warning) 11%, var(--bg));
   --look-task-runs: conic-gradient(var(--accent) 0 62%, color-mix(in oklab, var(--accent) 26%, var(--bg)) 0);
   --look-task-wide: calc(var(--prose-max) + 2rem);
   --look-task-his-wide: 88%;
@@ -69,7 +69,7 @@
   --look-task-pad-his: .75rem 1rem;
   --look-task-pad-question: 1.125rem;
   --look-task-pad-asks: .5rem .75rem;
-  --look-task-pad-foot: .25rem .75rem calc(.75rem + var(--bar-bottom, 0px));
+  --look-task-pad-foot: .25rem .75rem .75rem;
   --look-task-pad-box: .25rem;
   --look-task-pad-words: .625rem .5rem .625rem .875rem;
   --look-task-box-high: 12rem;

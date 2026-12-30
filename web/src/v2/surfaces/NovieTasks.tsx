@@ -15,7 +15,7 @@ import { TASKS_SUB } from '../shell/nav-tasks';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT, type Translate } from '../i18n';
-import { formatList, formatTime } from '../i18n/format';
+import { formatLasting, formatList, formatTime } from '../i18n/format';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import '../i18n/common';
 import '../i18n/novie';
@@ -37,7 +37,7 @@ function Sign({ state, still = false }: { state: TaskState; still?: boolean }) {
 /** How long something has been so, in the units of the language: "4 min", "3 h", "2 days". */
 export function lasts(sinceIso: string, now: number, locale = activeLocale()): string {
   const min = Math.max(0, Math.floor((now - Date.parse(sinceIso)) / 60_000)), [n, unit] = min < 60 ? [min, 'minute'] : min < 60 * 24 ? [Math.floor(min / 60), 'hour'] : [Math.floor(min / 1440), 'day'];
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(n as number).replace(/\s/g, '\u00a0');
+  return formatLasting(n as number, unit as 'minute' | 'hour' | 'day', locale);
 }
 /** The server's time, a little newer every few seconds. */
 function useClock(clock: () => number): number {
@@ -95,7 +95,7 @@ export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
             return (
               <section key={group} aria-label={name} data-task-group={group}>
                 <h2 className="nk-group">{folds
-                  ? <HerButton kind="text" aria-expanded={out} onClick={() => setUnfolded((was) => { const next = new Set(was); if (!next.delete(group)) next.add(group); return next; })}>{head}<ChevronRight aria-hidden /></HerButton>
+                  ? <HerButton kind="text" icon={<ChevronRight />} aria-expanded={out} onClick={() => setUnfolded((was) => { const next = new Set(was); if (!next.delete(group)) next.add(group); return next; })}>{head}</HerButton>
                   : head}</h2>
                 {out && <ul>{some.map((r) => <li key={r.task}><Row row={r} now={lost ? null : now} onOpen={go} /></li>)}</ul>}
               </section>
@@ -212,11 +212,13 @@ function Said({ task, store, tab, older }: { task: Task; store: NovieTasksStore;
   const t = useT(), last = task.record.filter((e) => e.kind === 'result').at(-1);
   // A failure has no entry of its own to look at: its reason stands above.
   const failed = task.state === 'failed' && task.opened < task.outcome;
+  // Every file stands once, under "What she made"; in the record it is only named.
+  const above = new Set(task.files.map((f) => f.made));
   const open = task.record.filter((e) => !(e.kind === 'question' && e.answer === null && task.state === 'needs_you') && !(e.kind === 'line' && e.text === task.line && e === task.record.at(-1)));
   return (
     <section aria-label={t('novie.task.said')} className="nk-record">
       {task.older && <HerButton kind="text" data-task-lines="" disabled={older} onClick={() => void store.readOlder(task.task)}>{t('novie.task.olderLines')}</HerButton>}
-      {open.map((e) => { const line = <Entry key={e.entry} entry={e} tab={tab} />; return e === last && task.opened < task.outcome && !failed ? <Opened key={e.entry} id={`${task.task} ${task.outcome}`} tell={() => store.opened(task.task, task.outcome)}>{line}</Opened> : line; })}
+      {open.map((e) => { const line = <Entry key={e.entry} entry={e} tab={tab} above={above} />; return e === last && task.opened < task.outcome && !failed ? <Opened key={e.entry} id={`${task.task} ${task.outcome}`} tell={() => store.opened(task.task, task.outcome)}>{line}</Opened> : line; })}
       {failed && <Opened id={`${task.task} ${task.outcome}`} tell={() => store.opened(task.task, task.outcome)}><p className="nk-event">{t('novie.task.s.failed')}</p></Opened>}
     </section>
   );
@@ -233,8 +235,8 @@ function Opened({ id, tell, children }: { id: string; tell: () => void; children
   }, [says, id]);
   return <div className="nk-seen" data-task-unopened=""><span ref={start} aria-hidden className="nt-mark" />{children}<span ref={end} aria-hidden className="nt-mark" /></div>;
 }
-function Entry({ entry: e, tab }: { entry: TaskEntry; tab: NovieTab }) {
-  const t = useT(), when = formatTime(new Date(e.at));
+function Entry({ entry: e, tab, above }: { entry: TaskEntry; tab: NovieTab; above: ReadonlySet<string> }) {
+  const t = useT(), named = [...(e.files ?? []), ...(e.made ?? []).filter((f) => above.has(f.made)).map((f) => f.name)], cards = (e.made ?? []).filter((f) => !above.has(f.made)), when = formatTime(new Date(e.at));
   if (e.kind === 'event') return e.event && e.event !== 'unknown' ? <p className="nk-event" data-entry={e.event}>{t(`novie.task.e.${e.event}`)} · {when}</p> : null;
   const name = t(e.who === 'him' ? 'novie.task.you' : 'novie.task.her');
   return (
@@ -242,8 +244,8 @@ function Entry({ entry: e, tab }: { entry: TaskEntry; tab: NovieTab }) {
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
       {e.text && <p className="nk-words" dir="auto">{plain(e.text)}</p>}
       {e.kind === 'question' && e.answer && <p className="nk-whose" dir="auto">{t('novie.task.answered', { answer: plain(e.answer) })}</p>}
-      {e.files && <p className="nk-whose">{formatList(e.files.map(plain))}</p>}
-      {e.made && <NovieMadeCards made={e.made} store={tab.made} />}
+      {named.length > 0 && <p className="nk-whose">{formatList(named.map(plain))}</p>}
+      {cards.length > 0 && <NovieMadeCards made={cards} store={tab.made} />}
     </article>
   );
 }

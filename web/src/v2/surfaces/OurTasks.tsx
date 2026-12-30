@@ -21,7 +21,7 @@ export function OurTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
       actions={back && <HerButton kind="round" icon={<MessageCircle />} label={t('novie.task.back')} data-task-from="" onClick={back} />}>
       <BehindContext.Provider value={asks}>
         {/* Said here, answered only in the talk: this page has no "Allow". */}
-        <div role="status" className="nk-asks">{asks && <HerButton kind="go" data-novie-behind={asks} onClick={() => goPath('agents')}>{t(asks === 'question' ? 'novie.newQuestion' : 'novie.new.title')}</HerButton>}</div>
+        <div role="status" className="nk-asks" data-asks={asks ? '' : undefined}>{asks && <HerButton kind="go" data-novie-behind={asks} onClick={() => goPath('agents')}>{t(asks === 'question' ? 'novie.newQuestion' : 'novie.new.title')}</HerButton>}</div>
         {none ? <p className="nk-off" data-task-off="">{t('novie.task.off')}</p> : id ? <NovieTask key={id} id={id} tab={given} /> : <NovieTasks tab={given} />}
       </BehindContext.Provider>
     </SurfaceLayout>

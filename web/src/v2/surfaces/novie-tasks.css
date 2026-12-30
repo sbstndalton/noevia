@@ -1,8 +1,11 @@
 /* Tasks on Novie's page (NovieTasks.tsx). They fill the place they get, and what fits is asked of that place, never of the window. Every value of the look stands in look.css, in
    the section of tasks. No outlines: rows, steps and her words stand free, and only what is held has a ground (his words, her question, the box). */
-.nk { container: tasks / inline-size; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0 }
+.nk { container: tasks / inline-size; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; padding-top: var(--bar-top, 0px) }
+/* The page reaches under the two bars (tokens.css, .run): the top belongs to this part, the bottom to the box, or to the list where there is none. */
+.nk > .nk-scroll { --bar-top: 0px }
+.nk:has(> .nk-box) > .nk-scroll { --bar-bottom: 0px }
 .nk-asks { display: flex; justify-content: center; flex: none; padding: var(--look-task-pad-asks) }
-.nk-off { width: 100%; max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page); color: var(--text-muted); font-size: var(--look-task-letters-next) }
+.nk-off { width: 100%; margin-top: var(--bar-top, 0px); max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page); color: var(--text-muted); font-size: var(--look-task-letters-next) }
 .nk-asks:empty { display: none }
 .nk-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
 .nk-col { display: flex; flex-direction: column; gap: var(--look-task-gap-groups); width: 100%; max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page) }
@@ -25,6 +28,7 @@
 .nk-what > .nk-next[data-whole] { display: block; overflow: visible; white-space: pre-wrap }
 .nk-what > .nk-whose { margin-top: var(--look-task-gap-word) }
 .nk-one { gap: var(--look-task-gap-page) }
+.nk-one .nk-group { padding-inline: 0 }
 .nk-one > h1 { overflow-wrap: anywhere; font-size: var(--look-task-letters-head); font-weight: var(--look-task-weight-head); line-height: var(--look-task-line-head); letter-spacing: var(--look-task-tight); text-wrap: balance; outline: none }
 .nk-stands { display: flex; flex-wrap: wrap; align-items: center; gap: var(--look-task-gap-stands); color: var(--text-muted); font-size: var(--look-task-letters-next) }
 .nk-stands [data-tone="asks"] { color: var(--warning) }
@@ -63,7 +67,7 @@
 @keyframes nk-turn { to { transform: var(--look-task-round) } }
 
 /* The box at the foot. */
-.nk-box { flex: none; width: 100%; max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-foot) }
+.nk-box { flex: none; width: 100%; max-width: var(--look-task-wide); margin-inline: auto; margin-bottom: var(--bar-bottom, 0px); padding: var(--look-task-pad-foot) }
 .nk-box > form { display: flex; align-items: flex-end; gap: var(--look-task-gap-word); padding: var(--look-task-pad-box); border-radius: var(--radius-look-task-box); background: var(--look-task-held) }
 .nk-box textarea.nk-field { flex: 1; min-width: 0; min-height: var(--look-press); max-height: var(--look-task-box-high); padding: var(--look-task-pad-words); overflow-y: auto; border: 0; background: none; box-shadow: none; color: var(--text); font-size: var(--look-task-letters-box); line-height: var(--look-task-line) }
 .nk-box textarea.nk-field::placeholder { color: var(--text-muted) }

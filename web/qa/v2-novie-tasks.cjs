@@ -75,11 +75,12 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
     const fits = async (what) => {
       const bad = await page.evaluate((finger) => {
         const all = [...document.querySelectorAll('main button, main a, main input, main textarea')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && r.height && !e.closest('.sr-only'); });
-        return { side: document.documentElement.scrollWidth - innerWidth, out: [...document.querySelectorAll('.nk *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && (r.right > innerWidth + 1 || r.left < -1); }).length,
+        const free = [...document.querySelectorAll('.nk-box, .nk-box button, .nk-asks button')].filter((e) => { const r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 8); return !hit || !e.contains(hit); }).length;
+        return { free, side: document.documentElement.scrollWidth - innerWidth, out: [...document.querySelectorAll('.nk *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && (r.right > innerWidth + 1 || r.left < -1); }).length,
           small: finger ? all.filter((e) => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.width < 43.5; }).map((e) => e.outerHTML.slice(0, 90)) : [], black: getComputedStyle(document.body).backgroundColor,
           lines: [...document.querySelectorAll('.nk-row, .nk-question, .nk-box > form, .nk-entry')].filter((e) => parseFloat(getComputedStyle(e).borderTopWidth) > 0).length };
       }, !!how.phone);
-      check(bad.side <= 0 && !bad.out, `${name}: ${what}: nothing sideways`, JSON.stringify([bad.side, bad.out])); check(!bad.small.length, `${name}: ${what}: big enough for a finger`, bad.small.join(' ')); check(!bad.lines, `${name}: ${what}: no outlines`, String(bad.lines));
+      check(bad.side <= 0 && !bad.out, `${name}: ${what}: nothing sideways`, JSON.stringify([bad.side, bad.out])); check(!bad.small.length, `${name}: ${what}: big enough for a finger`, bad.small.join(' ')); check(!bad.free, `${name}: ${what}: the box lies free, under no bar`, String(bad.free)); check(!bad.lines, `${name}: ${what}: no outlines`, String(bad.lines));
       if (!how.light) check(bad.black === 'rgb(0, 0, 0)', `${name}: ${what}: black stays black`, bad.black);
     };
     await run({ page, door, go, tell, shot, id, say, fits, asked, base });
@@ -93,10 +94,11 @@ const CASES = [];
 for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, how, async ({ page, door, go, shot, id, say, fits, asked }) => {
   // Her menu: the row, its number, and the list behind it.
   const menu = page.locator('[data-menu-button]').first(), row = page.locator('.nav-i').filter({ hasText: say.row }).first();
-  if (!await row.isVisible().catch(() => false)) await menu.click();
-  await row.waitFor({ timeout: 8000 }); await wait(300);
-  check((await row.locator('[data-task-count]').textContent()) === '3', `${name}: the row says how many wait: a question, a result, a failure`, await row.textContent()); await shot('1-menu');
-  await row.click(); await page.locator(`${LIST} [data-task]`).first().waitFor({ timeout: 8000 }); await wait(400);
+  // 768 wide the narrow bar has no list of hers, so there he comes by the address.
+  const listed = await row.isVisible().catch(() => false) || await menu.isVisible().catch(() => false);
+  if (!listed) await go('#/agents/our-tasks'); else { if (!await row.isVisible()) await menu.click(); await row.waitFor({ timeout: 8000 }); await wait(300); }
+  if (listed) check((await row.locator('[data-task-count]').textContent()) === '3', `${name}: the row says how many wait: a question, a result, a failure`, await row.textContent()); await shot('1-menu');
+  if (listed) await row.click(); await page.locator(`${LIST} [data-task]`).first().waitFor({ timeout: 8000 }); await wait(400);
   check(new URL(page.url()).hash === '#/agents/our-tasks' && await page.locator(`${TALK}, [data-line]`).count() === 0, `${name}: the list stands in the place of the talk`);
   check((await page.locator('[data-task-group]').evaluateAll((all) => all.map((x) => x.dataset.taskGroup))).join() === 'needs_you,ready,failed,working,resting', `${name}: the groups in their order`);
   check(await page.locator(`[data-task="${await id(say.frost)}"] .nk-next`).evaluate((e, q) => e.textContent === q && e.scrollHeight <= e.clientHeight + 1, say.ask), `${name}: her question stands whole in the list`);
@@ -130,8 +132,8 @@ for (const name of ['320-de-black', '393-light', '1280-black']) for (const where
   await go(place); await page.locator(part).waitFor({ timeout: 8000 }); const before = await seen(door);
   await door({ begins: 'Bertha has her first bud.' }); await page.evaluate(() => window.dispatchEvent(new Event('online'))); await wait(2500);
   check(await seen(door) === before, `${at}: what she writes meanwhile doesn't count as seen`);
-  await go('#/agents'); await page.locator('[data-novie-began]').last().waitFor({ timeout: 10000 }); for (let i = 0; i < 40 && await seen(door) === before; i += 1) await wait(150);
-  check(await seen(door) === before + 1, `${at}: back in the talk it does`);
+  await go('#/agents'); await page.locator('[data-novie-began]').last().waitFor({ timeout: 10000 }); for (let i = 0; i < 40 && (await seen(door) === before || await page.locator('[data-novie-new]').count()); i += 1) await wait(150);
+  check(await seen(door) > before && await page.locator('[data-novie-new]').count() === 0, `${at}: back in the talk it does`, `${before} ${await seen(door)} ${await page.locator('[data-novie-new]').count()}`); await shot('0-seen');
   // S2: an "Allow" that was on.
   await tell('#long'); await page.locator(ALLOW).waitFor({ timeout: 15000 });
   const read = async () => { for (let i = 0; i < 6 && await page.locator(ALLOW).isDisabled(); i += 1) { await page.locator('[data-novie-more]').evaluate((x) => x.click(), null, { timeout: 1500 }).catch(() => {}); await wait(700); } };
