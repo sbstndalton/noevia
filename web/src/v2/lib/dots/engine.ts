@@ -37,6 +37,7 @@ export const MOTION = {
   idlePace: 0.35, // how slowly the sky drifts during idle
   drifts: 60, // s for which lights that only wait drift at full pace in the next face, after they have come or changed
   settles: 4, // the last of those, in which they ease down to the idle pace
+  idleRest: 300, // 5 more minutes of slow drift without use, then rest still (0 frames) until touch or real change
   dim: 0.12, // no dot is ever fainter than this but one that goes out, and none right behind a word is brighter
   fewer: 0.58, // so many of the picture's dots step back where the talk lies over it
   under: 0.36, // and the others lose so much of their brightness
@@ -87,8 +88,9 @@ export class NoeviaDots {
   private clock = 0; private sky = 0; private last = 0; private fade = 1; private raf = 0;
   /** For so many seconds dots are on their way to a new place: those are drawn as often as the screen can. */
   private hurry = 0;
-  /** For so many seconds more what only waits for him drifts. Then it stands as it is, colour, tail and glow, and nothing is drawn. */
+  /** For so many seconds more what only waits for him drifts at full pace, then idleLeft more seconds at slow drift before resting still. */
   private drift = 0;
+  private idleLeft = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
   /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second drops softness, then points, then sky pace, once each. */
@@ -412,8 +414,8 @@ export class NoeviaDots {
 
   // ---- Loop ----
   private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
-  /** Something came or changed, or he is there: the lights drift for a while again. */
-  private stir(): void { this.drift = MOTION.drifts; }
+  /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more. */
+  private stir(): void { this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; }
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
   private turned = (): void => { this.last = 0; this.wake(); };
@@ -423,8 +425,8 @@ export class NoeviaDots {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), lights = !!this.waits || this.taskList.some((k) => k.crew.length > 0);
-    // What is worked at goes on at full pace. On the next face, idle dots drift slowly (~8-10 fps) after 60 s instead of stopping dead; hidden/locked/reduced/off draw 0 frames.
-    const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && !this.reduced && !this.still, live = active || (!this.reduced && !this.still && (lights || idle));
+    // What is worked at goes on at full pace. On the next face: 60 s full drift, then 5 min slow drift (~8-10 fps), then rest still (0 frames) until touch/change.
+    const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = rests && this.idleLeft <= 0, live = active || (!this.reduced && !this.still && (lights || idle) && !stopped);
     const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
     if (calm && this.last && gap < 1000 / (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
@@ -432,10 +434,10 @@ export class NoeviaDots {
     if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
-    if (works) this.stir(); else if (live && !idle) this.drift -= dt;
+    if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - dt); else if (live) this.drift -= dt;
     if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(); }
     // They stand, and something else is drawn (he scrolls): out of the way of words they go as ever, not at once.
-    else if (lights && rests && !this.reduced && !this.still) this.aim();
+    else if (lights && stopped && !this.reduced && !this.still) this.aim();
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
     else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();

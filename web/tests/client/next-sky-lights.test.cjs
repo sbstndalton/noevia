@@ -52,7 +52,7 @@ test('every light has a place of its own, whatever the words leave: yellow first
   }
 });
 
-// What only waits drifts at full pace for a minute (MOTION.drifts), then eases down to a slow idle drift (~8-10 fps) instead of stopping dead.
+// What only waits drifts at full pace for a minute (MOTION.drifts), slows to ~8-10 fps for 5 more minutes (MOTION.idleRest), then rests still (0 frames).
 const HIS = [{ id: 'n', state: 'needs' }, { id: 'r', state: 'ready' }];
 function sky(tasks, more = {}) {
   const it = start(more); it.e.concept = true; it.e.glow = 1; it.e.show(parts.PICTURES.rest); it.e.place(390, 720, STAGE, 504); it.e.tasks(tasks);
@@ -60,28 +60,34 @@ function sky(tasks, more = {}) {
   it.lights = () => it.e.taskList.map((k) => k.crew.map((i) => [it.e.x[i], it.e.y[i], it.e.a[i], it.e.s[i], it.e.dotColour[i]]));
   return it;
 }
-test('lights that only wait drift for a minute, then ease down to slow idle drift (~8-10 fps) with nothing missing; hidden/reduced/still draw 0 frames', () => {
+test('lights that only wait drift for a minute, slow down for five more, then rest still: hidden/reduced/still draw 0 frames', () => {
   for (const [name, tasks, asks] of [['needs him', [HIS[0]], null], ['she answered', [HIS[1]], null], ['both', HIS, null], ['her question', [], 'q']]) {
     const it = sky(tasks); if (asks) it.e.asks(asks);
     it.run(50_000); assert.ok(!it.asleep(), `${name}: it drifts for most of a minute`);
     const before = it.e.sky; it.run(3000); assert.ok(it.e.sky > before, `${name}: and really moves`);
-    it.run(10_000); // pass the 60 s mark and settle into idle drift
+    it.run(10_000); // pass the 60 s mark and enter slow drift
     const idleFramesBefore = it.e.stats.frames, idleSkyBefore = it.e.sky;
-    let last = null;
-    it.run(10_000, 60, (d) => { last = d; });
+    it.run(10_000, 60);
     const idleFrames = it.e.stats.frames - idleFramesBefore;
-    assert.ok(!it.asleep(), `${name}: keeps drifting gently instead of stopping dead`);
-    assert.ok(it.e.sky > idleSkyBefore, `${name}: sky still moves gently during idle`);
-    assert.ok(idleFrames >= 60 && idleFrames <= 115, `${name}: idle pace is ~8-10 fps (${idleFrames} frames in 10 s)`);
+    assert.ok(!it.asleep(), `${name}: slow drift stays alive after 1 min`);
+    assert.ok(it.e.sky > idleSkyBefore, `${name}: sky still moves gently during slow drift`);
+    assert.ok(idleFrames >= 60 && idleFrames <= 115, `${name}: slow drift pace is ~8-10 fps (${idleFrames} frames in 10 s)`);
+    let last = null, was = null, step = 0;
+    it.run(300_000, 60, (d) => { const at = it.lights().map((c) => c[0]); if (was) for (let i = 0; i < at.length; i++) step = Math.hypot(at[i][0] - was[i][0], at[i][1] - was[i][1]); was = at; last = d; });
+    assert.ok(it.asleep(), `${name}: after 5 more minutes without use it rests still`);
+    const restFrames = it.e.stats.frames;
+    it.run(60_000, 60);
+    assert.equal(it.e.stats.frames, restFrames, `${name}: 0 frames while resting`);
+    assert.ok(step < 0.05, `${name}: settles gently before stopping (${step} px)`);
     assert.equal(last.length - last.filter((d) => d.s > 60).length, engine.COUNT, `${name}: all dots are in the last drawing`);
     for (const k of it.e.taskList) { assert.equal(k.crew.length, k.state === 'needs' ? 9 : 14, `${name}: with its tail`); assert.ok(it.e.s[k.crew[0]] > 3.85, `${name}: as large as a light with a glow`); assert.ok(!k.hidden); }
     for (const [state, paint] of [['needs', 'yellow'], ['ready', 'green']]) if (tasks.some((k) => k.state === state)) assert.ok(last.filter((d) => d.paint === paint).length >= 9, `${name}: ${paint}, tail and all`);
     if (asks) assert.ok(last.filter((d) => d.paint === 'yellow').length >= 9, `${name}: yellow`);
   }
 });
-test('a finger, another page, another picture or another state restores full pace for a minute; the same list again, a word that moves and a scroll don\'t', () => {
-  const it = sky(HIS), { e } = it, sleeps = () => { it.run(70_000, 10); };
-  const wakes = (name, does) => { sleeps(); const f0 = e.stats.frames; does(); it.run(2_000, 10); const burst = e.stats.frames - f0; assert.ok(burst >= 25, `${name}: full pace restored (${burst} frames in 2 s)`); };
+test('a finger, another page, another picture or another state wakes them for a minute; the same list again, a word that moves and a scroll don\'t', () => {
+  const it = sky(HIS), { e } = it, sleeps = () => { it.run(370_000, 10); assert.ok(it.asleep(), 'they sleep'); };
+  const wakes = (name, does) => { sleeps(); const from = e.sky; does(); assert.ok(!it.asleep(), name); it.run(40_000, 10); assert.ok(!it.asleep() && e.sky > from + 5, `${name}: they drift again`); };
   wakes('a finger', () => { e.touch(200, 400); e.lift(); });
   wakes('a tap', () => e.touch(200, 400, true));
   wakes('another page', () => { e.leaveOff(); e.place(390, 720, { ...STAGE, h: 190 }, 504); e.tasks(HIS); });
