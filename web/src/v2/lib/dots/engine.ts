@@ -6,8 +6,9 @@
 import { clamp, COUNT, FIELD, hill, HORIZON, PICTURE, PICTURES, rng, sound, type Dot, type Picture } from './pictures';
 import { fresh, type Counted } from './count';
 import { Words } from './words';
+import { ARRIVE_FLOW, BURST, colourOf, DONE_FLOW, MAX_TASKS, ROOM, steerTask, SWARM, TAIL, type TaskItem, type TaskLight, type TaskState } from './lights';
 
-export { COUNT };
+export { COUNT, MAX_TASKS, SWARM, TAIL, type TaskItem, type TaskState };
 const TAU = Math.PI * 2;
 /** Where the dust begins in every list. Only dust is ever lent. */
 const DUST = PICTURE + HORIZON;
@@ -40,10 +41,10 @@ export const MOTION = {
 const FITS = { above: 0.95, below: 1.19, line: 28 };
 
 /** Flat colours of the page. `flow`: twelve steps from the ink to the yellow, so that a wave has no edge. `dust` is for dots right behind words; null: no colour leaves the words readable, and there is none behind them (and the count says so). */
-export interface Colours { ink: string; dust: string | null; yellow: string; flow: readonly string[] }
+export interface Colours { ink: string; dust: string | null; yellow: string; flow: readonly string[]; green?: string; greenFlow?: readonly string[] }
 export interface Rect { x: number; y: number; w: number; h: number }
 /** `flow`: a colour runs out through the dots. Without it, a ring that only moves them a little. */
-interface Wave { x: number; y: number; t: number; flow: boolean }
+interface Wave { x: number; y: number; t: number; flow: boolean; hue?: 2 | 3; speed?: number; band?: number; life?: number; done?: boolean }
 
 export class NoeviaDots {
   readonly x = new Float32Array(COUNT); readonly y = new Float32Array(COUNT);
@@ -54,14 +55,19 @@ export class NoeviaDots {
   private lives: [number, number, number, number][] = [];
   /** 1 for dust that is lent to a light. */
   private lent = new Uint8Array(COUNT);
+  /** 0 ink (white), 1 accent, 2 yellow (needs), 3 green (ready). */
+  private dotColour = new Uint8Array(COUNT);
   /** What waits for his answer: its light first, then the tail. null: nothing does. */
   private waits: { id: string; crew: number[]; /** Words stand where it wanders: it is beside them, and its tail goes straight up. */ aside: boolean } | null = null;
+  /** Up to MAX_TASKS active task lights, each borrowing its dots from the dust. */
+  private taskList: TaskLight[] = [];
+  private tasksKnown = false;
   /** Dots of a light that goes out: how bright each was, and for how long already. */
   private going: { i: number; a: number; t: number }[] = [];
   /** His finger on the background, in px of the canvas, with how fast it goes. */
   private finger: { x: number; y: number; vx: number; vy: number; at: number; gone: boolean } | null = null;
   private waves: Wave[] = [];
-  private stamps: { ink: HTMLCanvasElement; yellow: HTMLCanvasElement; flow: HTMLCanvasElement[] } | null = null;
+  private stamps: { ink: HTMLCanvasElement; yellow: HTMLCanvasElement; green: HTMLCanvasElement; flow: HTMLCanvasElement[]; greenFlow: HTMLCanvasElement[] } | null = null;
   private picture: Picture = PICTURES.rest;
   private stage: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private W = 0; private H = 0; private floor = 0; private R = 1; private cx = 0; private cy = 0; private dpr = 1;
@@ -103,7 +109,8 @@ export class NoeviaDots {
       const p = c.getContext('2d')!; p.fillStyle = col; p.beginPath(); p.arc(16, 16, 15, 0, TAU); p.fill();
       return c;
     };
-    this.stamps = { ink: stamp(colours.ink), yellow: stamp(colours.yellow), flow: colours.flow.map(stamp) };
+    const ink = stamp(colours.ink), flow = colours.flow.map(stamp);
+    this.stamps = { ink, yellow: stamp(colours.yellow), green: colours.green ? stamp(colours.green) : ink, flow, greenFlow: colours.greenFlow?.length ? colours.greenFlow.map(stamp) : flow };
     this.dust = colours.dust;
     this.wake();
   }
@@ -125,7 +132,7 @@ export class NoeviaDots {
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
   over(): void { this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
-  leaveOff(): void { this.away = true; this.known = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
+  leaveOff(): void { this.away = true; this.known = false; this.tasksKnown = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w; return s.y + s.h - FITS.line - l[0] * hill((k - l[1]) / l[2]); }
   /** Where dot k of a picture is now. */
@@ -141,6 +148,11 @@ export class NoeviaDots {
     for (let k = 0; k < HORIZON; k++) { const i = PICTURE + k, x = sx + ((k + 0.5) / HORIZON) * sw; this.tx[i] = x; this.ty[i] = this.horizon(x); this.ta[i] = 0.2 + 0.5 * hill(((k + 0.5) / HORIZON) * 2 - 1); this.ts[i] = 1.4; }
     for (let k = 0; k < FIELD; k++) if (!this.lent[DUST + k]) this.rest(DUST + k, k);
     if (this.waits) this.steer(this.waits);
+    if (this.taskList.length) {
+      const box = { stage: this.stage, W: this.W, H: this.H, R: this.R, cx: this.cx, cy: this.cy, cover: this.cover, sky: this.sky, words: this.words, planet: (this.picture as Picture & { planet?: boolean }).planet === true };
+      const out = { tx: this.tx, ty: this.ty, ta: this.ta, ts: this.ts, dotColour: this.dotColour };
+      for (const k of this.taskList) steerTask(k, box, out);
+    }
     // Nothing may leave the page: a dot off the screen is a dot taken away.
     for (let i = 0; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
   }
@@ -203,7 +215,7 @@ export class NoeviaDots {
     if (this.waits?.id === id) return;
     if (id === null) { this.waits = null; this.wake(); return; }
     // The dust nearest to its place is lent for the light, and for the tail some from all over the sky, so that nobody misses it.
-    const crew: number[] = [], w = this.waits = { id, crew, aside: false }, lend = (i: number): void => { this.lent[i] = 1; crew.push(i); };
+    const crew: number[] = [], w = this.waits = { id, crew, aside: false }, lend = (i: number): void => { this.lent[i] = 1; this.dotColour[i] = 2; crew.push(i); };
     let near = -1, least = Infinity; const at = this.started ? [this.stage.x + this.stage.w * 0.2162, this.stage.y + 40] : [0, 0];
     for (let i = DUST; i < COUNT; i++) { const d = Math.hypot(this.x[i] - at[0], this.y[i] - at[1]); if (!this.lent[i] && d < least) { least = d; near = i; } }
     lend(near); const b = near;
@@ -217,10 +229,117 @@ export class NoeviaDots {
   /** At their places at once, without a way. */
   private stand(crew: readonly number[]): void { for (const i of crew) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
   /** Dust again, somewhere else. */
-  private free(i: number): void { this.lent[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; }
+  private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; }
   /** A light goes out where it is; only then its dots are dust again. */
   private goOut(crew: readonly number[], slowly: boolean): void {
     if (slowly) { this.hurry = 1.5; for (const i of crew) { this.going.push({ i, a: this.a[i], t: 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } } else for (const i of crew) this.free(i);
+  }
+
+  /** Active tasks (at most MAX_TASKS; extras ignored). Ids in `done` play the soft green completion wave when they leave as `ready`; others leave quietly. */
+  tasks(list: readonly TaskItem[], done: readonly string[] = []): void {
+    const seen = new Set<string>(), want: TaskItem[] = [];
+    for (const item of list) {
+      if (want.length >= MAX_TASKS) break;
+      if (seen.has(item.id)) continue;
+      seen.add(item.id); want.push(item);
+    }
+    const doneSet = new Set(done), old = new Map(this.taskList.map((k) => [k.id, k])), known = this.tasksKnown && this.started && !this.away, next: TaskLight[] = [];
+    for (const k of this.taskList) if (!seen.has(k.id)) this.releaseTask(k, known && !this.reduced, doneSet.has(k.id) && k.state === 'ready' && known);
+    const taken = new Set(this.taskList.filter((k) => seen.has(k.id)).map((k) => k.place));
+    for (const w of want) {
+      let k = old.get(w.id); const was = k ? k.state : null;
+      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false }; }
+      k.state = w.state; next.push(k);
+      if (was === w.state) continue;
+      if (w.state === 'working') {
+        if (k.merged && k.crew.length) this.spread(k, known);
+        else this.gather(k, SWARM);
+        k.merged = false; k.loud = false;
+      } else if (!k.crew.length) {
+        this.gather(k, 1); k.loud = known; k.merged = k.crew.length === 1;
+        if (k.merged && known) { this.arrive(k); this.trail(k); }
+      } else if (was === 'working') {
+        k.loud = known; k.merged = false;
+      } else if (k.merged) {
+        const wantCount = TAIL[w.state];
+        while (k.crew.length > wantCount) this.free(k.crew.pop()!);
+        for (const i of k.crew) this.dotColour[i] = colourOf(w.state);
+        k.loud = known;
+        if (known) { this.arrive(k); this.trail(k); } else this.trail(k);
+      } else {
+        k.loud = known;
+      }
+    }
+    this.taskList = next; this.tasksKnown = true;
+    if (!this.started) return;
+    this.aim();
+    if (this.reduced || !known) {
+      for (const k of next) {
+        if (k.state !== 'working' && k.crew.length) {
+          if (!k.merged) this.become(k);
+          this.trail(k);
+        }
+      }
+      this.aim();
+      for (const k of next) this.stand(k.crew);
+    }
+    this.wake();
+  }
+  private gather(k: TaskLight, count: number): void {
+    const at = k.crew.length ? [this.x[k.crew[0]!], this.y[k.crew[0]!]] : this.started ? [this.stage.x + this.stage.w * ((k.place * 0.618034 + 0.17) % 1), this.stage.y + 40] : [0, 0];
+    const free: [number, number][] = [];
+    for (let i = DUST; i < COUNT; i++) if (!this.lent[i]) free.push([Math.hypot(this.x[i] - at[0], this.y[i] - at[1]), i]);
+    free.sort((a, b) => a[0] - b[0]);
+    for (let n = 0; k.crew.length < count && n < free.length; n++) {
+      const i = free[n]![1]; this.lent[i] = 1; this.dotColour[i] = 0; this.wait[i] = this.reduced ? 0 : n * 0.03; k.crew.push(i);
+    }
+  }
+  private freeDust(): number[] {
+    const free: number[] = [];
+    for (let n = 0; n < FIELD; n++) { const i = DUST + ((n * 197) % FIELD); if (!this.lent[i]) free.push(i); }
+    return free;
+  }
+  private trail(k: TaskLight): void {
+    if (k.state === 'working' || !k.crew.length) return;
+    const b = k.crew[0]!, free = this.freeDust(), target = TAIL[k.state];
+    while (k.crew.length > target) this.free(k.crew.pop()!);
+    for (let n = k.crew.length; n < target && free.length; n++) {
+      const i = free.shift()!; this.lent[i] = 1; this.dotColour[i] = this.dotColour[b]; k.crew.push(i);
+      this.x[i] = this.x[b]; this.y[i] = this.y[b]; this.a[i] = 0.5; this.s[i] = 2; this.wait[i] = this.vx[i] = this.vy[i] = 0;
+    }
+  }
+  private spread(k: TaskLight, seen: boolean): void {
+    const b = k.crew[0]!, free = this.freeDust();
+    for (const i of k.crew) { this.dotColour[i] = 0; this.a[i] = Math.max(this.a[i], 0.8); }
+    if (seen && !this.reduced) this.s[b] = 5;
+    for (let n = k.crew.length; n < SWARM && free.length; n++) {
+      const i = free.shift()!, th = n * 2.399963; this.lent[i] = 1; this.dotColour[i] = 0; k.crew.push(i);
+      this.x[i] = this.x[b]; this.y[i] = this.y[b]; this.a[i] = 1; this.s[i] = 2.6; this.wait[i] = 0;
+      this.vx[i] = BURST * Math.cos(th); this.vy[i] = BURST * Math.sin(th);
+    }
+  }
+  private become(k: TaskLight): void {
+    for (const i of k.crew.splice(1)) this.free(i);
+    k.merged = k.crew.length > 0;
+    if (k.merged) this.dotColour[k.crew[0]!] = colourOf(k.state);
+  }
+  private arrive(k: TaskLight): void {
+    const b = k.crew[0]; if (b === undefined) return;
+    const hue = colourOf(k.state);
+    this.dotColour[b] = hue;
+    if (k.loud && (hue === 2 || hue === 3)) {
+      this.waves.push({ x: this.x[b], y: this.y[b], t: 0, flow: true, hue, ...ARRIVE_FLOW });
+      this.hurry = Math.max(this.hurry, 1.5);
+      if (!this.reduced) this.s[b] = 5.5;
+    }
+    k.loud = false;
+  }
+  private releaseTask(k: TaskLight, slow: boolean, reallyDone: boolean): void {
+    if (k.crew.length > 1 && !(slow && k.merged)) this.become(k);
+    const head = k.crew[0]; if (head === undefined) return;
+    if (reallyDone) this.waves.push({ x: this.x[head], y: this.y[head], t: 0, flow: true, hue: 3, done: true, ...DONE_FLOW });
+    if (slow) { this.hurry = Math.max(this.hurry, 1.5); for (const i of k.crew.splice(0)) { this.going.push({ i, a: this.a[i], t: 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } }
+    else for (const i of k.crew.splice(0)) this.free(i);
   }
 
   /** His finger on the background: the dots make way, are dragged along a little, and come back by themselves. `tap`: a ring runs out from it, without a colour. */
@@ -244,15 +363,15 @@ export class NoeviaDots {
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
-    const active = !this.reduced && this.working && !!this.picture.move, live = active || (!this.reduced && !!this.waits);
+    const active = !this.reduced && this.working && !!this.picture.move, live = active || (!this.reduced && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
     if (calm && this.last && gap < 1000 / (live && !active ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
     if (active) { this.clock += dt; this.pace(gap); }
     this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
-    // With reduced motion too the light of her question is never under words that have come over it: it is simply elsewhere then.
-    else if (this.waits) { this.aim(); this.stand(this.waits.crew); }
+    // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
+    else if (this.waits || this.taskList.length) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
     if (live || busy || this.waves.length || this.going.length || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
   }
@@ -286,26 +405,43 @@ export class NoeviaDots {
       const z = 1 - Math.exp(-7 * dt); this.a[i] += (this.ta[i] - this.a[i]) * z; this.s[i] += (this.ts[i] - this.s[i]) * (1 - Math.exp(-4 * dt));
       if (Math.abs(dx) + Math.abs(d) > 1.5 || Math.abs(this.ta[i] - this.a[i]) > 0.06) busy = true;
     }
+    for (const k of this.taskList) {
+      if (k.state === 'working' || k.merged || !k.crew.length) continue;
+      const b = k.crew[0]!;
+      k.crew = k.crew.filter((i, n) => {
+        if (!n || this.wait[i] > 0 || Math.hypot(this.x[i] - this.x[b], this.y[i] - this.y[b]) > 2) return true;
+        this.free(i); return false;
+      });
+      busy = true;
+      if (k.crew.length === 1) { k.merged = true; this.arrive(k); this.trail(k); this.aim(); }
+    }
     for (const g of this.going) { g.t += dt; const z = clamp(g.t / MOTION.goes, 0, 1); this.a[g.i] = this.ta[g.i] = g.a * (1 - z) * (1 - z); if (z >= 1) { this.free(g.i); busy = true; } } // one more drawing, as dust
     this.going = this.going.filter((g) => g.t < MOTION.goes);
-    for (const v of this.waves) v.t += dt; this.waves = this.waves.filter((v) => v.t < (v.flow ? MOTION.flow : MOTION.ring).life);
+    for (const v of this.waves) v.t += dt; this.waves = this.waves.filter((v) => v.t < (v.life ?? (v.flow ? MOTION.flow : MOTION.ring).life));
     if (this.fade < 1) this.fade = Math.min(1, this.fade + dt / 0.24);
     return busy;
   }
   private draw(): void {
-    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = [], leaves = new Set(this.going.map((g) => g.i)), head = this.waits?.crew[0]; let drawn = 0;
+    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = [], leaves = new Set(this.going.map((g) => g.i)), head = this.waits?.crew[0], planet = (this.picture as Picture & { planet?: boolean }).planet === true; let drawn = 0;
+    const clear: [number, number, number][] = [];
+    if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
+    for (const k of this.taskList) {
+      if (!k.crew.length || k.behind) continue;
+      if (k.merged) clear.push([this.x[k.crew[0]!], this.y[k.crew[0]!], 14]);
+      else { let sx = 0, sy = 0; for (const i of k.crew) { sx += this.x[i]; sy += this.y[i]; } clear.push([sx / k.crew.length, sy / k.crew.length, planet ? 16 : ROOM]); }
+    }
     if (!stamps) return;
     pen.setTransform(d, 0, 0, d, 0, 0); pen.clearRect(0, 0, this.W, this.H);
     for (let i = 0; i < COUNT; i++) {
-      let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i], tint = 0; const mine = this.lent[i] === 1, leaving = leaves.has(i);
-      if (i < DUST && head !== undefined) { const dx = x - this.x[head], dy = y - this.y[head], l = Math.hypot(dx, dy); if (l < 14 && l > 0) { x += (dx / l) * (14 - l) * 0.62; y += (dy / l) * (14 - l) * 0.62; } } // the picture makes room for a light
+      let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i], tint = 0, hue: 2 | 3 = 2; const mine = this.lent[i] === 1, leaving = leaves.has(i);
+      if (i < DUST && clear.length) for (const q of clear) { const dx = x - q[0], dy = y - q[1], l = Math.hypot(dx, dy); if (l < q[2] && l > 0) { x += (dx / l) * (q[2] - l) * 0.62; y += (dy / l) * (q[2] - l) * 0.62; } } // the picture makes room for a light
       if (!mine) for (const v of this.waves) {
-        const dx = x - v.x, dy = y - v.y, r = Math.hypot(dx, dy) || 1, w = v.flow ? MOTION.flow : MOTION.ring, left = 1 - v.t / w.life;
-        if (!v.flow) { const off = Math.abs(r - v.t * w.speed); if (off < w.band && !this.reduced) { const f = (1 - off / w.band) * left; x += (dx / r) * 7 * f; y += (dy / r) * 7 * f; } continue; }
+        const dx = x - v.x, dy = y - v.y, r = Math.hypot(dx, dy) || 1, base = v.flow ? MOTION.flow : MOTION.ring, speed = v.speed ?? base.speed, band = v.band ?? base.band, life = v.life ?? base.life, left = 1 - v.t / life;
+        if (!v.flow) { const off = Math.abs(r - v.t * speed); if (off < band && !this.reduced) { const f = (1 - off / band) * left; x += (dx / r) * 7 * f; y += (dy / r) * 7 * f; } continue; }
         // Colour runs out through the dots that are there: a soft front, and each lets go of it as soon as that is past. They hardly move. With reduced motion the near ones take it once.
         let up = Math.exp(-r / 70) * left;
-        if (!this.reduced) { const back = (v.t * w.speed - r) / w.band; if (back < 0 || back >= 1) continue; up = smooth(back < 0.3 ? back / 0.3 : (1 - back) / 0.7) * Math.sqrt(left) * Math.min(1, left * 3); x += (dx / r) * up * 1.2; y += (dy / r) * up * 1.2; }
-        tint = Math.max(tint, up); a += up * (i < PICTURE ? 0.3 : 0.55); s += up * (i < PICTURE ? 0.35 : 0.8);
+        if (!this.reduced) { const back = (v.t * speed - r) / band; if (back < 0 || back >= 1) continue; up = smooth(back < 0.3 ? back / 0.3 : (1 - back) / 0.7) * Math.sqrt(left) * Math.min(1, left * 3); const push = v.done ? 1 : 1.2; x += (dx / r) * up * push; y += (dy / r) * up * push; }
+        if (up > tint) { tint = up; hue = v.hue ?? 2; } a += up * (i < PICTURE ? 0.3 : 0.55); s += up * (i < PICTURE ? 0.35 : 0.8);
       }
       if (y > cover - 26 && i < DUST) {
         const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
@@ -320,7 +456,11 @@ export class NoeviaDots {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) { pen.globalAlpha = a; pen.fillStyle = dust; pen.fillRect(x - s / 2, y - s / 2, s, s); } else quiet.push(x, y, s);
-      } else { pen.globalAlpha = a; pen.drawImage(mine ? stamps.yellow : tint > 0.04 ? stamps.flow[Math.min(stamps.flow.length - 1, Math.floor(Math.pow(tint, 0.7) * stamps.flow.length))]! : stamps.ink, x - s / 2, y - s / 2, s, s); }
+      } else {
+        const ramp = hue === 3 ? stamps.greenFlow : stamps.flow;
+        const own = this.dotColour[i] === 2 ? stamps.yellow : this.dotColour[i] === 3 ? stamps.green : stamps.ink;
+        pen.globalAlpha = a; pen.drawImage(mine ? own : tint > 0.04 ? ramp[Math.min(ramp.length - 1, Math.floor(Math.pow(tint, 0.7) * ramp.length))]! : stamps.ink, x - s / 2, y - s / 2, s, s);
+      }
       drawn++; if (!leaving && a < st.faintest) st.faintest = a;
     }
     // Behind words all in one stroke: where several lie on each other they are together no stronger than one.
