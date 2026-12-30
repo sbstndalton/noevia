@@ -29,6 +29,7 @@
 .swatch i em { position: relative; margin-top: auto; height: 13px; border-radius: var(--radius-sm); background: linear-gradient(to right, transparent 45%, color-mix(in oklab, var(--send-light) 45%, transparent)) var(--elevated) }
 .swatch i em::after { content: ""; position: absolute; right: 4px; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); translate: 0 -50% }
 
+.ap-dots { margin-top: var(--sp-4) }
 .ap-line { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--tap); font-size: 0.9375rem }
 .ap-hex { width: 9ch; min-height: var(--tap); background: transparent; text-align: right; font-family: var(--mono-font); font-size: 0.875rem; color: var(--text-muted); border-radius: var(--radius-sm) }
 .ap-color { flex: none; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; box-shadow: 0 0 0 1px var(--border-strong) }

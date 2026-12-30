@@ -267,12 +267,20 @@ def _exchange_bounds(text: str, xid: str):
     # bounding (this bit me once: treating it as structural made every edit
     # of a canonical two-part exchange refuse with "malformed").
     struct_re = re.compile(r"^(#{2,3} |\*\*Me:\*\*)")
-    me_start = None
+    me_start, notes = None, 0
     for i in range(marker_idx - 1, -1, -1):
+        if MARKER_RE.search(lines[i]):
+            return None  # asked before the opener: someone may have put both on one line
+        # One exchange has one note, an empty line before its label. Two of them are two exchanges,
+        # the upper one without a mark. Labels inside saved words are escaped; in an entry from
+        # before that, one right under a line of words is still taken for words.
+        notes += bool(i and ASSISTANT_RE.match(lines[i]) and not lines[i - 1].strip())
+        if notes > 1:
+            return None
         if me_re.match(lines[i]):
             me_start = i
             break
-        if struct_re.match(lines[i]) or MARKER_RE.search(lines[i]) or _DAY_TITLE_RE.match(lines[i]):
+        if struct_re.match(lines[i]) or _DAY_TITLE_RE.match(lines[i]):
             return None  # malformed: no Me: opener between the header (or the exchange above) and the marker
     if me_start is None:
         return None
