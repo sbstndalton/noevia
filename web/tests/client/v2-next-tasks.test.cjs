@@ -12,11 +12,11 @@ test.after(async () => { await server.close(); });
 const TITLE = 'Frost plan for the balcony';
 const PLANS = [{ id: 's1', kind: 'brief', title: 'Morning brief', prompt: '', rule: 'r', timezone: 'UTC', enabled: true, description: 'Every day at 7' }, { id: 's2', kind: 'task', title: 'Water the basil', prompt: 'x', rule: 'r', timezone: 'UTC', enabled: false, description: 'On Mondays' }];
 /** `plans`: null is a server without schedules, 'broken' one that fails. */
-const answers = (plans, asked = []) => ({ handler: (p, init) => {
+const answers = (plans, asked = []) => ({ handler: (p, method = 'GET') => {
   if (!p.startsWith('/api/agents/')) return undefined;
-  asked.push(`${init?.method ?? 'GET'} ${p}`);
+  asked.push(`${method} ${p}`);
   if (plans === 'broken') return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
-  if (p === '/api/agents/schedules' && (init?.method ?? 'GET') === 'GET') return plans ? { schedules: plans } : new Response('{}', { status: 404 });
+  if (p === '/api/agents/schedules' && method === 'GET') return plans ? { schedules: plans } : new Response('{}', { status: 404 });
   const [, id, act] = /schedules\/([^/]+)(?:\/(\w+))?$/.exec(p) ?? [];
   if (act === 'parse' || id === 'parse') return { parsed: { kind: 'task', rule: 'r9', timezone: 'UTC', description: 'On Fridays at 9', task: 'Tidy up', confirm: 'Every Friday at 9: Tidy up' } };
   const it = plans.find((x) => x.id === id);
