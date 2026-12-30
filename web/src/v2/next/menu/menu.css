@@ -44,6 +44,7 @@ html[data-front="next"] .nxm-row-wrap {
 }
 html[data-front="next"] .nx-group > .nxm-row-wrap:last-child { border-bottom-color: transparent; }
 html[data-front="next"] .nxm-row-wrap > .nx-row { border-bottom-color: transparent; }
+html[data-front="next"] .nxm-channel-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-front="next"] .nxm-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));

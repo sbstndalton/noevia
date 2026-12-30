@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const postcss = require('postcss');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -90,4 +91,51 @@ test('made & menu pages: subtitle uses dark-bg halo token; tile art matches conc
   const art = declsFor(css, 'html[data-front="next"] .nxm-art');
   assert.equal(art['border-radius'], 'var(--nx-radius-art)');
   assert.equal(art['box-shadow'], 'var(--nx-edge), var(--nx-drop)');
+});
+
+test('channels: shows only the first non-empty line of specialty, single-line truncated, and nothing when blank', async () => {
+  const server = await startServer();
+  try {
+    const handler = (rel) => {
+      if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+      if (rel === '/api/features') return { flags: { agents: true }, features: ['agents'] };
+      if (rel === '/api/agents/summary') return { runs: [] };
+      if (rel.startsWith('/api/agents/runs')) return { runs: [] };
+      if (rel.startsWith('/api/agents/feed')) return { items: [] };
+      if (rel === '/api/channels') {
+        return {
+          channels: [
+            { id: 'c1', name: 'ops', personaPrompt: '\n  First line only  \nSecond line stays hidden\nThird line', createdAt: 1 },
+            { id: 'c2', name: 'quiet', personaPrompt: '   \n\t  ', createdAt: 2 },
+            { id: 'c3', name: 'none', personaPrompt: '', createdAt: 3 },
+          ],
+        };
+      }
+      return undefined;
+    };
+    await withDom(server, { role: 'admin', hash: '#/agents/more/channels', handler }, async (d) => {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { NextChannelsPage, firstSpecialtyLine } = await d.ssr('/src/v2/next/menu/channels/index.tsx');
+      const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+      const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
+      const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+      const E = d.React.createElement;
+      assert.equal(firstSpecialtyLine('\n  First\r\nSecond'), 'First');
+      assert.equal(firstSpecialtyLine('  \n '), '');
+      assert.equal(firstSpecialtyLine(undefined), '');
+      await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(AgentsAvailabilityProvider, null, E(NextChannelsPage, null)))));
+      await d.waitFor(() => d.q('[data-next-channel-row="ops"]'), { what: 'ops row' });
+      const opsNote = d.q('[data-next-channel-row="ops"] small.nxm-channel-note');
+      assert.equal(opsNote?.textContent, 'First line only');
+      assert.equal(d.q('[data-next-channel-row="quiet"] small'), null);
+      assert.equal(d.q('[data-next-channel-row="none"] small'), null);
+    });
+  } finally {
+    await server.close();
+  }
+  const css = parse('src/v2/next/menu/menu.css');
+  const noteCss = declsFor(css, 'html[data-front="next"] .nxm-channel-note');
+  assert.equal(noteCss['white-space'], 'nowrap');
+  assert.equal(noteCss['text-overflow'], 'ellipsis');
+  assert.equal(noteCss.overflow, 'hidden');
 });
