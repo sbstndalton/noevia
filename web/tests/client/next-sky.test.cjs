@@ -538,6 +538,13 @@ test('measure() with separate root keeps talk words out of still boxes while inc
   const sideText = mkNode('menu item', { left: 410, top: 20, right: 510, bottom: 40, width: 100, height: 20 });
   const sideEl = mkEl({ left: 400, top: 0, right: 600, bottom: 700, width: 200, height: 700 }, [sideText]);
   const rootEl = mkEl({ left: 0, top: 0, right: 600, bottom: 700, width: 600, height: 700 }, [], [pageEl, sideEl]);
+  pageEl.parentElement = rootEl;
+  const headerText = mkNode('header bar', { left: 10, top: 4, right: 110, bottom: 20, width: 100, height: 16 });
+  const headerEl = mkEl({ left: 0, top: 0, right: 390, bottom: 40, width: 390, height: 40 }, [headerText]);
+  const wrapEl = mkEl({ left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 }, [], [headerEl, pageEl]);
+  pageEl.parentElement = wrapEl;
+  wrapEl.parentElement = rootEl;
+  rootEl.children = [wrapEl, sideEl];
   global.NodeFilter = { SHOW_TEXT: 4 };
   global.document.createRange = () => {
     let cur = null;
@@ -559,14 +566,57 @@ test('measure() with separate root keeps talk words out of still boxes while inc
     words.measure(w, pageEl, talkEl, 0, 0, rootEl);
     assert.equal(w.behind(50, 210), true, 'talk word is measured');
     assert.equal(w.behind(450, 30), true, 'side chrome word is measured as still');
-    const talkOnly = new words.Words(() => 0);
-    words.measure(talkOnly, rootEl, talkEl, 0, 0);
+    assert.equal(w.behind(50, 12), true, 'nested header sibling word is measured as still');
     // Verify with separate root that talk row is NOT duplicated as still when talkEl is inside pageEl.
-    assert.equal(w.still.boxes.length, 1, 'only side chrome in still boxes');
+    assert.equal(w.still.boxes.length, 2, 'header and side chrome in still boxes');
     assert.equal(w.talk.boxes.length, 1, 'talk row counted once in talk boxes');
   } finally {
     global.document.createRange = prevCreateRange;
     global.document.createTreeWalker = prevCreateTreeWalker;
     global.NodeFilter = prevNodeFilter;
+  }
+});
+
+test('ten small scrolls in ten frames measure words once at most and collect glass ten times at most', () => {
+  const prevRO = global.ResizeObserver, prevMO = global.MutationObserver, prevRAF = global.requestAnimationFrame, prevCAF = global.cancelAnimationFrame;
+  const rafs = [];
+  let scrollListener = null;
+  global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  global.MutationObserver = class { observe() {} disconnect() {} };
+  global.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length; };
+  global.cancelAnimationFrame = () => {};
+  const scroller = { scrollTop: 0, clientHeight: 400 };
+  const el = {
+    querySelector: (sel) => (sel === '[data-sky-scroll]' ? scroller : null),
+    addEventListener: (name, fn) => { if (name === 'scroll') scrollListener = fn; },
+    removeEventListener: (name, fn) => { if (name === 'scroll' && scrollListener === fn) scrollListener = null; },
+  };
+  let measures = 0, glasses = 0;
+  try {
+    const stop = skyBehind.watchSky(el, {
+      words: new words.Words(() => scroller.scrollTop),
+      measureWords: () => { measures++; return true; },
+      ground: () => ({ el, x: 0, y: 0, width: 390, height: 720 }),
+      place: () => {},
+      over: () => {},
+      onGlass: () => { glasses++; },
+      onScrollAt: () => {},
+    });
+    while (rafs.length) rafs.shift()();
+    measures = 0; glasses = 0;
+    for (let i = 1; i <= 10; i++) {
+      scroller.scrollTop = i * 10; // under half a screen (200 px)
+      scrollListener({ target: scroller });
+      while (rafs.length) rafs.shift()();
+    }
+    assert.ok(measures <= 1, `expected at most 1 measure during small scrolls, got ${measures}`);
+    assert.equal(measures, 0, 'no word re-measure under half a screen');
+    assert.ok(glasses <= 10 && glasses > 0, `expected <= 10 glass collections, got ${glasses}`);
+    stop();
+  } finally {
+    global.ResizeObserver = prevRO;
+    global.MutationObserver = prevMO;
+    global.requestAnimationFrame = prevRAF;
+    global.cancelAnimationFrame = prevCAF;
   }
 });
