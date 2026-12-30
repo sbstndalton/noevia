@@ -349,11 +349,12 @@ async function runPhone(browser) {
 
     // Unlock and screenshot every place sheet
     await unlockWithPasskey(ctx, page, base);
+    // Also take Settings phone sheet after verifying planet dark/light while already on #/agents/our-tasks.
     for (const [name, hash] of [['novie', '#/agents'], ['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
       await page.evaluate((h) => { location.hash = h; }, hash);
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(name === 'tasks' ? 900 : 500);
       await openPhoneMenu();
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(name === 'tasks' ? 500 : 400);
       const sheetPlace = await page.locator('[data-side-place]').first().getAttribute('data-side-place');
       check(sheetPlace === name, `phone sheet for ${name}`, sheetPlace);
       if (name === 'diary') {
@@ -363,36 +364,16 @@ async function runPhone(browser) {
         check(dateRows.length >= 2 && dateRows.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'phone diary sheet rows are strictly ISO dates', dateRows);
       }
       await page.screenshot({ path: path.join(OUT, `phone-sheet-${name}-dark.png`) });
+      if (name === 'tasks') {
+        await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-dark.png') });
+        await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.preset = 'burgundy'; });
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-light.png') });
+        await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.preset = 'burgundy'; });
+      }
       await page.locator('[data-menu-close]').click();
       await page.waitForTimeout(250);
     }
-
-    // Bright planet behind the translucent frosted sheet (Tasks page has Saturn centered in the sky).
-    await page.waitForTimeout(400);
-    await page.evaluate(() => {
-      document.documentElement.dataset.theme = 'dark';
-      document.documentElement.dataset.preset = 'burgundy';
-      location.hash = '#/agents/our-tasks';
-    });
-    await page.locator('[data-next-tasks], [data-sky-stage]').first().waitFor({ timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(900);
-    await openPhoneMenu();
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-dark.png') });
-    await page.locator('[data-menu-close]').click();
-    await page.waitForTimeout(300);
-
-    // Light phone sheet sample over bright planet
-    await page.evaluate(() => {
-      document.documentElement.dataset.theme = 'light';
-      document.documentElement.dataset.preset = 'burgundy';
-      location.hash = '#/agents/our-tasks';
-    });
-    await page.waitForTimeout(600);
-    await openPhoneMenu();
-    await page.waitForTimeout(450);
-    await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-light.png') });
-    await page.locator('[data-menu-close]').click();
 
     // Landscape 844x390
     await page.setViewportSize({ width: 844, height: 390 });

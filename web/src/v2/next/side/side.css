@@ -78,6 +78,7 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   html[data-front="next"] [data-settings-modal] .settings {
     grid-template-columns: minmax(0, 1fr);
     max-width: 780px;
+    padding-inline: 24px;
   }
 }
 
