@@ -49,9 +49,13 @@ html[data-front="next"] [data-model-chat] .msg-u {
   line-height: 1.45;
 }
 html[data-front="next"] [data-model-chat] .msg-a {
+  --text-prose--line-height: 1.45;
   font-size: 1rem;
   line-height: 1.45;
   text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-model-chat] .msg-a :is(.text-prose, .text-prose p) {
+  line-height: 1.45;
 }
 html[data-front="next"] [data-model-chat] .msg-a :is(a, button) { text-shadow: none; }
 
@@ -134,8 +138,8 @@ html[data-front="next"] [data-model-chat] .composer {
   background: var(--nx-pane);
   box-shadow: var(--nx-edge), var(--nx-drop);
   color: var(--text);
-  --text-muted: color-mix(in oklab, var(--text) 94%, var(--nx-base));
-  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--nx-base));
+  --text-muted: color-mix(in srgb, var(--text) 94%, var(--nx-base));
+  --text-subtle: color-mix(in srgb, var(--text) 90%, var(--nx-base));
 }
 html[data-front="next"] [data-model-chat] .dock .composer { width: 100%; max-width: none; }
 @media (min-width: 900px) {
@@ -185,13 +189,15 @@ html[data-front="next"] [data-model-chat] .composer .comp-row .chip-btn:is(.on, 
   background: var(--nx-on2-pane);
 }
 
-/* "+" button (keeps Composer's attach button, aria-label, title, disabled, and click untouched). */
+/* "+" button: quiet in the concept (no ground, no edge). Keeps attach aria-label, title, disabled, and click untouched. */
 html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="attach"] {
   display: grid;
   flex: none;
   place-content: center;
   width: var(--tap);
   padding: 0;
+  background: none;
+  box-shadow: none;
   color: var(--nx-placeholder);
   font-size: 1.375rem;
   font-weight: 400;
@@ -267,8 +273,8 @@ html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] {
   color: var(--text);
   font-size: 1rem;
   line-height: 1.45;
-  --text-muted: color-mix(in oklab, var(--text) 94%, var(--nx-base));
-  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--nx-base));
+  --text-muted: color-mix(in srgb, var(--text) 94%, var(--nx-base));
+  --text-subtle: color-mix(in srgb, var(--text) 90%, var(--nx-base));
 }
 html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"]::before {
   content: "";
@@ -276,12 +282,12 @@ html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"]::be
   z-index: -1;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 20%, transparent), transparent 78%);
+  background: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--warning) 20%, transparent), transparent 78%);
   pointer-events: none;
 }
 html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] p.text-warning {
   gap: 8px;
-  color: color-mix(in oklab, var(--text) 90%, transparent);
+  color: color-mix(in srgb, var(--text) 90%, transparent);
   font-size: 0.875rem;
   font-weight: 400;
 }
