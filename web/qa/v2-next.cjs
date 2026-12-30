@@ -174,6 +174,9 @@ async function walk(browser, size) {
     l = await fits(page, 'Chat'); check(l.lit.join() === 'agent', `${at}: Chat is lit`, l.lit);
     check(!!l.name && ['next.her.awake', 'next.her.asleep', 'next.her.working'].includes(l.name.her), `${at}: open, and what she is doing stands under the name`, l.name);
     await shot(page, '2-chat');
+    // The tasks beside the talk begin at the top of the window, and the header ends where they begin.
+    const col = await page.evaluate(() => { const r = (e) => { const b = e?.getBoundingClientRect(); return b && b.width > 0 ? { x: Math.round(b.left), y: Math.round(b.top), end: Math.round(b.right) } : null; }; return { side: r(document.querySelector('.nxc-side')), name: r(document.querySelector('.nxt-beside-name')), top: r(document.querySelector('main .top')), chip: r(document.querySelector('main .top [data-next-waiting-chip], main .top > :last-child')) }; });
+    if (col.side) check(col.side.y <= 1 && col.name?.y >= 16 && col.name.y <= 44 && col.top.end <= col.side.x + 1, `${at}: the tasks stand beside the talk from the very top, and the header is as wide as the talk`, col); else check(size.width < 900, `${at}: no tasks beside the talk where there is no room`, col);
     const where = () => page.evaluate(() => location.hash);
     const CODE = '#/agents/more/code'; // its small first page; today's Code stays at #/code
     for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', CODE], ['novie', '#/agents'], ['day', CODE], ['diary', '#/diary']]) {
