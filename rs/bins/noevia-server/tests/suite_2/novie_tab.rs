@@ -3606,6 +3606,24 @@ async fn her_private_time_cannot_be_told_from_none() {
         ));
     }
     assert!(said.iter().all(|s| *s == said[0]));
+    // A round that ends comes at the time it began: in its place on the second page, and it is another number.
+    let mut late = line(150);
+    (late["entry"], late["kind"], late["open"]) =
+        (json!("e_round00002"), json!("heartbeat"), json!(true));
+    late.as_object_mut().unwrap().remove("end");
+    let mut all = lines(250);
+    all.insert(150, late);
+    telling.set(json!({"log": {"number": 5500, "entries": all}}));
+    let goes_on = shown_number(&telling, &him).await;
+    assert!(!whole_log(&him).await.concat().contains("e_round00002"));
+    all[150]["end"] = json!("done");
+    all[150].as_object_mut().unwrap().remove("open");
+    telling.set(json!({"log": {"number": 5501, "entries": all}}));
+    assert_ne!(shown_number(&telling, &him).await, goes_on);
+    let pages = whole_log(&him).await;
+    let second: Value = serde_json::from_str(&pages[1]).unwrap();
+    assert_eq!(second["entries"][50]["entry"], json!("e_round00002"));
+    assert_eq!(pages.concat().matches("e_round00002").count(), 1);
     // Any other line is another number, also far down.
     let mut changed = lines(450);
     telling.set(json!({"log": {"number": 6000, "entries": changed}}));

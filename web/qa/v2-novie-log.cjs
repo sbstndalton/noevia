@@ -142,6 +142,13 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   await page.locator('[data-novie-log-new]').evaluate((x) => x.click()); await quiet(page); check(await inPane(page, (el) => el.scrollTop) === 0 && await page.locator('[data-novie-log-new]').count() === 0, `${name}: one press leads up`);
   const flat = await inPane(page, (el) => { el.scrollTop = el.scrollHeight; return el.scrollHeight - el.scrollTop - el.clientHeight; }); check(flat <= 1, `${name}: it scrolls to its end`, String(flat)); await inPane(page, (el) => { el.scrollTop = 0; });
 
+  // A long round ends: it comes further down, at the time it began. The button leads there.
+  const deep = { entry: id(61), kind: 'heartbeat', at: DONE[70].at, ...over(9000, 'done', 'a long round') };
+  await door({ log: { number: 8, entries: [...RUNS, ...DONE.slice(0, 71), deep, ...DONE.slice(71)] } }); await again(page); await page.locator('[data-novie-log-new="1"]').waitFor({ timeout: 9000 }); await quiet(page);
+  await page.locator('[data-novie-log-new]').evaluate((x) => x.click()); await quiet(page); const its = await rect(page, `[data-line="${deep.entry}"]`), around = await rect(page, PANE);
+  check(its.top >= around.top && its.bottom <= around.bottom && await page.locator('[data-novie-log-new]').count() === 0, `${name}: a line that turns up further down is told, and one press leads there`, JSON.stringify({ its, around }));
+  await inPane(page, (el) => { el.scrollTop = 0; }); await quiet(page);
+
   // The keyboard: what is left of the page is still log and message box.
   if (how.phone && how.h > 500) { await page.setViewportSize({ width: how.w, height: how.h - 260 }); await quiet(page); await page.waitForTimeout(250); await shot('keyboard'); await covers('with the keyboard'); await page.setViewportSize({ width: how.w, height: how.h }); await quiet(page); await page.waitForTimeout(250); }
 

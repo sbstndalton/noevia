@@ -1,4 +1,4 @@
-// Her live log (server: rs/bins/noevia-server/src/novie_tab/log.rs, FORMAT.md section 17): what she does, one line a turn, newest first. `status` carries a number that differs whenever
+// Her live log (server: rs/bins/noevia-server/src/novie_tab/log.rs, FORMAT.md section 17): what she does, one line a turn, newest first by when it began, in the order the door gives. A line comes when it is over, so a long round turns up further down, between lines that are here already. `status` carries a number that differs whenever
 // something changed; then what is here is asked for again, from the first line down. Everything is in memory only and gone with the unlock.
 // - Of her private time nothing comes here, not even a number: the server takes it out (log.rs), and with it whatever would have a hole there, like how long something took. A line that turns private is one that her door no longer names, and goes.
 // - The page never makes a subject itself, and says that a talk with him runs only while her door says so. It never says that she is quiet: she may be at something that isn't told.

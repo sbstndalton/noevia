@@ -356,6 +356,36 @@ test('while he reads, what is new is counted and leads up; untouched it just com
   await d.click(d.q('[data-novie-log-new]')); assert.deepEqual([top, fresh()], [0, undefined]);
 }));
 
+test('a round that ends comes at the time it began, 150 lines down: into what he has loaded, or with "Show older", once and in its place', () => withDom(server, {}, async (d) => {
+  const rows = Array.from({ length: 420 }, (_, i) => e(i + 1000, 'job', i + 1, over())), late = { ...e(7, 'heartbeat', 0, over()), at: rows[149].at }, all = [...rows.slice(0, 150), late, ...rows.slice(150)], names = (list) => list.map((x) => x.entry);
+  for (const loads of [0, 1, 2]) {
+    const m = madeUp(rows), p = await bare(d, m); for (let i = 0; i < loads; i += 1) await p.older();
+    const held = p.ids().length; assert.equal(held, 100 * (loads + 1));
+    m.change(all); await p.five();
+    assert.deepEqual(p.ids(), names(all.slice(0, held + (loads ? 1 : 0))), `${held} loaded`);
+    while (p.log().older) await p.older();
+    assert.deepEqual(p.ids(), names(all), `${held} loaded, and all the way down`);
+  }
+}));
+
+test('"1 new" for a line that turns up further down, at the top too; what he has loaded himself is not new; a press leads to it', () => withDom(server, {}, async (d) => {
+  const rows = Array.from({ length: 260 }, (_, i) => e(i + 1000, 'job', i + 1, over())), m = madeUp(rows), p = await page(d, m); await p.open();
+  const el = d.q('.nt-log-list'), fresh = () => d.q('[data-novie-log-new]')?.textContent.trim(), set = (entry, at) => ({ ...e(entry, 'heartbeat', 0, over()), at }); let top = 0;
+  // Every line is 20 high, the view 200.
+  Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => top, set: (v) => { top = v; } });
+  const real = d.w.Element.prototype.getBoundingClientRect, box = (t, h) => ({ top: t, bottom: t + h, left: 0, right: 100, width: 100, height: h });
+  d.w.Element.prototype.getBoundingClientRect = function place() { if (this === el) return box(0, 200); const i = this.hasAttribute('data-line') && el.contains(this) ? [...el.querySelectorAll('[data-line]')].indexOf(this) : -1; return i < 0 ? real.call(this) : box(i * 20 - top, 20); };
+  const goes = (to) => d.act(async () => { top = to; el.dispatchEvent(new d.w.Event('scroll')); await tick(); });
+  try {
+    await goes(1000); await d.click(d.q('[data-novie-log-older]')); await d.act(() => tick(20)); assert.deepEqual([p.rows().length, fresh()], [200, undefined]);
+    await goes(0);
+    m.change([...rows.slice(0, 150), set(7, rows[149].at), ...rows.slice(150)]); await p.five(); assert.equal(fresh(), '1 new', 'at the top, untouched');
+    await d.click(d.q('[data-novie-log-new]')); assert.equal(fresh(), undefined); assert.ok(top > 2800 && top < 3010, String(top));
+    m.change([set(8, ago(0)), ...m.she.rows.slice(0, 180), set(9, m.she.rows[179].at), ...m.she.rows.slice(180)]); await p.five(); assert.equal(fresh(), '2 new', 'one at the top, one below');
+    await goes(181 * 20); assert.equal(fresh(), '1 new', 'one has been in view'); await goes(0); assert.equal(fresh(), undefined);
+  } finally { d.w.Element.prototype.getBoundingClientRect = real; }
+}));
+
 const card = (memUsedBytes) => ({ id: 'c1', kind: 'gpu', name: 'Card', inference: true, memTotalBytes: 32 * 1024 ** 3, memUsedBytes });
 const HEARS = [[], [{ model: 'A', state: 'busy', tokensPerSecond: 41.2 }], [{ model: 'A', state: 'idle' }, { model: 'B', state: 'loading' }], undefined];
 test('nothing on it moves with what the engine does: no model, no memory, and it isn’t even asked', async () => {

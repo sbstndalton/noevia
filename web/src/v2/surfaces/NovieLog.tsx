@@ -1,7 +1,7 @@
 // What she is doing (data/novie-log.ts, the server's novie_tab/log.rs): a talk with him that runs, and the log by day of what is over. On a computer beside the talk; on a phone in its place, from
 // the bar down to the message box, which stays free. Her question always comes first. Every word of hers is plain text; a line without words shows only its kind.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, ListTree, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ListTree, X } from 'lucide-react';
 import { runsNow, useNovieLog, type LogEntry, type NovieLog as LogStore, type NovieLogState } from '../data/novie-log';
 import { useHeldPlace } from '../lib/held-place';
 import { activeLocale, useT } from '../i18n';
@@ -116,15 +116,26 @@ export function NovieLogPane({ log, state, side, clock, top }: { log: LogStore; 
   const runs = useMemo(() => runsNow(rows, running), [rows, running]);
   const active = rows.filter((r) => runs.has(r.entry)), days = useMemo(() => byDay(rows.filter((r) => !runs.has(r.entry)), now), [rows, runs, now]);
 
-  // Untouched and at the top, what is new just comes. While he reads, it is counted instead, and what he reads stays where it is.
+  // Untouched and at the top, what is new there just comes. While he reads, it is counted instead, and what he reads stays where it is. A line comes when it is over, at the time it began: a long
+  // round turns up further down, among lines he has. That one is counted until it has been in view, also while he is at the top.
   const finger = useRef(false), known = useRef<Set<string> | null>(null);
   const reads = useCallback(() => { const el = scroller.current; return !!el && (el.scrollTop > 4 || finger.current || (el.contains(document.activeElement) && !!list.current?.contains(document.activeElement))); }, [scroller]);
-  const [fresh, setFresh] = useState(0);
+  const [fresh, setFresh] = useState<{ count: number; /** The first of them. */ to: string | null; down: boolean }>({ count: 0, to: null, down: false });
+  const place = useCallback((entry: string) => list.current?.querySelector(`[data-line="${entry}"]`)?.getBoundingClientRect() ?? null, []);
   const look = useCallback(() => {
-    if (!reads() || !known.current) { known.current = new Set(rows.map((r) => r.entry)); setFresh(0); return; }
-    const first = rows.findIndex((r) => known.current!.has(r.entry));
-    setFresh(first === -1 ? rows.length : first);
-  }, [reads, rows]);
+    const has = known.current ??= new Set(rows.map((r) => r.entry)), old = rows.map((r) => has.has(r.entry)), untouched = !reads();
+    // Above the first line that he had: at the top. Below the last one: he has asked for them himself.
+    const first = old.includes(true) ? old.indexOf(true) : rows.length, last = old.includes(true) ? old.lastIndexOf(true) : rows.length, view = scroller.current?.getBoundingClientRect();
+    const left = rows.filter((r, i) => {
+      if (old[i]) return false;
+      const at = i > last || (untouched && i < first) ? null : place(r.entry);
+      if (at && !(view && at.bottom > view.top && at.top < view.bottom)) return true;
+      has.add(r.entry);
+      return false;
+    });
+    const to = left[0]?.entry ?? null, stands = to && place(to), down = !!stands && !!view && stands.top >= view.bottom;
+    setFresh((was) => (was.count === left.length && was.to === to && was.down === down ? was : { count: left.length, to, down }));
+  }, [reads, rows, place, scroller]);
   // The head grows by "2 new", or by a longer line: what he reads doesn't go down with the list.
   const edge = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -141,7 +152,12 @@ export function NovieLogPane({ log, state, side, clock, top }: { log: LogStore; 
     return () => { for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up); };
   }, [look]);
   const scrolled = () => { remember(); look(); };
-  const toNew = () => { if (scroller.current) scroller.current.scrollTop = 0; title.current?.focus({ preventScroll: true }); known.current = null; look(); remember(); };
+  /** To the first of them: the top, or where it stands. */
+  const toNew = () => {
+    const el = scroller.current, at = fresh.to && fresh.to !== rows[0]?.entry ? place(fresh.to) : null;
+    if (el) { const view = el.getBoundingClientRect(); el.scrollTop = at ? el.scrollTop + at.top - view.top - view.height / 3 : 0; }
+    title.current?.focus({ preventScroll: true }); known.current = null; look(); remember();
+  };
 
   /** As many signs as the longest time of day in his language: "22:58", "10:58 PM". */
   const signs = formatTime(new Date(2026, 0, 1, 22, 58)).length;
@@ -159,7 +175,7 @@ export function NovieLogPane({ log, state, side, clock, top }: { log: LogStore; 
           {out && <p role="alert" data-novie-log-lost="">{out}</p>}
         </div>
         <p role="status" className="sr-only">{said}</p>
-        {fresh > 0 && <button type="button" className="nt-log-new" data-novie-log-new={fresh} onClick={toNew}><ArrowUp aria-hidden className="size-4" /> {t.plural('novie.log.new', fresh)}</button>}
+        {fresh.count > 0 && <button type="button" className="nt-log-new" data-novie-log-new={fresh.count} onClick={toNew}>{fresh.down ? <ArrowDown aria-hidden className="size-4" /> : <ArrowUp aria-hidden className="size-4" />} {t.plural('novie.log.new', fresh.count)}</button>}
         {side && <button type="button" className="nt-log-button" data-novie-log-close="" aria-label={t('common.close')} title={t('common.close')} onClick={() => log.shut()}><X aria-hidden className="size-5" /></button>}
       </header>
       <div ref={list} className="nt-log-list" tabIndex={0} role="group" aria-labelledby={titleId} onScroll={scrolled} onPointerDown={() => { finger.current = true; }}>
