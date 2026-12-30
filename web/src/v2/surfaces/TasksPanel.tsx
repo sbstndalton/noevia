@@ -42,6 +42,7 @@ import {
   dismissWaitingRoomItem,
   fetchWaitingRoom,
   promoteWaitingRoomItem,
+  WaitingRoomError,
   type WaitingRoomItem,
 } from '../data/agents-waiting-room';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
@@ -333,6 +334,8 @@ export function TasksPanel({
   >({ kind: 'idle' });
   const [suggestedBusyId, setSuggestedBusyId] = useState<string | null>(null);
   const [suggestedRowError, setSuggestedRowError] = useState<{ id: string; message: string } | null>(null);
+  /** What became of the last press when its row is gone. */
+  const [suggestedNote, setSuggestedNote] = useState<string | null>(null);
   const suggestedSeq = useRef(0);
 
   const loadSuggested = useCallback(async (showLoading: boolean) => {
@@ -361,6 +364,7 @@ export function TasksPanel({
   useEffect(() => {
     if (tab !== 'suggested') return undefined;
     setSuggestedRowError(null);
+    setSuggestedNote(null);
     void loadSuggestedRef.current(true);
     return () => { suggestedSeq.current += 1; };
   }, [tab]);
@@ -382,9 +386,11 @@ export function TasksPanel({
     if (suggestedBusyId !== null) return;
     setSuggestedBusyId(item.id);
     setSuggestedRowError((prev) => (prev?.id === item.id ? null : prev));
+    setSuggestedNote(null);
     try {
       if (action === 'promote') {
-        await promoteWaitingRoomItem(item.id);
+        const shown = await promoteWaitingRoomItem(item.id);
+        setSuggestedNote(t(shown.approvalId ? 'agents.tasksPanel.suggestedAsking' : 'agents.tasksPanel.suggestedShown'));
         window.dispatchEvent(new Event(AGENTS_CHANGED));
         void onRefresh().catch(() => undefined);
       } else if (action === 'defer') {
@@ -395,6 +401,11 @@ export function TasksPanel({
       setSuggestedRowError(null);
       await loadSuggestedRef.current(false);
     } catch (err) {
+      if (err instanceof WaitingRoomError && err.gone) {
+        setSuggestedNote(err.message);
+        await loadSuggestedRef.current(false);
+        return;
+      }
       setSuggestedRowError({
         id: item.id,
         message: err instanceof Error ? err.message : t('agents.tasksPanel.suggestedActionError'),
@@ -933,6 +944,7 @@ export function TasksPanel({
               {t('agents.tasksPanel.suggestedLoading')}
             </p>
           )}
+          {suggestedNote && <p role="status" data-suggested-note="" className="px-1 text-xs text-fg-muted">{suggestedNote}</p>}
           {suggested.kind === 'off' && (
             <p data-suggested-unavailable="" className="px-1 py-3 text-xs text-fg-subtle">
               {t('agents.tasksPanel.suggestedUnavailable')}

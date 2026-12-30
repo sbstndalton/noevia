@@ -71,7 +71,7 @@ function makeServer({
   schedules = SAMPLE_SCHEDULES,
   flags = { agents: true, codeHarness: true },
 } = {}) {
-  const calls = { runPosts: [], scheduleParses: [], scheduleCreates: [], scheduleToggles: [], scheduleDeletes: [], scheduleGets: 0 };
+  const calls = { runPosts: [], scheduleParses: [], scheduleCreates: [], scheduleToggles: [], scheduleDeletes: [], scheduleGets: 0, waitingRoomGets: 0 };
   let scheduleList = schedules.map((s) => ({ ...s }));
   const handler = async (rel, method, body) => {
     if (rel === '/api/features') return { flags, features: [] };
@@ -88,6 +88,10 @@ function makeServer({
     if (rel === '/api/agents/settings') return SETTINGS;
     if (rel === '/api/agents/browser/sessions') return { enabled: false, sessions: [] };
     if (rel.startsWith('/api/agents/audit')) return { entries: [] };
+    if (rel === '/api/agents/waiting-room' && method === 'GET') {
+      calls.waitingRoomGets += 1;
+      return { items: [] };
+    }
     if (rel === '/api/agents/schedules' && method === 'GET') {
       calls.scheduleGets += 1;
       return { schedules: scheduleList };
@@ -317,10 +321,10 @@ test('Suggested tab shows honest empty state and Scheduled tab manages live sche
     await mountAgentsWithInspector(d);
     const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
 
+    assert.equal(calls.waitingRoomGets, 0, 'suggestions load only when their tab is opened');
     await d.click(panel.querySelector('[data-tasks-tab="suggested"]'));
-    await d.settle(50);
-    const sug = panel.querySelector('[data-tasks-view="suggested"]');
-    assert.ok(sug, 'Suggested view renders');
+    const sug = await d.waitFor(() => panel.querySelector('[data-suggested-empty]'), { what: 'the empty state, after the server has said so' });
+    assert.equal(calls.waitingRoomGets, 1);
     assert.match(sug.textContent, /No suggestions yet/);
 
     await d.click(panel.querySelector('[data-tasks-tab="scheduled"]'));
