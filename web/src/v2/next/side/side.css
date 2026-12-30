@@ -1,0 +1,534 @@
+/* Per-place side bar and whole-screen phone sheet (html[data-front="next"]).
+ * Strictly scoped under html[data-front="next"] so today's app never changes.
+ * Living translucent frost: the sky engine draws dots behind [data-sky-glass="thick"]
+ * large and soft (20 px at double light). We keep CSS blur very light (2 px) so those
+ * moving soft lights and the planet's shape remain clearly visible through the tinted glass,
+ * dimmed only as far as >= 7:1 body and >= 4.5:1 notes require across all 10 presets (dark & light).
+ * Solid under less see-through / reduced transparency / forced colors. */
+
+html[data-front="next"] {
+  --nx-side-alpha: 46%;
+  --nx-side-dot-dim: 0.42;
+  --nx-side-blur: blur(2px) saturate(1.4) brightness(0.42);
+  --nx-side-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, color-mix(in srgb, var(--bubble) 42%, var(--surface)) var(--nx-side-alpha), transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 30%, #000000) var(--nx-side-alpha), transparent)
+  );
+  --nx-side-note: color-mix(in oklab, var(--text) 85%, var(--text-muted));
+  --nx-side-dur-in: 300ms;
+  --nx-side-dur-out: 180ms;
+  --nx-side-ease-in: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html[data-front="next"][data-theme="light"] {
+  --nx-side-alpha: 56%;
+  --nx-side-dot-dim: 0.4;
+  --nx-side-blur: blur(2px) saturate(1.2) contrast(0.55) brightness(1.25);
+  --nx-side-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, #ffffff var(--nx-side-alpha), transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 36%, #ffffff) var(--nx-side-alpha), transparent)
+  );
+  --nx-side-note: color-mix(in oklab, var(--text) 90%, var(--text-muted));
+}
+
+/* Transparency "More": still keeps the measured translucent floor so every line stays >= 7:1 over the brightest dot. */
+html[data-front="next"][data-transparency="more"] {
+  --nx-side-alpha: 46%;
+}
+html[data-front="next"][data-theme="light"][data-transparency="more"] {
+  --nx-side-alpha: 56%;
+}
+
+/* When the phone sheet is open, page words and bottom bar fade out (180 ms) so ONLY the living sky stays behind the frost. */
+html[data-front="next"] [data-shell="phone"] > .phone-page {
+  transition: opacity var(--nx-side-dur-out) ease;
+}
+html[data-front="next"] [data-shell="phone"]:has(.nx-menu[data-next-menu][data-open="true"]) > .phone-page {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] [data-shell="phone"] > .phone-page { transition: none; }
+}
+html[data-front="next"][data-motion="reduce"] [data-shell="phone"] > .phone-page { transition: none; }
+
+/* Computer: 236 px beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
+html[data-front="next"] .nx-bar.nx-side[data-next-side] {
+  width: 236px;
+  min-width: 236px;
+  padding: 12px 10px 10px;
+  background: var(--nx-side-bg);
+  overflow: hidden;
+}
+
+/* Phone: whole-screen sheet, no strip of the page visible at the side. */
+html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-panel {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  border-radius: 0;
+  padding: max(12px, env(safe-area-inset-top, 0px)) 12px max(12px, env(safe-area-inset-bottom, 0px));
+  background: var(--nx-side-bg);
+  box-shadow: none;
+  transform: translateX(-101%);
+  overflow: hidden;
+}
+html[data-front="next"] .nx-menu[data-next-menu][data-open="true"] > .nx-menu-panel {
+  transform: translateX(0);
+}
+html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
+  display: none;
+}
+
+/* Settings rendered beside the side bar on desktop: hide duplicate inner sidebar/search so only the section page stands there. */
+@media (min-width: 768px) {
+  html[data-front="next"] [data-settings-modal] .snav-col {
+    display: none;
+  }
+  html[data-front="next"] [data-settings-modal] .settings {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 780px;
+    padding-inline: 24px;
+  }
+}
+
+/* Shell layout inside both desktop side bar and phone sheet. */
+.nx-side-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  gap: 6px;
+}
+
+.nx-side-head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-side-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.nx-side-brand-row > .nx-side-brand {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: var(--nx-radius-chip);
+  color: var(--text);
+  font-family: var(--display-font);
+  font-size: 1.1875rem;
+  font-weight: 600;
+  text-align: start;
+}
+
+.nx-side-place-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-side-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: var(--nx-radius-chip);
+  color: var(--text);
+}
+
+.nx-side-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+}
+.nx-side-search:focus-within {
+  box-shadow: var(--nx-focus-ring);
+}
+.nx-side-search > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--nx-side-note);
+}
+.nx-side-search > input {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.9375rem;
+  outline: none;
+}
+.nx-side-search > input::placeholder {
+  color: var(--nx-side-note);
+  opacity: 1;
+}
+
+/* Computer-only place switcher (phone already has the bottom bar). */
+.nx-side-places {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.nx-side-place-btn {
+  display: grid;
+  flex: 1 0 36px;
+  place-items: center;
+  min-height: 36px;
+  border-radius: var(--nx-radius-seg);
+  color: var(--nx-side-note);
+  position: relative;
+}
+.nx-side-place-btn[aria-current="page"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+.nx-side-place-btn > .nx-icon {
+  width: 18px;
+  height: 18px;
+}
+.nx-side-place-btn > .nx-place-logo {
+  display: grid;
+  place-items: center;
+  height: 20px;
+}
+.nx-side-place-btn > em {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--warning);
+  color: var(--bg);
+  font-size: 0.6875rem;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1rem;
+}
+
+/* Scrolling body: preserves scroll offset per place, slides quietly when place changes. */
+.nx-side-scroll {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.nx-side-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 6px;
+}
+
+/* Phone: list begins right under the search field; >= 48 px touch targets. */
+[data-shell="phone"] :is(.nx-side-line, .nx-line, .nx-side-foot-btn, .nx-side-search, .nx-side-back, .nx-side-brand) {
+  min-height: 48px;
+}
+
+/* Quiet divider where a redundant place-name heading was removed. */
+.nx-side-sep {
+  margin: 8px 10px 6px;
+  border-top: 1px solid var(--nx-line);
+  opacity: 0.5;
+}
+[data-shell="phone"] .nx-side-search > input {
+  min-height: 48px;
+  font-size: 1rem;
+}
+
+/* Quiet place-change motion (prototype 180/300 ms). */
+@keyframes nx-side-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .nx-side-body[data-entering="true"] {
+    animation: nx-side-in var(--nx-side-dur-in) var(--nx-side-ease-in) both;
+  }
+}
+
+/* Every line shares the same leading edge (20 px icon slot, empty when no sign) and wraps cleanly instead of cutting words. */
+.nx-side-shell .nx-line {
+  gap: 10px;
+  padding: 6px 10px;
+  color: var(--text);
+  font-size: 0.9375rem;
+}
+.nx-side-shell .nx-line > span.nx-side-lead {
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  width: 20px;
+  min-height: 20px;
+}
+.nx-side-shell .nx-line > span.nx-side-lead > .nx-icon {
+  width: 18px;
+  height: 18px;
+}
+.nx-side-shell .nx-line > span.nx-side-label {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.nx-side-shell .nx-line > small,
+.nx-side-shell .nx-cat,
+.nx-side-note {
+  color: var(--nx-side-note);
+}
+.nx-side-shell .nx-cat {
+  padding: 10px 10px 4px;
+}
+.nx-side-note {
+  margin: 4px 10px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+/* Task counts: small round badge pill as in the bar. Yellow only for needs, green only for ready, 0 = not rendered. */
+.nx-side-shell .nx-line > .nx-side-count {
+  flex: 0 0 auto;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--nx-on2);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.125rem;
+  text-align: center;
+}
+.nx-side-shell .nx-line > .nx-side-count[data-tone="needs"] {
+  background: var(--warning);
+  color: var(--bg);
+}
+.nx-side-shell .nx-line > .nx-side-count[data-tone="ready"] {
+  background: var(--success);
+  color: var(--bg);
+}
+
+.nx-side-back {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  color: var(--text);
+  font-weight: 600;
+  text-align: start;
+  margin-bottom: 4px;
+}
+.nx-side-back > .nx-icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.nx-side-state {
+  flex: none;
+  width: 3px;
+  height: 14px;
+  border-radius: var(--nx-radius-mark);
+  background: var(--nx-side-note);
+}
+.nx-side-state[data-state="waiting_approval"],
+.nx-side-state[data-state="needs"] {
+  background: var(--warning);
+}
+.nx-side-state[data-state="running"],
+.nx-side-state[data-state="working"] {
+  background: var(--text);
+}
+.nx-side-state[data-state="ready"],
+.nx-side-state[data-state="completed"] {
+  background: var(--success);
+}
+
+/* Quiet Stop line at the end of the list (only shown while something really runs). */
+.nx-side-stop-line {
+  margin-top: 8px;
+}
+.nx-side-stop-line [data-agent-stop] {
+  padding: 0;
+  border: 0;
+}
+.nx-side-stop-line .nav-i {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--nx-radius-chip);
+  background: transparent;
+  box-shadow: none;
+  color: var(--danger);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  text-align: start;
+}
+.nx-side-stop-line .nav-i > .i {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+[data-shell="phone"] .nx-side-stop-line .nav-i {
+  min-height: 48px;
+}
+
+/* Consistent foot across every place. */
+.nx-side-foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--nx-line);
+}
+
+.nx-side-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-radius: var(--nx-radius-chip);
+  color: var(--text);
+  text-align: start;
+}
+.nx-side-account-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: max(22px, 1.375rem);
+  min-height: max(22px, 1.375rem);
+  padding: 0 3px;
+  border-radius: var(--radius-full);
+  background: var(--nx-on2);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.nx-side-account-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+
+/* Phone foot: three compact icon+label actions in one row at 100%, stacking cleanly at 200% text size. */
+[data-shell="phone"] .nx-side-foot {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
+  gap: 4px;
+  padding-top: 8px;
+}
+[data-shell="phone"] .nx-side-foot :is(.nx-side-line, .nx-side-account) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  min-height: 52px;
+  padding: 6px 4px;
+  text-align: center;
+}
+[data-shell="phone"] .nx-side-foot .nx-side-lead {
+  width: 20px;
+  min-height: 20px;
+}
+[data-shell="phone"] .nx-side-shell .nx-side-foot :is(span.nx-side-label, .nx-side-account-name) {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  line-height: 1.15;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+/* Solid fallback: less see-through, reduced transparency, unmeasured custom colours, forced colours.
+ * backdrop-filter rules live in src/v2/tokens.css so lint:v2 stays clean. */
+html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) {
+  --nx-side-bg: var(--elevated);
+}
+html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) {
+  background: var(--elevated);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-front="next"] {
+    --nx-side-bg: var(--elevated);
+  }
+  html[data-front="next"] :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) {
+    background: var(--elevated);
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-front="next"] :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) {
+    background: Canvas;
+    background-image: none;
+    border-inline-end: 1px solid CanvasText;
+  }
+  .nx-side-shell .nx-line,
+  .nx-side-note,
+  .nx-side-place-btn {
+    color: CanvasText;
+  }
+  .nx-side-place-btn[aria-current="page"],
+  .nx-side-shell .nx-line[aria-current] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+:is(.nx-side-brand, .nx-side-close, .nx-side-place-btn, .nx-side-back, .nx-side-account):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] .nx-side-body { animation: none; }
+}
+html[data-front="next"][data-motion="reduce"] .nx-side-body { animation: none; }

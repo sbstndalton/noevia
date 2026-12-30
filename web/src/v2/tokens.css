@@ -3087,8 +3087,49 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    /* Living translucent frost for side bar & whole-screen phone sheet: light CSS blur preserves the engine's 20 px soft double-light frost stamps while dimming bright dots for >= 7:1 contrast. */
+    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
+}
+/* Settings as a page beside the 236 px side bar on desktop: living sky dots show behind it, no modal veil, no X close (Back does it), no Loading... flash. */
+@media (min-width: 768px) {
+  html[data-front="next"] [data-slot="dialog-overlay"]:has(+ [data-settings-modal]) { display: none !important; }
+  html[data-front="next"]:has([data-settings-modal]) [data-shell="desktop"] main {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+  html[data-front="next"]:has([data-settings-modal]) [data-next-side] {
+    pointer-events: auto !important;
+    position: relative;
+    z-index: calc(var(--z-overlay) + 1);
+  }
+  html[data-front="next"] [data-slot="dialog-content"][data-settings-modal] {
+    inset: 0 0 0 246px !important;
+    --tw-translate-x: 0px !important;
+    --tw-translate-y: 0px !important;
+    translate: 0 0 !important;
+    transform: none !important;
+    width: auto !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    border: 0 !important;
+    background: color-mix(in srgb, var(--bg) 56%, transparent) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+    backdrop-filter: blur(8px) !important;
+    box-shadow: none !important;
+  }
+  html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"]) [data-slot="dialog-content"][data-settings-modal] {
+    background: var(--bg) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] { display: none !important; }
+  html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }
+  html[data-front="next"] [data-settings-modal] [data-lazy-loading] { display: none !important; }
 }
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */
 html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) {

@@ -43,9 +43,6 @@ function Face({ place }: { place: NavPlace }) {
     </>
   );
 }
-function Places({ places, onPick }: { places: readonly NavPlace[]; onPick: OnPick }) {
-  return places.map((place) => <button key={place.id} type="button" className="nx-place" data-next-place={place.id} aria-current={place.lit ? 'page' : undefined} onClick={() => onPick(place)}><Face place={place} /></button>);
-}
 
 /** Where a place stands, from the left, on an account that has Novie: the same in both bars, so what one bar has stays where it was when the other comes. */
 const SLOT: Partial<Record<PlaceId, number>> = { diary: 0, back: 0, classic: 1, made: 1, novie: 2, agent: 2, tasks: 3, code: 4, screen: 4 };
@@ -108,16 +105,23 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   );
 }
 
-/** A wide screen has no drawer: the places and her menu stand at the side, always. */
+/** A wide screen has no drawer: the per-place side bar stands at the side (236 px), always. */
 export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lines: HerLinesProps }) {
   const t = useT();
+  const tasksCount = [...nav.menu.first, ...(nav.menu.second ?? [])].find((p) => p.id === 'tasks')?.count ?? null;
+  const page = useSurface();
+  const sub = useHashParts();
+  const app = workspaceFromHash(useHash());
+  // When Settings is open on desktop (SettingsDialog lies over the page beneath), reflect Settings in the side bar.
+  const sidePage = page === 'settings' ? 'settings' : lines.page;
+  const sideSub = page === 'settings' ? sub : lines.sub;
+  const sideApp = page === 'settings' ? app : lines.app;
+  void onPick;
   return (
-    <nav className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <div className="nx-brand"><NextLogo size={32} />Noevia</div>
-      <Places places={nav.menu.first} onPick={onPick} />
-      {!!nav.menu.second?.length && <><h2 className="nx-cat">Novie</h2><Places places={nav.menu.second} onPick={onPick} /></>}
-      <HerLines {...lines} side />
-    </nav>
+    <aside className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
+      <HerLines {...lines} page={sidePage} sub={sideSub} app={sideApp} side />
+      {tasksCount !== null && <span className="sr-only" data-side-tasks-count={tasksCount} />}
+    </aside>
   );
 }
 
