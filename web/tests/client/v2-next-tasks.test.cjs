@@ -110,14 +110,10 @@ test('F: a command of this task stands here with the same guarded card, and noth
 test('locked, out of reach, not kept here: each its own words, never "nothing needs you"', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('.nxt-list .nxt-big').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
-    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-tasks]'), 'locked the frame stands in front'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off'); tab.close();
+    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-tasks]'), 'locked the frame stands in front'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off');
+    // It stands where the list would, under the same picture, and in no card of its own.
+    const page = d.q('.nxt-board-page'); assert.ok(page.firstElementChild.matches('[data-sky-stage]')); assert.equal(page.querySelector('.nxt-big').textContent, 'Tasks'); assert.ok(page.contains(d.q('[data-next-tasks=off]'))); assert.equal(d.qa('.nx-empty, .nx-unknown').length, 0); tab.close();
   });
-});
-
-test('not kept here: the sentence stands where the list would, under the same picture, in no card of its own', async () => {
-  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/next/tasks/NextTasks.tsx'), 'utf8'), closed = src.slice(src.indexOf('function Closed('), src.indexOf('export function TasksBeside'));
-  assert.match(closed, /nxt-board-page[\s\S]*data-sky-stage[\s\S]*nxt-big[\s\S]*data-next-tasks="off"[\s\S]*data-next-tasks="lost"[\s\S]*data-next-tasks="soon"/); assert.doesNotMatch(closed, /nx-empty|nx-unknown/);
-  assert.equal(src.match(/<Sky /g).length, 1, 'one picture for the list and for these, so none starts anew');
 });
 
 test('on a schedule: said whose they are; pause, resume, remove only after a second press, a new one is shown back before it is made, and a failure is no empty list', async () => {
