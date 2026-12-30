@@ -780,8 +780,7 @@ if what == "files":
         store.line(ids["Shed roof"], "Made-up line %d" % n)
 else:
     state = json.loads((folder / "state.json").read_text())
-    chat = next(c["id"] for c in state["chats"] if c["name"] == state["chat"])
-    store.line(ids["Shed roof"], "Said beside an answer", under=chat)
+    store.line(ids["Shed roof"], "Said beside an answer", under=state["chat"])
 "#;
 
 /// Our server against her real door code: `NOEVIA_HER_DOOR` is a checkout of it (its `play.py` runs a made-up Novie with a task in every settled
