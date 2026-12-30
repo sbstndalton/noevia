@@ -59,4 +59,5 @@ export const PT_BR_NEXT: Record<NextKey, string> = {
   "next.bar.made": "Criado",
   "next.bar.back": "Voltar ao Noevia",
   "next.menu.allChannels": "Todos os canais",
+  "next.bar.screen": "Tela",
 };

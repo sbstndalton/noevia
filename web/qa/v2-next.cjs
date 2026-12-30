@@ -53,7 +53,7 @@ const look = (page) => page.evaluate(() => {
   const rect = (e) => e.getBoundingClientRect(), text = (e) => (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30);
   const parts = [...document.querySelectorAll('[data-next-place], [data-next-line], [data-menu-button]')].filter(seen);
   const scrolls = (e) => !!e.closest('.nx-menu-panel, .nx-side');
-  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only), .nx-word')].filter(seen);
+  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only, .nx-face), .nx-face:not([data-turns="out"]) > span:not(.sr-only, .nx-place-logo), .nx-word')].filter(seen);
   const bar = document.querySelector('[data-next-bar], [data-next-side]'), name = document.querySelector('main .nx-name');
   const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
   return {
@@ -62,7 +62,7 @@ const look = (page) => page.evaluate(() => {
     small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
-    bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
+    slots: [...document.querySelectorAll('[data-next-bar] > button')].map((e) => Math.round(rect(e).left)), bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
     // Every button of the side stands on a line of its own, and the page has the rest of the window.
     side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
     band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
@@ -90,7 +90,7 @@ async function walk(browser, size) {
     check(l.stands === '/next', `${at}: ${what}: still at /next`, l.stands);
     return l;
   };
-  const press = async (page, sel) => { const b = page.locator(sel).first(); if (size.phone) await b.tap(); else await b.click(); await page.waitForTimeout(500); };
+  const press = async (page, sel) => { const b = page.locator(sel).first(); if (size.phone) await b.tap(); else await b.click(); await page.waitForTimeout(650); };
   const menu = async (page) => { if (size.phone) { await press(page, 'main [data-menu-button]:visible'); await page.locator('[role="dialog"].nx-menu-panel').waitFor({ timeout: 5000 }); } };
   let one = null, first = null;
   try {
@@ -100,7 +100,7 @@ async function walk(browser, size) {
     await one.page.goto(`${base}/next`);
     await one.page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await one.page.waitForTimeout(1200);
     let l = await fits(one.page, 'locked');
-    check(l.places.join() === (size.phone ? 'back,agent,tasks,made,screen' : 'diary,classic,code,agent,tasks,made,screen'), `${at}: her own bar, or both groups`, l.places);
+    check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'diary,classic,code,made,agent,tasks,screen'), `${at}: her own bar, or both groups`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
     await shot(one.page, '1-locked');
     // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
@@ -131,7 +131,8 @@ async function walk(browser, size) {
       else await press(page, `[data-next-place="${id === 'day' ? 'back' : id}"]`);
       check(await where() === hash, `${at}: ${id} leads to ${hash}`, await where());
       l = await fits(page, id); const lit = id === 'day' ? hash.slice(2) : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
-      if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,agent,tasks,made,screen' : 'diary,classic,novie,code'), `${at}: ${id}: the bar that belongs there`, l.places);
+      if (size.phone) check(l.slots.length === 5 && l.slots.every((x, i) => Math.abs(x - (l.bar.x + 4 + i * (l.bar.w - 8) / 5)) <= 1), `${at}: ${id}: five equal places, the same in both bars`, l.slots);
+      if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,made,agent,tasks,screen' : 'diary,classic,novie,tasks,code'), `${at}: ${id}: the bar that belongs there`, l.places);
     }
     await page.goBack(); await page.waitForTimeout(500);
     check(await page.evaluate(() => location.hash) === '#/code' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);

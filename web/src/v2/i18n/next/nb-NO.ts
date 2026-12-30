@@ -59,4 +59,5 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.bar.made": "Laget",
   "next.bar.back": "Tilbake til Noevia",
   "next.menu.allChannels": "Alle kanaler",
+  "next.bar.screen": "Skjerm",
 };

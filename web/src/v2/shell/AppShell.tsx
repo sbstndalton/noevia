@@ -332,7 +332,9 @@ function Shell() {
   const { home, order } = nav;
   // Where the way out of Novie's bar leads somebody who came straight to her.
   const dayHash = surfaceVisible('diary', facts) ? '#/diary' : '#/chat';
-  useEffect(() => (next ? watchSteps(dayHash) : undefined), [next, dayHash]);
+  // Not before it is known what this account has, or the page put behind him would be a guess.
+  const settledHere = next && novie.known && flagsSettled;
+  useEffect(() => (settledHere ? watchSteps(dayHash) : undefined), [settledHere, dayHash]);
   useEffect(() => { if (home) keepHome(userId, home); }, [home, userId]);
   const phoneMenuOn = isMobile && nav.menu.on;
   // Her menu, or while she is locked only its frame.
@@ -558,6 +560,8 @@ function Shell() {
     const { id } = place;
     // The next front end's two bars (next/steps.ts).
     if (next && place.lit && (id === 'agent' || id === 'tasks' || id === 'made' || id === 'screen')) { if (id === 'agent' && withHer) pickTab(id, true); else if (id === 'agent' || (id === 'tasks' && hashParts[1])) toHers(NEXT_HREF[id]!); }
+    // Pressed again, an everyday place leads to its own beginning; her menu has its button.
+    else if (next && place.lit) { if (hashParts.length > 0) window.location.hash = `#/${id === 'classic' ? 'chat' : id}`; }
     else if (next && id === 'back') backToDay(dayHash);
     else if (next && id === 'novie') window.location.hash = '#/agents';
     else if (next && NEXT_HREF[id]) toHers(NEXT_HREF[id]!);

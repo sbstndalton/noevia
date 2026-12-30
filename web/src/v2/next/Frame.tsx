@@ -1,8 +1,8 @@
 // The frame of the next front end, after its concept: the header (the logo, which opens her menu, the page's name and what she is doing), the bar with its four places and the mark that slides
 // between them, and the side of a wide screen. What stands in the bar is decided in shell/nav-list.ts (`next`); the header itself is SurfaceLayout's, so every page keeps its own buttons.
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { useActiveTasks } from '../data/active-tasks';
+import { useOptionalActiveTasks } from '../data/active-tasks';
 import { useHer, type Her } from '../data/novie-mood';
 import { useT, type Translate, type V2Key } from '../i18n';
 import { formatCount } from '../i18n/format';
@@ -12,6 +12,7 @@ import '../i18n/shell';
 import type { Nav, NavPlace, PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
 import { useSurface } from '../shell/routes';
+import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
 import { NextIcon, type NextIconName } from './icons';
 import './frame.css';
@@ -21,30 +22,46 @@ type OnPick = (place: NavPlace) => void;
 
 function usePlaceName(): (id: PlaceId) => string {
   const t = useT();
-  return (id) => (id === 'novie' ? 'Novie' : id === 'tasks' ? t('next.bar.tasks') : id === 'made' ? t('next.bar.made') : id === 'screen' ? t('shell.one.screen') : id === 'diary' || id === 'code' ? surfaceLabel(t, id) : t('next.bar.chat'));
+  return (id) => (id === 'novie' ? 'Novie' : id === 'tasks' ? t('next.bar.tasks') : id === 'made' ? t('next.bar.made') : id === 'screen' ? t('next.bar.screen') : id === 'diary' || id === 'code' ? surfaceLabel(t, id) : t('next.bar.chat'));
+}
+/** What stands on a place: its sign, its name, and how many need him. The way back is a sign alone. */
+function Face({ place }: { place: NavPlace }) {
+  const t = useT(), nameOf = usePlaceName(), { id, count = 0 } = place;
+  if (id === 'back') return <NextIcon name="back" />;
+  return (
+    <>
+      {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NoeviaMark /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
+      <span>{nameOf(id)}</span>
+      {count > 0 && <><span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span><em aria-hidden="true">{formatCount(count)}</em></>}
+    </>
+  );
 }
 function Places({ places, onPick }: { places: readonly NavPlace[]; onPick: OnPick }) {
-  const t = useT(), nameOf = usePlaceName();
-  return places.map((place) => {
-    const { id, lit, count = 0 } = place;
-    if (id === 'back') return <button key={id} type="button" className="nx-place nx-back" data-next-place={id} aria-label={t('next.bar.back')} onClick={() => onPick(place)}><NextIcon name="back" /></button>;
-    return (
-      <button key={id} type="button" className="nx-place" data-next-place={id} aria-current={lit ? 'page' : undefined} onClick={() => onPick(place)}>
-        {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NoeviaMark /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
-        <span>{nameOf(id)}</span>
-        {count > 0 && <><span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span><em aria-hidden="true">{formatCount(count)}</em></>}
-      </button>
-    );
-  });
+  return places.map((place) => <button key={place.id} type="button" className="nx-place" data-next-place={place.id} aria-current={place.lit ? 'page' : undefined} onClick={() => onPick(place)}><Face place={place} /></button>);
 }
 
-/** The phone's bar: his everyday one, or at one of her places Novie's own. It changes in its place: hers comes in from the right, his from the left. The page runs on behind it (`--nx-bar`, frame.css). Its place is kept, empty, until the server has said whose app it is. */
+/** Where a place stands, from the left, on an account that has Novie: the same in both bars, so what one bar has stays where it was when the other comes. */
+const SLOT: Partial<Record<PlaceId, number>> = { diary: 0, back: 0, classic: 1, made: 1, novie: 2, agent: 2, tasks: 3, code: 4, screen: 4 };
+/** How long a place takes to turn into the other bar's (frame.css). A press in that time was meant for what stood there before. */
+const TURNS_MS = 320;
+
+/** The phone's bar: his everyday one, or at one of her places Novie's own. The bar, its places and Tasks stay; a place whose meaning changes turns from the old sign into the new one. The page runs
+ *  on behind it (`--nx-bar`, frame.css). Its place is kept, empty, until the server has said whose app it is. */
 export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; inert: boolean }) {
-  const bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false), there = !!nav.bar, hers = !!nav.hers;
-  // Which way the last change of the bar went. None on the first look at it.
-  const [was, setWas] = useState<{ hers: boolean; swap?: 'in' | 'out' }>({ hers });
-  if (there && nav.bar!.length > 0 && was.hers !== hers) setWas({ hers, swap: hers ? 'in' : 'out' });
-  const swap = was.swap;
+  const t = useT(), bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false), turned = useRef(-Infinity);
+  const there = !!nav.bar, hers = !!nav.hers, places = nav.bar ?? [], five = places.some((p) => p.id === 'novie' || p.id === 'back');
+  const slotOf = (p: NavPlace, i: number) => (five ? SLOT[p.id] ?? i : i);
+  // What stood there before the last change, for as long as it takes to go. None at the first look.
+  const [was, setWas] = useState<{ hers: boolean; places: NavPlace[]; old: NavPlace[] }>({ hers, places, old: [] });
+  if (places.length > 0 && (was.hers !== hers || was.places.length === 0)) setWas({ hers, places, old: was.places });
+  else if (was.places !== places && was.hers === hers) was.places = places;
+  const { old } = was;
+  useEffect(() => {
+    if (!old.length) return undefined;
+    turned.current = performance.now();
+    const gone = window.setTimeout(() => setWas((x) => (x.old === old ? { ...x, old: [] } : x)), TURNS_MS);
+    return () => window.clearTimeout(gone);
+  }, [old]);
   // How much of the page's end it covers, its own room above and below included: larger letters make it higher.
   useLayoutEffect(() => {
     const el = bar.current, around = el?.parentElement;
@@ -55,23 +72,31 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
     watch?.observe(el);
     return () => { watch?.disconnect(); around.style.removeProperty('--nx-bar'); };
   }, [there]);
-  // The button he pressed is gone with its bar: the focus goes to the place he is at, or back on her sign.
+  // The places stay, so the focus does; only the way back has turned into the Diary, which he didn't ask for: then it goes to where he is.
   const known = useRef(hers);
   useLayoutEffect(() => {
     if (known.current === hers) return;
     known.current = hers;
-    if (inside.current && (!document.activeElement || document.activeElement === document.body)) bar.current?.querySelector<HTMLElement>(hers ? '[aria-current]' : '[data-next-place="novie"]')?.focus({ preventScroll: true });
+    if (!hers && inside.current) bar.current?.querySelector<HTMLElement>('[aria-current], [data-next-place="novie"]')?.focus({ preventScroll: true });
   }, [hers]);
   if (!nav.bar) return null;
-  const own = nav.bar.filter((p) => p.id !== 'back'), at = own.findIndex((p) => p.lit);
+  if (places.length === 0) return <div ref={bar as never} className="nx-bar" data-next-bar="kept" data-sky-floor="" data-sky-glass="thick" aria-hidden="true" />;
+  const lit = places.findIndex((p) => p.lit), n = five ? 5 : places.length;
   // On a page that is none of its places the mark goes out where it was, and comes back from there.
-  if (at >= 0) last.current = at;
-  const style = { '--n': own.length || 4, '--at': Math.min(last.current, Math.max(0, own.length - 1)) } as CSSProperties;
-  if (nav.bar.length === 0) return <div ref={bar as never} className="nx-bar" data-next-bar="kept" data-sky-floor="" data-sky-glass="thick" aria-hidden="true" />;
+  if (lit >= 0) last.current = slotOf(places[lit], lit);
   return (
-    <nav ref={bar} className="nx-bar" data-next-bar="" data-hers={nav.hers ? '' : undefined} data-swap={swap} data-phone-tabs="" data-sky-floor="" data-sky-glass="thick" data-away={at < 0 ? '' : undefined} style={style}
-      aria-label={nav.hers ? 'Novie' : 'Noevia'} inert={inert} onFocus={() => { inside.current = true; }} onBlur={(e) => { if (e.relatedTarget) inside.current = false; }}>
-      <Places places={nav.bar} onPick={onPick} />
+    <nav ref={bar} className="nx-bar" data-next-bar="" data-hers={hers ? '' : undefined} data-phone-tabs="" data-sky-floor="" data-sky-glass="thick" data-away={lit < 0 ? '' : undefined} style={{ '--n': n, '--at': last.current } as CSSProperties}
+      aria-label={hers ? 'Novie' : 'Noevia'} inert={inert} onFocus={() => { inside.current = true; }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) inside.current = false; }}>
+      {places.map((place, i) => {
+        const slot = slotOf(place, i), before = old.find((p, k) => slotOf(p, k) === slot && p.id !== place.id);
+        return (
+          <button key={slot} type="button" className={cn('nx-place', place.id === 'back' && 'nx-back')} style={{ gridColumn: slot + 1 }} data-next-place={place.id} aria-current={place.lit ? 'page' : undefined} aria-label={place.id === 'back' ? t('next.bar.back') : undefined}
+            onClick={() => { if (!before || performance.now() - turned.current >= TURNS_MS) onPick(place); }}>
+            <span key={place.id} className="nx-face" data-turns={before ? 'in' : undefined}><Face place={place} /></span>
+            {before && <span className="nx-face" data-turns="out" aria-hidden="true"><Face place={before} /></span>}
+          </button>
+        );
+      })}
     </nav>
   );
 }
@@ -104,9 +129,11 @@ export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'st
 
 /** The Diary says that it is private, Code what runs there; everywhere else it is what she is doing. */
 function useSays(): { id: string; text: string } | null {
-  const t: Translate = useT(), surface = useSurface(), her = herState(useHer()), hers = useNovieHome().on, { tasks, needsYou, error, loaded } = useActiveTasks();
+  const t: Translate = useT(), surface = useSurface(), her = herState(useHer()), hers = useNovieHome().on, code = useOptionalActiveTasks();
   if (surface === 'diary') return { id: 'private', text: t('next.her.private') };
   if (surface === 'code') {
+    if (!code) return null;
+    const { tasks, needsYou, error, loaded } = code;
     if (error) return { id: 'unknown', text: t('next.unknown') };
     if (!loaded) return null;
     const runs = tasks.filter((x) => x.status === 'running').length;
