@@ -421,7 +421,7 @@ html[data-front="next"] .nx-bar-badge {
 /* Menu & tray (positioning and deepest blur in tokens.css). */
 html[data-front="next"] .nx-menu {
   visibility: hidden;
-  transition: visibility 0s var(--dur-menu); /* closed only when the panel is out */
+  transition: visibility var(--dur-menu); /* it stays visible until the panel is out */
 }
 html[data-front="next"] .nx-menu[data-open="true"] {
   visibility: visible;

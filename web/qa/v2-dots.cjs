@@ -134,6 +134,9 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       for (const y of [0, 60, 200, 9999, 30, 9999]) { await page.evaluate((to) => { document.querySelector('.nt-scroll').scrollTop = to; }, y); await page.evaluate(() => new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); })); const l = await it.look(); check(!l.strong.length, `${at}: scrolled to ${y}: every word can be read`, l.strong); }
       await it.says(doing(null)); await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: she is done: the sun, and it stands still`);
       await it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 }); await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: asleep, the boat lies still`); await good('asleep', 'sleep'); await it.shot('8-boat');
+      // Away without a time: nobody can tell, so the last picture stays, and stands still.
+      await it.says({ ...doing('reading'), novie: 'awake', wakes: null }); await page.locator('[data-moving-background="read"][data-works]').waitFor({ state: 'attached', timeout: 25_000 }); await it.says({ ...doing(null), novie: 'away', wakes: null });
+      await page.locator('[data-moving-background="read"]:not([data-works])').waitFor({ state: 'attached', timeout: 25_000 }).catch(() => {}); await wait(2500); check((await it.look()).picture === 'read' && await settled(page), `${at}: away, and nobody knows until when: the last picture, still`, (await it.look()).picture);
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
@@ -207,6 +210,11 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       await wait(1500); check(await page.locator('[data-novie-ask]').count() === 1 && await page.locator('[data-novie-answered]').count() === 0, `${at}: a press in that moment answers nothing`);
       if (where === 'its top') { const after = await page.evaluate(() => [...new Set(window.tops.map((x) => x[1]))]); check(after.length === 1, `${at}: the words stay where he reads them`, after); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 400; }); await wait(300); check((await it.look()).free === 0, `${at}: further down the free top has gone`); }
       else check((await it.look()).free === 0, `${at}: and it has gone`);
+      if (where === 'a long talk') { // answered, she goes on, and the free top comes back by itself: the end stays the end, and the dots know where the words stand
+        await page.locator('[data-novie-deny]').scrollIntoViewIfNeeded(); await wait(700); await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 20_000 }); await wait(600);
+        const end = () => page.evaluate(() => { const e = document.querySelector('.nt-scroll'), l = [...document.querySelectorAll('.nt-col [data-line]')].at(-1); return [Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), Math.round(l.getBoundingClientRect().bottom)]; }), was = await end(), before = (await it.look()).free;
+        await wait(3500); const is = await end(), l = await it.look(); check(before === 0 && l.free === 243 && is[0] < 2 && Math.abs(is[1] - was[1]) <= 1, `${at}: the free top comes back, and the newest words stay where they are`, { before, free: l.free, was, is }); check(!l.strong.length, `${at}: and the dots behind them are faint`, l.strong);
+      }
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
@@ -234,10 +242,21 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         for (let twice = 0; twice < 2; twice += 1) { await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(3200); }
         const is = await where(); check(Math.abs(is[0] - was[0]) <= 1 && Math.abs(is[1] - was[1]) <= 1, `returns/${place}: the same words at the same height after the keyboard`, [was, is]);
       }
-      // He scrolls while it is open: then that is his place.
-      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 260; }); await wait(400); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop += 500; }); await wait(400);
-      const line = () => page.evaluate(() => Math.round(document.querySelector('.nt-col [data-line]').getBoundingClientRect().top)), was = await line(); await openKeyboard(page, 0); await wait(3200); check(Math.abs(await line() - was) <= 1, 'returns: scrolled while it was open, he stays there', [was, await line()]); check(!it.wrong.length, 'returns: no errors', it.wrong);
+      check(!it.wrong.length, 'returns: no errors', it.wrong);
     } finally { await it.end(); }
+  };
+  /** He scrolls while the keyboard is open: then that is his place, with the dots as without them. */
+  const stays = async () => {
+    const went = {}, seen = {};
+    for (const on of [false, true]) {
+      const it = await open(PHONE, { on, set: { history: Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
+      try {
+        const line = () => page.evaluate(() => { const l = window.line ??= [...document.querySelectorAll('.nt-col [data-line]')].find((e) => e.getBoundingClientRect().top > 100); return [Math.round(l.getBoundingClientRect().top), Math.round(document.querySelector('.nt-scroll').getBoundingClientRect().top)]; });
+        await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 260; }); await wait(400); await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop += 500; }); await wait(400);
+        const was = await line(); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(3200); const is = await line(); went[on] = is[0] - was[0]; seen[on] = { was, is };
+      } finally { await it.end(); }
+    }
+    console.log(`     stays: ${went[true]} px with the dots, ${went[false]} without`); check(Math.abs(went[true] - went[false]) <= 1, 'returns: scrolled while the keyboard was open, he stays there as he does without the dots', seen);
   };
   /** The strip over the fade at the top of the talk never lies over her question, which stands above the message box: read in its own scrolling, it can be allowed. */
   const fades = (size) => async () => {
@@ -534,8 +553,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, counting(false), off, switching, inARow, ...BROKEN()]
-    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), strokes, iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
+    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, stays, counting(false), off, switching, inARow, ...BROKEN()]
+    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, stays, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
@@ -543,8 +562,12 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   if (process.env.QA_PART === 'keys') jobs.splice(0, Infinity, question(PHONE, true, '#command'), question(PHONE, true, '#long #command'), question(SMALL, false, '#long #command'), question(SMALL, true, '#command'), question(SMALL, true, '#long #command'));
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
+  if (process.env.QA_PART === 'returns') jobs.splice(0, Infinity, returns, stays, goes('a long talk'), long('dark'));
+  // How a stroke runs is measured alone: with other pages beside it, it would be their load. QA_PART=stroke: only that.
+  const alone = !WEBKIT && (!process.env.QA_PART || process.env.QA_PART === 'stroke'); if (process.env.QA_PART === 'stroke') jobs.splice(0);
   const left = jobs.entries();
   await Promise.all(Array.from({ length: Number(process.env.QA_AT_ONCE || 4) }, async () => { for (const [i, job] of left) await job().catch((e) => check(false, `job ${i}: ${String(e).split('\n')[0]}`)); }));
+  if (alone) await strokes().catch((e) => check(false, `stroke: ${String(e).split('\n')[0]}`));
   await browser.close();
   console.log(`${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();
