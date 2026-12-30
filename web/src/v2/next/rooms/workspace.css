@@ -16,7 +16,7 @@ html[data-front="next"] .nxm-ground [data-column="page"] .text-fg-muted {
 }
 
 /* Search bars, sort selects, textareas and text inputs inside Projects / Spaces / Assistants. */
-html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field, [data-projects-sort]) {
+html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field, [data-projects-sort], #space-page-title) {
   min-height: var(--tap);
   border: 0;
   border-radius: var(--nx-radius-chip);
@@ -24,7 +24,11 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field, [da
   box-shadow: var(--nx-edge);
   color: var(--text);
 }
-html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field:focus-within, [data-projects-sort]:focus-visible) {
+html[data-front="next"] .nxm-ground [data-column="page"] #space-page-title {
+  font-family: var(--nx-font-display);
+  font-weight: 600;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field:focus-within, [data-projects-sort]:focus-visible, #space-page-title:focus-visible) {
   box-shadow: var(--nx-focus-ring);
 }
 html[data-front="next"] .nxm-ground [data-column="page"] label.bg-field input {
@@ -34,6 +38,27 @@ html[data-front="next"] .nxm-ground [data-column="page"] label.bg-field input {
 html[data-front="next"] .nxm-ground [data-column="page"] label.bg-field input::placeholder {
   color: var(--nx-placeholder);
   opacity: 1;
+}
+
+/* Project Instructions, Memory, Skills code blocks, linked folders and Space page editor surfaces. */
+html[data-front="next"] .nxm-ground [data-column="page"] :is(textarea.bg-field, div.bg-field, pre.bg-bg, p.bg-bg) {
+  border: 0;
+  border-radius: var(--nx-radius-code);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] textarea.bg-field:focus-visible {
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-project-linked-folders] li {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .border-t) {
+  border-color: var(--nx-line);
 }
 
 /* Composer inside a project or an assistant: calm glass surface. */
@@ -162,7 +187,7 @@ html[data-front="next"][data-motion="reduce"] .nxm-ground [data-column="page"] .
   transform: none;
 }
 @media (forced-colors: active) {
-  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"]) {
+  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], textarea.bg-field, div.bg-field, pre.bg-bg) {
     background-color: Canvas;
     background-image: none;
     box-shadow: none;

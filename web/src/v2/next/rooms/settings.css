@@ -1,18 +1,12 @@
 /* Settings in the next front end (html[data-front="next"]).
- * Keeps T3's layout (sections at the side on a computer, a list on a phone, live search on top)
- * and supports headless rendering inside the /next place side bar (SIDE.md point 2).
- * Account, passkey and two-step (MFA) pages get COLOURS ONLY — no change of order, words, sizing or logic.
+ * Works directly inside next/side's full-height frosted Settings pane beside the 236 px side bar
+ * (desktop geometry & backdrop blur live in tokens.css under next/side) and supports headless
+ * rendering via NextSettingsSection (SIDE-ROOMS-CONTRACT.md).
+ * Account, passkey and two-step (MFA) sections get COLOURS ONLY — no change of order, words, sizing or logic.
  * Today's app never loads this file; every rule stands under html[data-front="next"].
  */
 
-/* ── Desktop dialog shell ────────────────────────────────────────────────────────────────────── */
-html[data-front="next"] [data-settings-modal] {
-  border: 0;
-  border-radius: var(--nx-radius-top);
-  background: var(--nx-top);
-  box-shadow: var(--nx-edge), var(--nx-drop-menu);
-  color: var(--text);
-}
+/* ── Settings header inside the frosted pane (geometry stays owned by tokens.css / next/side) ─ */
 html[data-front="next"] [data-settings-modal] > div:first-of-type {
   border-bottom: 1px solid var(--nx-line);
 }
@@ -25,8 +19,7 @@ html[data-front="next"] [data-settings-modal] [data-slot="dialog-title"] {
   text-shadow: var(--nx-text-glow);
 }
 html[data-front="next"] [data-settings-modal] [data-settings-engine],
-html[data-front="next"] [data-settings-modal] [data-settings-back],
-html[data-front="next"] [data-settings-modal] [data-slot="dialog-close"] {
+html[data-front="next"] [data-settings-modal] [data-settings-back] {
   min-width: var(--tap);
   min-height: var(--tap);
   border: 0;
@@ -34,13 +27,12 @@ html[data-front="next"] [data-settings-modal] [data-slot="dialog-close"] {
   color: var(--text-muted);
 }
 html[data-front="next"] [data-settings-modal] [data-settings-engine]:hover,
-html[data-front="next"] [data-settings-modal] [data-settings-back]:hover,
-html[data-front="next"] [data-settings-modal] [data-slot="dialog-close"]:hover {
+html[data-front="next"] [data-settings-modal] [data-settings-back]:hover {
   background: var(--nx-on-pane);
   color: var(--text);
 }
 
-/* ── Page frame (desktop dialog body, phone full-page Settings, and headless side-bar host) ─── */
+/* ── Page frame (desktop pane, phone full-page Settings over dots, and headless side-bar host) ── */
 html[data-front="next"] [data-settings-page] {
   max-width: min(100%, 1040px);
   padding-inline: max(16px, env(safe-area-inset-left, 0px));
@@ -88,7 +80,7 @@ html[data-front="next"] [data-settings-page] [data-settings-search-results] > bu
   border-color: var(--nx-line);
 }
 
-/* ── Sidebar (desktop) & group list (phone) ──────────────────────────────────────────────────── */
+/* ── Fallback internal sidebar & phone 6-group list (when not hosted headless by next/side) ─── */
 html[data-front="next"] [data-settings-page] .snav .grp {
   color: var(--nx-group-meta);
   font-size: 0.8125rem;
@@ -143,9 +135,7 @@ html[data-front="next"] [data-settings-page] .sbody h1 {
     font-size: 1.625rem;
   }
 }
-html[data-front="next"] [data-settings-page] .sbody .h2,
-html[data-front="next"] [data-settings-page] .sbody h2,
-html[data-front="next"] [data-settings-page] .sbody h3 {
+html[data-front="next"] [data-settings-page] .sbody :is(.h2, h2, h3) {
   font-family: var(--nx-font-display);
   font-weight: 600;
   color: var(--text);
@@ -165,7 +155,7 @@ html[data-front="next"] [data-settings-page] :is([data-settings-section="account
   color: var(--text);
 }
 
-/* ── Non-account Settings sections (Diary, Novie, Engine, Privacy, Backups, Members, etc.) ───── */
+/* ── Non-account Settings sections (Diary, Novie, Engine, Privacy, Backups, Members, Tokens, Web address, Constitution, Data, Archive, About, etc.) ── */
 html[data-front="next"] [data-settings-page] :is(.seg, .ap-mode) {
   padding: 3px;
   border: 0;
@@ -208,12 +198,29 @@ html[data-front="next"] [data-settings-page] .ap-three > button > i {
   border-radius: var(--nx-radius-card);
 }
 
+/* Cards, rows, code/key outputs, hairlines and status banners inside non-account panes. */
 html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.bg-surface, [data-slot="card"]) {
   border: 0;
   border-radius: var(--nx-radius-card);
   background: var(--nx-card);
   box-shadow: var(--nx-edge), var(--nx-drop);
   color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.border-border, .border-t) {
+  border-color: var(--nx-line);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(output, pre) {
+  border: 0;
+  border-radius: var(--nx-radius-code);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.bg-field, .bg-elevated) {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
 }
 html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea) {
   min-height: var(--tap);
@@ -245,7 +252,6 @@ html[data-front="next"][data-motion="reduce"] [data-settings-page] .snav button 
   transition: none;
 }
 @media (forced-colors: active) {
-  html[data-front="next"] [data-settings-modal],
   html[data-front="next"] [data-settings-page] :is(.snav-list .snav-group, .seg, .ap-mode, [data-settings-search]) {
     background-color: Canvas;
     background-image: none;
