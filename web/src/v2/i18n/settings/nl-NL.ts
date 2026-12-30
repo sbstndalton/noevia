@@ -140,6 +140,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.oled.setBy": "{name} bepaalt de achtergrond",
   "settings.reset.title": "Interface terugzetten naar standaard?",
   "settings.reset.body": "Hiermee gaan thema, eigen kleuren, lettertypen, gloed, hoekafronding en de modulaire indeling (volgorde van de zijbalk, verborgen onderdelen, werkruimtemodules, dichtheid en inspecteur) op dit apparaat terug naar de standaardwaarden van Noevia. Je chats, projecten en Dagboek blijven ongemoeid.",
+  "settings.reset.bodyNext": "Hiermee worden je instellingen voor het nieuwe Noevia (thema, kleuren, lettertypen, gloed, hoeken, doorzichtigheid, beweging en bewegende achtergrond) op dit apparaat verwijderd. Het huidige Noevia, je aanpassingen, opgeslagen indelingen, gedeelde indeling, chats, projecten en Dagboek blijven ongemoeid.",
   "settings.reset.confirm": "Interface terugzetten",
   "settings.reset.note": "Zet het oorspronkelijke uiterlijk en de indeling terug. Dit kan niet ongedaan worden gemaakt.",
   "settings.rail.title": "Linkerzijbalk",

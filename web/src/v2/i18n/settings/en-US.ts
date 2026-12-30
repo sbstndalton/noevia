@@ -16,6 +16,7 @@ export const EN_US_SETTINGS: Partial<Record<SettingsKey, string>> = {
   "settings.color.any": "Any color",
   "settings.color.anyAria": "Any base color",
   "settings.reset.body": "This puts the theme, custom colors, fonts, glow, corner radius and the modular layout (rail order, hidden sections, workspace modules, density and inspector) back to Noevia's stock defaults on this device. Your chats, projects and Diary are not touched.",
+  "settings.reset.bodyNext": "This removes your settings for the new Noevia (theme, colors, fonts, glow, corners, transparency, motion and moving background) on this device. Today’s Noevia, your mods, saved layouts, shared layout, chats, projects and Diary are not touched.",
   "settings.privacy.organising": "Chat organizing",
   "settings.privacy.mirrorNeeds": "Needs the Diary and chat organizing.",
   "settings.mods.intro": "A mod changes colors, corners and fonts, on this device only.",

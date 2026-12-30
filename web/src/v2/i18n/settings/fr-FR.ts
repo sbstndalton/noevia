@@ -140,6 +140,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.oled.setBy": "{name} définit le fond",
   "settings.reset.title": "Rétablir l’interface par défaut ?",
   "settings.reset.body": "Cela rétablit sur cet appareil le thème, les couleurs personnalisées, les polices, la lueur, le rayon des coins et la disposition modulaire (ordre de la barre latérale, sections masquées, modules de l’espace de travail, densité et inspecteur) aux valeurs par défaut de Noevia. Vos discussions, projets et votre Journal ne sont pas touchés.",
+  "settings.reset.bodyNext": "Cela supprime sur cet appareil vos réglages pour le nouveau Noevia (thème, couleurs, polices, lueur, coins, transparence, mouvement et arrière-plan animé). Le Noevia d’aujourd’hui, vos modifications, dispositions enregistrées, disposition partagée, discussions, projets et votre Journal ne sont pas touchés.",
   "settings.reset.confirm": "Rétablir l’interface",
   "settings.reset.note": "Rétablit l’apparence et la disposition d’origine. Cette action est irréversible.",
   "settings.rail.title": "Barre latérale gauche",

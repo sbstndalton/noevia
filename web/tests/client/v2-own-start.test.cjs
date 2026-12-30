@@ -336,3 +336,66 @@ test('/next ignores active theme mods from today and Settings does not claim the
     assert.equal(root.dataset.radius, 'soft');
   });
 });
+
+test('Reset on /next removes only /next keys and leaves today and shared layout untouched; Reset in today leaves /next untouched', async () => {
+  const makeStore = (entries) => {
+    const map = new Map(Object.entries(entries));
+    return { map, removeItem: (k) => map.delete(k) };
+  };
+  const SEED = {
+    'noevia.v2.theme': '"light"',
+    'noevia.v2.appearance': '{"preset":"cobalt","reduceMotion":true}',
+    'noevia.v2.mods': '[{"id":"m1","name":"Sea","enabled":true,"theme":{"accent":"#00aaff"}}]',
+    'noevia.v2.savedLayouts': '[{"id":"l1","name":"Mine"}]',
+    'noevia.v2.movingBackground': 'false',
+    'noevia.v2.layout': '{"preset":"pro"}',
+    'noevia.v2.railCollapsed': 'true',
+    'noevia.v2.inspectorOpen': 'false',
+    'noevia.v2.themeNext': '"light"',
+    'noevia.v2.appearanceNext': '{"preset":"slate","glass":"off"}',
+    'noevia.v2.movingBackgroundNext': 'false',
+  };
+  await withDom(server, {}, async (d) => {
+    const { clearUiPrefs, RESET_NEXT_PREF_KEYS, RESET_PREF_KEYS } = await d.ssr('/src/v2/shell/layout-model.ts');
+    assert.deepEqual([...RESET_NEXT_PREF_KEYS], ['appearanceNext', 'themeNext', 'movingBackgroundNext']);
+
+    // /next Reset clears ONLY /next's 3 keys; all today + shared keys remain byte-for-byte identical.
+    const nextStore = makeStore(SEED);
+    clearUiPrefs(nextStore, 'noevia.v2.', RESET_NEXT_PREF_KEYS);
+    for (const k of ['themeNext', 'appearanceNext', 'movingBackgroundNext']) {
+      assert.equal(nextStore.map.has(`noevia.v2.${k}`), false, `/next Reset removes ${k}`);
+    }
+    for (const k of ['theme', 'appearance', 'mods', 'savedLayouts', 'movingBackground', 'layout', 'railCollapsed', 'inspectorOpen']) {
+      assert.equal(nextStore.map.get(`noevia.v2.${k}`), SEED[`noevia.v2.${k}`], `/next Reset keeps ${k} byte-for-byte`);
+    }
+
+    // Today Reset clears today's keys (as before) and leaves /next's 3 keys byte-for-byte identical.
+    const todayStore = makeStore(SEED);
+    clearUiPrefs(todayStore, 'noevia.v2.');
+    for (const k of RESET_PREF_KEYS) {
+      assert.equal(todayStore.map.has(`noevia.v2.${k}`), false, `today Reset removes ${k}`);
+    }
+    for (const k of ['themeNext', 'appearanceNext', 'movingBackgroundNext']) {
+      assert.equal(todayStore.map.get(`noevia.v2.${k}`), SEED[`noevia.v2.${k}`], `today Reset keeps ${k} byte-for-byte`);
+    }
+  });
+
+  // AppShell resetUi branches on `next` and never calls clearMods or unguarded clearUiPrefs on /next.
+  const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
+  const resetMatch = shell.match(/const resetUi = \(\) => \{([\s\S]*?)\n  \};/);
+  assert.ok(resetMatch, 'resetUi found in AppShell.tsx');
+  const nextBranch = resetMatch[1].match(/if \(next\) \{([\s\S]*?return;)\s*\}/);
+  assert.ok(nextBranch, 'resetUi has an explicit if (next) branch with early return');
+  assert.doesNotMatch(nextBranch[1], /clearMods|setLayout|setMenus|setRailCollapsed|setInspectorOpen/);
+  assert.match(nextBranch[1], /clearUiPrefs\(safeLocal, 'noevia\.v2\.', RESET_NEXT_PREF_KEYS\)/);
+  assert.match(nextBranch[1], /resetMovingBackground\(\)/);
+
+  // Settings Reset confirmation dialog asks the right question on /next.
+  const settingsPage = read('src', 'v2', 'shell', 'SettingsPage.tsx');
+  assert.match(settingsPage, /t\(isNext\(\) \? 'settings\.reset\.bodyNext' : 'settings\.reset\.body'\)/);
+  for (const lang of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const src = read('src', 'v2', 'i18n', 'settings', `${lang}.ts`);
+    assert.ok(src.includes('"settings.reset.bodyNext"'), `${lang} has settings.reset.bodyNext`);
+  }
+  assert.ok(read('src', 'v2', 'i18n', 'settings', 'en-US.ts').includes('"settings.reset.bodyNext"'));
+});
