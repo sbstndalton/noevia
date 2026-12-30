@@ -88,7 +88,7 @@ test('the list: her door\'s states in their groups, whose each is, the whole of 
     assert.deepEqual(names(), [['needs_you', 1], ['ready', 1], ['failed', 1], ['working', 1], ['waiting', 1], ['resting', 0], ['done', 0]], 'the last two are folded, and a group with nothing in it is not there');
     const row = (title) => d.qa('[data-task]').find((r) => r.textContent.includes(title));
     assert.match(row(TITLE).querySelector('.nk-next').textContent, /Really\?$/); assert.ok(row(TITLE).querySelector('.nk-next').hasAttribute('data-whole'), 'a question is never cut');
-    assert.match(row(TITLE).textContent, /Together/); assert.match(row('Name the folders').textContent, /Novie’s · Working for 0\smin/); assert.match(row('Water plan').textContent, /Yours/);
+    assert.match(row(TITLE).textContent, /Together/); assert.match(row('Name the folders').textContent, /Novie’s · Working$/); assert.match(row('Water plan').textContent, /Yours/);
     assert.match(row('Book list').textContent, /The list didn’t open\./);
     assert.equal(row('Water plan').querySelector('.nk-next'), null, 'she hasn\'t said where she is, so nothing is made up');
     // Two questions elsewhere, one here, a result and a failure he hasn't opened.
@@ -111,7 +111,7 @@ test('lies: nothing "works" that doesn\'t run, out of reach there is no clock an
     assert.equal(row().dataset.state, 'waiting'); assert.ok(!row().querySelector('[data-turns]')); assert.match(row().textContent, /This step starts again/); assert.doesNotMatch(row().textContent, /Working/);
     m.hers({ do: 'runs', task: 'Water plan' }); await d.act(async () => { await m.later(); }); await settle(d); assert.ok(row().querySelector('[data-turns]'));
     m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d);
-    assert.match(d.q('[data-task-lost]').textContent, /Can’t reach Novie right now\. This is from/); assert.ok(!row().querySelector('[data-turns]'), 'nothing turns'); assert.doesNotMatch(row().textContent, /\d\smin/, 'no clock');
+    assert.match(d.q('[data-task-lost]').textContent, /Can’t reach Novie right now\. This is from/); assert.ok(!row().querySelector('[data-turns]'), 'nothing turns'); assert.doesNotMatch(row().textContent, /\d\smin|just now/, 'no clock');
     assert.deepEqual(m.told.at(-1), { on: true, count: null }, 'no number, and never a 0');
     m.line.cut = null; await d.act(async () => { await tab.open(); await tick(30); }); assert.deepEqual(m.told.at(-1), { on: true, count: 0 });
     m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); assert.deepEqual(m.told.at(-1), { on: true, count: null }, 'locked: their place stays, the number goes'); await m.open(); await d.act(async () => { await tab.open(); await tick(30); });
@@ -171,7 +171,7 @@ test('one task: what he gets, the step she is at, the others folded, and only th
   await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both', promise: 'A plan for the cold nights.', steps: ['Look up the nights', 'Ask', 'Write the plan'], line: 'Looking up' }, { do: 'runs', task: TITLE }, { do: 'step', task: TITLE, detail: 'Two nights' }, { do: 'runs', task: TITLE });
     const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTask', { id }), has = (n) => !!d.q(`[data-task-${n}]`);
-    assert.equal(d.q('h1').textContent, TITLE); assert.notEqual(d.w.document.activeElement, d.q('h1'), 'a page that opens by itself takes no focus'); assert.match(d.q('[data-task-stands]').textContent, /Working for 0\smins? · Together/); assert.match(d.q('.nk-promise').textContent, /cold nights/);
+    assert.equal(d.q('h1').textContent, TITLE); assert.notEqual(d.w.document.activeElement, d.q('h1'), 'a page that opens by itself takes no focus'); assert.match(d.q('[data-task-stands]').textContent, /Working · Together/); assert.match(d.q('.nk-promise').textContent, /cold nights/);
     assert.equal(d.q('[data-step=now]').textContent, 'Ask'); assert.deepEqual(d.qa('.nk-fold button').map((b) => b.textContent), ['1 step done', '1 more step']); assert.ok(d.q('.nk-steps ol[hidden]'));
     assert.deepEqual([has('stop'), has('done'), has('retry')], [true, true, false]);
     m.door.set({ slowStop: true }); await press(d, d.q('[data-task-stop]'));
@@ -500,6 +500,15 @@ test('a step that had already done something asks him: the program\'s sentence i
   for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) assert.match(require('node:fs').readFileSync(path.join(__dirname, `../../src/v2/i18n/novie/${lang}.ts`), 'utf8'), /"novie\.task\.repeat": "[^"]*\{what\}/, lang);
 });
 
+test('how long: no number under a minute, and the minutes after it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'runs', task: TITLE }, { do: 'start', title: 'Second', whose: 'him' }); const tab = await show(d, m, 'NovieTasks'), text = (state) => d.q(`[data-state=${state}]`).textContent;
+    assert.match(text('working'), /Working$/); assert.match(text('waiting'), /just now/); assert.doesNotMatch(d.q('.nk').textContent, /0\smin/);
+    const ago = new Date(Date.now() - 5.5 * 60_000).toISOString(); m.door.set({ falsely: { task: { since: ago, updated: ago } } }); m.hers({ do: 'line', task: TITLE, line: 'More' }); await d.act(async () => { await tab.open(); await tick(40); });
+    assert.match(text('working'), /Working for 5\smin/); assert.match(text('waiting'), /5\smin/); assert.doesNotMatch(text('waiting'), /just now/); tab.close();
+  });
+});
+
 test('a word for a state that this page has never heard of keeps its place in the list', async () => {
   const { groupTasks, groupOf } = await server.ssrLoadModule('/src/v2/data/novie-tasks.ts'); assert.equal(groupOf('dreaming'), 'unknown'); assert.deepEqual(groupTasks([{ task: 'k_a', state: 'dreaming' }, { task: 'k_b', state: 'ready' }]).map((g) => [g.group, g.rows.length]), [['ready', 1], ['unknown', 1]]);
 });
@@ -567,7 +576,7 @@ test('his check 4: a task that waits says why, as far as her door does, and neve
     for (const [rows, her, why] of [[[mine], here, 'soon'], [[mine, row('k_b', 'waiting')], here, null], [null, here, null], [[mine, row('k_b', 'checking')], here, null], [[mine, row('k_b', 'working')], { ...here, mood: 'asleep' }, 'place'], [[mine], { ...here, mood: 'asleep' }, 'asleep'], [[mine], { ...here, mood: 'away' }, 'away'], [[mine], { ...here, live: {} }, 'busy'], [[mine], { ...here, doing: { kind: 'own' } }, 'busy']]) assert.equal(whyWaits('k_a', rows, her), why);
     const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'asks', task: TITLE, question: 'Cold or warm?', choices: ['Cold', 'Warm'] }); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTask', { id });
     await press(d, d.q('[data-task-choice="0"]')); assert.match(d.q('[data-task-stands]').textContent, /Starts in a moment/);
-    m.hers({ do: 'runs', task: TITLE }); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('[data-task-stands]').textContent, /Working for/);
+    m.hers({ do: 'runs', task: TITLE }); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('[data-task-stands]').textContent, /Working/);
     await show(d, m, 'NovieTasks', {}, tab); m.hers({ do: 'start', title: 'Second', whose: 'him' }); await d.act(async () => { await tab.open(); await tick(40); });
     assert.match(d.q('[data-state=waiting]').textContent, /Waiting for a place/); tab.close();
   });

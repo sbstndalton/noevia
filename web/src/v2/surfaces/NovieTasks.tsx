@@ -39,6 +39,8 @@ export function lasts(sinceIso: string, now: number, locale = activeLocale()): s
   const min = Math.max(0, Math.floor((now - Date.parse(sinceIso)) / 60_000)), [n, unit] = min < 60 ? [min, 'minute'] : min < 60 * 24 ? [Math.floor(min / 60), 'hour'] : [Math.floor(min / 1440), 'day'];
   return formatLasting(n as number, unit as 'minute' | 'hour' | 'day', locale);
 }
+/** Under a minute nobody needs a number. */
+const aMinute = (sinceIso: string, now: number): boolean => now - Date.parse(sinceIso) >= 60_000;
 /** The server's time, a little newer every few seconds. */
 function useClock(clock: () => number): number {
   const [now, setNow] = useState(clock);
@@ -51,7 +53,7 @@ const startsAgain = (r: TaskRow): boolean => r.again && r.state === 'waiting';
 function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits | null): string {
   if (r.stopping) return t('novie.task.stopping');
   if (r.state === 'waiting' && now !== null && waits) return t(`novie.task.wait.${waits}`);
-  if (r.state === 'working' && now !== null) return t('novie.task.workingFor', { time: lasts(r.since, now) });
+  if (r.state === 'working' && now !== null && aMinute(r.since, now)) return t('novie.task.workingFor', { time: lasts(r.since, now) });
   return t(`novie.task.s.${groupOf(r.state) === 'unknown' ? 'unknown' : r.state}`);
 }
 const plain = (words: string): string => showDirectionControls(words);
@@ -145,7 +147,7 @@ function Row({ row, now, waits, onOpen }: { row: TaskRow; now: number | null; wa
     <button type="button" data-row="" className="nk-row" data-task={row.task} data-state={row.state} onClick={() => onOpen(row.task)}>
       <Sign state={row.state} still={now === null} />
       <span className="nk-what">
-        <span className="nk-first"><span className="nk-title" dir="auto">{plain(row.title)}</span>{now !== null && !runs && <span className="nk-age">{lasts(row.updated, now)}</span>}</span>
+        <span className="nk-first"><span className="nk-title" dir="auto">{plain(row.title)}</span>{now !== null && !runs && <span className="nk-age">{aMinute(row.updated, now) ? lasts(row.updated, now) : t('novie.thing.justNow')}</span>}</span>
         <span className="sr-only">, {standing(row, now, t, waits)}. </span>
         {next && <span className="nk-next" dir="auto" data-whole={row.state === 'needs_you' ? '' : undefined}>{plain(next)}</span>}
         {more.length > 0 && <span className="nk-whose">{more.join(' · ')}</span>}
