@@ -248,8 +248,9 @@ function Along({ lines }: { lines: TaskLine[] }) {
 /** Her question about a task, as text and nothing else. A press is an answer, and never an "Allow": that is another card, with its own rules (ApprovalCard), and shares nothing with this one. */
 function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
   const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId(), text = asText(task);
-  // Where her talk can't be read just now, the question and all its choices stand here instead.
-  const says = !task.question || (text && task.talk) ? null : text ? [task.question, ...task.choices.map((c) => `- ${c}`)].join('\n') : task.question;
+  // Her last words above are that very question: only then this leads there. Where they aren't, or can't be read just now, the question and all its choices stand here instead.
+  const last = task.talk?.at(-1), above = last?.who === 'novie' && last.text.includes('TASK-QUESTION:');
+  const says = !task.question || (text && above) ? null : text ? [task.question, ...task.choices.map((c) => `- ${c}`)].join('\n') : task.question;
   return (
     <section className="nk-question" data-task-question={task.round} aria-labelledby={head}>
       <p id={head} className="nk-words" dir="auto">{says ? plain(says) : t('novie.task.asksInTalk')}</p>

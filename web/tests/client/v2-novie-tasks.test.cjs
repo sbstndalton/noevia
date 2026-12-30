@@ -96,6 +96,17 @@ test('E: what went along with his words can be opened, letter for letter, for ea
   });
 });
 
+test('the task is open and its talk can\'t be read this time: the old one stays, that is said, a question and an answer stand there all the same, and the next look brings the talk', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), four = ['Spring', 'Summer', 'Fall', 'Winter']; m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil']); const tab = await show(d, m, 'NovieTask', { id }), look = () => d.act(async () => { await m.later(); await tick(40); }); await send(d, 'Lemon');
+    m.its.reads = false; m.hers.asks(TITLE, 'Which season?', four); await look(); assert.equal(d.q('[data-novie-task]').dataset.state, 'needs_you'); assert.match(d.q('[data-task-stale]').textContent, /Still trying/);
+    const q = d.q('[data-task-question]'); assert.equal(q.querySelector('.nk-words').textContent, `Which season?\n- ${four.join('\n- ')}`); assert.equal(q.querySelectorAll('button').length, 0); assert.doesNotMatch(d.q('.nk-record').textContent, /Which season/);
+    m.its.reads = true; await look(); assert.ok(!d.q('[data-task-stale]')); assert.match([...d.q('.nk-record').children].at(-1).textContent, /TASK-QUESTION: Which season\?\n- Spring/); assert.doesNotMatch(d.q('[data-task-question]').textContent, /Winter/, 'once is enough');
+    await send(d, 'Winter'); m.its.reads = false; m.hers.ends(TITLE, 'A trip in the snow.'); await look(); assert.equal(d.q('[data-novie-task]').dataset.state, 'ready'); assert.ok(d.q('[data-task-stale]')); assert.doesNotMatch(d.q('.nk-record').textContent, /in the snow/);
+    m.its.reads = true; await look(); assert.ok(!d.q('[data-task-stale]')); assert.match(d.q('.nk-record').textContent, /A trip in the snow/); tab.close();
+  });
+});
+
 test('C: her question is text and nothing else, and a press on a choice is an answer to that one question', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), bad = '<a href="https://elsewhere.invalid">Pay</a> [x](https://elsewhere.invalid) https://elsewhere.invalid'; m.hers.asks(TITLE, bad, ['<b>Yes</b>', 'No']);
