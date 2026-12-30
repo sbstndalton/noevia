@@ -2876,7 +2876,7 @@ html[data-front="next"] {
   --nx-drop-tray: 0 -10px 60px -10px var(--nx-shade);
   --nx-focus-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
   --nx-glow: 20%;
-  --nx-go: color-mix(in srgb, var(--accent) 74%, #000000);
+  --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
   --nx-card: linear-gradient(180deg, color-mix(in srgb, var(--nx-bubble) 26%, transparent), color-mix(in srgb, var(--surface) 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
   --nx-pane: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in srgb, var(--elevated) 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
   --nx-top: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in srgb, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
@@ -2923,8 +2923,8 @@ html[data-front="next"][data-theme="dark"][data-preset="slate"] {
   --nx-logo-2: #6fa3b6;
   --nx-logo-3: #3f6b7b;
 }
-html[data-front="next"][data-theme="dark"]:is([data-preset="slate"], [data-custom]) {
-  --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
+html[data-front="next"][data-theme="dark"]:is(:not([data-preset]):not([data-custom]), [data-preset="burgundy"]) {
+  --nx-go: color-mix(in srgb, var(--accent) 74%, #000000);
 }
 html[data-front="next"][data-custom] { --nx-bubble: var(--elevated); }
 html[data-front="next"][data-glow="more"] {
@@ -3116,4 +3116,28 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
     backdrop-filter: none;
     box-shadow: none;
   }
+}
+/* Inside /next, point every painted --tint-* token at its --nx-* twin so today's Tinted rules paint the concept look without overriding each component.
+   :root:root raises specificity above :root[data-transparency="tinted"][data-theme="light"][data-custom] and [data-own-glass]; solid guards set background-color and still win. */
+html[data-front="next"][data-transparency="tinted"]:root:root {
+  --tint-base: var(--nx-base);
+  --tint-go: var(--nx-go);
+  --tint-card: var(--nx-card);
+  --tint-pane: var(--nx-pane);
+  --tint-top: var(--nx-top);
+  --tint-me: var(--nx-me);
+  --tint-btn-main: var(--nx-btn-main);
+  --tint-on: var(--nx-on);
+  --tint-on2: var(--nx-on2);
+  --tint-on-pane: var(--nx-on-pane);
+  --tint-on2-pane: var(--nx-on2-pane);
+  --tint-line: var(--nx-line);
+  --tint-edge: var(--nx-edge);
+  --tint-drop: var(--nx-drop);
+  --tint-blur-top: 26px;
+  --tint-filter-pane: var(--nx-filter-pane);
+  --tint-filter-top: var(--nx-filter-top);
+}
+html[data-front="next"][data-transparency="tinted"][data-theme="light"]:root:root {
+  --tint-blur-top: 13px;
 }

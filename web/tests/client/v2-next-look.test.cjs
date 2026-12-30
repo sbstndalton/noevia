@@ -35,10 +35,12 @@ test('look.css has no blur, no stacking, no fixed place and no colour of its own
 
 /** The value of `prop` in the rule with exactly this selector. */
 const value = (sel, prop) => { let v = null; tokens.walkRules((r) => { if (r.selector.replace(/\s+/g, ' ') === sel && r.parent.type === 'root') r.each((d) => { if (d.type === 'decl' && d.prop === prop) v = d.value; }); }); return v?.replace(/\s+/g, ' ') ?? null; };
+/** Only burgundy, the default, has the concept's 74 % of the accent on its main button; every other colour has the 46 % the concept gives them. */
+const BURGUNDY = 'html[data-front="next"][data-theme="dark"]:is(:not([data-preset]):not([data-custom]), [data-preset="burgundy"])';
 /** What holds on the root of the next front end for one theme and preset: today's colours, and over them its own rules in their order. */
 const nextVars = (mode, preset) => {
   const vars = require('./css-color-eval.cjs').rootVars({ mode, oled: mode === 'dark', preset }), at = 'html[data-front="next"]', add = (sel) => tokens.walkRules((r) => { if (r.parent.type === 'root' && r.selector === sel) r.each((d) => { if (d.type === 'decl' && d.prop.startsWith('--')) vars[d.prop] = d.value.replace(/\s+/g, ' '); }); });
-  add(at); if (mode === 'dark' && preset === 'slate') add(`${at}[data-theme="dark"]:is([data-preset="slate"], [data-custom])`); if (mode === 'light') add(`${at}[data-theme="light"]`);
+  add(at); if (mode === 'dark' && preset === 'burgundy') add(BURGUNDY); if (mode === 'light') add(`${at}[data-theme="light"]`);
   return vars;
 };
 const presetIds = () => { const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8'), from = src.indexOf('export const PRESETS'), ids = [...src.slice(from, src.indexOf('] as const;', from)).matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]); assert.ok(ids.length >= 10); return ids; };
@@ -49,6 +51,10 @@ test('its layers are the concept\'s, value by value, and nothing of it is mixed 
   assert.deepEqual({ base: is('base'), go: is('go'), c1: is('c1')[3], c2: is('c2')[3], c3: is('c3')[3], on: is('on')[3], on2: is('on2')[3], pane: is('on-pane')[3], pane2: is('on2-pane')[3], hi: is('hi')[3], rim: is('rim')[3] },
     { base: [19, 6, 9, 1], go: [165, 91, 107, 1], c1: 0.48, c2: 0.68, c3: 0.82, on: 0.12, on2: 0.2, pane: 0.045, pane2: 0.13, hi: 0.3, rim: 0.13 });
   for (const { r, sels } of rules(tokens)) if (sels.every((s) => NEXT.test(s))) r.walkDecls((d) => { if (d.prop.startsWith('--nx-')) assert.doesNotMatch(d.value, /in oklab/, `${r.selector}: ${d.prop}`); });
+});
+
+test('the main button has the concept\'s share of the accent: 74 % on burgundy, 46 % on every other colour, 50 % in white on light', () => {
+  assert.equal(value('html[data-front="next"]', '--nx-go'), 'color-mix(in srgb, var(--accent) 46%, #000000)'); assert.equal(value(BURGUNDY, '--nx-go'), 'color-mix(in srgb, var(--accent) 74%, #000000)'); assert.equal(value('html[data-front="next"][data-theme="light"]', '--nx-go'), 'color-mix(in srgb, var(--accent) 50%, #ffffff)');
 });
 
 test('words on every layer are 4.5 to 1 over the page, on every preset, dark and light', () => {
@@ -65,6 +71,14 @@ test('words on every layer are 4.5 to 1 over the page, on every preset, dark and
     look('a chip', [page, ...card].map((g) => over(resolve('var(--nx-on)', vars), g)), ['text']); look('the open place', pane.map((g) => over(resolve('var(--nx-on2-pane)', vars), g)), ['text']);
   }
   assert.deepEqual([...new Set(low)], []);
+});
+
+test('what stands in it from today\'s app is painted with its layers: every --tint- that is painted is its --nx- twin, stronger than any choice, and none reads back', () => {
+  const at = 'html[data-front="next"][data-transparency="tinted"]:root:root';
+  for (const n of ['base', 'go', 'card', 'pane', 'top', 'me', 'btn-main', 'on', 'on2', 'on-pane', 'on2-pane', 'line', 'edge', 'drop', 'filter-pane', 'filter-top']) assert.equal(value(at, `--tint-${n}`), `var(--nx-${n})`, n);
+  const strength = (s) => (s.match(/\[|:root/g) ?? []).length; // attributes and :root count the same
+  for (const { r, sels } of rules(tokens)) if (r.nodes.some((d) => d.prop?.startsWith('--tint-'))) for (const s of sels) if (!s.startsWith(at.slice(0, 24))) assert.ok(strength(s) < strength(at) + 1 && !/^html/.test(s), s);
+  tokens.walkDecls(/^--nx-/, (d) => assert.doesNotMatch(d.value, /--tint-/, String(d)));
 });
 
 test('"ready" has a light of its own, worked out on the layer, and it lies under the words', () => {
