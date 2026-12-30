@@ -2343,6 +2343,14 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .run-stick { top: 0; } /* what sticks in a scroller keeps clear of its padding by itself */
 /* Only the part of the talk that he sees counts for it: under 120 px there is no "Jump to latest". */
 .chat-jump { inset-block: var(--bar-top, 0px) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px)); }
+/* The moving background (components/ui/moving-background.tsx): its box stands above the words, its dots lie behind them, and only a light on its way passes in front. */
+[data-moving-background] { position: relative; flex: none; pointer-events: none; }
+[data-moving-background] > div, [data-dots] { position: absolute; pointer-events: none; }
+[data-dots] { top: 0; left: 0; }
+[data-dots="back"] { z-index: -1; }
+[data-dots="front"] { z-index: var(--z-raise); }
+@media print { [data-moving-background] { display: none; } }
+@media (forced-colors: active) { [data-moving-background] { display: none; } }
 .run-foot { position: relative; z-index: var(--z-raise); flex: none; margin-block: calc(-1 * (var(--foot-h, 0px) + var(--bar-bottom, 0px))) var(--bar-bottom, 0px); }
 .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]), .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) [data-foot] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; }
 @media print { .run, .run [data-foot] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; } }
