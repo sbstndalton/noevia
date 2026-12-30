@@ -284,7 +284,8 @@ export class NovieTasksStore {
     if (!Number.isSafeInteger(number)) {
       this.told = null;
       // That alone doesn't say that there are none: her store may be unreadable just now. So it is asked, until that is clear.
-      if (this.state.none) this.tellShell(); else void this.askNone();
+      // Only for somebody who looks at them, or who had some: the talk alone asks nothing.
+      if (this.state.none) this.tellShell(); else if (this.state.on || this.looking) void this.askNone();
       return;
     }
     this.had = true;
@@ -296,6 +297,9 @@ export class NovieTasksStore {
     for (const id of this.open.keys()) if (this.state.tasks[id]?.how === 'lost') void this.read(id);
     if ((this.state.lost || this.state.list?.number !== this.told) && this.loading !== this.told) void this.load();
   }
+  private looking = 0;
+  /** His tasks' page is open, whatever there is to show on it. */
+  looks(): () => void { this.looking += 1; void this.deps.look(); return () => { this.looking -= 1; }; }
   private askingNone = false;
   private async askNone(): Promise<void> {
     if (this.askingNone) return;

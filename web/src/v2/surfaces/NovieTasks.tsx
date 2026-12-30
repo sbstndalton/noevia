@@ -55,12 +55,12 @@ function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits | 
 const plain = (words: string): string => showDirectionControls(words);
 
 /** The program's fixed question in his language, and its two answers. Whatever isn't exactly that sentence is shown as it came. */
-function asked(t: Translate, fixed: 'repeat' | undefined, words: string): string {
-  const did = fixed ? didOf(words) : null;
+function asked(t: Translate, mark: 'repeat' | undefined, words: string): string {
+  const did = mark && didOf(words);
   return did ? t('novie.task.repeat', { what: formatList(did.map((x) => t(`novie.task.did.${x}`))) }) : words;
 }
 const CHOICES: Record<string, 'novie.task.repeat.again' | 'novie.task.repeat.skip'> = { 'Do it again': 'novie.task.repeat.again', 'Skip it': 'novie.task.repeat.skip' };
-const choiceOf = (t: Translate, fixed: 'repeat' | undefined, words: string): string => (fixed && Object.hasOwn(CHOICES, words) ? t(CHOICES[words]!) : words);
+const choiceOf = (t: Translate, mark: 'repeat' | undefined, words: string): string => (mark && Object.hasOwn(CHOICES, words) ? t(CHOICES[words]!) : words);
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
 export function useHers(given?: NovieTab): { tab: NovieTab; her: NovieState; open: boolean; store: NovieTasksStore; state: TasksState } {

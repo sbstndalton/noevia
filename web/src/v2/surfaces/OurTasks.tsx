@@ -1,4 +1,5 @@
 // `#/agents/our-tasks` and `#/agents/our-tasks/<id>` in today's look: the list, or one task, with a head and the way back.
+import { useEffect } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { HerButton } from '../components/HerButton';
 import type { NovieTab } from '../data/novie-tab';
@@ -15,6 +16,8 @@ import '../i18n/novie';
  *  is the talk itself, with its lock. The switch in Settings only shows this page: whether her side has tasks says her door alone. */
 export function OurTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   const t = useT(), { tab, her, open, state } = useHers(given), asks = useWhoAsks(her, tab), back = id ? tab.tasks.wayBack(id) : null;
+  const { tasks } = tab;
+  useEffect(() => tasks.looks(), [tasks]);
   // Her door has said it, or it hasn't said anything yet: only the first is a sentence.
   const none = her.at === 'open' && state.none, soon = her.at === 'open' && !state.on && !none && !state.lost;
   // Never been here, and she can't be reached: said so, and nothing else. An app too old for her door is another thing, and the talk says that.

@@ -118,7 +118,7 @@ test('lies: nothing "works" that doesn\'t run, out of reach there is no clock an
     tab.close(); assert.equal(m.told.at(-1), null, 'a sign-out leaves nothing');
   });
   await withDom(server, {}, async (d) => { const m = madeUp(), tab = await hersTab(d, m); assert.equal(tab.snapshot().at, 'locked'); assert.deepEqual(m.told, [], 'locked from the start, nobody knows, and nothing is told'); tab.close(); });
-  await withDom(server, {}, async (d) => { const m = madeUp({ withTasks: false }); await m.open(); await show(d, m, 'NovieTasks'); assert.equal(d.q('.nk'), null); assert.deepEqual([...new Set(m.door.heard.map((h) => h.do).filter((x) => x.startsWith('task')))], ['tasks'], 'only whether it knows the word'); });
+  await withDom(server, {}, async (d) => { const m = madeUp({ withTasks: false }); await m.open(); await show(d, m, 'NovieTasks'); assert.equal(d.q('.nk'), null); assert.equal(m.door.heard.some((h) => h.do.startsWith('task')), false, 'the talk alone doesn\'t ask for them'); });
 });
 
 test('each thing he does counts once: over a broken line, and over a reload, after which it is only asked about', async () => {
@@ -335,8 +335,8 @@ test('A6 A7: "keeps no tasks" only when her door has said it, and "can\'t be fou
 
 test('B1: a question that was laid into the talk twice is seen with the one that is drawn, and nothing after it stays new', async () => {
   await withDom(server, {}, async (d) => {
-    const m = madeUp(); await m.open(); m.door.begin('Bertha has a bud.'); m.hers({ do: 'start', title: TITLE, whose: 'both', chat: m.door.chat }, { do: 'asks', task: TITLE, question: 'Which one?', choices: ['a', 'b'] });
-    const { back } = m.door.history.at(-1); m.door.begin('Which one?', { back }); m.door.begin('And the lime has two.'); const tab = await hersTab(d, m), { onceEach } = await d.ssr('/src/v2/data/novie-tasks.ts'); await tick(40);
+    const m = madeUp(); await m.open(); m.door.begin('Bertha has a bud.'); const tab = await hersTab(d, m), { onceEach } = await d.ssr('/src/v2/data/novie-tasks.ts'); tab.saw(tab.snapshot().lines.at(-1).id); await tick(40); assert.deepEqual(tab.snapshot().unread, [], 'how far he has seen is known');
+    m.hers({ do: 'start', title: TITLE, whose: 'both', chat: m.door.chat }, { do: 'asks', task: TITLE, question: 'Which one?', choices: ['a', 'b'] }); const { back } = m.door.history.at(-1); m.door.begin('Which one?', { back }); m.door.begin('And the lime has two.'); await tab.open(); await tick(40); assert.equal(tab.snapshot().unread.length, 3);
     for (const l of onceEach(tab.snapshot().lines, (x) => x.back)) tab.saw(l.id); await tick(60); assert.deepEqual(tab.snapshot().unread, []); tab.close();
   });
 });
@@ -493,7 +493,7 @@ test('a step that had already done something asks him: the program\'s sentence i
     await press(d, d.q('[data-task-choice="1"]')); assert.equal(m.writes('answer')[0].choice, 1); assert.match(d.q('[data-task-over]').textContent, /Answer: Skip it/);
     await show(d, m, 'NovieTask', { id }, tab); assert.match(d.q('[data-entry=question]').textContent, /Her program/); tab.close();
   });
-  for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) { const { default: words } = await server.ssrLoadModule(`/src/v2/i18n/novie/${lang}.ts`); assert.match(words['novie.task.repeat'], /\{what\}/, lang); }
+  for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) assert.match(require('node:fs').readFileSync(path.join(__dirname, `../../src/v2/i18n/novie/${lang}.ts`), 'utf8'), /"novie\.task\.repeat": "[^"]*\{what\}/, lang);
 });
 
 test('a word for a state that this page has never heard of keeps its place in the list', async () => {

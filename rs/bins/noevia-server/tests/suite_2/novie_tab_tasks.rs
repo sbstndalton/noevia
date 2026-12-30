@@ -564,7 +564,11 @@ async fn a_round_that_was_cut_off_is_neither_working_nor_done() {
     );
     let history = him.get("/history").await.json();
     let all = history["messages"].as_array().unwrap();
-    let back = all.iter().filter_map(|m| m.get("back")).next_back().unwrap();
+    let back = all
+        .iter()
+        .filter_map(|m| m.get("back"))
+        .next_back()
+        .unwrap();
     assert_eq!(back["fixed"], "repeat");
     // With another state, or as another word, the mark is none, and nothing breaks for it.
     door.set(json!({"falsely": {"task": {"state": "waiting", "fixed": "repeat"}}}));
@@ -967,14 +971,14 @@ play.main()
 fn played(how: &mut Command) -> (Child, String) {
     let mut play = how.stdout(Stdio::piped()).spawn().unwrap();
     let mut said = std::io::BufReader::new(play.stdout.take().unwrap()).lines();
-    loop {
-        let line = said.next().expect("play.py ended").unwrap();
-        if let Some(rest) = line.strip_prefix("pass:") {
-            // Read on in the background, or it would stop at a full pipe.
-            std::thread::spawn(move || said.for_each(drop));
-            return (play, rest.trim().to_owned());
-        }
-    }
+    let pass = said
+        .by_ref()
+        .map_while(Result::ok)
+        .find_map(|line| line.strip_prefix("pass:").map(|p| p.trim().to_owned()))
+        .unwrap_or_default();
+    // Read on in the background, or it would stop at a full pipe.
+    std::thread::spawn(move || said.for_each(drop));
+    (play, pass)
 }
 
 /// Our server against her real door code: `NOEVIA_HER_DOOR` is a checkout of it (its `play.py` runs a made-up Novie with a task in every settled
@@ -1292,7 +1296,12 @@ async fn her_real_door_and_this_server_understand_each_other() {
         before,
         "none lost, none twice"
     );
-    let asks = reach(same(&him), id.clone(), &["needs_you", "ready", "failed", "done"]).await;
+    let asks = reach(
+        same(&him),
+        id.clone(),
+        &["needs_you", "ready", "failed", "done"],
+    )
+    .await;
     assert_eq!(
         (&asks["state"], &asks["fixed"]),
         (&json!("needs_you"), &json!("repeat")),
@@ -1310,7 +1319,12 @@ async fn her_real_door_and_this_server_understand_each_other() {
     );
     let again = json!({"task": id, "question": question["entry"], "choice": 0});
     him.does("answer", again).await;
-    let ended = reach(same(&him), id.clone(), &["ready", "needs_you", "failed", "done"]).await;
+    let ended = reach(
+        same(&him),
+        id.clone(),
+        &["ready", "needs_you", "failed", "done"],
+    )
+    .await;
     assert_eq!(ended["state"], "ready", "it goes on and ends");
     println!("her real door: killed in the middle, the task ended ready");
     // By its own number, and it ends by itself.
