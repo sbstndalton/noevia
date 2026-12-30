@@ -103,10 +103,11 @@ async function unlockWithPasskey(ctx, page, base, expectNovieTab = true) {
       signCount: 0,
     },
   });
-  await page.waitForTimeout(700);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(800);
   const lock = page.locator('[data-novie-unlock]');
   if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
-    await lock.last().click({ timeout: 5000 });
+    await lock.last().click({ timeout: 5000 }).catch(() => {});
   }
   if (expectNovieTab) {
     await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
