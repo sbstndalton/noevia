@@ -46,7 +46,8 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
   const place = (at: Place) => {
     last.current = at;
     const g = ground(), host = all.current, el = here.current;
-    if (g && el && fade.current) fade.current.style.top = `${at.edge + g.y - el.getBoundingClientRect().top}px`;
+    const strip = fade.current, around = strip?.offsetParent?.getBoundingClientRect();
+    if (g && strip && around) { strip.style.top = `${at.edge + g.y - around.top}px`; strip.style.left = `${g.x - around.left}px`; strip.style.width = `${g.width}px`; }
     if (!g || !host || !el || !made) return;
     const room = at.height >= 40 && g.width >= 1, from = el.getBoundingClientRect(), now = room ? [g.width, g.height, from.left - g.x, from.top - g.y, at.top, at.height, at.floor].map(Math.round) : [];
     if (now.join() === was.current) return;
@@ -78,5 +79,6 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
   }, [words]);
   useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.show(PICTURES[picture]); d.go(); }, [reduced, works, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
-  return <div ref={here} aria-hidden="true" data-moving-background={picture} data-works={works ? '' : undefined}><div ref={all} /><div ref={fade} data-dots-fade="" /></div>;
+  // The strip stands in the page itself: whoever asks how high it is (components/use-seen.ts) finds the strip and not a box around it.
+  return <><div ref={here} aria-hidden="true" data-moving-background={picture} data-works={works ? '' : undefined}><div ref={all} /></div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
 }

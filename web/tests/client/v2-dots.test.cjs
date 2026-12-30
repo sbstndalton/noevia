@@ -25,7 +25,7 @@ test.before(async () => {
   dust = await server.ssrLoadModule('/src/v2/lib/dots/dust.ts');
   theme = await server.ssrLoadModule('/src/v2/shell/theme.ts');
   for (const k of ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame']) had[k] = Object.getOwnPropertyDescriptor(global, k);
-  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, createElement: canvas };
+  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas };
   global.window = { devicePixelRatio: 2 };
   global.requestAnimationFrame = (f) => { made.raf = f; return 1; };
   global.cancelAnimationFrame = () => { made.raf = null; };
@@ -224,7 +224,7 @@ test('the words themselves: measured once, read again for every drawing, and unc
 test('a picture that can\'t be drawn ends the dots, once, and nothing else', () => {
   const { e, run } = start(); const told = []; e.broken = (x) => told.push(String(x)); e.working = true; e.show(parts.PICTURES.read); run(200);
   e.pen.drawImage = () => { throw new Error('no memory'); }; run(1000);
-  assert.deepEqual(told, ['Error: no memory']); assert.equal(made.raf, null); e.go(); assert.equal(made.raf, null);
+  assert.deepEqual(told, ['Error: no memory']); assert.equal(made.raf, null); assert.equal(made.turned, null, 'and it listens for nothing any more'); e.go(); assert.equal(made.raf, null);
 });
 
 test('switched off, nothing of it is loaded: her page and Settings know only the switch and the count', () => {

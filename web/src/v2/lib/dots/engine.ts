@@ -74,7 +74,7 @@ export class NoeviaDots {
     this.back = back; this.pen = back.getContext('2d')!; this.reduced = reduced; this.stats = stats;
     const r = rng(7);
     for (let i = 0; i < FIELD; i++) this.lives.push([r(), i % 5 < 3 ? Math.pow(r(), 0.9) : 1 + r(), 0.16 + r() * 0.3, 0.9 + r() * 0.7]);
-    document.addEventListener('visibilitychange', () => { this.last = 0; this.wake(); });
+    document.addEventListener('visibilitychange', this.turned);
   }
 
   /** The page's own colours; nothing is mixed here. */
@@ -187,8 +187,9 @@ export class NoeviaDots {
   private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
+  private turned = (): void => { this.last = 0; this.wake(); };
   private frame = (now: number): void => this.safely(() => this.next(now));
-  private safely(draws: () => void): void { try { draws(); } catch (error) { this.leaveOff(); this.broken(error); } }
+  private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = this.hurry <= 0 && !this.waves.length && this.fade >= 1;

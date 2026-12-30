@@ -12,10 +12,10 @@ export function MovingBackgroundRow() {
   const [counts, setCounts] = useState(false), [, again] = useState(0);
   // On a computer her page may go on behind this one.
   useEffect(() => {
-    if (!counts) return undefined;
+    if (!counts || !on) return undefined;
     const every = window.setInterval(() => again((n) => n + 1), 1000);
     return () => window.clearInterval(every);
-  }, [counts]);
+  }, [counts, on]);
   const { frames, min, max, extra } = counted, n = (v: number) => formatCount(v, t.locale);
   return (
     <div className="ap-dots" data-ap-dots="">
