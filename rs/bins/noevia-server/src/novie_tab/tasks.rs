@@ -624,10 +624,18 @@ fn his_files(files: &[Id], into: &mut Map<String, Value>) -> Result<(), Refusal>
     Ok(())
 }
 
-/// `POST /api/novie-tab/task`: one thing he does, once, however often it is sent.
+/// `POST /api/novie-tab/task`: one thing he does, once, however often it is sent. Once his words are here they go to her
+/// door, also when he shuts the app in that moment: the end of his line ends this request, but not what it has begun.
 pub async fn act(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let act = body_of(body).await?;
+    let settings = settings.clone();
+    let on_its_own = tokio::spawn(async move { write(&settings, pass, act).await });
+    on_its_own.await.unwrap_or(Err(Refusal::Lost))
+}
+
+async fn write(settings: &Settings, pass: Option<Pass>, act: Act) -> Reply {
     let mut o = Map::new();
-    let (what, write, which) = match body_of(body).await? {
+    let (what, write, which) = match act {
         Act::Stop { write, task } => return stop(settings, pass, &write, &task).await,
         Act::Add {
             write,

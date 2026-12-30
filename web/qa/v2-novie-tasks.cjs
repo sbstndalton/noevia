@@ -83,7 +83,7 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
       check(bad.side <= 0 && !bad.out, `${name}: ${what}: nothing sideways`, JSON.stringify([bad.side, bad.out])); check(!bad.small.length, `${name}: ${what}: big enough for a finger`, bad.small.join(' ')); check(!bad.free, `${name}: ${what}: the box lies free, under no bar`, String(bad.free)); check(!bad.lines, `${name}: ${what}: no outlines`, String(bad.lines));
       if (!how.light) check(bad.black === 'rgb(0, 0, 0)', `${name}: ${what}: black stays black`, bad.black);
     };
-    await run({ page, door, go, tell, shot, id, say, fits, asked, base });
+    await run({ ctx, page, door, go, tell, shot, id, say, fits, asked, base });
     check(!errors.length, `${name}: no page error`, errors.join(' | ')); check(!asked.some((u) => u.includes('qa-escaped')) && await page.evaluate(() => window.__bad) === undefined, `${name}: S3: nothing of her drawing has run`);
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
 }
@@ -155,6 +155,28 @@ CASES.push((b) => one(b, 'from-words-to-result', SIZES['393-light'], async ({ pa
   await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).click(); await page.locator('[data-task-choice="0"]').click();
   await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); await page.locator('[data-task-unopened]').waitFor({ state: 'detached', timeout: 8000 }).catch(() => {}); await shot('ready');
   check(await page.locator('[data-task-unopened]').count() === 0, 'a new task: its result counts as opened once it stood before him'); await page.locator('[data-task-done]').click(); await page.locator(`${TASK}[data-state="done"]`).waitFor({ timeout: 8000 }); check(true, 'a new task: from his words to done');
+}));
+// His second check: the app shut in the middle of sending, and opened again. One task, not none and not two; and with the line cut at that moment, too.
+CASES.push((b) => one(b, 'shut-while-sending', SIZES['393-light'], async ({ ctx, page, door, go, base, shot }) => {
+  await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('A packing list for a weekend trip'); await page.locator('[data-task-send]').click(); await page.close();
+  await wait(1500); const again = await ctx.newPage(); await again.goto(`${base}/#/agents/our-tasks`); const mine = again.locator('[data-task]').filter({ hasText: 'A packing list' });
+  await mine.first().waitFor({ timeout: 15000 }).catch(() => {}); await wait(6000); check(await mine.count() === 1 && (await door()).tasks.filter((x) => x.title.startsWith('A packing list')).length === 1, 'check 2: shut in the middle of sending: exactly one task', String(await mine.count()));
+  // Her side has it, the answer is lost, and he loads the page again.
+  let cut = true; await again.route('**/api/novie-tab/task', async (r) => { if (r.request().method() !== 'POST' || !cut) { await r.continue(); return; } cut = false; await r.fetch(); await r.abort(); });
+  await again.locator('[data-task-box="new"] textarea').fill('Water the lemon tree'); await again.locator('[data-task-send]').click(); await wait(300); await again.reload(); await again.locator('[data-task]').first().waitFor({ timeout: 15000 }); await wait(6000);
+  check(!cut && (await door()).tasks.filter((x) => x.title.startsWith('Water the')).length === 1 && await again.locator('[data-task-going]').count() === 0, 'check 2: the answer lost and the page loaded again: exactly one task');
+  await again.screenshot({ path: path.join(OUT, 'shut-while-sending.png') });
+}));
+// His sixth check, and his fourth: two devices, and between his answer and her work the row says what happens.
+CASES.push((b) => one(b, 'two-devices', SIZES['393-light'], async ({ ctx, page, door, go, base, id, say }) => {
+  await door({ hers: { do: 'rests', task: say.folders } }); const other = await ctx.newPage(), mine = await id(say.frost); await other.setViewportSize({ width: 1280, height: 800 });
+  const state = (p) => p.evaluate((x) => { const r = document.querySelector(`[data-task="${x}"]`); return r ? `${r.dataset.state} ${r.querySelector('.nk-whose')?.textContent ?? ''}` : ''; }, mine);
+  const both = async (want, what) => { for (let i = 0; i < 60 && !((await state(page)).startsWith(want) && (await state(other)).startsWith(want)); i += 1) await wait(200); check((await state(page)).startsWith(want) && await state(page) === await state(other), `check 6: ${what}: the same on both`, `${await state(page)} | ${await state(other)}`); };
+  await other.goto(`${base}/#/agents/our-tasks`); await go('#/agents/our-tasks'); await both('needs_you', 'she asks');
+  await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-choice="0"]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
+  check(/Starts in a moment/.test(await page.locator('[data-task-stands]').textContent()), 'check 4: right after his answer it says that it starts in a moment', await page.locator('[data-task-stands]').textContent());
+  await go('#/agents/our-tasks'); await both('waiting', 'his answer'); await door({ hers: { do: 'runs', task: mine } }); await both('working', 'she works'); await door({ hers: { do: 'result', task: mine } }); await both('ready', 'ready to look at');
+  await other.screenshot({ path: path.join(OUT, 'two-devices-computer.png') }); await page.screenshot({ path: path.join(OUT, 'two-devices-phone.png') });
 }));
 CASES.push((b) => one(b, 'not-tried', SIZES['393-light'], async ({ page, tell, say }) => {
   await page.locator('[data-menu-button]').first().click(); await wait(500); check(await page.locator('.nav-i').filter({ hasText: say.row }).count() === 0, 'without the switch: no row'); await page.keyboard.press('Escape'); await wait(400);

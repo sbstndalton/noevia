@@ -412,6 +412,79 @@ async fn a_write_whose_answer_cant_be_read_is_not_called_failed() {
     );
 }
 
+/// His second check: he shuts the app in the middle of sending. The task is there, and it is there once.
+#[tokio::test]
+async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, door, him) = with_tasks().await;
+    let add = act("add", json!({"text": "A packing list"}));
+    let body = add.to_string();
+    let head: String = him
+        .headers()
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
+    let raw = format!(
+        "POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\n{head}content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut line = TcpStream::connect(him.at).await.unwrap();
+    line.write_all(raw.as_bytes()).await.unwrap();
+    // The request is with our server and not yet with her door.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    drop(line);
+    let mut there = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        there = him.get("/tasks").await.json()["tasks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if !there.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(there.len(), 1, "his words were with us");
+    // The page that comes back sends the same write once more.
+    assert_eq!(him.post("/task", add).await.json()["repeated"], true);
+    let list = him.get("/tasks").await.json();
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+    drop(door);
+}
+
+/// His seventh check: our server starts anew in the middle of a task, and so does her door. It is still there, once, and ends as it should.
+#[tokio::test]
+async fn a_task_outlives_our_server_and_her_door() {
+    let (data, door, mut him) = with_tasks().await;
+    let new = him.does("add", json!({"text": "A packing list"})).await;
+    let id = &new["task"];
+    door.set(json!({"hers": {"do": "runs", "task": id}}));
+    // A second server on the same data knows what the first one wrote down, and nothing else.
+    him.at = front(data.path(), Some(&door)).await;
+    let list = him.get("/tasks").await;
+    assert_eq!(list.status, 200, "{}", list.text);
+    let rows = list.json()["tasks"].as_array().unwrap().clone();
+    assert_eq!(
+        (rows.len(), &rows[0]["task"], &rows[0]["state"]),
+        (1, id, &json!("working"))
+    );
+    door.set(json!({"restart": true}));
+    let after = him.task(id).await;
+    assert_eq!(
+        (&after["state"], &after["again"]),
+        (&json!("waiting"), &json!(true)),
+        "what ran waits for its place, and nobody says that it is done"
+    );
+    door.set(json!({"hers": [{"do": "runs", "task": id}, {"do": "result", "task": id, "text": "Two jumpers."}]}));
+    let ended = him.task(id).await;
+    assert_eq!(
+        (&ended["state"], &ended["outcome"]),
+        (&json!("ready"), &json!(1)),
+        "only he can call it done"
+    );
+    assert_eq!(him.does("done", json!({"task": id})).await["state"], "done");
+}
+
 #[tokio::test]
 async fn pages_of_the_record_and_of_what_is_over() {
     let (_data, door, him) = with_tasks().await;
@@ -1019,6 +1092,63 @@ async fn her_real_door_and_this_server_understand_each_other() {
         states.len(),
         backs.len()
     );
+    // Checks 1 and 7 of his: how long it takes to "working", and her door killed in the middle of it.
+    let more = him
+        .does("add", json!({"text": "A made-up packing list"}))
+        .await;
+    let id = more["task"].clone();
+    let added = std::time::Instant::now();
+    let reach = |him: Him, id: Value, want: &'static [&'static str]| async move {
+        for _ in 0..600 {
+            let said = him
+                .get(&format!("/task?task={}", id.as_str().unwrap()))
+                .await;
+            if said.status == 200 && want.contains(&said.json()["state"].as_str().unwrap()) {
+                return said.json();
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        panic!("never {want:?}");
+    };
+    let same = |him: &Him| Him {
+        at: him.at,
+        cookie: him.cookie.clone(),
+    };
+    reach(same(&him), id.clone(), &["working"]).await;
+    println!(
+        "her real door: {:.1} s to working, behind what waited before it",
+        added.elapsed().as_secs_f32()
+    );
+    let all = |list: Value| -> BTreeSet<String> {
+        let rows = list["tasks"].as_array().unwrap().clone();
+        rows.iter().map(|r| r["task"].to_string()).collect()
+    };
+    let before = all(him.get("/tasks").await.json());
+    play.kill().unwrap();
+    let _ = play.wait();
+    assert_eq!(him.get("/tasks").await.status, 503, "nobody is there");
+    let mut play = Command::new("python3")
+        .arg(Path::new(&root).join("integrations/agents-door/tests/play.py"))
+        .arg(place.path().join("p"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(play.stdout.take().unwrap()).lines();
+    let pass = loop {
+        let line = said.next().expect("play.py ended").unwrap();
+        if let Some(rest) = line.strip_prefix("pass:") {
+            break rest.trim().to_owned();
+        }
+    };
+    // Our server anew as well.
+    let him = Him {
+        at: front(data.path(), Some(&door)).await,
+        cookie: format!("{ADMIN}; noevia_novie_pass={}.{pass}", &seal[..16]),
+    };
+    assert_eq!(all(him.get("/tasks").await.json()), before, "none lost, none twice");
+    let ended = reach(same(&him), id, &["ready", "needs_you", "failed", "done"]).await;
+    assert_eq!(ended["state"], "ready", "it goes on and ends");
+    println!("her real door: killed in the middle, the task ended ready");
     // By its own number, and it ends by itself.
     let _ = Command::new("kill")
         .args(["-TERM", &play.id().to_string()])

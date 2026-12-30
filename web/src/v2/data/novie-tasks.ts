@@ -40,6 +40,13 @@ export const groupOf = (state: TaskState): TaskGroup => (state === 'stopped' || 
 export function groupTasks(rows: readonly TaskRow[]): { group: TaskGroup; rows: TaskRow[] }[] {
   return GROUPS.map((group) => ({ group, rows: rows.filter((r) => groupOf(r.state) === group) })).filter((g) => g.rows.length > 0);
 }
+/** Why a task that waits hasn't begun, as far as her door says it: another one has the place, she sleeps, she is away, or she is busy. Nothing of that: it is her turn next. */
+export type Waits = 'place' | 'asleep' | 'away' | 'busy' | 'soon';
+export function whyWaits(task: string, rows: readonly TaskRow[], her: { mood: string; live: unknown; doing: { kind: string } | null }): Waits {
+  if (rows.some((r) => r.state === 'working' && r.task !== task)) return 'place';
+  if (her.mood === 'asleep' || her.mood === 'away') return her.mood;
+  return her.live || her.doing ? 'busy' : 'soon';
+}
 /** What stands under the title: the next concrete thing. Null: she hasn't said one, and nothing is made up. */
 export const nextOf = (r: TaskRow): string | null => (r.state === 'needs_you' ? r.question ?? r.line : r.state === 'done' ? r.closing : r.reason ?? r.line);
 /** Looks through everything a row says. */

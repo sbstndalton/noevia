@@ -327,7 +327,7 @@ export class NovieTab {
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
     this.tasks = new NovieTasksStore(userId, {
-      ask: (method, path, body) => this.ask(method, path, body), look: async () => { if (this.state.at === 'open') await this.status().catch(() => { this.tasks.unreachable(); }); },
+      /* A write goes on when he shuts the app. */ ask: (method, path, body) => this.ask(method, path, body, method === 'POST'), look: async () => { if (this.state.at === 'open') await this.status().catch(() => { this.tasks.unreachable(); }); },
       ...(deps === realDeps || deps.shell ? { shell: deps.shell ?? tellNavTasks } : {}),
       talk: { open: () => this.chat, goTo: (line) => { void this.goTo(line); } },
       uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
