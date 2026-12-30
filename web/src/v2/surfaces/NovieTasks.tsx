@@ -52,7 +52,7 @@ function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits | 
   if (r.stopping) return t('novie.task.stopping');
   if (r.state === 'waiting' && now !== null && waits) return t(`novie.task.wait.${waits}`);
   if (r.state === 'working' && now !== null) return t('novie.task.workingFor', { time: lasts(r.since, now) });
-  return t(`novie.task.s.${r.state}`);
+  return t(`novie.task.s.${groupOf(r.state) === 'unknown' ? 'unknown' : r.state}`);
 }
 const plain = (words: string): string => showDirectionControls(words);
 
@@ -78,7 +78,7 @@ export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
   const [words, setWords] = useState(''), [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set()), scroll = useRef<HTMLDivElement>(null);
   const shown = open && state.on, { list, lost } = state;
   useEffect(() => (shown ? store.watch() : undefined), [shown, store]);
-  const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), groups = useMemo(() => groupTasks(rows), [rows]);
+  const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale(), (r) => r.question && asked(t, r.fixed, r.question)), [list, words, t]), groups = useMemo(() => groupTasks(rows), [rows]);
   // Back from a task: the same place, with the focus on its row.
   const ready = !!list;
   useLayoutEffect(() => {
@@ -89,7 +89,7 @@ export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
     row?.focus({ preventScroll: true });
   }, [ready]);
   if (!shown) return null;
-  if (!list && lost) return <section className="nk" data-novie-tasks="lost" aria-label={t('novie.task.list')}><Unreached again={() => tab.open()} /></section>;
+  if (!list && lost) return <section className="nk" data-novie-tasks="lost" aria-label={t('novie.task.list')}><Unreached unloaded={state.unloaded} again={() => tab.open()} /></section>;
   const go = (task: string) => { left = { top: scroll.current?.scrollTop ?? 0, task }; openTask(task); };
   return (
     <section className="nk" data-novie-tasks={lost ? 'lost' : 'here'} aria-label={t('novie.task.list')}>
@@ -122,16 +122,16 @@ export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
 }
 
 /** Out of reach: what is here is the last that was known, and when that was. */
-function Known({ state: { lost, list } }: { state: TasksState }) {
+function Known({ state: { lost, unloaded, list } }: { state: TasksState }) {
   const t = useT();
-  return <p role="status" className="nk-says nk-lost" data-task-lost={lost ? '' : undefined}>{lost && list && t('novie.task.lost', { time: formatTime(new Date(list.at)) })}</p>;
+  return <p role="status" className="nk-says nk-lost" data-task-lost={lost ? '' : undefined}>{lost && list && t(unloaded ? 'novie.task.unloadedOld' : 'novie.task.lost', { time: formatTime(new Date(list.at)) })}</p>;
 }
 /** She can't be reached, and nothing of it has ever been here: that is all there is to say. It is never "no tasks". */
-export function Unreached({ again }: { again: () => Promise<unknown> }) {
+export function Unreached({ unloaded, again }: { unloaded: boolean; again: () => Promise<unknown> }) {
   const t = useT(), [busy, setBusy] = useState(false);
   return (
     <div className="nk-col nk-unreached" data-task-unreached="">
-      <p role="alert" className="nk-says">{t('novie.task.reach')}</p>
+      <p role="alert" className="nk-says">{t(unloaded ? 'novie.task.unloaded' : 'novie.task.reach')}</p>
       <HerButton kind="pill" disabled={busy} onClick={() => { setBusy(true); void again().finally(() => setBusy(false)); }}>{t('common.tryAgain')}</HerButton>
     </div>
   );
@@ -167,7 +167,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
     return (
       <section className="nk" data-novie-task={how} aria-label={t('novie.task.list')}>
         <div className="nk-scroll run-scroll"><div className="nk-col">
-          {how === 'lost' ? <Unreached again={async () => { await tab.open(); await store.read(id); }} /> : <p role={how === 'loading' ? 'status' : 'alert'} className="nk-says">{t(how === 'gone' ? 'novie.task.why.gone' : 'common.loading')}</p>}
+          {how === 'lost' ? <Unreached unloaded={state.unloaded || (!state.lost && her.at === 'open')} again={async () => { await tab.open(); await store.read(id); }} /> : <p role={how === 'loading' ? 'status' : 'alert'} className="nk-says">{t(how === 'gone' ? 'novie.task.why.gone' : 'common.loading')}</p>}
           {how === 'gone' && <HerButton kind="go" onClick={openTasks}>{t('novie.task.toList')}</HerButton>}
         </div></div>
       </section>
@@ -362,7 +362,7 @@ export function TaskCameBack({ back, at, words, store, children }: { back: TaskB
   return (
     <div data-task-back={back.kind}>
       {name && <TaskLinks tasks={[{ task: back.task, title: name }]} />}
-      {back.kind === 'question' && !over && known ? <Question task={back.task} entry={back.question} words={words} fixed={back.fixed} choices={back.choices} store={store} /> : back.kind === 'question' && back.fixed ? <p className="nk-words" dir="auto">{plain(asked(t, back.fixed, words))}</p> : children}
+      {back.kind === 'question' && !over && known ? <Question task={back.task} entry={back.question} words={words} fixed={back.fixed} choices={back.choices} store={store} /> : back.kind === 'question' && back.fixed ? <><p className="nk-words" dir="auto">{plain(asked(t, back.fixed, words))}</p><p className="nk-whose" data-task-fixed="">{t('novie.task.repeat.whose')}</p></> : children}
       {over && <p className="nk-whose" data-task-over="" dir="auto">{answer !== null ? t('novie.task.answered', { answer: plain(back.kind === 'question' ? choiceOf(t, back.fixed, answer) : answer) }) : t('novie.task.over')}</p>}
       {back.kind === 'result' && <HerButton kind="go" data-task-look="" onClick={() => openTask(back.task)}>{t('novie.task.look')}</HerButton>}
     </div>

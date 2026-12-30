@@ -49,6 +49,8 @@ export type Waits = 'place' | 'asleep' | 'away' | 'busy' | 'soon';
 export function whyWaits(task: string, rows: readonly TaskRow[] | null, her: { mood: string; live: unknown; doing: { kind: string } | null }): Waits | null {
   if (!rows) return null;
   if (rows.some((r) => r.state === 'working' && r.task !== task)) return 'place';
+  // One is being checked, and nobody knows when that is settled.
+  if (rows.some((r) => r.state === 'checking' && r.task !== task)) return null;
   if (her.mood === 'asleep' || her.mood === 'away') return her.mood;
   if (her.live || her.doing) return 'busy';
   return rows.some((r) => r.state === 'waiting' && r.task !== task) ? null : 'soon';
@@ -69,9 +71,9 @@ export function asksNow(t: Task): TaskEntry | undefined {
 /** What stands under the title: the next concrete thing. Null: she hasn't said one, and nothing is made up. */
 export const nextOf = (r: TaskRow): string | null => (r.state === 'needs_you' ? r.question ?? r.line : r.state === 'done' ? r.closing : r.reason ?? r.line);
 /** Looks through everything a row says. */
-export function findTasks(rows: readonly TaskRow[], words: string, locale?: string): TaskRow[] {
+export function findTasks(rows: readonly TaskRow[], words: string, locale?: string, question: (r: TaskRow) => string | null = (r) => r.question): TaskRow[] {
   const low = (s: string) => s.normalize('NFC').toLocaleLowerCase(locale), all = low(words).split(/\s+/).filter(Boolean);
-  return all.length ? rows.filter((r) => { const text = low([r.title, r.line, r.question, r.closing, r.reason].filter(Boolean).join('\n')); return all.every((w) => text.includes(w)); }) : [...rows];
+  return all.length ? rows.filter((r) => { const text = low([r.title, r.line, question(r), r.closing, r.reason].filter(Boolean).join('\n')); return all.every((w) => text.includes(w)); }) : [...rows];
 }
 
 /** A task named above an answer of hers. */
@@ -96,8 +98,8 @@ export function backOf(raw: unknown): { back?: TaskBack } {
 const DID = { 'sent a message': 'message', 'run a command': 'command', 'changed a file': 'file', 'given you a file': 'given', 'changed one of your lists': 'list', 'changed a memory': 'memory', 'changed a schedule': 'schedule', 'asked a helper to do something': 'helper', 'used a web page': 'web', 'used the computer': 'computer', 'used another tool': 'tool' } as const;
 export type Did = (typeof DID)[keyof typeof DID];
 export function didOf(question: string): Did[] | null {
-  const said = /^This step had already (.+) before it stopped\. Do it again\?$/.exec(question)?.[1]?.split(/, | and /).map((x) => DID[x as keyof typeof DID]);
-  return said?.length && said.every(Boolean) ? said : null;
+  const said = /^This step had already (.+) before it stopped\. Do it again\?$/.exec(question)?.[1]?.split(/, | and /).map((x) => (Object.hasOwn(DID, x) ? DID[x as keyof typeof DID] : null));
+  return said?.every((x) => x !== null) ? said : null;
 }
 /** One card for each question and each outcome of a task, however often the page gets it. */
 export const backKey = (b: TaskBack): string => `${b.task} ${b.kind === 'question' ? b.question : b.outcome}`;
@@ -122,7 +124,7 @@ export interface TasksState {
   none: boolean;
   list: { rows: TaskRow[]; attention: Attention; number: number; older: string | null; /** When it was so, on the server's clock. */ at: number } | null;
   /** The last look got no answer: what is here is the last that was known. */
-  lost: boolean;
+  lost: boolean; /** She can be reached, and only her tasks can't be loaded: her store, or an answer that broke off. */ unloaded: boolean;
   loadingOlder: boolean;
   tasks: Record<string, { it: Task | null; how: 'loading' | 'here' | 'gone' | 'lost'; loadingOlder: boolean }>;
   tries: TaskTry[]; /** What the page before had under way. */ left: Left[];
@@ -156,7 +158,7 @@ const UNKNOWN = new Set(['lost', 'away', 'door_failed', 'update']);
 const WAITS = [1500, 4000, 10_000, 30_000];
 /** A press of long ago would stop or start something he has forgotten about. His own words wait longer. */
 const PRESS_MS = 60_000, WORDS_MS = 600_000;
-const START: TasksState = { on: false, none: false, list: null, lost: false, loadingOlder: false, tasks: {}, tries: [], left: [], drafts: {}, why: {} };
+const START: TasksState = { on: false, none: false, list: null, lost: false, unloaded: false, loadingOlder: false, tasks: {}, tries: [], left: [], drafts: {}, why: {} };
 /** She is only busy: the server and her door say when to come again, and nothing has been looked at. Without that it is the limit of 50. */
 const busyNow = (e: unknown): boolean => { const { code, retryAfter } = (e ?? {}) as { code?: unknown; retryAfter?: unknown }; return code === 'busy' || (code === 'too_many' && typeof retryAfter === 'number'); };
 const codeOf = (e: unknown): string => { const code = (e as { code?: unknown } | null)?.code; return typeof code === 'string' ? code : 'lost'; };
@@ -309,11 +311,11 @@ export class NovieTasksStore {
       if (this.closed || this.told !== null) return;
       if (code === 'locked') this.deps.locked();
       // A door that doesn't know the word, or whose program for tasks is switched off. Everything else is no answer about them.
-      else if (code === 'bad_request') { this.had = false; this.turn += 1; this.set({ on: false, none: true, list: null, lost: false, tasks: {} }); } else this.set({ lost: true });
+      else if (code === 'bad_request') { this.had = false; this.turn += 1; this.set({ on: false, none: true, list: null, lost: false, unloaded: false, tasks: {} }); } else this.failed(code);
     } finally { this.askingNone = false; }
   }
   /** Her page or her door can't be reached: what is here is old from now on. */
-  unreachable(): void { if (this.state.on && !this.state.lost) this.set({ lost: true }); }
+  unreachable(): void { if ((this.state.on && !this.state.lost) || this.state.unloaded) this.set({ lost: true, unloaded: false }); }
 
   async load(): Promise<void> {
     const mine = this.turn += 1;
@@ -321,11 +323,12 @@ export class NovieTasksStore {
     try {
       const { tasks: rows, attention, number, older } = await this.deps.ask<{ tasks: TaskRow[]; attention: Attention; number: number; older: string | null }>('GET', '/tasks');
       if (this.closed || mine !== this.turn) return;
-      this.set({ list: { rows, attention, number, older, at: this.deps.clock() }, lost: false, why: rows.reduce((why, r) => this.stopped(r, why), this.state.why) });
+      this.set({ list: { rows, attention, number, older, at: this.deps.clock() }, lost: false, unloaded: false, why: rows.reduce((why, r) => this.stopped(r, why), this.state.why) });
       for (const id of this.open.keys()) if (!this.isFresh(id)) void this.read(id);
     } catch (e) { if (!this.closed && mine === this.turn) this.failed(codeOf(e)); } finally { if (mine === this.turn) this.loading = null; }
   }
-  private failed(code: string): void { if (code === 'locked') this.deps.locked(); else this.set({ lost: true }); }
+  /** She has just answered how she is, and only this didn't come. Should she be gone since, the next look says so (`unreachable`). */
+  private failed(code: string): void { if (code === 'locked') this.deps.locked(); else this.set({ lost: true, unloaded: true }); }
   /** What is here of this task is as new as its row. */
   private isFresh(id: string): boolean {
     const row = this.state.list?.rows.find((r) => r.task === id), one = this.state.tasks[id];
