@@ -182,3 +182,11 @@ test('nothing in the browser answers for the server: no service worker, no cache
   assert.equal(manifest.display, 'standalone'); assert.equal(manifest.start_url, '/'); assert.ok(manifest.scope === undefined || manifest.scope === '/', 'everything under / is the app');
   assert.match(read('ui-next.html'), /rel="manifest" href="\/v2-assets\/logo\/planet\/manifest\.webmanifest"/);
 });
+
+test('Ctrl or Cmd and K open the Search page there, from anywhere; today they open the palette', async () => {
+  const press = (d, more) => { const e = new d.w.KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true, ...more }); d.w.dispatchEvent(e); return e.defaultPrevented; };
+  for (const more of [{ ctrlKey: true }, { metaKey: true }]) {
+    await app({ phone: false, hash: '#/diary' }, async (d) => { assert.equal(press(d, more), true); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/search'); assert.equal(d.qa('[data-palette-input]').length, 0); });
+    await app({ next: false, phone: false, hash: '#/diary' }, async (d) => { press(d, more); await d.settle(100); assert.equal(d.w.location.hash, '#/diary'); assert.equal(d.qa('[data-palette-input]').length, 1); });
+  }
+});
