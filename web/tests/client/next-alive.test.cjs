@@ -20,8 +20,18 @@ const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
 let esbuild;
 try { esbuild = require('esbuild'); } catch { esbuild = require(path.join(ROOT, 'node_modules', 'esbuild')); }
 
-async function loadTs(relPath) {
+async function loadTs(relPath, stubRoutes = false) {
   const full = path.join(V2, relPath);
+  const plugins = stubRoutes ? [{
+    name: 'stub-lazy-routes',
+    setup(build) {
+      build.onResolve({ filter: /^\.\.?\/(?!.*keep-page)/ }, (args) => {
+        if (args.kind === 'dynamic-import') return { path: args.path, namespace: 'stub-route' };
+        return null;
+      });
+      build.onLoad({ filter: /.*/, namespace: 'stub-route' }, () => ({ contents: 'export default {};', loader: 'js' }));
+    },
+  }] : [];
   const res = await esbuild.build({
     entryPoints: [full],
     bundle: true,
@@ -29,6 +39,7 @@ async function loadTs(relPath) {
     platform: 'node',
     write: false,
     external: ['react'],
+    plugins,
   });
   const mod = { exports: {} };
   const fn = new Function('require', 'module', 'exports', res.outputFiles[0].text);
@@ -40,7 +51,7 @@ let motion, glide, keepPage;
 test.before(async () => {
   motion = await loadTs('next/alive/motion.ts');
   glide = await loadTs('next/alive/glide.ts');
-  keepPage = await loadTs('next/alive/keep-page.ts');
+  keepPage = await loadTs('next/alive/keep-page.ts', true);
 });
 
 test('diffTaskWashes: never fires on initial load or unchanged states', () => {
