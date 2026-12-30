@@ -8,7 +8,7 @@ import './diary-next.css';
 
 /** One line for a day: the newest summary that stands in it, else the last thing he wrote. Empty: nothing stands there. */
 export function lineOf(text: string): string {
-  const all = readDay(text), one = all.findLast((x) => x.summary.trim())?.summary ?? all.findLast((x) => x.words.trim())?.words ?? '';
+  const newestFirst = readDay(text).reverse(), one = newestFirst.find((x) => x.summary.trim())?.summary ?? newestFirst.find((x) => x.words.trim())?.words ?? '';
   return one.replace(/\s+/g, ' ').trim().slice(0, 240);
 }
 
