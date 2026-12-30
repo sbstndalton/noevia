@@ -615,6 +615,9 @@
   "shell/TryNext.tsx": {
    "place": "Menu (today's app: the way to the new one)"
   },
+  "next/tasks/Chip.tsx": {
+   "place": "Tasks"
+  },
   "next/WaitingChip.tsx": {
    "place": "Header, at its end"
   }
