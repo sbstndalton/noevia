@@ -382,6 +382,7 @@ export const EN_GB_NOVIE = {
   "novie.task.r.unclear": "Nobody can say how this ended. Look at the talk. If you try again, she may do it twice.",
   "novie.task.r.allowed": "What you allowed at {time} may already have run.",
   "novie.task.r.allowedOn": "What you allowed on {day} at {time} may already have run.",
+  "novie.task.r.helperGoesOn": "A helper she sent is still at it.",
   "novie.task.why.one_at_a_time": "Novie is on another task. Your words stay here until she is done.",
   "novie.task.why.not_kept": "It couldn’t be saved, so it wasn’t sent.",
 };

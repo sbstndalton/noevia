@@ -383,6 +383,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.unclear": "Niemand kan zeggen hoe dit afliep. Kijk in het gesprek. Als je het opnieuw probeert, doet ze het misschien twee keer.",
   "novie.task.r.allowed": "Wat je om {time} hebt toegestaan, is misschien al uitgevoerd.",
   "novie.task.r.allowedOn": "Wat je op {day} om {time} hebt toegestaan, is misschien al uitgevoerd.",
+  "novie.task.r.helperGoesOn": "Een helper die ze heeft gestuurd, is nog bezig.",
   "novie.task.why.one_at_a_time": "Novie is met een andere taak bezig. Je woorden blijven hier tot ze klaar is.",
   "novie.task.why.not_kept": "Het kon niet worden opgeslagen en is daarom niet verstuurd.",
 };

@@ -383,6 +383,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.unclear": "Ninguém sabe dizer como isto terminou. Veja a conversa. Se você tentar de novo, talvez ela faça duas vezes.",
   "novie.task.r.allowed": "O que você permitiu às {time} talvez já tenha sido executado.",
   "novie.task.r.allowedOn": "O que você permitiu em {day} às {time} talvez já tenha sido executado.",
+  "novie.task.r.helperGoesOn": "Um ajudante que ela enviou ainda trabalha nisso.",
   "novie.task.why.one_at_a_time": "A Novie está em outra tarefa. Suas palavras ficam aqui até ela terminar.",
   "novie.task.why.not_kept": "Não foi possível salvar, por isso não foi enviada.",
 };

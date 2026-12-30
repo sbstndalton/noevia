@@ -383,6 +383,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.unclear": "Ingen kan säga hur det här slutade. Titta i samtalet. Försöker du igen gör hon det kanske två gånger.",
   "novie.task.r.allowed": "Det du tillät kl. {time} kan redan ha körts.",
   "novie.task.r.allowedOn": "Det du tillät {day} kl. {time} kan redan ha körts.",
+  "novie.task.r.helperGoesOn": "En hjälpare som hon har skickat håller fortfarande på.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",
 };

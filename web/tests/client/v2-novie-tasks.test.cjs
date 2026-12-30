@@ -187,6 +187,15 @@ test('stopped after he had allowed something: it says since when that may have r
   });
 });
 
+test('stopped, and a helper she sent goes on: that is said beside "Stopped", together with what he had allowed, and not when nobody knows', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), at = Date.now(); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null;
+    assert.match(d.q('[data-task-stands]').textContent, /Stopped/); assert.equal(line(), 'A helper she sent is still at it.'); assert.ok(!d.q('[data-task-stop]')); assert.ok(!d.q('[data-task-chat-waits]'));
+    m.hers.is(TITLE, 'stopped', { why: 'helpers', allowed: at }); await look(d, tab); assert.match(line(), /^A helper she sent is still at it\. What you allowed at .+ may already have run\.$/); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); await look(d, tab); assert.ok(line()); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.equal(line(), null, 'out of reach nobody knows'); m.line.cut = null;
+    m.hers.is(TITLE, 'stopped'); await look(d, tab); assert.equal(line(), null); tab.close();
+  });
+});
+
 test('F: the line above every page leads to where she asks, and is not there on that very page', async () => {
   await withDom(server, {}, async (d) => {
     const { WaitingLine } = await d.ssr('/src/v2/components/WaitingLine.tsx'), { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), at = async (hash, asksIn) => { d.w.location.hash = hash; tellHer({ at: 'open', mood: 'awake', working: false, running: true, asleepOver: false, wrote: false, stop: null, asksUntil: Date.now() + 60_000, asksIn }); await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(WaitingLine, { only: 'hers' }))); await settle(d); return d.q('[data-waiting-line=hers]')?.getAttribute('href') ?? null; };
