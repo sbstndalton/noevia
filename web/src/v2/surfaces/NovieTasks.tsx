@@ -58,7 +58,7 @@ const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', help
 function helped(r: TaskRow, t: Translate, known: boolean): (string | false)[] {
   if (!r.helpers) return [known && r.why === 'helpers' && t('novie.task.r.helperGoesOn')];
   const { ended, left } = r.helpers;
-  return [ended > 0 && t.plural('novie.task.r.helpersEnded', ended), left === 0 ? ended !== 0 && t('novie.task.r.noHelperWorks') : known && (left === null ? t('novie.task.r.helpersUnknown') : t.plural('novie.task.r.helpersLeft', left))];
+  return [ended !== null && ended > 0 && t.plural('novie.task.r.helpersEnded', ended), left === 0 ? ended !== 0 && t('novie.task.r.noHelperWorks') : known && (left === null ? t('novie.task.r.helpersUnknown') : t.plural('novie.task.r.helpersLeft', left))];
 }
 /** Why it stands so, where there is more to say than the state. */
 export function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goes on right now. */ known = true): string | null {

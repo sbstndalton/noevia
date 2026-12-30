@@ -1365,6 +1365,10 @@ async fn an_old_count_hides_no_helper_after_the_next_stop() {
     door.set(json!({"counts": {"ended": 0, "left": 1}}));
     him.just("stop", &task).await;
     him.until_so(&task, "stopped", json!("helpers")).await;
+    // The count comes on a line of its own, maybe a moment after her answer.
+    while him.task(&task).await["helpers"].is_null() && first.elapsed() < Duration::from_millis(3800) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(first.elapsed() < Duration::from_millis(3800), "the old one has come already: nothing is proven");
     while first.elapsed() < Duration::from_millis(5000) {
         let now = him.task(&task).await;
