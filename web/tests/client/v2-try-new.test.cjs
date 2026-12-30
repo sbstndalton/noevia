@@ -1,6 +1,9 @@
 'use strict';
 // What isn't everybody's yet (data/try-new.ts, shell/TryNew.tsx): only for an account the server names, only once it is switched on here, each thing by itself. And the first of them, the row
 // "Our tasks" in her menu (shell/nav-tasks.ts, Rail.tsx). Made-up servers; no network.
+// The older agents' page behind the address has a panel that can be dragged wider.
+if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { Object.assign(this, { x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h }); } }; }
+if (!globalThis.ResizeObserver) { globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }; }
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
@@ -65,6 +68,7 @@ async function app({ flags = HERS, store = {}, phone = true }, fn) {
   };
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
+    d.w.DOMRect = globalThis.DOMRect; d.w.ResizeObserver = globalThis.ResizeObserver;
     put(d, store); (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name], E = d.React.createElement;
     const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
