@@ -1,0 +1,301 @@
+/* Settings in the next front end (html[data-front="next"]).
+ * Works directly inside next/side's full-height frosted Settings pane beside the 236 px side bar
+ * (desktop geometry & backdrop blur live in tokens.css under next/side) and supports headless
+ * rendering via NextSettingsSection (SIDE-ROOMS-CONTRACT.md).
+ * Account, passkey and two-step (MFA) sections get COLOURS ONLY — no change of order, words, sizing or logic.
+ * Today's app never loads this file; every rule stands under html[data-front="next"].
+ */
+
+/* ── Settings header inside the frosted pane (geometry stays owned by tokens.css / next/side) ─ */
+html[data-front="next"] [data-settings-modal] > div:first-of-type {
+  border-bottom: 1px solid var(--nx-line);
+}
+html[data-front="next"] [data-settings-modal] [data-slot="dialog-title"] {
+  font-family: var(--nx-font-display);
+  font-size: 1.1875rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-settings-modal] [data-settings-engine],
+html[data-front="next"] [data-settings-modal] [data-settings-back] {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-settings-modal] [data-settings-engine]:hover,
+html[data-front="next"] [data-settings-modal] [data-settings-back]:hover {
+  background: var(--nx-on-pane);
+  color: var(--text);
+}
+
+/* ── Page frame (desktop pane, phone full-page Settings over dots, and headless side-bar host) ── */
+html[data-front="next"] [data-settings-page] {
+  max-width: min(100%, 1040px);
+  padding-inline: max(16px, env(safe-area-inset-left, 0px));
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-settings-page] {
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 20px 32px;
+    padding: 20px 24px 28px;
+  }
+  html[data-front="next"] [data-settings-page].settings-headless {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: min(100%, 760px);
+  }
+}
+html[data-front="next"] .nxm-ground [data-settings-page] {
+  padding-top: 8px;
+}
+
+/* Search field */
+html[data-front="next"] [data-settings-page] [data-settings-search] {
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-size: 1rem;
+}
+html[data-front="next"] [data-settings-page] [data-settings-search]:focus-visible {
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] [data-settings-page] [data-settings-search]::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+html[data-front="next"] [data-settings-page] [data-settings-search-results] {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+html[data-front="next"] [data-settings-page] [data-settings-search-results] > button {
+  min-height: var(--tap);
+  border-color: var(--nx-line);
+}
+
+/* ── Fallback internal sidebar & phone 6-group list (when not hosted headless by next/side) ─── */
+html[data-front="next"] [data-settings-page] .snav .grp {
+  color: var(--nx-group-meta);
+  font-size: 0.8125rem;
+}
+html[data-front="next"] [data-settings-page] .snav button {
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  color: var(--text-muted);
+  transition: background-color var(--nx-dur-chip), color var(--nx-dur-chip);
+}
+html[data-front="next"] [data-settings-page] .snav button:hover {
+  background: var(--nx-on);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] .snav button[aria-current="page"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-weight: 600;
+}
+html[data-front="next"] [data-settings-page] .snav-list .snav-group {
+  overflow: hidden;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+html[data-front="next"] [data-settings-page] .snav-list .snav-group > button {
+  border-radius: var(--nx-radius-chip);
+  padding: 12px 10px;
+}
+html[data-front="next"] [data-settings-page] .snav-list .snav-group > button + button {
+  border-top: 1px solid var(--nx-line);
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+/* ── Section body & typography ───────────────────────────────────────────────────────────────── */
+html[data-front="next"] [data-settings-page] .sbody h1 {
+  font-family: var(--nx-font-display);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+@media (max-height: 620px) {
+  html[data-front="next"] [data-settings-page] .sbody h1 {
+    font-size: 1.625rem;
+  }
+}
+html[data-front="next"] [data-settings-page] .sbody :is(.h2, h2, h3) {
+  font-family: var(--nx-font-display);
+  font-weight: 600;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-settings-page] .sbody-only > div > [data-settings-section] + [data-settings-section] {
+  border-top: 1px solid var(--nx-line);
+}
+
+/* ── Account, passkey and two-step sections: COLOURS ONLY (no layout, size, order or radius change) ── */
+html[data-front="next"] [data-settings-page] :is([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.bg-surface, [data-slot="card"]) {
+  background: var(--nx-card);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] :is([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea) {
+  background: var(--nx-on);
+  color: var(--text);
+}
+
+/* ── Non-account Settings sections (Diary, Novie, Engine, Privacy, Backups, Members, Tokens, Web address, Constitution, Data, Archive, About, etc.) ── */
+html[data-front="next"] [data-settings-page] :is(.seg, .ap-mode) {
+  padding: 3px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] :is(.seg, .ap-mode) button {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-settings-page] :is(.seg, .ap-mode) button:is([aria-checked="true"], [aria-pressed="true"]) {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  html[data-front="next"] [data-settings-page] :is(.seg, .ap-mode) button {
+    min-height: var(--tap);
+  }
+}
+
+html[data-front="next"] [data-settings-page] .ap-groups > section {
+  border-bottom-color: var(--nx-line);
+}
+html[data-front="next"] [data-settings-page] .ap h3 > button {
+  min-height: 52px;
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] [data-settings-page] .ap [aria-expanded="true"] {
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] .swatch > i,
+html[data-front="next"] [data-settings-page] .ap-three > button > i {
+  border-color: var(--nx-line);
+  border-radius: var(--nx-radius-card);
+}
+
+/* Cards, rows, code/key outputs, hairlines and status banners inside non-account panes. */
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.bg-surface, [data-slot="card"]) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(button.bg-surface:hover, a.bg-surface:hover) {
+  background: var(--nx-on2);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(section.bg-brand\/10, div.bg-warning\/10, p.bg-warning\/10, div.bg-danger\/10) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface > button {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface > button[aria-checked="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+@media (pointer: coarse) {
+  html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) [role="radiogroup"].bg-surface > button {
+    min-height: var(--tap);
+  }
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) kbd[data-keys] {
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.border-border, .border-t) {
+  border-color: var(--nx-line);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(output, pre) {
+  border: 0;
+  border-radius: var(--nx-radius-code);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(.bg-field, .bg-elevated) {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea) {
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea):focus-visible {
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button:not([role="switch"], [role="radio"], [role="checkbox"], .bg-surface) {
+  border-radius: var(--nx-radius-chip);
+}
+@media (pointer: coarse), (max-width: 767px) {
+  html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button:not([role="switch"]) {
+    min-height: var(--tap);
+  }
+}
+
+/* ── Reduced motion & high contrast ──────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] [data-settings-page] .snav button {
+    transition: none;
+  }
+}
+html[data-front="next"][data-motion="reduce"] [data-settings-page] .snav button {
+  transition: none;
+}
+@media (forced-colors: active) {
+  html[data-front="next"] [data-settings-page] :is(.snav-list .snav-group, .seg, .ap-mode, [data-settings-search], [role="radiogroup"].bg-surface, kbd[data-keys], output, pre) {
+    background-color: Canvas;
+    background-image: none;
+    box-shadow: none;
+  }
+}

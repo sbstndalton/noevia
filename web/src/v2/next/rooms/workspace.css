@@ -1,0 +1,239 @@
+/* Projects, Spaces and Assistants (inside each room) in the next front end (html[data-front="next"]).
+ * Their sky-and-dots ground and large titles come from NextGround and menu.css; this file styles what is INSIDE them.
+ * Our Models page is intentionally NOT restyled here (per REPLACE.md — T3's model picker/pages replace it).
+ * Today's app never loads this file; every rule stands under html[data-front="next"].
+ */
+
+/* ── Shared workspace chrome inside NextGround (Projects, Spaces, Assistants) ────────────────── */
+html[data-front="next"] .nxm-ground [data-column="page"] :is(h2, h3) {
+  font-family: var(--nx-font-display);
+  font-weight: 600;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .text-fg-muted {
+  text-shadow: var(--nx-text-glow);
+}
+
+/* Search bars, sort selects, textareas and text inputs inside Projects / Spaces / Assistants. */
+html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field, [data-projects-sort], #space-page-title) {
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] #space-page-title {
+  font-family: var(--nx-font-display);
+  font-weight: 600;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field:focus-within, [data-projects-sort]:focus-visible, #space-page-title:focus-visible) {
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] label.bg-field input {
+  color: var(--text);
+  font-size: 1rem;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] label.bg-field input::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+
+/* Project Instructions, Memory, Skills code blocks, linked folders and Space page editor surfaces. */
+html[data-front="next"] .nxm-ground [data-column="page"] :is(textarea.bg-field, div.bg-field, pre.bg-bg, p.bg-bg) {
+  border: 0;
+  border-radius: var(--nx-radius-code);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] textarea.bg-field:focus-visible {
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-project-linked-folders] li {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .border-t) {
+  border-color: var(--nx-line);
+}
+
+/* Composer inside a project or an assistant: calm glass surface. */
+html[data-front="next"] .nxm-ground [data-column="page"] .composer {
+  padding: 7px 10px 8px;
+  border: 0;
+  border-radius: var(--nx-radius-pane);
+  background: var(--nx-pane);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .composer:focus-within {
+  box-shadow: var(--nx-focus-ring), var(--nx-drop);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .composer > textarea {
+  min-height: var(--tap);
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .composer > textarea::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .composer :is(.icon-btn, .chip-btn) {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .composer .icon-btn {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .composer .send {
+  width: var(--tap);
+  height: var(--tap);
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+}
+
+/* Cards, notices, sync notes and list rows inside Projects / Spaces / Assistants. */
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.bg-surface, [data-slot="card"], [data-testid="source-sync-note"]) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .pcard {
+  transition: transform var(--nx-dur-chip), background-color var(--nx-dur-chip);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] .pcard:hover {
+  background: var(--nx-on2);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-project-chat-row] {
+  min-height: var(--tap);
+  padding-inline: 12px;
+  border-top: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-project-chat-row]:hover {
+  background: var(--nx-on);
+}
+
+/* Inside a Space: page list rows and write/preview segmented switch. */
+html[data-front="next"] .nxm-ground [data-column="page"] ul > li > button.bg-surface {
+  min-height: var(--tap);
+  padding: 12px 14px;
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] ul > li > button.bg-surface:hover {
+  background: var(--nx-on2);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) > button {
+  min-height: 40px;
+  padding-inline: 16px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) > button[aria-pressed="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  html[data-front="next"] .nxm-ground [data-column="page"] [role="group"]:has(> button[aria-pressed]) > button {
+    min-height: var(--tap);
+  }
+}
+
+/* Inside a Project: drag-drop target, image thumbnails and skill accordion rows. */
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="card"][data-drop="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-focus-ring), var(--nx-drop);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="card"] img.bg-field {
+  border-radius: var(--nx-radius-seg);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-skill] > div > button {
+  padding-inline: 8px;
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-skill] > div > button:hover {
+  background: var(--nx-on);
+}
+
+/* Inside an Assistant: live run panel (interrupt approval cards keep their warning contrast untouched). */
+html[data-front="next"] .nxm-ground [data-testid="specialist-run"] {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+html[data-front="next"] .nxm-ground [data-testid="specialist-run"] > .self-end {
+  border: 0;
+  border-radius: var(--nx-radius-bubble);
+  background: var(--nx-me);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-testid="specialist-run"] ul a {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+}
+
+/* Touch targets on phone and coarse pointers. */
+@media (pointer: coarse), (max-width: 767px) {
+  html[data-front="next"] .nxm-ground [data-column="page"] :is(button, a[href]) {
+    min-height: var(--tap);
+  }
+}
+
+/* ── Reduced motion & high contrast ──────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] .nxm-ground [data-column="page"] .pcard {
+    transition: none;
+  }
+  html[data-front="next"] .nxm-ground [data-column="page"] .pcard:active {
+    transform: none;
+  }
+}
+html[data-front="next"][data-motion="reduce"] .nxm-ground [data-column="page"] .pcard {
+  transition: none;
+}
+html[data-front="next"][data-motion="reduce"] .nxm-ground [data-column="page"] .pcard:active {
+  transform: none;
+}
+@media (forced-colors: active) {
+  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], textarea.bg-field, div.bg-field, pre.bg-bg, [role="group"]:has(> button[aria-pressed])) {
+    background-color: Canvas;
+    background-image: none;
+    box-shadow: none;
+  }
+}
