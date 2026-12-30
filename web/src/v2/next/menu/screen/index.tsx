@@ -53,7 +53,7 @@ function ScreenUnderOpen({ tab: given, userId }: { tab?: NovieTab; userId: strin
     ? tasksState.list.rows.find((r) => r.state === 'working') ?? null
     : null;
   const recent = state.lines
-    .filter((l): l is Extract<Line, { kind: 'said' }> => l.kind === 'said' && !!l.text.trim())
+    .filter((l): l is Extract<Line, { kind: 'said' }> => l.kind === 'said' && !l.cut && l.result !== 'failed' && !!l.text.trim())
     .slice(-4);
   if (!working && !recent.length) return null;
   return (

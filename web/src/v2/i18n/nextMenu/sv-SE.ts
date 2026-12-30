@@ -16,6 +16,8 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.title": "Sök",
   "nextMenu.search.subtitle": "Chattar, projekt, filer, platser och inställningar.",
   "nextMenu.search.subtitleWithTasks": "Uppgifter, chattar, projekt, filer, platser och inställningar.",
+  "nextMenu.search.subtitleWithMade": "Chattar, projekt, filer, det hon gjorde, platser och inställningar.",
+  "nextMenu.search.subtitleWithTasksAndMade": "Uppgifter, chattar, projekt, filer, det hon gjorde, platser och inställningar.",
   "nextMenu.search.placeholder": "Sök i Noevia",
   "nextMenu.search.neverDiary": "Aldrig dagboken.",
   "nextMenu.search.moreTasks.one": "1 uppgift till",

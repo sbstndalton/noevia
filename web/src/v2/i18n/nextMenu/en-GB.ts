@@ -15,6 +15,8 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.search.title": "Search",
   "nextMenu.search.subtitle": "Chats, projects, files, places and settings.",
   "nextMenu.search.subtitleWithTasks": "Tasks, chats, projects, files, places and settings.",
+  "nextMenu.search.subtitleWithMade": "Chats, projects, files, what she made, places and settings.",
+  "nextMenu.search.subtitleWithTasksAndMade": "Tasks, chats, projects, files, what she made, places and settings.",
   "nextMenu.search.placeholder": "Search Noevia",
   "nextMenu.search.neverDiary": "Never the Diary.",
   "nextMenu.search.moreTasks.one": "1 more task",

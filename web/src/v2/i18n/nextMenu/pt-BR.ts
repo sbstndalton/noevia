@@ -16,6 +16,8 @@ export const PT_BR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.title": "Buscar",
   "nextMenu.search.subtitle": "Conversas, projetos, arquivos, lugares e configurações.",
   "nextMenu.search.subtitleWithTasks": "Tarefas, conversas, projetos, arquivos, lugares e configurações.",
+  "nextMenu.search.subtitleWithMade": "Conversas, projetos, arquivos, o que ela fez, lugares e configurações.",
+  "nextMenu.search.subtitleWithTasksAndMade": "Tarefas, conversas, projetos, arquivos, o que ela fez, lugares e configurações.",
   "nextMenu.search.placeholder": "Buscar no Noevia",
   "nextMenu.search.neverDiary": "Nunca o Diário.",
   "nextMenu.search.moreTasks.one": "1 tarefa a mais",

@@ -239,7 +239,7 @@ html[data-front="next"] .nxt-one .nk-entry[data-who="him"] {
   max-width: 100%;
 }
 /* No visible "You" label above his bubble; the article's aria-label keeps who spoke and when for screen readers. */
-html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-whose { display: none; }
+html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-whose[aria-hidden] { display: none; }
 html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words {
   width: fit-content;
   max-width: 82%;

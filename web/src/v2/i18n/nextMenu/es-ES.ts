@@ -16,6 +16,8 @@ export const ES_ES_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.title": "Buscar",
   "nextMenu.search.subtitle": "Chats, proyectos, archivos, lugares y ajustes.",
   "nextMenu.search.subtitleWithTasks": "Tareas, chats, proyectos, archivos, lugares y ajustes.",
+  "nextMenu.search.subtitleWithMade": "Chats, proyectos, archivos, lo que hizo, lugares y ajustes.",
+  "nextMenu.search.subtitleWithTasksAndMade": "Tareas, chats, proyectos, archivos, lo que hizo, lugares y ajustes.",
   "nextMenu.search.placeholder": "Buscar en Noevia",
   "nextMenu.search.neverDiary": "Nunca el Diario.",
   "nextMenu.search.moreTasks.one": "1 tarea más",

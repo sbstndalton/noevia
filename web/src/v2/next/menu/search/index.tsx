@@ -306,7 +306,7 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
       <div className="nx-page" data-next-page="search">
         <h1 className="nx-title">{t('nextMenu.search.title')}</h1>
         <p className="nx-subtitle" data-next-search-never-diary="">
-          {t(hasTasks ? 'nextMenu.search.subtitleWithTasks' : 'nextMenu.search.subtitle')} {t('nextMenu.search.neverDiary')}
+          {t(hasTasks && hasMade ? 'nextMenu.search.subtitleWithTasksAndMade' : hasTasks ? 'nextMenu.search.subtitleWithTasks' : hasMade ? 'nextMenu.search.subtitleWithMade' : 'nextMenu.search.subtitle')} {t('nextMenu.search.neverDiary')}
         </p>
 
         <div className="nxm-find">

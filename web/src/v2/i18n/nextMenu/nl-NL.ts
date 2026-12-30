@@ -16,6 +16,8 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.title": "Zoeken",
   "nextMenu.search.subtitle": "Chats, projecten, bestanden, plekken en instellingen.",
   "nextMenu.search.subtitleWithTasks": "Taken, chats, projecten, bestanden, plekken en instellingen.",
+  "nextMenu.search.subtitleWithMade": "Chats, projecten, bestanden, wat ze heeft gemaakt, plekken en instellingen.",
+  "nextMenu.search.subtitleWithTasksAndMade": "Taken, chats, projecten, bestanden, wat ze heeft gemaakt, plekken en instellingen.",
   "nextMenu.search.placeholder": "Zoek in Noevia",
   "nextMenu.search.neverDiary": "Nooit het dagboek.",
   "nextMenu.search.moreTasks.one": "1 taak meer",

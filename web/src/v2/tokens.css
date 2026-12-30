@@ -3513,7 +3513,7 @@ html[data-front="next"] .ap-three > button > i.glass-mini[data-t="more"] > em { 
 html[data-front="next"] .ap-three > button > i.glass-mini[data-t="off"] > em { background: var(--elevated); box-shadow: var(--nx-edge); }
 /* Upgrade flat surface boxes across /next pages (Models, Code, Things, Novie notices, Settings rows) to the active theme's tinted glass. */
 @media not (forced-colors: active) {
-  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) :is(.nt-told, .nt-heard, .nt-queue li, .nt-made-words, .nt-thing-card, .nt-thing-unknown, .nt-quote, .mh-hero, .mh-act, [data-settings-section] .bg-surface) {
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) :is(.nt-told, .nt-heard, .nt-queue li, .nt-made-words, .nt-thing-card:not([data-open]), .nt-thing-unknown, .nt-quote, .mh-hero, .mh-act, [data-settings-section] .bg-surface) {
     background: var(--nx-card);
     box-shadow: var(--nx-edge), var(--nx-drop);
     border-color: transparent;

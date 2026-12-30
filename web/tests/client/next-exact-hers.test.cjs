@@ -199,6 +199,8 @@ test('her screen: ScreenUnder shows working task and last talk lines only when u
         { kind: 'said', id: 'm2', who: 'novie', at: '2026-12-30T10:02:00Z', text: 'Line two', cut: false, pictures: 0 },
         { kind: 'said', id: 'm3', who: 'him', at: '2026-12-30T10:03:00Z', text: 'Line three', cut: false, pictures: 0 },
         { kind: 'said', id: 'm4', who: 'novie', at: '2026-12-30T10:04:00Z', text: 'Line four', cut: false, pictures: 0 },
+        { kind: 'said', id: 'm5', who: 'novie', at: '2026-12-30T10:05:00Z', text: 'Cut reply', cut: true, pictures: 0 },
+        { kind: 'said', id: 'm6', who: 'novie', at: '2026-12-30T10:06:00Z', text: 'Failed reply', cut: false, pictures: 0, result: 'failed' },
       ];
       const openTab = makeTab('open', lines, {
         list: {

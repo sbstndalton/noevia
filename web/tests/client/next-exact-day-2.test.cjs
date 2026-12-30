@@ -119,3 +119,11 @@ test('task question action row resets margin with /next specificity', () => {
   assert.match(css, /html\[data-front="next"\] \.nxt-ask \.nx-ask-acts \.nx-actions\s*\{\s*margin:\s*0;\s*\}/);
   assert.doesNotMatch(css, /\.nxt-ask \.nx-acts\b/);
 });
+
+test('shortened message of his keeps its truncation note visible', () => {
+  const css = read('src/v2/next/tasks/next-tasks.css');
+  assert.match(css, /\.nk-entry\[data-who="him"\] > \.nk-whose\[aria-hidden\]\s*\{\s*display:\s*none;\s*\}/);
+  assert.doesNotMatch(css, /\.nk-entry\[data-who="him"\] > \.nk-whose\s*\{/);
+  const tokens = read('src/v2/tokens.css');
+  assert.match(tokens, /\.nt-thing-card:not\(\[data-open\]\)/);
+});

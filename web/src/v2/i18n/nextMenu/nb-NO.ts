@@ -16,6 +16,8 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.title": "Søk",
   "nextMenu.search.subtitle": "Samtaler, prosjekter, filer, steder og innstillinger.",
   "nextMenu.search.subtitleWithTasks": "Oppgaver, samtaler, prosjekter, filer, steder og innstillinger.",
+  "nextMenu.search.subtitleWithMade": "Samtaler, prosjekter, filer, det hun lagde, steder og innstillinger.",
+  "nextMenu.search.subtitleWithTasksAndMade": "Oppgaver, samtaler, prosjekter, filer, det hun lagde, steder og innstillinger.",
   "nextMenu.search.placeholder": "Søk i Noevia",
   "nextMenu.search.neverDiary": "Aldri dagboken.",
   "nextMenu.search.moreTasks.one": "1 oppgave til",
