@@ -5,6 +5,8 @@ import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { EMBEDDED, NO_APPS_UP, probeAll, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { MenuButton } from './MenuButton';
+import { useNovieHome } from './novie-home';
+import { goPath } from './routes';
 import { ShellContext } from './shell-context';
 import { useT } from '../i18n';
 import '../i18n/shell';
@@ -28,7 +30,7 @@ export function useWorkspaceHealth(
   const offeredKey = offered === undefined ? '*' : offered === null ? '?' : offered.join(',');
   useEffect(() => {
     if (offeredKey === '?') return undefined;
-    if (offeredKey === '') { setHealth((was) => (EMBEDDED.some((w) => was[w.id]) ? NO_APPS_UP : was)); setSettled(true); return undefined; }
+    if (offeredKey === '') { setHealth((was) => (EMBEDDED.some((w) => was[w.id]) || was.noPage ? NO_APPS_UP : was)); setSettled(true); return undefined; }
     let alive = true;
     let running = false;
     let timer: number | undefined;
@@ -41,7 +43,7 @@ export function useWorkspaceHealth(
       try {
         const next = await probeRef.current(offeredRef.current ?? undefined);
         if (!alive) return;
-        setHealth((was) => (EMBEDDED.every((w) => Boolean(was[w.id]) === Boolean(next[w.id])) ? was : next));
+        setHealth((was) => (EMBEDDED.every((w) => Boolean(was[w.id]) === Boolean(next[w.id])) && was.noPage === next.noPage ? was : next));
         setSettled(true);
       } finally {
         running = false;
@@ -127,6 +129,7 @@ function formatSize(bytes: number): string {
 
 function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   const t = useT();
+  const novie = useNovieHome().on;
   // On a phone its own caption line is the bar as well: a second bar over it would take the page's room on a phone held sideways.
   const isMobile = useContext(ShellContext)?.isMobile === true;
   const [meta, setMeta] = useState<SnapshotMeta | null>(null);
@@ -233,6 +236,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           <p className="mt-1.5 text-sm leading-relaxed text-fg-muted">
             {t(state === 'missing' ? 'shell.workspaces.noviesPlace.empty' : 'shell.workspaces.noviesPlace.invalid')}
           </p>
+          {novie && <Button variant="secondary" size="sm" className="mt-4 pointer-coarse:min-h-touch" data-novies-place-back="" onClick={() => goPath('agents')}>{t('rail.hers.talk')}</Button>}
         </div>
       </div>
     </>);

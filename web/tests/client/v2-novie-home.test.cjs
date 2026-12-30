@@ -14,7 +14,7 @@ const SUMMARY = { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished
 const refuse = (code, status) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
 
 /** The whole app. `flags`: the server's switches (a promise: it has not answered yet); `she`: what her door says. */
-async function app({ flags = { agents: true, novieTab: true }, phone = true, hash = '', store = {}, she = {}, sees, agentsSaid = false }, fn) {
+async function app({ flags = { agents: true, novieTab: true }, phone = true, hash = '', store = {}, she = {}, sees, agentsSaid = false, pageState = 'ok' }, fn) {
   const status = { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, ...she };
   const handler = (p) => {
     if (sees) { const own = sees(p); if (own !== undefined) return own; }
@@ -26,7 +26,8 @@ async function app({ flags = { agents: true, novieTab: true }, phone = true, has
     if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
     if (p === '/api/channels') return { channels: [{ id: 'ch1', name: 'garden' }] };
     if (p.startsWith('/api/code/active')) return { tasks: [], total: 0 };
-    if (p === '/app/novies-place/') return { ok: true };
+    if (p === '/app/novies-place/') return new Response('<title>x</title>', { status: 200, headers: { 'x-noevia-workspace': 'novies-place', 'x-noevia-snapshot-state': pageState } });
+    if (p === '/app/novies-place/meta') return { state: pageState };
     if (p === '/api/novie-tab/status') return status.unlocked ? status : { unlocked: false };
     if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: soon(), who: 'him', text: 'Hello', cut: false, pictures: 0 }, { message: 'm2', at: soon(), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
     return undefined;
@@ -160,15 +161,18 @@ test('until the server has answered nothing is hers and the old page is not draw
   });
 });
 
-test('her menu holds what is hers and one way to the old tasks; Make is in Chat\'s menu; no agent, run or workflow in it', async () => {
-  await app({ flags: { agents: true, novieTab: true } }, async (d) => {
+test('her menu holds what is hers and nothing of the old agents; Make is in Chat\'s menu; no agent, run or workflow in it', async () => {
+  await app({ flags: { agents: true, novieTab: true, workspaceNoviesPlace: true, workspaceNovieComputer: true } }, async (d) => {
     await d.waitFor(() => d.q('main [data-menu-button]'), { what: 'the menu button' });
     await d.click(d.q('main [data-menu-button]'));
     await d.waitFor(() => d.q('[data-phone-menu] [data-rail-list]'), { what: 'the menu' });
     await d.settle(300);
     const menu = d.q('[data-phone-menu]').textContent;
-    for (const word of ['Our talk', 'Earlier tasks', 'Stop earlier tasks']) assert.match(menu, new RegExp(word));
-    assert.doesNotMatch(menu, /agent|workflow|\bruns?\b|Make/i);
+    for (const word of ['Our talk', 'Stop earlier tasks']) assert.match(menu, new RegExp(word));
+    assert.equal(!!d.byText('[data-phone-menu] [data-rail-list] button', 'Earlier tasks'), false, 'they are not hers');
+    await d.waitFor(() => d.byText('[data-phone-menu] button', "Novie's Place"), { what: 'her page, which is there' });
+    const at = ['Our talk', "Novie's computer", "Novie's Place"].map((w) => d.q('[data-phone-menu]').textContent.indexOf(w)); assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], `Error, the talk, her computer, and then the rest: ${at} in ${d.q('[data-phone-menu]').textContent}`);
+    assert.equal(menu.match(/agent|workflow|\bruns?\b|Make/i), null, `Error, a word that has no place there, in ${menu}`);
     await d.click(d.q('[data-menu-close]'));
     await d.click(d.q('[data-phone-tab="classic"]'));
     await d.settle(300);
@@ -541,4 +545,41 @@ test('the moment itself: once per load, on her page, ended by another page, the 
   await at('#/agents', ({ o, view }) => { o.takeOpening(); view('hidden'); view('visible'); assert.equal(o.stillOpening(), false); });
   await at('#/agents', ({ o, focus }) => { o.takeOpening(); focus(false); assert.equal(o.stillOpening(), false); });
   await at('#/agents', ({ o, wait }) => { o.takeOpening(); wait(31_000); assert.equal(o.stillOpening(), false); });
+});
+
+test("without a page of hers there is no entry to it, in no menu and not in the list of apps; an old link says so, with the way back", async () => {
+  const flags = { agents: true, novieTab: true, workspaceNoviesPlace: true, workspaceNovieComputer: true };
+  for (const phone of [true, false]) for (const pageState of ['missing', 'moonlit']) await app({ flags, phone, pageState }, async (d) => {
+    if (phone) { await d.waitFor(() => d.q('main [data-menu-button]')); await d.click(d.q('main [data-menu-button]')); }
+    await d.waitFor(() => d.byText('button', "Novie's computer"), { what: 'her computer' }); await d.settle(300);
+    assert.doesNotMatch(d.text(), /Novie's Place/, `${phone} ${pageState}`);
+  });
+  // Without the Agents tab the apps stand in Settings.
+  for (const pageState of ['ok', 'missing']) await app({ flags: { workspaceNoviesPlace: true, workspaceNovieComputer: true }, pageState, hash: '#/settings' }, async (d) => {
+    await d.waitFor(() => d.q('[data-phone-link="novie-computer"]'), { what: 'the apps in Settings' }); await d.settle(200);
+    assert.equal(!!d.q('[data-phone-link="novies-place"]'), pageState === 'ok', pageState);
+  });
+  await app({ flags, pageState: 'missing', hash: '#/workspace/novies-place' }, async (d) => {
+    await d.waitFor(() => d.q('[data-snapshot-state="missing"]'), { what: 'its own place' });
+    assert.match(d.text(), /There is no page of hers here yet\./); assert.equal(d.w.location.hash, '#/workspace/novies-place');
+    await d.click(d.q('[data-novies-place-back]')); assert.equal(d.w.location.hash, '#/agents');
+  });
+});
+
+test('a page of hers that can not be shown keeps its entry, and her place says so', async () => {
+  const flags = { agents: true, novieTab: true, workspaceNoviesPlace: true, workspaceNovieComputer: true };
+  await app({ flags, phone: false, pageState: 'invalid' }, async (d) => {
+    await d.click(await d.waitFor(() => d.byText('button', "Novie's Place"), { what: 'the entry' }));
+    await d.waitFor(() => d.q('[data-snapshot-state="invalid"]'), { what: 'her place' }); assert.match(d.text(), /Her newest page can’t be shown safely\./); assert.ok(d.q('[data-novies-place-back]'));
+  });
+});
+
+test('her first page brings the entry without a reload', async () => {
+  let state = 'missing';
+  const sees = (p) => (p === '/app/novies-place/' ? new Response('', { status: 200, headers: { 'x-noevia-workspace': 'novies-place', 'x-noevia-snapshot-state': state } }) : undefined);
+  await app({ flags: { agents: true, novieTab: true, workspaceNoviesPlace: true, workspaceNovieComputer: true }, phone: false, sees }, async (d) => {
+    await d.waitFor(() => d.byText('button', "Novie's computer")); assert.doesNotMatch(d.text(), /Novie's Place/);
+    state = 'ok'; await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); });
+    await d.waitFor(() => d.byText('button', "Novie's Place"), { what: 'the entry' });
+  });
 });
