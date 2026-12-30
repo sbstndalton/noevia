@@ -60,7 +60,7 @@ async function one(browser, name, how, run) {
     await cdp.send('WebAuthn.enable');
     const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
     await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
-    await page.goto(`${base}/#/agents`);
+    await page.goto(`${base}/ui-next.html#/agents`);
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
     if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 });
@@ -82,7 +82,7 @@ const WORDS = 'The fern needs a bigger pot and the lemon tree wants more light t
 
 const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how, async ({ page, say, shot }) => {
   const box = page.locator('[data-novie-box]'), type = async (t) => { await page.keyboard.insertText(t); await page.waitForTimeout(16); };
-  await box.click(); let s = await look(page); const low = s.low; check(!s.tall && !s.below && s.lines <= (how.letters ? 2.1 /* what stands in it until he writes */ : 1.1), `${name}: empty: one line, the buttons beside it`, JSON.stringify(s));
+  await box.click(); let s = await look(page); const low = s.low; /* on a narrow phone, and in German on every one, the row has no room for a few words beside the buttons (next/chat/chat.css) */ check(!s.tall && (!s.below || how.w <= 320 || (how.w < 400 && /-de/.test(name))) && s.lines <= (how.letters ? 2.1 /* what stands in it until he writes */ : 1.1), `${name}: empty: one line, the buttons beside it`, JSON.stringify(s));
   // Letter by letter over the edge and back.
   let changes = 0, moved = 0, was = false; for (const c of WORDS.slice(0, how.w > 600 ? 100 : 60) + (how.w > 1000 ? WORDS : '')) { await type(c); s = await look(page); if (s.tall !== was) changes += 1; was = s.tall; if (Math.abs(s.low - low) > 1) moved += 1; if (s.tall !== (s.whole && s.below)) moved += 100; }
   check(changes === 1 && s.tall && s.whole && s.below, `${name}: a second line: once, to the whole width with the buttons below`, JSON.stringify({ changes, ...s })); check(moved === 0, `${name}: the lower edge never moves while he types`, String(moved)); check(!s.cut && !s.small && s.out <= 0, `${name}: no button cut, small or outside`, JSON.stringify(s)); await shot('1-two-lines');

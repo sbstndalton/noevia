@@ -11,12 +11,13 @@
 //!   state. When nobody saw the end (the line broke, the app restarted), it is "checking" until her door has said what
 //!   became of that very message ([`settle`]). Nothing is guessed, and nothing is sent to find out.
 //! - Asking her door takes his unlock, which is stored nowhere. So checking waits until he opens her page.
-//! - Kept: his words, the state, the runs, the times, her question with its choices, his answers and the first
-//!   [`RESULT`] letters of what she said. Once her door doesn't say for sure that the Diary was not touched, only his
-//!   first words, the state, the runs and the times stay, for the whole task. The rest is in memory ([`Live`]) and gone
-//!   with a restart.
+//! - Kept: his first words, the state, the runs and the times. Her question with its choices, his answers and what she
+//!   said are in memory ([`Live`]) and gone with a restart; then they are read from her talk again ([`remember`]). They
+//!   would be in the file only if her door vouched that nothing of the Diary can be in that talk ([`VOUCHED`]).
 
-use super::door::{self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words};
+use super::door::{
+    self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words,
+};
 use super::{body_of, is_uuid, need, only, place, too_many, Settings};
 use crate::{egress, identity, reply};
 use axum::body::Body;
@@ -52,11 +53,20 @@ const AGAIN: Duration = Duration::from_secs(5);
 const LATER_MS: i64 = 10 * 60_000;
 /// So long her door surely knows a number it once got. After that "not found" says nothing.
 const KNOWN_MS: i64 = 40 * 3_600_000;
+/// And so long one may still be on its way to it: before that "never came" is believed of nothing.
+const COMES_MS: i64 = 60_000;
+
+/// Whether her door vouches that nothing of the Diary can be in a task's talk. None does: its `diary: false` knows only
+/// what was opened in that talk, and her own memory may bring lines of Our talk into it (Dec 30, 2026). So every task
+/// counts as touched from its first moment. A word of the door's own for this isn't agreed yet; until then it is no.
+///
+/// ONLY SECURITY'S WORD FLIPS THIS, and not before they have checked that new word at her door themselves.
+const VOUCHED: bool = false;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('working','needs_you','ready','checking','unclear','failed','stopped','done')),
+  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
   why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
   touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
   since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -123,10 +133,7 @@ pub fn read(text: &str, cut: bool, his: &[String]) -> Said {
         return plain();
     }
     let lines: Vec<&str> = text.trim_end().lines().collect();
-    let mut marked = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.contains(MARK));
+    let mut marked = lines.iter().enumerate().filter(|(_, l)| l.contains(MARK));
     let (Some((at, line)), None) = (marked.next(), marked.next()) else {
         return plain();
     };
@@ -203,6 +210,8 @@ struct Live {
     words: HashMap<i64, String>,
     /// The command she wants to run, as her door sent it.
     card: Option<Card>,
+    /// The message whose answer was looked for in her talk again. Once is enough: what isn't there now won't come.
+    looked: Option<i64>,
 }
 
 /// The tasks, and what only this process knows about them.
@@ -243,9 +252,11 @@ struct Task {
     run: Option<String>,
     words: Option<String>,
     sent_at: i64,
+    /// When he last allowed a command in this very message's run.
+    allowed: Option<i64>,
 }
 
-const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at \
+const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at,u.allowed \
  FROM tasks t JOIN turns u ON u.task_id=t.id AND u.n=(SELECT max(n) FROM turns WHERE task_id=t.id) WHERE t.user_id=?1";
 
 fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
@@ -271,14 +282,19 @@ fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
         run: r.get(15)?,
         words: r.get(16)?,
         sent_at: r.get(17)?,
+        allowed: r.get(18)?,
     })
 }
 
 impl Task {
     /// She has it, or may have it.
     fn with_her(&self) -> bool {
-        matches!(self.state.as_str(), "working" | "checking")
+        matches!(self.state.as_str(), "waiting" | "working" | "checking")
             || (self.state == "needs_you" && self.why.as_deref() == Some("approval"))
+    }
+    /// Her own work at it is over, and only a helper goes on: there is nothing to stop, and it is in no other's way.
+    fn only_helpers(&self) -> bool {
+        self.state == "working" && self.why.as_deref() == Some("helpers")
     }
     fn asks(&self) -> bool {
         self.state == "needs_you" && !self.with_her()
@@ -298,7 +314,7 @@ struct Now<'a> {
 
 impl Now<'_> {
     fn with_her(&self) -> bool {
-        matches!(self.state, "working" | "checking") || self.why == Some("approval")
+        matches!(self.state, "waiting" | "working" | "checking") || self.why == Some("approval")
     }
 }
 
@@ -364,7 +380,7 @@ impl Tasks {
                 let c = open(&it.dir)?;
                 c.execute(
                     "UPDATE tasks SET state='checking',why=NULL,since=?1,stopping=CASE stopping WHEN 2 THEN 2 ELSE 0 END \
-                     WHERE state='working' OR (state='needs_you' AND why='approval')",
+                     WHERE state IN ('waiting','working') OR (state='needs_you' AND why='approval')",
                     [identity::now_ms()],
                 )?;
                 *db = Some(c);
@@ -442,7 +458,7 @@ impl Tasks {
                 }
                 tx.execute(
                     "UPDATE tasks SET since=CASE WHEN state=?2 AND why IS ?3 THEN since ELSE ?9 END,state=?2,why=?3,question=?4,choices=?5,result=?6,cut=?7,touched=?8,updated_at=?9,\
-                     stopping=CASE WHEN ?2 IN ('working','checking') OR ?3='approval' THEN stopping ELSE 0 END WHERE id=?1",
+                     stopping=CASE WHEN ?2 IN ('waiting','working','checking') OR ?3='approval' THEN stopping ELSE 0 END WHERE id=?1",
                     params![which, state, why, question, choices, result, cut || long, touched, at],
                 )?;
                 tx.commit().map(|()| true)
@@ -486,6 +502,52 @@ impl Tasks {
         all
     }
 
+    /// He allows a command in this run at `at`. What stood there before comes back, for a clear no.
+    pub async fn allowed(
+        self: &Arc<Self>,
+        id: &str,
+        run: &Id,
+        at: i64,
+    ) -> Result<Option<i64>, Refusal> {
+        let (id, run) = (id.to_owned(), String::from(run.clone()));
+        let was = self.with(move |c| {
+            let tx = c.transaction()?;
+            let of = "SELECT allowed FROM turns WHERE task_id=?1 AND run=?2";
+            let was: Option<i64> = tx.query_row(of, params![id, run], |r| r.get(0))?;
+            let to = "UPDATE turns SET allowed=?3 WHERE task_id=?1 AND run=?2";
+            tx.execute(to, params![id, run, at])?;
+            tx.commit().map(|()| was)
+        });
+        let was = was.await.map_err(|_| Refusal::Lost)?;
+        self.changed();
+        Ok(was)
+    }
+
+    /// Her door has clearly said no to the one of `mine`. If another device has allowed since, that time stays.
+    pub async fn not_allowed(
+        self: &Arc<Self>,
+        id: &str,
+        run: &Id,
+        mine: i64,
+        was: Option<i64>,
+    ) -> Result<(), Refusal> {
+        let (id, run) = (id.to_owned(), String::from(run.clone()));
+        let back = "UPDATE turns SET allowed=?4 WHERE task_id=?1 AND run=?2 AND allowed=?3";
+        let done = self.with(move |c| c.execute(back, params![id, run, mine, was]).map(|_| ()));
+        done.await.map_err(|_| Refusal::Lost)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// She has said something in this task that he should see, and this process doesn't know it.
+    fn lacks(&self, t: &Task) -> bool {
+        let shown = t.asks() || t.state == "ready" && t.why.as_deref() != Some("no_words");
+        let known = |l: &mut Live| {
+            l.looked == Some(t.n) || l.said.as_ref().is_some_and(|(n, ..)| *n == t.n)
+        };
+        shown && t.touched && !self.live(&t.id, known)
+    }
+
     async fn stops(self: &Arc<Self>, id: &str, how: i64) -> Result<(), Unkept> {
         let id = id.to_owned();
         let done = self
@@ -527,7 +589,7 @@ impl Tasks {
     ) -> Result<Option<String>, Refusal> {
         let gone = || Refusal::code(Code::NotFound);
         let (user, run) = (user.to_owned(), String::from(run.clone()));
-        let whose: Option<(String, String)> = self
+        let whose: Result<Option<(String, String)>, Unkept> = self
             .with(move |c| {
                 c.query_row(
                     "SELECT t.id,t.own FROM turns u JOIN tasks t ON t.id=u.task_id WHERE t.user_id=?1 AND u.run=?2",
@@ -536,8 +598,13 @@ impl Tasks {
                 )
                 .optional()
             })
-            .await
-            .map_err(|_| Refusal::Lost)?;
+            .await;
+        // Our talk goes on when the tasks can't be read: her door checks for itself that the run is one of that talk.
+        let whose = match whose {
+            Ok(whose) => whose,
+            Err(_) if named.is_none() => return Ok(None),
+            Err(_) => return Err(Refusal::Lost),
+        };
         match (named, whose) {
             (None, None) => Ok(None),
             (Some(named), Some((id, own))) if named == id => Ok(Some(own)),
@@ -582,6 +649,18 @@ fn open(dir: &Path) -> Result<Connection, Unkept> {
     if version < 1 {
         tx.execute_batch(SCHEMA_SQL)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
+    }
+    // Came later. The number stays: an app from before it goes on with this file, and doesn't miss it.
+    let there = "SELECT 1 FROM pragma_table_info('turns') WHERE name='allowed'";
+    if !tx.prepare(there)?.exists([])? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN allowed INTEGER")?;
+    }
+    // What an app from before that rule had written down goes, too.
+    if !VOUCHED {
+        tx.execute_batch(
+            "UPDATE turns SET words=NULL WHERE words<>'';
+             UPDATE tasks SET touched=1,question=NULL,choices=NULL,result=NULL WHERE touched=0;",
+        )?;
     }
     tx.commit()?;
     Ok(c)
@@ -795,8 +874,8 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     });
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
     json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
-        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her(), "since": t.since, "updated": t.updated_at,
-        "can": {"reply": over, "stop": t.with_her() || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
+        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
+        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
 
 /// A page of the task's own talk: his words without what was sent along, and beside them exactly that.
@@ -833,11 +912,7 @@ fn his_words(text: &str) -> Result<String, Refusal> {
 }
 
 /// The task this press belongs to, when it has been here before.
-async fn written(
-    tasks: &Arc<Tasks>,
-    user: &str,
-    write: &str,
-) -> Result<Option<String>, Unkept> {
+async fn written(tasks: &Arc<Tasks>, user: &str, write: &str) -> Result<Option<String>, Unkept> {
     let (user, write) = (user.to_owned(), write.to_owned());
     tasks
         .with(move |c| {
@@ -869,7 +944,10 @@ pub async fn act(
             None => false,
         };
         stop(settings, tasks, &write, &task).await?;
-        let t = tasks.one(&settings.account, &task).await?.ok_or(Not::Gone)?;
+        let t = tasks
+            .one(&settings.account, &task)
+            .await?
+            .ok_or(Not::Gone)?;
         return Ok(if open {
             json!({"task": told(tasks, &t)})
         } else {
@@ -977,9 +1055,10 @@ async fn begin(
     was: Option<&Task>,
     words: String,
 ) -> Result<(), Not> {
-    let others = "t.state IN ('working','checking','needs_you')";
+    let others = "t.state IN ('waiting','working','checking','needs_you')";
     let busy = tasks.all(&settings.account, others).await?;
-    if busy.iter().any(|t| t.with_her() && t.id != id) {
+    let holds = |t: &Task| t.with_her() && !t.only_helpers() && t.id != id;
+    if busy.iter().any(holds) {
         return Err(Not::OneAtATime);
     }
     let place = Arc::clone(&settings.talks);
@@ -989,12 +1068,6 @@ async fn begin(
     // His first words are the task. A later answer of his stays out of the file once the Diary was touched.
     let kept = was.filter(|t| !t.touched).map(|_| words.clone());
     let begun = Followed::new(tasks, id);
-    tasks.live(id, |l| {
-        (l.said, l.card) = (None, None);
-        if n > 1 {
-            l.words.insert(n, words.clone());
-        }
-    });
     let row = (
         id.to_owned(),
         settings.account.clone(),
@@ -1006,17 +1079,25 @@ async fn begin(
         .with(move |c| {
             let (tx, now) = (c.transaction()?, identity::now_ms());
             if n == 1 {
-                tx.execute("INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES(?1,?2,?3,?4,'working',?5,?5,?5)", params![row.0, row.1, row.2, row.3, now])?;
+                tx.execute("INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at,touched) VALUES(?1,?2,?3,?4,'waiting',?5,?5,?5,?6)", params![row.0, row.1, row.2, row.3, now, !VOUCHED])?;
             } else {
-                tx.execute("UPDATE tasks SET state='working',why=NULL,question=NULL,choices=NULL,result=NULL,cut=0,stopping=0,since=?2,updated_at=?2 WHERE id=?1", params![row.0, now])?;
+                tx.execute("UPDATE tasks SET state='waiting',why=NULL,question=NULL,choices=NULL,result=NULL,cut=0,stopping=0,since=?2,updated_at=?2 WHERE id=?1", params![row.0, now])?;
             }
             tx.execute("INSERT INTO turns(task_id,n,message_id,words,at) VALUES(?1,?2,?3,?4,?5)", params![row.0, n, row.4, kept, now])?;
             tx.execute("INSERT INTO writes(id,task_id,at) VALUES(?1,?2,?3)", params![row.4, row.0, now])?;
             tx.commit()
         })
         .await?;
+    // Only now: when it couldn't be saved, her question is still there.
+    tasks.live(id, |l| {
+        (l.said, l.card) = (None, None);
+        if n > 1 {
+            l.words.insert(n, words.clone());
+        }
+    });
     tasks.changed();
-    let fields = json!({"pass": pass.secret(), "own": own, "message_id": write, "text": framed(id, &words)});
+    let fields =
+        json!({"pass": pass.secret(), "own": own, "message_id": write, "text": framed(id, &words)});
     let (settings, ask) = (settings.clone(), Ask::new("send", fields));
     egress::spawn_in_context(async move {
         let _place = place;
@@ -1028,12 +1109,10 @@ async fn begin(
 }
 
 /// Never "stopped" before her door has said so. When it can't be told, nothing stays behind that would say it later.
-async fn stop(
-    settings: &Settings,
-    tasks: &Arc<Tasks>,
-    write: &str,
-    id: &str,
-) -> Result<(), Not> {
+async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) -> Result<(), Not> {
+    // An answer of his in the same moment is either there before this looks, and then its run is stopped, or it comes after
+    // it and finds her question gone. Nothing is asked of her door while this is held.
+    let one = tasks.begins.lock().await;
     let t = tasks.one(&settings.account, id).await?.ok_or(Not::Gone)?;
     if written(tasks, &settings.account, write).await?.is_some() {
         return Ok(());
@@ -1050,14 +1129,23 @@ async fn stop(
         tasks.put(&t.id, t.n, bare("stopped", None)).await?;
         return Ok(marked.await?);
     }
-    if !t.with_her() {
+    drop(one);
+    if !t.with_her() || t.only_helpers() {
         return Err(Not::MovedOn);
     }
     let followed = tasks.live(&t.id, |l| l.followed);
     match t.run.clone().and_then(|r| Id::try_from(r).ok()) {
         Some(run) => stop_run(settings, tasks, &t.id, &t.own, &run).await?,
         // She hasn't said yet that she has it. Whoever reads her answer stops it with her first word.
-        None if followed => tasks.stops(&t.id, 1).await?,
+        None if followed => {
+            tasks.stops(&t.id, 1).await?;
+            // Or she has said it in this very moment, and whoever reads had looked just before.
+            let now = tasks.one(&settings.account, id).await?;
+            let run = now.filter(|now| now.n == t.n && now.with_her()).and_then(|now| now.run);
+            if let Some(run) = run.and_then(|r| Id::try_from(r).ok()) {
+                stop_run(settings, tasks, &t.id, &t.own, &run).await?;
+            }
+        }
         None => return Err(Refusal::Lost.into()),
     }
     Ok(marked.await?)
@@ -1125,7 +1213,8 @@ async fn follow(
 ) -> &'static str {
     let (tasks, id) = (&begun.tasks, begun.id.as_str());
     let until = Instant::now() + super::LONGEST_TALK;
-    let (mut arrived, mut diary, mut asleep) = (false, false, false);
+    // She has begun with her first sign, and not when she has it.
+    let (mut arrived, mut begun_it, mut diary, mut asleep) = (false, false, false, false);
     let mut answer = match door::open(settings, ask).await {
         Ok(answer) => answer,
         Err(why) => return broke(tasks, id, n, why).await,
@@ -1166,13 +1255,15 @@ async fn follow(
                 if matches!(asked, Ok(Some(t)) if t.stopping == 1 && t.n == n) {
                     let _ = stop_run(settings, tasks, id, own, &run).await;
                 }
-                bare("working", None)
+                bare("waiting", None)
             }
             Event::Asleep { .. } => {
                 asleep = true;
-                bare("working", Some("asleep"))
+                let has = if begun_it { "working" } else { "waiting" };
+                bare(has, Some("asleep"))
             }
             Event::Approval(card) => {
+                begun_it = true;
                 tasks.live(id, |l| l.card = Some(card));
                 bare("needs_you", Some("approval"))
             }
@@ -1184,7 +1275,16 @@ async fn follow(
                 let first = matches!(kind, Kind::Diary) && !diary;
                 diary |= first;
                 let woke = std::mem::take(&mut asleep);
-                if !woke && !first {
+                let begins = !std::mem::replace(&mut begun_it, true);
+                if !woke && !first && !begins {
+                    continue;
+                }
+                bare("working", None)
+            }
+            Event::Text { .. } | Event::Aside { .. } => {
+                let woke = std::mem::take(&mut asleep);
+                let begins = !std::mem::replace(&mut begun_it, true);
+                if !woke && !begins {
                     continue;
                 }
                 bare("working", None)
@@ -1194,13 +1294,14 @@ async fn follow(
                 text,
                 cut,
                 code,
+                helpers,
                 diary: said,
                 ..
             } => {
                 tasks.live(id, |l| l.card = None);
                 diary |= said != Some(false);
                 let said = read(&text, cut, &tasks.his(id).await);
-                let now = ended(&result, code, said, cut, diary);
+                let now = helped(helpers, ended(&result, code, said, cut, diary));
                 let _ = tasks.put(id, n, now).await;
                 return "ok";
             }
@@ -1229,6 +1330,11 @@ async fn broke(tasks: &Arc<Tasks>, id: &str, n: i64, why: Refusal) -> &'static s
             }
             bare("checking", None)
         }
+        // Too much waits or runs with her already, also what a helper is at.
+        Refusal::Door {
+            code: Code::TooMany,
+            ..
+        } => bare("failed", Some("busy")),
         // Her door said no before she had it.
         Refusal::Door { code, .. } if *code != Code::DoorFailed => bare("failed", Some("not_sent")),
         _ => bare("checking", None),
@@ -1238,13 +1344,7 @@ async fn broke(tasks: &Arc<Tasks>, id: &str, n: i64, why: Refusal) -> &'static s
 }
 
 /// How a task stands after her answer.
-fn ended(
-    result: &Ending,
-    code: Option<Why>,
-    said: Said,
-    cut: bool,
-    touched: bool,
-) -> Now<'static> {
+fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: bool) -> Now<'static> {
     let with = |state, why, said| Now {
         state,
         why,
@@ -1266,13 +1366,25 @@ fn ended(
             with("ready", Some("limit"), said)
         }
         // She has it and answers later. Nobody reads along then, so her door is asked.
-        (Ending::Failed, Some(Why::Kept)) => bare("working", Some("kept")),
+        (Ending::Failed, Some(Why::Kept)) => bare("waiting", Some("kept")),
         (Ending::Failed, Some(Why::Away)) => bare("checking", None),
         (Ending::Failed, Some(Why::Model)) => bare("failed", Some("model")),
         (Ending::Failed, Some(Why::TooLong)) => bare("failed", Some("too_long")),
         (Ending::Failed, _) => bare("failed", Some("failed")),
     };
     Now { touched, ..now }
+}
+
+/// Her answer is over, and somebody she has sent out is still at it: then nothing is ready yet.
+fn helped(helpers: Option<u32>, now: Now<'static>) -> Now<'static> {
+    if helpers.is_some_and(|n| n > 0) && now.state == "ready" {
+        Now {
+            touched: now.touched,
+            ..bare("working", Some("helpers"))
+        }
+    } else {
+        now
+    }
 }
 
 // ── When nobody read along ──
@@ -1296,7 +1408,7 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
     let (settings, tasks, pass) = (settings.clone(), Arc::clone(tasks), pass.clone());
     egress::spawn_in_context(async move {
         let _over = Over(Arc::clone(&tasks));
-        let open = "t.state IN ('working','checking','needs_you','unclear') ORDER BY t.updated_at";
+        let open = "t.state IN ('waiting','working','checking','needs_you','unclear') ORDER BY t.updated_at";
         for t in tasks.all(&settings.account, open).await.unwrap_or_default() {
             let old = identity::now_ms() - t.updated_at > LATER_MS;
             let lost = t.with_her() && !tasks.live(&t.id, |l| l.followed);
@@ -1306,7 +1418,45 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
                 return;
             }
         }
+        // Only after that, and the newest first: one that is still with her keeps every new one waiting.
+        let said = "t.state IN ('needs_you','ready') ORDER BY t.updated_at DESC";
+        for t in tasks.all(&settings.account, said).await.unwrap_or_default() {
+            if tasks.lacks(&t) && remember(&settings, &tasks, &pass, &t).await.is_err() {
+                return;
+            }
+        }
     });
+}
+
+/// Her question or her answer, read from her talk again: they stand in no file, and this process is newer than they are.
+async fn remember(
+    settings: &Settings,
+    tasks: &Arc<Tasks>,
+    pass: &Pass,
+    t: &Task,
+) -> Result<(), Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let (hers, his) = match her_answer(settings, pass, t, None).await {
+        // This one talk can't be read, now or later: looked at. Whatever else goes wrong is tried again.
+        Err(Refusal::Odd) => (None, Vec::new()),
+        read => read?,
+    };
+    let said = hers.map(|(text, cut)| (read(&text, cut, &his), cut));
+    tasks.live(&t.id, |l| {
+        l.looked = Some(t.n);
+        // What was heard since is newer.
+        let older = l.said.as_ref().is_none_or(|(n, ..)| *n < t.n);
+        if let Some((said, cut)) = said.filter(|_| older) {
+            l.said = Some((t.n, said, cut));
+        }
+    });
+    tasks.changed();
+    Ok(())
+}
+
+/// Sent so lately that her door may not have taken it in yet. "She didn't get it" would let him send it a second time.
+fn on_its_way(t: &Task) -> bool {
+    t.run.is_none() && identity::now_ms() - t.sent_at < COMES_MS
 }
 
 /// What became of the last message of a task, from her door's own word about that message.
@@ -1322,20 +1472,24 @@ async fn settle(
         Ok(events) => only(events),
         Err(why) => Err(why),
     };
-    let (state, run, why, code, message, diary) = match asked {
+    let (state, run, why, code, message, helpers) = match asked {
         Ok(Event::Answer {
             state,
             run,
             why,
             code,
             message,
-            diary,
-        }) => (state, run, why, code, message, diary),
+            helpers,
+            diary: _,
+        }) => (state, run, why, code, message, helpers),
         // Her door remembers a number for days: one it doesn't know so soon never got there. Later nobody can say.
         Err(Refusal::Door {
             code: Code::NotFound,
             ..
         }) => {
+            if on_its_way(t) {
+                return Ok(());
+            }
             let never = identity::now_ms() - t.sent_at < KNOWN_MS && t.run.is_none();
             let now = if never {
                 bare("failed", Some("not_sent"))
@@ -1353,18 +1507,27 @@ async fn settle(
     if let (Some(run), None) = (&run, &t.run) {
         let _ = tasks.ran(&t.id, t.n, run).await;
     }
-    let touched = diary != Some(false);
+    // Her door can say "no Diary" here after it had died in the middle of an answer. Until it looks through the whole talk
+    // for this (`begun` in its `own_has`), only the `reply` of an answer that was read along with is believed.
+    let touched = true;
     let now = match state {
-        // Her door says "waiting" also while she is at it, and while she waits for him.
+        // Her door says "waiting" also while she is at it, and while she waits for him. What she hasn't read is in its list.
         Became::Waiting | Became::Running => {
-            let card = asks(settings, pass, &t.own).await?;
+            let (card, unread, runs) = its(settings, pass, t).await?;
             let waits = card.is_some();
             tasks.live(&t.id, |l| l.card = card);
-            match why {
-                _ if waits => bare("needs_you", Some("approval")),
-                Some(NotYet::Asleep) => bare("working", Some("asleep")),
-                Some(NotYet::Kept) => bare("working", Some("kept")),
-                _ => bare("working", None),
+            let why = match why {
+                Some(NotYet::Asleep) => Some("asleep"),
+                Some(NotYet::Kept) => Some("kept"),
+                Some(NotYet::Behind) => Some("behind"),
+                None => None,
+            };
+            if waits {
+                bare("needs_you", Some("approval"))
+            } else if runs && !unread {
+                bare("working", why.filter(|w| *w == "asleep"))
+            } else {
+                bare("waiting", why)
             }
         }
         Became::Answered | Became::Failed
@@ -1383,7 +1546,8 @@ async fn settle(
                 Became::Answered => (Ending::Completed, None),
                 _ => (Ending::Failed, code),
             };
-            ended(&how, code, read(&text, cut, &his), cut, touched)
+            let said = read(&text, cut, &his);
+            helped(helpers, ended(&how, code, said, cut, touched))
         }
         // After these she may still finish: then it becomes an answer by itself.
         Became::Failed if matches!(code, Some(Why::Away | Why::Door)) => {
@@ -1392,11 +1556,12 @@ async fn settle(
         }
         Became::Failed => ended(&Ending::Failed, code, Said::default(), false, touched),
         Became::Stopped | Became::TakenBack => bare("stopped", None),
+        Became::NeverCame if on_its_way(t) => return Ok(()),
         Became::NeverCame => bare("failed", Some("not_sent")),
         Became::Answered | Became::Unknown => bare("unclear", None),
     };
     // While it goes on, or when she never had it, there is nothing to say about the Diary yet.
-    let over = !now.with_her() && now.why != Some("not_sent");
+    let over = !now.with_her() && !matches!(now.why, Some("not_sent" | "busy"));
     let now = Now {
         touched: over && touched,
         ..now
@@ -1409,17 +1574,27 @@ async fn put(tasks: &Arc<Tasks>, t: &Task, now: Now<'_>) -> Result<(), Refusal> 
     if t.state == now.state && t.why.as_deref() == now.why && t.state != "unclear" {
         return Ok(());
     }
-    tasks
-        .put(&t.id, t.n, now)
-        .await
-        .map_err(|_| Refusal::Lost)
+    tasks.put(&t.id, t.n, now).await.map_err(|_| Refusal::Lost)
 }
 
-/// The command she wants to run in this talk, if she waits for him there.
-async fn asks(settings: &Settings, pass: &Pass, own: &str) -> Result<Option<Card>, Refusal> {
-    let ask = Ask::new("status", json!({"pass": pass.secret(), "own": own}));
+/// How this talk stands now: the command she wants to run there, whether the task's last message is one she hasn't read
+/// yet, and whether anything runs.
+async fn its(
+    settings: &Settings,
+    pass: &Pass,
+    t: &Task,
+) -> Result<(Option<Card>, bool, bool), Refusal> {
+    let ask = Ask::new("status", json!({"pass": pass.secret(), "own": t.own}));
     match only(door::once(settings, ask).await?)? {
-        Event::State { approval, .. } => Ok(approval.map(|card| *card)),
+        Event::State {
+            approval,
+            waiting,
+            runs,
+            ..
+        } => {
+            let unread = waiting.is_some_and(|all| all.iter().any(|w| w.is(&t.message_id)));
+            Ok((approval.map(|card| *card), unread, !runs.is_empty()))
+        }
         _ => Err(Refusal::Odd),
     }
 }
@@ -1449,7 +1624,11 @@ async fn her_answer(
             match who {
                 Who::Novie if Some(&message) == named.as_ref() => it = Some((text, cut)),
                 Who::Him => {
-                    his.push(unframed(&text).map_or(text.as_str(), |(_, w, _)| w).to_owned());
+                    his.push(
+                        unframed(&text)
+                            .map_or(text.as_str(), |(_, w, _)| w)
+                            .to_owned(),
+                    );
                     let this = message_id.map(String::from);
                     // Something he told her in the middle of it has a number of its own, and her answer comes after that.
                     mine |= this.as_deref() == Some(&t.message_id);

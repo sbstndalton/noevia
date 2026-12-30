@@ -314,7 +314,7 @@ pub fn is_task_write<B>(req: &Request<B>) -> bool {
 }
 
 /// The places for such writes. One that says it is too long takes the ordinary way, which reads no further than a page's
-/// request can be long and ends when its sender is gone.
+/// request can be long. It has been begun by itself too, and ends with its answer or when nothing more of it comes.
 pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
     let settings = app.config.novie_tab.as_ref()?;
     settings.tasks.as_ref()?;
@@ -674,7 +674,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         },
         ("POST", "/password") => (
             "password",
-            password::serve(app, &settings, &him, pass, &parts, body).await,
+            password::serve(app, &settings, &him, &creds, pass, &parts, body).await,
         ),
         ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
         ("POST", "/approval") => (
@@ -706,13 +706,13 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                     "task-write",
                     tasks::arrived(&settings, &kept, pass, query).await,
                 ),
-                (Some(kept), "POST", "/task") => (
-                    "task-act",
-                    tasks::act(&settings, &kept, pass, body).await,
-                ),
+                (Some(kept), "POST", "/task") => {
+                    ("task-act", tasks::act(&settings, &kept, pass, body).await)
+                }
                 // Not here, by one switch or the other. The page knows the word as "no tasks".
                 _ => {
-                    let none = json!({"event": "error", "code": "bad_request", "retry_after": null});
+                    let none =
+                        json!({"event": "error", "code": "bad_request", "retry_after": null});
                     return reply::json(StatusCode::NOT_FOUND, &none, true);
                 }
             };
@@ -758,9 +758,11 @@ fn refuse(why: &Refusal) -> Response<Body> {
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
-            Code::TouchRefused | Code::Wrong | Code::NeedPasskey | Code::CodeNeeded => {
-                StatusCode::FORBIDDEN
-            }
+            Code::TouchRefused
+            | Code::Wrong
+            | Code::NeedPasskey
+            | Code::CodeNeeded
+            | Code::NeedHttps => StatusCode::FORBIDDEN,
             Code::ChallengeOver
             | Code::NotFound
             | Code::ApprovalOver
@@ -1436,7 +1438,38 @@ async fn approval(
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;
-    let event = only(door::once(settings, Ask::new("approval", fields)).await?)?;
+    // Written down before it goes: a Stop after it has to say that this may have run. Only a clear no takes it back, and
+    // these are the clear ones. `away` is none: her door says it, too, when it had passed the yes on and heard nothing.
+    let clear_no = |code: Code| {
+        matches!(
+            code,
+            Code::BadRequest
+                | Code::Locked
+                | Code::TouchRefused
+                | Code::NeedPasskey
+                | Code::ChallengeOver
+                | Code::NotFound
+                | Code::ApprovalOver
+        )
+    };
+    let noted = match (&settings.tasks, &task) {
+        (Some(tasks), Some(id)) if step == Step::Answer && choice == Choice::Once => {
+            let mine = identity::now_ms();
+            let was = tasks.allowed(id, &run, mine).await?;
+            Some((tasks, id, mine, was))
+        }
+        _ => None,
+    };
+    let said = match door::once(settings, Ask::new("approval", fields)).await {
+        Ok(events) => only(events),
+        Err(why) => Err(why),
+    };
+    if let (Some((tasks, id, mine, was)), Err(Refusal::Door { code, .. })) = (noted, &said) {
+        if clear_no(*code) {
+            tasks.not_allowed(id, &run, mine, was).await?;
+        }
+    }
+    let event = said?;
     if step == Step::Begin {
         return challenge(app, event, Purpose::Once).await;
     }

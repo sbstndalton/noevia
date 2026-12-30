@@ -350,4 +350,5 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.tasks": "Oppgavene våre",
   "shell.waiting.hers": "Novie spør deg om noe",
   "rail.hers.asks": "spør deg om noe",
+  "shell.nav.tryNext": "Prøv det nye Noevia",
 };

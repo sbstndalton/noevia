@@ -97,7 +97,9 @@ const world = (hash = '#/settings/appearance') => ({ role: 'admin', hash, handle
 async function open(d, appearance = {}, mods = []) {
   d.w.localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify(appearance)); d.w.localStorage.setItem('noevia.v2.mods', JSON.stringify(mods));
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts'); const { useLayout } = await d.ssr('/src/v2/shell/layout.ts'); const { useMods } = await d.ssr('/src/v2/shell/mods.ts');
-  await d.mount(d.React.createElement(() => { const modsState = useMods(); return d.React.createElement(SettingsPage, { themeState: useTheme(modsState.activeThemeOverrides), layoutState: useLayout(), modsState, onResetUi() {} }); })); await d.settle(80);
+  // The next front end's header says what waits: that needs the app's list of tasks around it.
+  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), Around = d.q('meta[name="noevia-front"]') ? ActiveTasksProvider : d.React.Fragment;
+  await d.mount(d.React.createElement(Around, null, d.React.createElement(() => { const modsState = useMods(); return d.React.createElement(SettingsPage, { themeState: useTheme(modsState.activeThemeOverrides), layoutState: useLayout(), modsState, onResetUi() {} }); }))); await d.settle(80);
   const root = d.w.document.documentElement;
   return { root, value: (g) => d.q(`[data-ap-value="${g}"]`).textContent, look: () => JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')), openNow: () => d.qa('[data-ap]').filter((s) => !s.querySelector('.ap-panel').hidden).map((s) => s.dataset.ap), strength: () => root.style.getPropertyValue('--glass-strength') };
 }
@@ -109,8 +111,14 @@ test('Transparency says what is so: it works with own colours that allow it, and
     const p = await open(d, { custom: GOOD, trueBlack: false, glass: 'little' });
     assert.equal(p.root.dataset.ownGlass, 'on'); assert.match(p.strength(), /^\d+%$/); assert.equal(p.value('transparency'), 'A little');
     const little = parseInt(p.strength(), 10); await d.click(d.q('[data-transparency-choice="more"]')); assert.ok(parseInt(p.strength(), 10) < little); assert.equal(p.value('transparency'), 'More');
-    await d.click(d.q('[data-transparency-choice="tinted"]')); assert.equal(p.value('transparency'), 'Tinted'); assert.equal(p.root.dataset.transparency, 'tinted'); assert.equal(p.root.dataset.ownGlass, 'on');
+    assert.equal(d.q('[data-transparency-choice="tinted"]'), null, 'Tinted belongs to the next front end');
     await d.click(d.q('[data-colors-back]')); assert.equal(p.strength(), '', 'a theme has its own measured strength'); assert.equal(p.root.dataset.ownGlass, undefined);
+  });
+  await withDom(server, world(), async (d) => {
+    const mark = d.w.document.createElement('meta'); mark.setAttribute('name', 'noevia-front'); mark.setAttribute('content', 'next'); d.w.document.head.append(mark);
+    const p = await open(d, { custom: GOOD, trueBlack: false, glass: 'little' });
+    assert.equal(p.value('transparency'), 'Tinted'); assert.equal(p.root.dataset.transparency, 'tinted'); assert.equal(p.root.dataset.ownGlass, 'on');
+    await d.click(d.q('[data-transparency-choice="more"]')); assert.equal(p.value('transparency'), 'More'); await d.click(d.q('[data-transparency-choice="tinted"]')); assert.equal(p.value('transparency'), 'Tinted');
   });
   await withDom(server, world(), async (d) => {
     const p = await open(d, { custom: PALE, trueBlack: false, glass: 'little' });

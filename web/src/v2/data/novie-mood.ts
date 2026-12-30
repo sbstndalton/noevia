@@ -25,6 +25,8 @@ export interface Her {
   with?: 'passkey' | 'password' | null;
   /** Opens the list of them on her page. */
   showKeys?: () => void;
+  /** The step she is at, as her door names it (data/novie-tab.ts, `Doing`). Null: none, or nobody knows. */
+  step?: string | null;
   /** Stops what she is doing, and says whether that worked. */
   stop: (() => Promise<boolean>) | null;
 }
@@ -59,14 +61,14 @@ export function tellHer(next: HerTold | null): void {
   held = next?.at === 'open';
   clearTimeout(stale);
   if (next?.mood) {
-    stale = setTimeout(() => { put({ ...her, mood: null, working: false, running: false, asleepOver: false, wrote: false }); }, STALE_MS);
+    stale = setTimeout(() => { put({ ...her, mood: null, working: false, running: false, asleepOver: false, wrote: false, step: null }); }, STALE_MS);
     (stale as { unref?: () => void }).unref?.();
   }
   const { asksUntil = 0, ...rest } = next ?? NOBODY as HerTold;
   put({ ...rest, asks: endsAt(asksUntil) });
 }
 function put(to: Her): void {
-  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.asks === her.asks && (to.asksIn ?? null) === (her.asksIn ?? null) && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && to.stop === her.stop) return;
+  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.asks === her.asks && (to.asksIn ?? null) === (her.asksIn ?? null) && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && (to.step ?? null) === (her.step ?? null) && to.stop === her.stop) return;
   her = to;
   for (const fn of [...readers]) fn();
 }

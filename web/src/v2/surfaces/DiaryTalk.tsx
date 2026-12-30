@@ -35,12 +35,15 @@ const at = (day: string) => new Date(`${day}T12:00:00`);
 
 /** A day of the Diary as a conversation (owner, Dec 26, 2026): his words as he wrote them, the whole answer under them, the box at the bottom; read back later it looks the same.
  *  The day's file has his words and a summary of each answer. The summary is shown here only where no whole answer is kept, and is called one. */
-export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay, onCalendar, onPage }: {
+export function DiaryTalk({ userId, day, today, evening, offers, top, under, onDay, onNewDay, onCalendar, onPage }: {
   userId: string; day: string; today: string;
   /** The day before, whose talk goes on in this one: shown above it for as long as the page stays open. */
   evening: string | null;
   /** Unsaved writing of other pages of the Diary, offered back. */
   offers?: ReactNode;
+  /** The new front's own top, in place of the two day buttons, and what stands under the day there (next/diary). */
+  top?: ReactNode;
+  under?: (talk: Talk, state: TalkState) => ReactNode;
   onDay: (day: string) => void;
   /** Midnight has passed: this is today now. */
   onNewDay: (today: string, evening: string | null) => void;
@@ -128,28 +131,29 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? heading : t('diary.title')} actions={isMobile ? calendar : undefined}>
       <section className="relative flex min-h-0 flex-1 flex-col" data-diary-talk={day} aria-label={t('diary.talk.aria', { day: formatLongDay(at(day), true, t.locale) })}>
-        <h1 className="sr-only">{t('diary.title')}</h1>
-        {!isMobile && <header className="dt-head">{heading}<span>{calendar}</span></header>}
+        {!top && <h1 className="sr-only">{t('diary.title')}</h1>}
+        {!isMobile && !top && <header className="dt-head">{heading}<span>{calendar}</span></header>}
         <p role="status" className="sr-only">{said}</p>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ScrollArea className="run-talk flex-1" viewportRef={view} onViewportScroll={onScroll}>
             <div className="thread">
-              <nav className="dt-steps" aria-label={t('diary.talk.days')}>
+              {top ?? <nav className="dt-steps" aria-label={t('diary.talk.days')}>
                 <Button variant="ghost" size="sm" data-day-before="" onClick={() => onDay(shiftDay(day, -1))}><ChevronLeft /> {name(shiftDay(day, -1))}</Button>
                 {!isToday && <Button variant="ghost" size="sm" data-day-after="" onClick={() => onDay(shiftDay(day, 1))}>{name(shiftDay(day, 1))} <ChevronRight /></Button>}
-              </nav>
+              </nav>}
               {offers}
               <DiaryWaiting userId={userId} shown={evening ? [day, evening] : [day]} today={today} onOpen={onDay} />
               {state.readFailed && <div role="alert" className="dt-note"><p>{t(state.ready || state.turns.length > 0 ? 'diary.talk.readOld' : 'diary.talk.readFailed')}</p><Button size="sm" variant="outline" onClick={() => void talk.read()}>{t('common.tryAgain')}</Button></div>}
               {!state.readFailed && state.answersMissing && state.turns.length > 0 && <div role="status" className="dt-note" data-answers-missing=""><p>{t('diary.talk.answersMissing')}</p><Button size="sm" variant="outline" onClick={() => void talk.read()}>{t('common.tryAgain')}</Button></div>}
               {!state.ready && !state.readFailed && state.turns.length === 0 && <p role="status" className="dt-quiet">{t('diary.talk.opening')}</p>}
               {empty && (isToday
-                ? <div className="dt-hello"><h2 className="display">{t('diary.talk.hello')}</h2><p>{t('diary.talk.helloMore')}</p></div>
+                ? <div className="dt-hello">{!top && <h2 className="display">{t('diary.talk.hello')}</h2>}<p>{t('diary.talk.helloMore')}</p></div>
                 : <p className="dt-quiet">{t('diary.talk.nothing')}</p>)}
               {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} />}
               {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} />)}
               {state.deleted && <p role="status" className="dt-quiet" data-entry-gone="">{t('diary.talk.entryGone')}</p>}
               {state.ready && <Lost userId={userId} day={day} ids={state.turns.map((x) => x.id)} />}
+              {under?.(talk, state)}
             </div>
           </ScrollArea>
           {below && (

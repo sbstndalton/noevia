@@ -1,0 +1,20 @@
+/* The locked page of the new front (Locked.tsx), and today's boxes on it and on "What opens her" (next/menu/opens). Colours are look.css's and tokens.css's. */
+html[data-front="next"] .nx-lock { display: flex; flex-direction: column; flex: 1; min-height: 100%; overflow-y: auto; overscroll-behavior: contain }
+html[data-front="next"] .nx-lock-middle { display: flex; flex: 1 0 auto; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); width: 100%; max-width: 440px; margin-inline: auto; padding: var(--sp-6) var(--sp-5); text-align: center }
+html[data-front="next"] .nx-lock-middle > .nx-title { text-wrap: balance }
+html[data-front="next"] .nx-lock-middle > .nx-subtitle { margin: 0 0 var(--sp-2); text-wrap: pretty }
+html[data-front="next"] .nx-lock-middle > .nx-subtitle:empty, html[data-front="next"] .nx-lock-why:empty { display: none }
+html[data-front="next"] .nx-lock-why { color: var(--danger); font-size: 0.875rem }
+html[data-front="next"] .nx-lock-key { color: var(--text-muted); font-size: 0.9375rem; line-height: 1.5; text-wrap: pretty }
+html[data-front="next"] .nx-lock-heard { padding: var(--sp-3) var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge); font-size: 0.9375rem; line-height: 1.5; text-wrap: pretty }
+html[data-front="next"] .nx-lock-ways { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); width: 100%; min-width: 0 }
+html[data-front="next"] .nx-lock-middle > [data-novie-ask] { width: 100%; text-align: start }
+html[data-front="next"] .nx-lock-stop { flex: none; align-self: center; padding: var(--sp-2) var(--sp-4) var(--sp-3) }
+html[data-front="next"] .nx-lock-stop > section { padding: 0; border: 0 }
+html[data-front="next"] .nx-lock-wait { margin: auto; padding: var(--sp-6); color: var(--text-muted) }
+html[data-front="next"] :is(.nx-lock, .nx-opens) .nt-why { color: var(--danger); font-size: 0.875rem }
+html[data-front="next"] .nx-lock .np-ended { width: 100%; padding: var(--sp-3) var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge); text-wrap: pretty }
+/* Today's buttons in the new look. Her question and the card of a new device keep their own ground. */
+html[data-front="next"] :is(.nx-lock, .nx-opens) [data-slot="button"]:not(.nx-btn, .np-eye, [data-novie-ask] *, [data-novie-new-device] *) { min-height: var(--tap); padding-inline: 14px; border-radius: var(--nx-radius-chip); background: var(--nx-on); box-shadow: var(--nx-edge); color: var(--text) }
+html[data-front="next"] :is(.nx-lock, .nx-opens) .np-form [data-slot="button"][type="submit"] { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
+html[data-front="next"] :is(.nx-lock, .nx-opens) .np-form { padding: var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge) }

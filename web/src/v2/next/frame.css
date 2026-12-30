@@ -1,0 +1,122 @@
+/* The frame of the next front end (Frame.tsx, HerMenu.tsx, WaitingChip.tsx), taken over from its concept rule by rule: where things stand, how large they are and how they move. The glass
+   (--nx-pane, --nx-top, --nx-edge, --nx-drop, --nx-on) and what blurs are in tokens.css. */
+/* The picture's room at the top of a page (--sky), and where the page's words begin (--start): over the lowest quarter of it. */
+html[data-front="next"] { --sky: clamp(190px, 39dvh, 400px); --start: clamp(140px, 28.5dvh, 300px) }
+@media (min-width: 900px) { html[data-front="next"] { --sky: clamp(240px, 48dvh, 520px); --start: clamp(190px, 35dvh, 380px) } }
+@media (max-height: 620px) { html[data-front="next"] { --sky: 170px; --start: 118px } }
+
+/* No ground of its own anywhere in the frame: the dots run behind the header, the page, the box and the bar, down to the bottom. */
+[data-nav="next"] { isolation: isolate }
+[data-nav="next"] :is(.shell-row > main, .phone-page, .phone-page > main) { background: transparent }
+html[data-front="next"] [data-nav="next"].shell-row::before, html[data-front="next"] [data-nav="next"] .shell-row::before { content: none }
+[data-nav="next"] .nx-icon { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: butt }
+.nx-logo { display: block; flex: none }
+.nx-logo-body { fill: var(--nx-logo-0) }
+.nx-logo-blush { fill: var(--nx-logo-1) }
+.nx-logo-ring { fill: var(--accent) }
+.nx-logo-line { fill: none; stroke: var(--accent); stroke-opacity: 0.3 }
+.nx-lit-working { fill: var(--text) }
+.nx-lit-needs { fill: var(--warning) }
+.nx-lit-ready { fill: var(--success) }
+
+/* The header: the logo, the page's name, what she is doing. A row of its own; no line, no ground. */
+html[data-front="next"] [data-nav="next"] .top.top { display: flex; align-items: center; gap: 10px; min-height: 54px; border: 0; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 0 }
+html[data-front="next"] [data-nav="next"] .top::after { content: none }
+html[data-front="next"] [data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
+/* On a computer the tasks stand beside the talk from the very top of the window (.nxc-side, 340 px): the header is as wide as the talk, and its chip stands at the talk's end. */
+html[data-front="next"] [data-nav="next"] .top.top:has(+ .run .nxc-side > [data-next-beside]) { margin-inline-end: 340px }
+html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { margin-top: calc(-54px - env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
+/* 34 px to look at, 44 to press. */
+.nx-mark-button { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: -5px -1px -5px -5px; border-radius: var(--radius-full) }
+.nx-name { flex: 1 1 0; min-width: 0 }
+.nx-word { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.1875rem; font-weight: 600; line-height: 1.1; /* It is cut after two lines; what hangs below the line needs this much room. */ padding-block: 0.12em; margin-block: -0.12em; overflow-wrap: anywhere; hyphens: auto; text-shadow: var(--nx-text-glow); -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+.nx-name p { margin: 1px 0 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap }
+/* Today's talk brings its name and her state for the middle of a header: here only the name counts. */
+.nx-name .nt-bar { display: contents }
+.nx-name .nt-bar b { display: inline; font: inherit }
+.nx-word { text-align: start }
+.nx-name .nt-bar small { display: none }
+/* An app inside the shell (her place) has a strip of its own; the logo stands there as everywhere. */
+[data-nav="next"] :is(.app-head, [data-novies-place-caption]) { padding-inline-start: 16px }
+.nx-waits { display: contents }
+.nx-waits > .nx-chip { flex: none; text-decoration: none }
+
+/* A large title that says what the header says already (one-title.ts). */
+[data-nav="next"] h1[data-said] { display: none }
+
+/* A page comes in. */
+@keyframes nx-in { from { opacity: 0; transform: translateY(6px) } }
+html[data-front="next"] [data-nav="next"] .nv-route-in { animation: nx-in var(--nx-dur-page) var(--ease-standard) }
+/* It runs on behind the message box and the bar and has faded out before the box ends, so no line of it shows between the two. What scrolls and has the picture above it (data-sky-scroll)
+   also fades in under the header. Never what holds a question to be allowed: he must see all of that (use-seen.ts, .run in tokens.css). */
+.phone-page:has(> .nx-bar):not(:has([data-pro-status-bar])) main .run { --bar-bottom: var(--nx-bar, 71px); margin-bottom: calc(-1 * var(--bar-bottom)) }
+[data-nav="next"] .phone-page .run :is([data-slot="scroll-area-viewport"], .run-scroll):not([data-sky-scroll], :has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) { mask-image: linear-gradient(#000, #000 calc(100% - var(--bar-bottom, 0px) - 26px), transparent calc(100% - var(--bar-bottom, 0px) - 2px)) }
+html[data-front="next"] [data-nav="next"] .run [data-sky-scroll]:not(:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) { mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - var(--bar-bottom, 0px) - 26px), transparent calc(100% - var(--bar-bottom, 0px) - 2px)) }
+
+/* The phone's bar: its places, and one mark that slides to the one he is at. */
+html[data-front="next"] .nx-bar[data-next-bar] { display: grid; flex: none; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 0; width: calc(100% - 20px); max-width: 700px; margin: 7px auto max(8px, env(safe-area-inset-bottom, 0px)); padding: 4px; border-radius: var(--nx-radius-pane) }
+html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 56px }
+.nx-bar[data-next-bar=""]::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n, 4)); border-radius: var(--nx-radius-bar-item); background: var(--nx-on2-pane); box-shadow: var(--nx-edge); transform: translateX(calc(var(--at, 0) * 100%)); transition: transform var(--nx-dur-slide) var(--nx-ease-slide), opacity var(--nx-dur-page) }
+.nx-bar[data-away]::before { opacity: 0 }
+/* Two bars of five equal places each. The way back stands behind a fine line; what changes turns in its place, and Tasks stays. */
+.nx-back { color: var(--text) }
+.nx-back::after { content: ""; position: absolute; top: 13px; right: 0; bottom: 13px; width: 1px; background: var(--nx-on2-pane) }
+.nx-place-logo { display: block; height: 23px }
+.nx-place-logo > .nx-logo { margin-top: -2px }
+.nx-face { display: grid; justify-items: center; min-width: 0 }
+.nx-face[data-turns="out"] { position: absolute; inset: 0; place-content: center; opacity: 0; pointer-events: none }
+html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .nx-face[data-turns="in"] { animation: nx-turn-in var(--nx-dur-turn) var(--nx-ease-slide) both }
+  html:not([data-motion="reduce"]) .nx-face[data-turns="out"] { animation: nx-turn-out var(--nx-dur-turned) ease-out both }
+}
+.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.4vw) }
+.nx-place > span:not(.sr-only, .nx-face), .nx-face > span:not(.sr-only, .nx-place-logo) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+:is(.nx-place, .nx-face) > .nx-icon { width: 22px; height: 22px }
+.nx-place[aria-current] { color: var(--text); font-weight: 600 }
+.nx-place em { position: absolute; top: 3px; left: calc(50% + 9px); min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--warning); box-shadow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent); color: var(--bg); font-size: min(0.75rem, 13px); font-style: normal; font-weight: 600; line-height: min(1.125rem, 20px); text-align: center }
+/* A phone on its side: the words stand beside the signs. */
+@media (max-height: 480px) { .nx-bar[data-next-bar] > .nx-place { min-height: 44px } .nx-face { grid-auto-flow: column; gap: var(--sp-2); align-items: center } .nx-place em { position: static } .nx-name p { display: none } }
+
+/* Her menu, in the drawer and at the side. */
+.nx-brand { display: flex; flex: none; align-items: center; gap: 10px; padding: 4px 12px 10px; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600 }
+.nx-lines { display: flex; flex: 1 0 auto; flex-direction: column }
+.nx-line { display: flex; flex: none; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: var(--nx-radius-chip); color: var(--text); text-align: left; text-decoration: none }
+.nx-line > .nx-icon { width: 20px; height: 20px }
+.nx-line > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nx-line > small { flex: none; color: color-mix(in oklab, var(--text) 86%, transparent); font-size: 0.8125rem }
+.nx-line[aria-current] { background: var(--nx-on2); box-shadow: var(--nx-edge); font-weight: 600 }
+@media (hover: hover) and (pointer: fine) { .nx-line:not([aria-current]):hover { background: var(--nx-on) } }
+.nx-cat { margin: 0; padding: 14px 12px 4px; color: color-mix(in oklab, var(--text) 86%, transparent); font-family: inherit; font-size: 0.8125rem; font-weight: 400; line-height: 1.45 }
+.nx-stop { margin: 8px 6px 0 }
+.nx-stop:empty { display: none }
+.nx-stop [data-agent-stop] { padding: 0; border: 0 }
+.nx-stop .nav-i { justify-content: center; width: auto; min-height: 44px; padding: 0 14px; border-radius: var(--nx-radius-chip); background: var(--nx-on); box-shadow: var(--nx-edge); color: var(--text); font-size: 0.9375rem; font-weight: 500 }
+.nx-stop .nav-i > .i { display: none }
+
+/* The drawer comes in over the page, which stays as it is. Its own curve moves it; under a finger it follows the finger (use-phone-menu.ts). */
+html[data-front="next"] [data-nav="next"][data-menu-out] { background-color: var(--bg); background-image: none }
+html[data-front="next"] [data-nav="next"][data-menu-out] > .phone-page { border-radius: 0; box-shadow: none }
+html[data-front="next"] .nx-menu[data-next-menu] { transition: visibility var(--nx-dur-slide) }
+html[data-front="next"] .nx-menu[data-next-menu][data-open="true"] { transition: none }
+html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil { transition: opacity var(--nx-dur-veil) ease-out }
+html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-panel { gap: 0; transition: transform var(--nx-dur-slide) var(--nx-ease-slide) }
+html[data-front="next"] [data-menu-drag] > .nx-menu[data-next-menu] { visibility: visible }
+html[data-front="next"] [data-menu-drag] > .nx-menu[data-next-menu] > * { transition: none }
+
+/* The side of a wide screen: the bar and the menu in one. */
+html[data-front="next"] .nx-bar.nx-side { display: flex; flex: none; flex-direction: column; gap: 1px; width: 226px; max-width: none; margin: 0 0 10px 10px; padding: 12px 10px 10px; overflow: hidden auto; border-radius: var(--nx-radius-top); scrollbar-width: none }
+.nx-side > .nx-place { grid-template-columns: 22px minmax(0, 1fr) auto; flex: none; gap: 12px; place-content: center stretch; justify-items: start; align-items: center; width: 100%; min-height: 38px; padding: 0 12px; border-radius: var(--nx-radius-chip); font-size: 0.9375rem; text-align: left }
+.nx-side > .nx-place[aria-current] { background: var(--nx-on2-pane); box-shadow: var(--nx-edge) }
+.nx-side > .nx-place > em { position: static; grid-column: 3 }
+.nx-side > .nx-cat { padding-top: 12px }
+.nx-side .nx-lines { gap: 1px }
+.nx-side .nx-line { min-height: 36px; font-size: 0.9375rem }
+@media (pointer: coarse) { .nx-side :is(.nx-line, .nx-place) { min-height: 44px } }
+
+:is(.nx-line, .nx-place, .nx-mark-button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (prefers-reduced-motion: reduce) { html[data-front="next"] :is(.nx-menu[data-next-menu], .nx-menu[data-next-menu] > *) { transition: none } html[data-front="next"] .nx-bar::before { transition: none } html[data-front="next"] [data-nav="next"] .nv-route-in { animation: none } }
+html[data-front="next"][data-motion="reduce"] :is(.nx-menu[data-next-menu], .nx-menu[data-next-menu] > *) { transition: none }
+html[data-front="next"][data-motion="reduce"] .nx-bar::before { transition: none }
+html[data-front="next"][data-motion="reduce"] [data-nav="next"] .nv-route-in { animation: none }
+@media (forced-colors: active) { .nx-place[aria-current], .nx-line[aria-current] { outline: 2px solid Highlight; outline-offset: -2px } .nx-place em { border: 1px solid CanvasText; color: CanvasText } }

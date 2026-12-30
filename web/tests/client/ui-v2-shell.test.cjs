@@ -60,7 +60,12 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
   // A rule that only takes the blur away is none.
   const blurring = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /backdrop-filter:(?!\s*none)|blur\(/.test(m[2])).map((m) => m[1].trim()); assert.ok(blurring.length >= 6);
-  for (const sel of blurring) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& :is\(\.side-scroll \.side-label, \.side-archive\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float(?::has|$| \[data-slot="dialog-close-pin"\] > :not\(:hover\))|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
+  // Tinted glass and the next front end: their recipes are written once on the root, and only panels and menus take them, never a card, a bubble or a button.
+  const TINTED = new Set([':root[data-transparency="tinted"]', ':root[data-transparency="tinted"][data-theme="light"]', '&:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass)', '.glass-mini[data-t="tinted"] em',
+    'html[data-front="next"]', 'html[data-front="next"][data-theme="light"]', '& :is(.nx-box, .nx-bar)', '& .nx-shot-cap', '& :is(.nx-menu-panel, .nx-tray)']);
+  // A sign of the next front end's bar is a little soft while it turns: its own picture, not what lies behind it. Those two keyframes and no others.
+  const turning = [...plain.matchAll(/@keyframes ([\w-]+) \{((?:[^{}]*\{[^{}]*\})*)/g)].filter((k) => /blur\(/.test(k[2])).map((k) => k[1]); assert.deepEqual(turning.sort(), ['nx-turn-in', 'nx-turn-out']); for (const at of ['from', 'to']) TINTED.add(at);
+  for (const sel of blurring) if (!TINTED.has(sel)) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& :is\(\.side-scroll \.side-label, \.side-archive\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float(?::has|$| \[data-slot="dialog-close-pin"\] > :not\(:hover\))|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {

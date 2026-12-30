@@ -6,14 +6,14 @@ import { useSyncExternalStore } from 'react';
 import { keepTasks, keptTasks, leftTasks, trimTasks, type KeptTask } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
 
-/** `checking`: nobody saw how it went on, and her door is being asked. `unclear`: it was asked, and nobody can say. `unknown`: a word of a later server. Then nothing is said of how it
+/** `waiting`: she has it and hasn't begun. `checking`: nobody saw how it went on, and her door is being asked. `unclear`: it was asked, and nobody can say. `unknown`: a word of a later server. Then nothing is said of how it
  *  stands, and no button is offered. */
-export type TaskState = 'needs_you' | 'working' | 'checking' | 'ready' | 'failed' | 'stopped' | 'unclear' | 'done' | 'unknown';
+export type TaskState = 'needs_you' | 'waiting' | 'working' | 'checking' | 'ready' | 'failed' | 'stopped' | 'unclear' | 'done' | 'unknown';
 export interface TaskRow {
   task: string; /** His own first words. */ title: string; state: TaskState; why: string | null; /** Which message of his it stands at: her question belongs to it. */ round: number;
   question: string | null; choices: string[]; /** The beginning of what she said. Null: it stands in the talk of the task only. */ result: string | null; cut: boolean;
   /** Her words are written down here, too. `false` once the Diary may have been touched. */ kept: boolean;
-  /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number;
+  /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number; /** When he last allowed a command in it, since his last message. Null: he hasn't, or an older server. */ allowed: number | null;
   can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
 }
 /** One message of the task's own talk. `along`: what was sent before and after his words, letter for letter. */
@@ -21,19 +21,20 @@ export interface TaskLine { id: string; who: 'him' | 'novie'; at: string; text: 
 /** `talk` is null when it couldn't be read just now. */
 export interface Task extends TaskRow { talk: TaskLine[] | null; older: string | null }
 
-export type TaskGroup = 'needs_you' | 'ready' | 'working' | 'failed' | 'unknown' | 'done';
-const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'working', 'failed', 'unknown', 'done'];
+export type TaskGroup = 'needs_you' | 'ready' | 'working' | 'waiting' | 'failed' | 'unknown' | 'done';
+const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'working', 'waiting', 'failed', 'unknown', 'done'];
 /** Folded until he opens it. */
 export const FOLDED: ReadonlySet<TaskGroup> = new Set<TaskGroup>(['done']);
-const IN: Record<TaskState, TaskGroup> = { needs_you: 'needs_you', ready: 'ready', working: 'working', checking: 'working', failed: 'failed', stopped: 'failed', unclear: 'failed', done: 'done', unknown: 'unknown' };
+const IN: Record<TaskState, TaskGroup> = { needs_you: 'needs_you', ready: 'ready', waiting: 'waiting', working: 'working', checking: 'working', failed: 'failed', stopped: 'failed', unclear: 'failed', done: 'done', unknown: 'unknown' };
 /** Also a word that isn't in the list has its place: a task is never left out. */
 export const groupOf = (state: TaskState): TaskGroup => (Object.hasOwn(IN, state) ? IN[state] : 'unknown');
 /** The groups that have something in them. Inside a group the order is the server's. */
 export function groupTasks(rows: readonly TaskRow[]): { group: TaskGroup; rows: TaskRow[] }[] {
   return GROUPS.map((group) => ({ group, rows: rows.filter((r) => groupOf(r.state) === group) })).filter((g) => g.rows.length > 0);
 }
-/** So many of her choices are buttons (`BUTTONS` in tasks.rs). The others stand below as text, so nothing of hers is hidden. */
+/** At most so many choices become buttons (`BUTTONS` in tasks.rs). With one more none does: then her words stand there as she wrote them, never the first three as if they were all. */
 export const BUTTONS = 3;
+export const asText = (r: TaskRow): boolean => r.choices.length > BUTTONS;
 /** She waits for his answer to a question of hers. A command she wants to run is something else, with a card of its own. */
 export const asksNow = (r: TaskRow): boolean => r.state === 'needs_you' && r.why !== 'approval';
 export const asksToRun = (r: TaskRow): boolean => r.state === 'needs_you' && r.why === 'approval';
@@ -110,7 +111,7 @@ export function rowOf(raw: unknown): TaskRow | null {
   const state = typeof r.state === 'string' && Object.hasOwn(IN, r.state) ? r.state as TaskState : 'unknown', may = (x: unknown) => state !== 'unknown' && x === true, time = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
   return {
     task: r.task, title: r.title, state, why: word(r.why), round: typeof r.round === 'number' ? r.round : 0, question: word(r.question), choices: Array.isArray(r.choices) ? r.choices.filter((c): c is string => word(c) !== null).slice(0, 8) : [],
-    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
+    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), allowed: time(r.allowed) || null, can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
   };
 }
 function lineOf(raw: unknown): TaskLine | null {
@@ -278,7 +279,7 @@ export class NovieTasksStore {
   /** What is here of this task is as new as its row. */
   private isFresh(id: string): boolean {
     const row = this.state.list?.rows.find((r) => r.task === id), one = this.state.tasks[id];
-    return one?.how === 'here' && !!row && !!one.it?.talk && one.it.updated === row.updated && one.it.state === row.state && row.state !== 'working';
+    return one?.how === 'here' && !!row && !!one.it?.talk && one.it.updated === row.updated && one.it.state === row.state && row.state !== 'working' && row.state !== 'waiting';
   }
 
   /** One task, whole. */
@@ -291,7 +292,8 @@ export class NovieTasksStore {
     try {
       const it = taskOf((await this.deps.ask<{ task?: unknown }>('GET', `/task?task=${id}`)).task);
       if (!it) throw { code: 'door_failed' }; // eslint-disable-line @typescript-eslint/only-throw-error
-      if (!this.closed && this.turns.get(id) === mine) this.put(it);
+      // Without its talk this time, what is here of that is old: it stays, that is said, and the next look asks again (`tell`).
+      if (!this.closed && this.turns.get(id) === mine) this.put(it, !it.talk && this.state.tasks[id]?.it?.talk ? 'lost' : 'here');
     } catch (e) {
       if (this.closed || this.turns.get(id) !== mine) return;
       const code = codeOf(e);
@@ -300,14 +302,14 @@ export class NovieTasksStore {
     }
   }
   /** "She may still be working on this" goes as soon as her door says otherwise: a Stop that seemed lost has got through, or the task has ended. */
-  private stopped(r: TaskRow, why: TasksState['why']): TasksState['why'] { return why[r.task] === 'stop' && (r.stopping || !['working', 'checking', 'needs_you'].includes(r.state)) ? without(why, r.task) : why; }
+  private stopped(r: TaskRow, why: TasksState['why']): TasksState['why'] { return why[r.task] === 'stop' && (r.stopping || !['waiting', 'working', 'checking', 'needs_you'].includes(r.state)) ? without(why, r.task) : why; }
   /** The server's word on one task. An answer to a press has no talk: what is here of it stays. Earlier messages that he has fetched stay in front of it while they join. */
-  private put(it: Task): void {
+  private put(it: Task, how: 'here' | 'lost' = 'here'): void {
     const was = this.state.tasks[it.task]?.it, had = was?.talk ?? null, first = it.talk?.[0]?.id, joins = had && first ? had.findIndex((l) => l.id === first) : -1;
     const whole = !it.talk ? { ...it, talk: had, older: was?.older ?? null } : had && was && joins > 0 ? { ...it, talk: [...had.slice(0, joins), ...it.talk], older: was.older } : it;
     const { list } = this.state;
     this.set({
-      tasks: { ...this.state.tasks, [it.task]: { it: whole, how: 'here', loadingOlder: false } }, why: this.stopped(it, this.state.why),
+      tasks: { ...this.state.tasks, [it.task]: { it: whole, how, loadingOlder: false } }, why: this.stopped(it, this.state.why),
       ...(list ? { list: { ...list, rows: list.rows.map((r) => (r.task === it.task ? rowIn(it) : r)) } } : {}),
     });
   }

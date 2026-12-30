@@ -16,6 +16,7 @@ import { checkStaleShell } from '../shared/stale-shell-guard';
 import { startLogo } from './lib/logo-style';
 import { startGlass } from './shell/glass';
 import { startLanguage } from './i18n';
+import { isNext } from './front';
 import { fetchAppAhead, fetchForAccount } from './data/first-load';
 
 // The sign-in page is all that is fetched up front. The signed-in app, the first-run and passkey steps and the /device page are each their own chunk,
@@ -35,7 +36,7 @@ const continuePage = openContinue(window);
 watchContinue(window, continuePage);
 // An address classic used (a chat, a project, a Settings page, an invitation) lands on the matching v2 screen. It is rewritten before anything renders, so a
 // signed-out visitor signs in and then lands where the link pointed. Only ?invite= and ?recovery= survive. See lib/entry-routes.ts for the whole table.
-const entry = entryAction({ pathname: window.location.pathname, search: window.location.search, hash: window.location.hash });
+const entry = entryAction({ pathname: window.location.pathname, search: window.location.search, hash: window.location.hash }, { next: isNext() });
 if (entry.kind === 'replace') {
   try { window.history.replaceState(null, '', entry.url); } catch { /* an address that cannot be rewritten still opens this page */ }
   if (entry.notice) setEntryNotice(entry.notice);
