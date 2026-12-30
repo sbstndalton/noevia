@@ -119,7 +119,7 @@ test('made page: old agents off shows unavailable; failed probe shows Can’t te
     probeFail = false;
     await d.click(d.q('[data-next-made-retry]'));
     await d.waitFor(() => !d.q('[data-next-made-old-agents]'), { what: 'the page without the old agents, who made nothing' });
-    assert.ok(d.q('[data-next-made-open-chat]'));
+    assert.equal(d.q('[data-next-made-hers]'), null, 'and her list is only where she is');
   });
 });
 
