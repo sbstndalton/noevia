@@ -6,8 +6,8 @@ import { litMoon, moonPhase } from './moon';
 export const PICTURE = 1600, HORIZON = 300, FIELD = 500;
 export const COUNT = PICTURE + HORIZON + FIELD; // 2400
 
-/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. planet: ringed planet for tasks. moon: tonight's real moon. */
-export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice' | 'planet' | 'moon';
+/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. planet: ringed planet for tasks. */
+export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice' | 'planet';
 type Point = [number, number];
 /** A dot of a picture before it moves. `tag`: the part it belongs to. The page that turns: `s0` across it, `y` down it. The handwriting: `at` along it. */
 interface Place { u: number; v: number; a: number; s: number; tag: number; s0?: number; y?: number; at?: number }
@@ -228,15 +228,11 @@ SCENES.planet = ((): Scene => {
   } };
 })();
 
-// Diary: tonight's real moon, still. Recomputed from the date on open via `moonPicture`.
+// Diary: tonight's real moon, still. Always built from the date on open via `moonPicture` so it never goes stale over midnight.
 const MOON_PLACES: readonly Dot[] = baked('moon').map((p) => ({ u: p.u, v: p.v, s: p.s, a: p.a }));
-SCENES.moon = ((): Scene => {
-  const phase = moonPhase(new Date()) ?? 0;
-  const lit = litMoon(MOON_PLACES, phase);
-  return { live: false, at(k, _t, o) { const q = lit[k]!; o.u = q.u; o.v = q.v; o.s = q.s; o.a = q.a; o.c = undefined; } };
-})();
+export const MOON_LINE: readonly [number, number, number] = [20, 0.74, 0.6];
 
-const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1], planet: [4, 0.5, 0.9], moon: [20, 0.74, 0.6] };
+const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1], planet: [4, 0.5, 0.9] };
 const picture = (name: SceneName): Picture => {
   const { at, live } = SCENES[name];
   return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(name === 'code' ? { letters: true } : {}), ...(name === 'planet' ? { planet: true } : {}), ...(live ? { move: at } : {}) };
@@ -247,5 +243,5 @@ export const PICTURES = Object.fromEntries(Object.keys(SCENES).map((n) => [n, pi
 export function moonPicture(date: Date = new Date()): Picture {
   const phase = moonPhase(date);
   if (phase === null) return PICTURES.rest;
-  return { dots: litMoon(MOON_PLACES, phase), line: LINE.moon };
+  return { dots: litMoon(MOON_PLACES, phase), line: MOON_LINE };
 }

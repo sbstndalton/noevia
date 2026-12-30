@@ -91,6 +91,8 @@ export class NoeviaDots {
   private cover: number | null = null;
   /** She is at something: only then does a picture move. */
   working = false;
+  /** True when nobody can tell the current state: nothing moves, not even orbiting moons or drifting dust. */
+  still = false;
   reduced: boolean;
   /** Told once when a picture could not be drawn; nothing is drawn after that. */
   broken: (error: unknown) => void = () => undefined;
@@ -241,15 +243,15 @@ export class NoeviaDots {
     if (slowly) { this.hurry = 1.5; for (const i of crew) { this.going.push({ i, a: this.a[i], t: 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } } else for (const i of crew) this.free(i);
   }
 
-  /** Active tasks (at most MAX_TASKS; extras ignored). Ids in `done` play the soft green completion wave when they leave as `ready`; others leave quietly. */
-  tasks(list: readonly TaskItem[], done: readonly string[] = []): void {
+  /** Active tasks (at most MAX_TASKS; extras ignored). Ids in `done` play the soft green completion wave when they leave as `ready`; others leave quietly. `quiet`: skip all waves and jump directly (e.g. entering/leaving Diary or returning from unknown state). */
+  tasks(list: readonly TaskItem[], done: readonly string[] = [], quiet = false): void {
     const seen = new Set<string>(), want: TaskItem[] = [];
     for (const item of list) {
       if (want.length >= MAX_TASKS) break;
       if (seen.has(item.id)) continue;
       seen.add(item.id); want.push(item);
     }
-    const doneSet = new Set(done), old = new Map(this.taskList.map((k) => [k.id, k])), known = this.tasksKnown && this.started && !this.away, next: TaskLight[] = [];
+    const doneSet = new Set(done), old = new Map(this.taskList.map((k) => [k.id, k])), known = !quiet && this.tasksKnown && this.started && !this.away, next: TaskLight[] = [];
     for (const k of this.taskList) if (!seen.has(k.id)) this.releaseTask(k, known && !this.reduced, doneSet.has(k.id) && k.state === 'ready' && known);
     const taken = new Set(this.taskList.filter((k) => seen.has(k.id)).map((k) => k.place));
     for (const w of want) {
@@ -368,6 +370,7 @@ export class NoeviaDots {
   private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
+    if (this.still) { this.words.look(); this.follow(0); this.draw(); this.last = this.hurry = 0; return; }
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && this.working && !!this.picture.move, live = active || (!this.reduced && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
     if (calm && this.last && gap < 1000 / (live && !active ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
