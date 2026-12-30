@@ -493,9 +493,80 @@ test('drawGlow draws cosine^1.2 dithered ellipse at 2.5 R by 1.85 R with peak 0.
     assert.equal(h, Math.round(138 + 105 * 1.85 + 2));
     assert.ok(written);
     const center = (138 * 390 + 195) * 4;
-    assert.equal(written.data[center + 3], 255);
-    assert.equal(written.data[center], Math.round(0.115 * 0xdf + 0.5));
+    assert.equal(written.data[center], 0xdf, 'accent red preserved');
+    assert.equal(written.data[center + 1], 0x7b, 'accent green preserved');
+    assert.equal(written.data[center + 2], 0x90, 'accent blue preserved');
+    assert.equal(written.data[center + 3], Math.floor(0.115 * 255 + 0.5), 'peak fades through alpha');
     const corner = 0;
     assert.equal(written.data[corner + 3], 0, 'far corner stays transparent');
   });
+});
+
+test('MovingBackground sets concept and glow before first place() and re-places when concept changes', () => {
+  const mbSrc = read('components/ui/moving-background.tsx');
+  assert.match(mbSrc, /it\.dots\.concept = concept;\s*it\.dots\.glow = glow;[\s\S]*if \(last\.current\) place\(last\.current\);/);
+  assert.match(mbSrc, /if \(conceptChanged && last\.current\) \{ was\.current = ''; place\(last\.current\); \}/);
+  assert.match(mbSrc, /setTimeout\(run, 150\)/);
+});
+
+test('measure() with separate root keeps talk words out of still boxes while including sibling chrome', () => {
+  const prevCreateRange = global.document.createRange;
+  const prevCreateTreeWalker = global.document.createTreeWalker;
+  const prevNodeFilter = global.NodeFilter;
+  const mkNode = (text, rect) => ({
+    nodeValue: text,
+    parentElement: {
+      closest: () => null,
+      getBoundingClientRect: () => rect,
+    },
+  });
+  const mkEl = (rect, nodes, children = [], matches = () => false, contains = () => false) => ({
+    children,
+    firstElementChild: children[0] ?? null,
+    getBoundingClientRect: () => rect,
+    getClientRects: () => (rect.width > 0 ? [rect] : []),
+    querySelectorAll: () => [],
+    matches,
+    contains,
+    _nodes: nodes,
+  });
+  const talkText = mkNode('talk row', { left: 10, top: 200, right: 120, bottom: 220, width: 110, height: 20 });
+  const rowEl = mkEl({ left: 10, top: 200, right: 120, bottom: 220, width: 110, height: 20 }, [talkText]);
+  const colEl = mkEl({ left: 10, top: 200, right: 300, bottom: 400, width: 290, height: 200 }, [], [rowEl]);
+  const talkEl = Object.assign(mkEl({ left: 0, top: 100, right: 390, bottom: 700, width: 390, height: 600 }, [], [colEl]), { scrollTop: 0 });
+  const pageEl = mkEl({ left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 }, [], [talkEl], () => false, (x) => x === talkEl);
+  const sideText = mkNode('menu item', { left: 410, top: 20, right: 510, bottom: 40, width: 100, height: 20 });
+  const sideEl = mkEl({ left: 400, top: 0, right: 600, bottom: 700, width: 200, height: 700 }, [sideText]);
+  const rootEl = mkEl({ left: 0, top: 0, right: 600, bottom: 700, width: 600, height: 700 }, [], [pageEl, sideEl]);
+  global.NodeFilter = { SHOW_TEXT: 4 };
+  global.document.createRange = () => {
+    let cur = null;
+    return {
+      selectNodeContents: (n) => { cur = n; },
+      getClientRects: () => (cur ? [cur.parentElement.getBoundingClientRect()] : []),
+    };
+  };
+  global.document.createTreeWalker = (el) => {
+    const list = el._nodes || [];
+    let i = -1;
+    return {
+      get currentNode() { return list[i]; },
+      nextNode() { i++; return i < list.length; },
+    };
+  };
+  try {
+    const w = new words.Words(() => 0);
+    words.measure(w, pageEl, talkEl, 0, 0, rootEl);
+    assert.equal(w.behind(50, 210), true, 'talk word is measured');
+    assert.equal(w.behind(450, 30), true, 'side chrome word is measured as still');
+    const talkOnly = new words.Words(() => 0);
+    words.measure(talkOnly, rootEl, talkEl, 0, 0);
+    // Verify with separate root that talk row is NOT duplicated as still when talkEl is inside pageEl.
+    assert.equal(w.still.boxes.length, 1, 'only side chrome in still boxes');
+    assert.equal(w.talk.boxes.length, 1, 'talk row counted once in talk boxes');
+  } finally {
+    global.document.createRange = prevCreateRange;
+    global.document.createTreeWalker = prevCreateTreeWalker;
+    global.NodeFilter = prevNodeFilter;
+  }
 });
