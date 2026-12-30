@@ -113,14 +113,20 @@ test('put off by her: a group of its own without a light or a number, her words 
 test('F: a command of this task stands here with the same guarded card, and nothing else here could answer it', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'x'); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task });
-    const tab = await show(d, m, two.task); assert.ok(!d.q('[data-novie-ask]')); await show(d, m, one.task, tab); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/); assert.equal(d.qa('[data-task-question], textarea').length, 0); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.find((x) => x.p === '/approval').b.task, one.task); tab.close();
+    const tab = await show(d, m, two.task); assert.ok(!d.q('[data-novie-ask]')); await show(d, m, one.task, tab); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/); assert.equal(d.qa('[data-task-question], textarea').length, 0); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' });
+    // The clothes and the room of the talk: it stands below what scrolls, which keeps its own words; and the Stop beside it is this task's.
+    const ask = d.q('[data-novie-ask]'), foot = ask.parentElement; assert.ok(ask.classList.contains('nt-docked') && foot.matches('.nt > .nt-foot-run')); assert.ok(foot.parentElement.querySelector('.nt-scroll [data-task-stands]')); assert.equal(d.qa('[data-next-his], [data-task-box]').length, 0);
+    const stops = []; tab.stop = async () => { stops.push('talk'); return true; }; tab.tasks.stop = (id) => { stops.push(id); }; await press(d, d.q('.nxc-stop')); assert.deepEqual(stops, [one.task]); assert.equal(d.qa('[data-task-stop], .nxc-stop').length, 1, 'one Stop'); await d.act(async () => { tab.tasks.set({ why: { [one.task]: 'stop' } }); await tick(5); }); assert.match(ask.querySelector('[data-novie-stop-why]').textContent, /She may still be working on this/, 'a Stop that did not get through is said where he pressed it'); assert.equal(m.posts.filter((x) => x.p === '/approval').length, 0, 'it answers nothing');
+    await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.find((x) => x.p === '/approval').b.task, one.task); tab.close();
   });
 });
 
 test('locked, out of reach, not kept here: each its own words, never "nothing needs you"', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('.nxt-list .nxt-big').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
-    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-tasks]'), 'locked the frame stands in front'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off'); tab.close();
+    m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-tasks]'), 'locked the frame stands in front'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off');
+    // It stands where the list would, under the same picture, and in no card of its own.
+    const page = d.q('.nxt-board-page'); assert.ok(page.firstElementChild.matches('[data-sky-stage]')); assert.equal(page.querySelector('.nxt-big').textContent, 'Tasks'); assert.ok(page.contains(d.q('[data-next-tasks=off]'))); assert.equal(d.qa('.nx-empty, .nx-unknown').length, 0); tab.close();
   });
 });
 

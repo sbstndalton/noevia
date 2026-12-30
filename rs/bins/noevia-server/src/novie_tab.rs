@@ -648,6 +648,16 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             )
             .await,
         ),
+        ("GET", "/made-all") => (
+            "made-all",
+            made::all(
+                &settings,
+                kept.as_ref(),
+                pass,
+                parts.uri.query().unwrap_or_default(),
+            )
+            .await,
+        ),
         ("GET", "/things") => (
             "things",
             things::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -891,6 +901,7 @@ async fn status(
         signins,
         own,
         own_has: _,
+        made_all,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -931,6 +942,9 @@ async fn status(
         state.insert("with".into(), json!(with));
         state.insert("session".into(), json!(session));
         state.insert("signins".into(), json!(signins));
+    }
+    if let (Some(true), Some(state)) = (made_all, state.as_object_mut()) {
+        state.insert("made_all".into(), json!(true));
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));

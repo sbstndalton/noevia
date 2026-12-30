@@ -7,95 +7,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { startServer } = require('./v2-dom-harness.cjs');
+const { open, close, start, canvas, made, store, PAINT, STAGE, LINES, word } = require('./sky-world.cjs');
 
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
 
-let server, engine, parts, words, skyBehind, moonMod, room, mb, finger;
-const PAINT = {
-  ink: 'ink',
-  accent: 'accent',
-  dust: 'dust',
-  yellow: 'yellow',
-  green: 'green',
-  flow: Array.from({ length: 12 }, (_, i) => `flow${i}`),
-  greenFlow: Array.from({ length: 12 }, (_, i) => `gflow${i}`),
-};
-const made = { drawn: [], stroke: [], raf: null, turned: null, hidden: false };
-const canvas = () => {
-  const c = { style: {}, paint: '' };
-  const p = {
-    setTransform() {},
-    clearRect() {},
-    beginPath() {},
-    arc() {},
-    fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); },
-    rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); },
-    fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); },
-    drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); },
-    globalAlpha: 1,
-    fillStyle: '',
-  };
-  c.getContext = () => p;
-  return c;
-};
-const had = {};
-const store = new Map();
-test.before(async () => {
-  server = await startServer();
-  engine = await server.ssrLoadModule('/src/v2/lib/dots/engine.ts');
-  parts = await server.ssrLoadModule('/src/v2/lib/dots/pictures.ts');
-  words = await server.ssrLoadModule('/src/v2/lib/dots/words.ts');
-  moonMod = await server.ssrLoadModule('/src/v2/lib/dots/moon.ts');
-  room = await server.ssrLoadModule('/src/v2/lib/dots/room.ts');
-  finger = await server.ssrLoadModule('/src/v2/lib/dots/finger.ts');
-  mb = await server.ssrLoadModule('/src/v2/lib/moving-background.ts');
-  skyBehind = await server.ssrLoadModule('/src/v2/next/SkyBehind.tsx');
-  for (const k of ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage']) had[k] = Object.getOwnPropertyDescriptor(global, k);
-  global.localStorage = {
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => { store.set(k, String(v)); },
-    removeItem: (k) => { store.delete(k); },
-  };
-  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas };
-  global.window = { devicePixelRatio: 2, addEventListener() {}, removeEventListener() {} };
-  global.requestAnimationFrame = (f) => { made.raf = f; return 1; };
-  global.cancelAnimationFrame = () => { made.raf = null; };
-});
-test.after(async () => { await server.close(); for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(global, k, d); else delete global[k]; });
-
-const STAGE = { x: 0, y: 54, w: 390, h: 194 };
-const LINES = { at: -1000, still: [[90, 20, 300, 38]], talk: Array.from({ length: 30 }, (_, i) => [16, 170 + i * 24, 16 + 120 + (i * 71) % 230, 188 + i * 24]) };
-const word = (x, y, near = 0) => { const at = ([l, t, r, b], up) => x >= l - near && x <= r + near && y >= t - up - near && y <= b - up + near; return LINES.still.some((b) => at(b, 0)) || (y >= 54 && y <= 500 && LINES.talk.some((b) => at(b, LINES.at))); };
-function start(more = {}) {
-  made.raf = null; made.drawn = [];
-  const e = new engine.NoeviaDots({ back: canvas(), ...more });
-  let now = 1000, h = 720, stage = STAGE;
-  e.words = new words.Words(() => LINES.at);
-  e.words.set(LINES.still, LINES.talk, { top: 54, bottom: 500 });
-  e.paint(PAINT);
-  e.asks(null);
-  e.tasks([]);
-  const it = {
-    e,
-    run: (ms, fps = 60, each = () => {}) => {
-      let n = 0;
-      for (const end = now + ms; now < end;) {
-        now += 1000 / fps;
-        const f = made.raf;
-        made.raf = null;
-        if (!f) break;
-        made.drawn = [];
-        f(now);
-        if (made.drawn.length) { n++; each(made.drawn, stage, h); }
-      }
-      return n;
-    },
-  };
-  e.place(390, h, stage, h * 0.7);
-  return it;
-}
+let server, engine, parts, words, skyBehind, moonMod, room, finger;
+test.before(async () => { ({ server, engine, parts, words, skyBehind, moonMod, room, finger } = await open()); });
+test.after(close);
 
 test('still (known=false) stops both clocks, lets in-flight dots arrive, and once stopped nothing moves', () => {
   const { e, run } = start();
@@ -202,7 +121,7 @@ test('Sky.tsx only reads the shared switch and loads SkyBehind lazily; the switc
   assert.doesNotMatch(runtimeImports, /components\/ui\/moving-background|lib\/dots\//);
   assert.match(read('tokens.css'), /\n\[data-sky-stage\] \{ height: 0; \}\n\[data-sky-on\] \[data-sky-stage\] \{ height: max\(0px, calc\(var\(--start, var\(--sky-h, 0px\)\) - var\(--sky-above, 0px\)\)\); \}/);
   assert.match(read('next/SkyBehind.tsx'), /toggleAttribute\('data-sky-on', startH > 0\)/); assert.match(read('next/SkyBehind.tsx'), /removeAttribute\('data-sky-on'\)/);
-  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
+  assert.match(read('lib/moving-background.ts'), /isNext\(\) \? readPref<unknown>\(NEXT_KEY, readPref<unknown>\(KEY, true\)\) : readPref<unknown>\(KEY, false\)\) === true/);
   assert.equal(room.share(393, 852), 243);
   assert.equal(room.share(1440, 900), 315);
   assert.equal(typeof finger.listenFinger, 'function');
@@ -687,6 +606,7 @@ test('a page can have a scroller of its own inside the frame\'s, and a list put 
   assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner, away], stage: [roomAway] })).scroll, inner, 'what is put away counts for nothing');
   assert.equal(skyBehind.skyParts(page({ scroll: [outer], stage: [box(true, outer)] })).scroll, outer);
   assert.deepEqual(skyBehind.skyParts(page({})), { scroll: null, stage: null, floor: null });
+  const screen = box(true); assert.equal(skyBehind.skyParts(page({ cover: [screen] })).stage, screen, 'her screen stands where the picture would'); assert.equal(skyBehind.skyParts(page({ stage: [room], cover: [screen] })).stage, room);
 });
 
 test('a menu at the left and a list at the right of the picture don\'t make it step back; words over it do', () => {
@@ -713,48 +633,27 @@ test('a page without room for the picture (the Diary with large letters, a phone
   e.tasks([], [], true); e.show(parts.PICTURES.rest); const f = made.raf; if (f) { made.drawn = []; f(5000); assert.equal(made.drawn.length, 0, 'and nothing is drawn there again'); }
 });
 
-test('where words begin at the top of a page his lights find free places across the sky: apart, never in a corner, clear of the menu and the words', () => {
-  for (const [W, stage, still] of [[390, { x: 0, y: 54, w: 390, h: 329 }, []], [1440, { x: 236, y: 54, w: 884, h: 432 }, [[20, 60, 220, 90], [20, 95, 220, 125], [1140, 60, 1400, 160]]]]) {
-    const e = new engine.NoeviaDots({ back: canvas() }), talk = [[stage.x + 16, 62, stage.x + 180, 96], [stage.x + 16, 104, stage.x + 150, 122], [stage.x + 16, 150, stage.x + stage.w - 16, 200]]; let now = 1000; made.raf = null;
-    e.concept = true; e.words = new words.Words(() => 0); e.words.set(still, talk, { top: 54, bottom: 800 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES.rest); e.place(W, 844, stage, 844);
-    e.tasks([{ id: 'a', state: 'needs' }, { id: 'b', state: 'needs' }]);
-    for (let i = 0; i < 1500; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); if (i < 200) continue;
-      const at = e.taskList.map((k) => [e.x[k.crew[0]], e.y[k.crew[0]]]);
-      for (const [x, y] of at) { assert.ok(x > stage.x + 10 && x < stage.x + stage.w - 10, `${W}: at ${x}`); for (const [l, t, r, b] of [...still, ...talk]) assert.ok(!(x > l && x < r && y > t && y < b), `${W}: ${x}, ${y} is behind a word`); }
-      assert.ok(Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]) > 24, `${W}: they stand apart: ${JSON.stringify(at)}`);
-    }
-  }
-});
-
-test('no free place in the whole sky (a small phone, the talk at its end, her question in the box): the lights stand at the edge one below the other, never on one spot', () => {
-  const e = new engine.NoeviaDots({ back: canvas() }), stage = { x: 0, y: 54, w: 320, h: 250 }, talk = Array.from({ length: 24 }, (_, i) => [16, 58 + i * 22, 304, 77 + i * 22]); let now = 1000; made.raf = null;
-  e.concept = true; e.words = new words.Words(() => 0); e.words.set([], talk, { top: 54, bottom: 560 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES.rest); e.place(320, 640, stage, 640);
-  e.tasks([{ id: 'a', state: 'needs' }, { id: 'b', state: 'needs' }, { id: 'c', state: 'ready' }]);
-  for (let i = 0; i < 900; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); if (i < 250) continue;
-    const at = e.taskList.map((k) => [e.x[k.crew[0]], e.y[k.crew[0]]]); assert.ok(at.every(([x, y]) => x < 16 && x > 2 && y > 54 && y < 616), JSON.stringify(at));
-    for (let a = 0; a < at.length; a++) for (let b = 0; b < a; b++) assert.ok(Math.abs(at[a][1] - at[b][1]) > 24, JSON.stringify(at));
-  }
-});
-
-test('every light has a place of its own, whatever the words leave: yellow first, then green, and a swarm without a place is none', () => {
-  const lines = (W, from, step, to) => Array.from({ length: Math.floor((to - from) / step) }, (_, i) => [W * 0.04, from + i * step, W * 0.96, from + i * step + 18]);
-  const VIEWS = {
-    'a phone, a little sky': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, [[80, 118, 374, 183], ...lines(390, 200, 23, 430)]], 'a phone, hardly any': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, lines(390, 58, 23, 800)],
-    'a small phone': [320, 640, { x: 0, y: 54, w: 320, h: 250 }, lines(320, 58, 22, 560)], 'a computer': [1440, 900, { x: 236, y: 54, w: 884, h: 432 }, [[600, 360, 1100, 400], [260, 430, 900, 450]]], 'no words': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, []],
-  };
-  for (const [name, [W, H, stage, talk]] of Object.entries(VIEWS)) for (const picture of ['rest', 'look']) for (const asks of [null, 'q']) {
-    const e = new engine.NoeviaDots({ back: canvas() }); let now = 1000; made.raf = null; e.concept = true; e.words = new words.Words(() => 0); e.words.set([], talk, { top: 54, bottom: H - 80 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES[picture]); e.place(W, H, stage, H);
-    e.tasks([['w1', 'working'], ['w2', 'working'], ['r1', 'ready'], ['w3', 'working'], ['n1', 'needs'], ['w4', 'working']].map(([id, state]) => ({ id, state }))); if (asks) e.asks(asks);
-    let seen = 0;
-    for (let i = 0; i < 1400; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); assert.equal(made.drawn.length, engine.COUNT); if (i < 60 || i % 7) continue; seen++;
-      const there = e.taskList.filter((k) => !k.hidden).map((k) => [...k.spot, k.state]); if (e.waits) there.push([e.tx[e.waits.crew[0]], e.ty[e.waits.crew[0]], 'needs']);
-      assert.ok(e.taskList.every((k) => k.state === 'working' || !k.hidden), `${name}: what needs him or is ready is always there`);
-      for (let a = 0; a < there.length; a++) for (let b = 0; b < a; b++) { const far = Math.hypot(there[a][0] - there[b][0], there[a][1] - there[b][1]); assert.ok(far >= (there[a][2] === 'working' || there[b][2] === 'working' ? 36 : 26.9), `${name}, ${picture}, ${asks}: ${JSON.stringify([there[a], there[b]])} are ${Math.round(far)} px apart`); }
-      for (const [x, y] of there) assert.ok(x > 2 && x < W - 2 && y > 40 && y < H - 20, `${name}: ${x}, ${y}`);
-    }
-    assert.ok(seen > 100, `${name}: ${seen}`); if (name === 'no words') assert.ok(e.taskList.every((k) => !k.hidden), 'with a whole sky each has its place');
-  }
-});
 test('light round a light only in the dark: on paper there is none', () => {
   const src = read('components/ui/moving-background.tsx'); assert.match(src, /haloOf = \(glow: number\): number => \(document\.documentElement\.getAttribute\('data-theme'\) === 'light' \? 0 : glow\)/); assert.equal(src.match(/haloOf\(glow\)/g).length, 3); assert.doesNotMatch(src, /glow = glow;/);
+});
+test('behind what she made stands the paper boat, still, and it isn\'t the one that says she is asleep', () => {
+  const { boat, sleep, rest } = parts.PICTURES; assert.ok(parts.sound(boat)); assert.equal(boat.move, undefined); assert.equal(skyBehind.resolveSkyPicture('boat', rest, true), boat); assert.equal(skyBehind.resolveSkyPicture('boat', rest, false), rest, 'nobody can tell: the last one stays');
+  const low = (p) => p.dots.filter((d) => d.v > 0.6).length; assert.ok(low(sleep) > 200, `water under the one asleep: ${low(sleep)}`); assert.ok(low(boat) < 20, `none here: ${low(boat)}`);
+  assert.notDeepEqual(boat.dots, rest.dots); assert.ok(boat.dots.every((d) => d.v > -0.75 && Math.abs(d.u) < 1.25), 'it fits');
+  assert.match(read('next/menu/index.tsx'), /props\.page === 'made' \? 'boat' : null/);
+});
+test('behind the other pages of her menu stands what she is doing, as the header says it, else the sun; never the moon, whatever stood there before', async () => {
+  const { behindHer } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
+  const none = { tasks: [], known: true }, busy = (known, state = 'working') => ({ known, tasks: [{ id: 'a', state }] }), HER = { at: 'open', mood: 'awake', asks: false, working: false, asleepOver: false, step: null };
+  const REST = { picture: 'rest', works: false }, is = (her, lights = none) => behindHer({ ...HER, ...her }, lights);
+  assert.deepEqual(is({}), REST);
+  for (const [step, picture] of [['reading', 'read'], ['searching', 'look'], ['drawing', 'write'], ['planning', 'weigh'], ['terminal', 'code'], ['listening', 'voice']]) { assert.deepEqual(is({ step }), { picture, works: true }, step); }
+  for (const step of [null, 'diary', '__proto__']) { assert.deepEqual(is({ step }), REST, 'a step without a word is none'); assert.deepEqual(is({ step, working: true }), { picture: 'weigh', works: true, between: true }); }
+  assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: false }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: false });
+  assert.deepEqual(is({}, busy(true)), { picture: 'planet', works: true }); assert.equal(is({}, busy(false)), null); assert.deepEqual(is({}, busy(true, 'ready')), REST);
+  for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
+  for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
+  assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
+  const page = read('next/menu/index.tsx'); assert.match(page, /<Sky picture=\{own \?\? her\.picture\} works=\{!own && her\.works\} calm=\{!own && !!her\.between\} \/>/); assert.doesNotMatch(page, /'last'|'moon'/);
+  assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;/);
 });

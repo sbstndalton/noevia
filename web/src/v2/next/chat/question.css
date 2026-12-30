@@ -36,7 +36,7 @@ html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box:has(> .nxc-too
 html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .composer > textarea { flex-basis: min(8.5rem, 100%); min-width: min(8.5rem, 100%) }
 html[data-front="next"] .nt-docked .nxc-stop { flex: none; width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; order: 2; margin-inline-start: auto }
 html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex: 1 1 60%; order: 1 }
-@media (max-height: 480px) { html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex-basis: 0 } }
+@media (max-height: 480px), (min-width: 600px) { html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex-basis: 0 } }
 html[data-front="next"] .nt-docked[data-room="low"] { --strip: max(44px, 1.625rem); gap: var(--sp-2) }
 html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop { position: sticky; bottom: 0; order: 0; align-self: flex-end; height: var(--strip); margin-top: calc(-1 * (var(--strip) + var(--sp-2))); background: var(--elevated); box-shadow: 0 0 0 var(--sp-2) var(--surface) }
 /* "Allow" can lie under this strip. Nothing of it is seen between the two, and a finger that lands there finds Stop. */

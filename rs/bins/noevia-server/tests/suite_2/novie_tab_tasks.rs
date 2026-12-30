@@ -2277,3 +2277,19 @@ async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
     assert_eq!((&done["state"], &done["put_off"], &done["why"]), (&json!("done"), &Value::Null, &Value::Null));
     drop(app);
 }
+
+/// A file she gave him in a task leads to that task. The key of its talk at her door stays on the server.
+#[tokio::test]
+async fn a_file_from_a_task_is_named_by_the_task_and_never_by_its_key() {
+    let (_data, door, _app, him) = begin().await;
+    let task = him.add("#files for the balcony").await;
+    him.until(&task, "ready").await;
+    let own = sent(&door, "send").last().unwrap()["own"].clone();
+    let all = him.get("/made-all").await;
+    let list = all.json()["list"].as_array().unwrap().clone();
+    assert_eq!(list.len(), 5, "{}", all.text);
+    for one in &list {
+        assert_eq!(one["task"], task["task"]);
+    }
+    assert!(!all.text.contains(own.as_str().unwrap()));
+}

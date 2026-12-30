@@ -123,9 +123,6 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
     <SurfaceLayout title={t('nextMenu.channels.title')} ownHeading>
       <div className="nx-page" data-next-page="channels">
         <h1 className="nx-title">{t('nextMenu.channels.title')}</h1>
-        <p className="nx-not-yet" data-next-channels-not-yet="">
-          {t('nextMenu.channels.notYet')}
-        </p>
 
         {agentsLoading && (
           <p className="nx-empty" role="status" data-next-channels="loading">

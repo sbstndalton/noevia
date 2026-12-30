@@ -2,6 +2,7 @@
 // a step in his Diary too, looks like any quiet moment: the sun.
 import type { Doing, NovieState } from '../../data/novie-tab';
 import type { SceneName } from './pictures';
+import type { Her } from '../../data/novie-mood';
 import { isNext } from '../../front';
 import type { TaskLightsSnapshot } from './task-lights';
 
@@ -35,5 +36,17 @@ export function pictureOf(state: NovieState, { doing, away, sure, tasks }: { doi
   if (mood === 'awake' && (doing?.kind === 'elsewhere' || doing?.kind === 'own')) { const picture = of(doing.step); if (picture) return { picture, works: true }; }
   // She works at a task of his, and he is somewhere else: the planet, as on the page of the tasks. The sun would say that there is nothing for him. Which step it is isn't known here.
   if (mood === 'awake' && isNext() && tasks?.tasks.some((k) => k.state === 'working')) return tasks.known ? TASK : null;
+  return REST;
+}
+
+/** The same for the other pages of the next face, from what the menus know of her (data/novie-mood.ts): the picture says what the header says (next/Frame.tsx, `herState`). A step in his Diary has no name there either. */
+export function behindHer(her: Pick<Her, 'at' | 'mood' | 'asks' | 'working' | 'asleepOver' | 'step'>, tasks: TaskLightsSnapshot): Behind | null {
+  if (her.asks || her.at === 'checking' || her.at === 'locked') return REST;
+  if (her.asleepOver || her.mood === 'asleep') return SLEEPS;
+  if (her.at !== 'open' || !her.mood) return null;
+  const picture = of(her.step);
+  if (picture) return { picture, works: true };
+  if (her.working) return ANSWERS;
+  if (tasks.tasks.some((k) => k.state === 'working')) return tasks.known ? TASK : null;
   return REST;
 }

@@ -763,7 +763,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             </div>
           );
         })}
-        {!searching && <div className="snav-group"><TryNext /></div>}
+        {!searching && <TryNext group="snav-group" />}
       </nav>
     </div>
   );
