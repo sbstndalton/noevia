@@ -270,24 +270,27 @@ const fmt = (v: number) => (Math.abs(v) >= 1000 ? formatCount(v, undefined, 1) :
 function Chart({ n }: { n: ChartNode }) {
   const [asTable, setAsTable] = useState(false);
   const frame = useRef<HTMLDivElement>(null);
-  const [boxW, setBoxW] = useState(480);
+  const [roomState, setRoomState] = useState({ width: 480, scale: 1 });
   const [fade, setFade] = useState({ left: false, right: false });
-  const fit = n.points.length <= 8;
+  const room = roomState.width / roomState.scale;
+  const fit = n.points.length <= 8 && room >= 240;
   const H = 224, L = 46, B = 32, T = 12, R = 12;
-  const W = fit ? Math.max(240, Math.min(480, boxW)) : Math.max(480, n.points.length * 48);
+  const W = fit ? Math.min(480, room) : Math.max(480, n.points.length * 48);
+  const svgW = W * roomState.scale;
   useLayoutEffect(() => {
     const el = frame.current;
     if (!el) return;
     const measure = () => {
+      const scale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16);
       const w = el.clientWidth;
-      if (w > 0) setBoxW((was) => (was === w ? was : w));
+      if (w > 0) setRoomState((was) => (was.width === w && was.scale === scale ? was : { width: w, scale }));
       setFade({ left: el.scrollLeft > 1, right: el.scrollLeft + w < el.scrollWidth - 1 });
     };
     measure();
     const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
     watch?.observe(el);
     return () => watch?.disconnect();
-  }, [fit, n.points.length]);
+  }, [n.points.length, svgW]);
   const vals = n.points.map((p) => finiteOr(p.value)); // the validator already refuses NaN, infinities and |value| > 1e15; this keeps the drawing finite whatever arrives
   const { lo, hi } = chartRange(vals);
   const y = (v: number) => scaleY(v, lo, hi, T, H - T - B);
@@ -299,32 +302,33 @@ function Chart({ n }: { n: ChartNode }) {
   const summary = n.summary || t(n.kind === 'bar' ? 'chat.genui.barSummary' : 'chat.genui.lineSummary', { y: n.yLabel, x: n.xLabel, count: n.points.length, min: fmt(Math.min(...vals)), max: fmt(Math.max(...vals)) });
   const tableId = useId();
   const mask = !fit && (fade.left || fade.right)
-    ? `linear-gradient(to right, ${fade.left ? 'transparent 0, #000 18px' : '#000 0'}, ${fade.right ? '#000 calc(100% - 28px), transparent 100%' : '#000 100%'})`
+    ? `linear-gradient(to right, ${fade.left ? 'transparent 0, black 18px' : 'black 0'}, ${fade.right ? 'black calc(100% - 28px), transparent 100%' : 'black 100%'})`
     : undefined;
   return (
     <figure className="m-0 flex flex-col gap-2">
       {n.title && <figcaption dir="auto" className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
       <div
         ref={frame}
-        className="max-w-full overflow-x-auto"
+        className={fit ? 'max-w-full' : 'max-w-full overflow-x-auto'}
         style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
         data-chart-scroll={!fit ? '' : undefined}
-        data-fade-left={fade.left ? '' : undefined}
-        data-fade-right={fade.right ? '' : undefined}
-        onScroll={(e) => {
+        data-fade-left={!fit && fade.left ? '' : undefined}
+        data-fade-right={!fit && fade.right ? '' : undefined}
+        onScroll={!fit ? (e) => {
           const el = e.currentTarget;
           setFade({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
-        }}
-        tabIndex={0}
-        role="group"
-        aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') })}
+        } : undefined}
+        tabIndex={!fit ? 0 : undefined}
+        role={!fit ? 'group' : undefined}
+        aria-label={!fit ? t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') }) : undefined}
       >
       <svg
         viewBox={`0 0 ${W} ${H}`}
         role="img"
         aria-label={summary}
         data-chart-wide={!fit ? '' : undefined}
-        style={!fit ? { width: `${W}px`, maxWidth: 'none' } : undefined}
+        width={!fit ? svgW : undefined}
+        style={!fit ? { width: `${svgW}px`, maxWidth: 'none' } : undefined}
         className={fit ? 'block h-auto w-full max-w-xl text-fg-muted' : 'block h-auto max-w-none text-fg-muted'}
       >
         {ticks.map((tk) => <g key={tk}><line x1={L} x2={W - R} y1={y(tk)} y2={y(tk)} stroke="var(--border)" /><text x={L - 6} y={y(tk) + 4} textAnchor="end" fontSize="12" fill="currentColor">{fmt(tk)}</text></g>)}

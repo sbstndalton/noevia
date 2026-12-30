@@ -44,7 +44,7 @@ const CARDS = {
   diagram: { v: 1, nodes: [{ type: 'diagram', title: 'Watering flow', nodes: [{ id: 't', label: 'Tank' }, { id: 'p', label: 'Pump' }, { id: 'b', label: 'Beds' }], edges: [{ from: 't', to: 'p', label: 'hose' }, { from: 'p', to: 'b', label: 'drip' }], summary: 'Tank feeds pump, pump feeds beds.' }], fallback: 'Tank -> Pump -> Beds.' },
 };
 
-const WIDE_CHART = { v: 1, nodes: [{ type: 'chart', kind: 'bar', title: 'Monthly rain', xLabel: 'Month', yLabel: 'mm', unit: 'mm', points: Array.from({ length: 14 }, (_, i) => ({ label: `M${i + 1}`, value: (i * 3) % 11 + 2 })), summary: 'Rain across fourteen months.' }], fallback: 'Rain across fourteen months.' };
+const WIDE_CHART = { v: 1, nodes: [{ type: 'chart', kind: 'bar', title: 'Monthly rain', xLabel: 'Month', yLabel: 'mm', unit: 'mm', points: Array.from({ length: 18 }, (_, i) => ({ label: `M${i + 1}`, value: (i * 3) % 11 + 2 })), summary: 'Rain across eighteen months.' }], fallback: 'Rain across eighteen months.' };
 const DISALLOWED = { v: 1, nodes: [{ type: 'choices', id: 'q', mode: 'single', prompt: 'Pick one', options: [{ id: 'a', label: 'First' }, { id: 'b', label: 'Second' }] }], fallback: 'Pick one: First or Second.' };
 const WITH_MEDIA = { v: 1, nodes: [{ type: 'keyvalue', rows: [{ key: 'Photo', value: 'MEDIA:/tmp/photo.png' }] }], fallback: 'See photo MEDIA:/tmp/photo.png.' };
 
@@ -134,11 +134,20 @@ async function runSize(browser, largeBrowser, name, how) {
       const want = kind === 'chart' ? 2 : 1;
       check(await page.locator(`[data-novie-card="${kind}"]`).count() === want, `${name}: ${kind} card rendered`);
     }
-    // 5-point chart fits card width without sideways scroll; 12-point chart scrolls inside the card with fade & centered x-label.
-    const shortChart = await page.locator('[data-line="m_3"] [role="group"]').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
-    check(shortChart.scroll <= shortChart.client + 1, `${name}: 5-point chart fits card width`, `${shortChart.scroll}/${shortChart.client}`);
+    // 5-point chart fits card width without sideways scroll at normal text size; at 320 200 % it scales with root font size (~24 px labels) and scrolls.
+    const shortChart = await page.locator('[data-line="m_3"] figure > div').first().evaluate((el) => {
+      const label = el.querySelector('svg text');
+      const rect = label ? label.getBoundingClientRect() : null;
+      return { scroll: el.scrollWidth, client: el.clientWidth, hasGroup: el.getAttribute('role') === 'group', hasTab: el.hasAttribute('tabindex'), labelH: rect ? rect.height : 0 };
+    });
+    if (how.large) {
+      check(shortChart.scroll > shortChart.client && shortChart.hasGroup && shortChart.hasTab, `${name}: 5-point chart scrolls at 200% zoom with readable size`, `${shortChart.scroll}/${shortChart.client} labelH=${shortChart.labelH.toFixed(1)}`);
+      check(shortChart.labelH >= 20, `${name}: chart label scales with 200% text size (~24px)`, `${shortChart.labelH.toFixed(1)}px`);
+    } else {
+      check(shortChart.scroll <= shortChart.client + 1 && !shortChart.hasGroup && !shortChart.hasTab, `${name}: 5-point chart fits card width with no scroll stop`, `${shortChart.scroll}/${shortChart.client} group=${shortChart.hasGroup} tab=${shortChart.hasTab}`);
+    }
     const wideChart = await page.locator('[data-line="m_11"] [data-chart-scroll]').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, rightFade: el.hasAttribute('data-fade-right') }));
-    check(wideChart.scroll > wideChart.client && (how.w >= 900 || wideChart.rightFade), `${name}: 12-point chart scrolls inside card`, `${wideChart.scroll}/${wideChart.client} fade=${wideChart.rightFade}`);
+    check(wideChart.scroll > wideChart.client && wideChart.rightFade, `${name}: 18-point chart scrolls inside card with fade`, `${wideChart.scroll}/${wideChart.client} fade=${wideChart.rightFade}`);
     // Disallowed choices, cut card, and MEDIA card all render plain fallback, never raw JSON or controls.
     check(await page.locator('[data-novie-card="plain"]').count() === 3, `${name}: 3 fallback plain cards (disallowed, cut, MEDIA)`);
     check(await page.locator('[data-novie-said] [data-novie-card="plain"] button, [data-novie-said] [data-novie-card="plain"] input').count() === 0, `${name}: zero interactive controls in refused cards`);
@@ -148,7 +157,7 @@ async function runSize(browser, largeBrowser, name, how) {
     // Checklist local-only note.
     check(await page.locator('[data-novie-card-local]').count() === 1, `${name}: checklist shows local-only note`);
     // Reduced motion disables animation.
-    const anim = await page.locator('[data-novie-card="chart"]').evaluate((el) => getComputedStyle(el).animationName);
+    const anim = await page.locator('[data-novie-card="chart"]').first().evaluate((el) => getComputedStyle(el).animationName);
     check(anim === 'none', `${name}: reduced motion disables card animation`, anim);
 
     // Screenshot each of the six cards (+ wide 12-point scrolling chart).

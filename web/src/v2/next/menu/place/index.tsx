@@ -33,7 +33,7 @@ export function NextPlace() {
     <div className="nxm-ground">
       <Sky picture="last" />
       <SkyRoom.Provider value>
-        <NextHead title={t('next.menu.place')} />
+        <NextHead title={t('next.menu.place')} heading={false} />
         <div className="nx-scroll nx-place-scroll run-scroll" data-sky-scroll="">
           <div data-sky-stage="" aria-hidden="true" />
           <div className="nx-page nx-place-head">

@@ -283,6 +283,9 @@ test('chart width: <=8 points fit the card width without wide scroll; >8 points 
   await d.settle(20);
   const shortSvg = d.q('[data-novie-card="chart"] svg');
   assert.equal(shortSvg.hasAttribute('data-chart-wide'), false, '<=8 points fit without wide scroll');
+  const shortWrap = shortSvg.parentElement;
+  assert.equal(shortWrap.getAttribute('role'), null, 'fitting chart does not announce scroll group');
+  assert.equal(shortWrap.hasAttribute('tabindex'), false, 'fitting chart is not a wasted Tab stop');
   assert.equal(d.qa('[data-novie-card="chart"] rect').length, 3);
   const xLabel = d.q('[data-chart-xlabel]');
   assert.ok(xLabel && !xLabel.closest('[role="group"]'), 'x-axis label sits outside the scroll container');
