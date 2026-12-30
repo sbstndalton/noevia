@@ -28,7 +28,9 @@ html[data-front="next"] [data-nav="next"] .top.top:has(+ .run .nxc-side > [data-
 html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { margin-top: calc(-54px - env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
 /* 34 px to look at, 44 to press. */
 .nx-mark-button { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: -5px -1px -5px -5px; border-radius: var(--radius-full) }
-.nx-name { flex: 1 1 0; min-width: 0 }
+/* With large letters the name fills the header, and the room below its last line would reach out of it, over the first pixels of the page: over a command that nothing may cover (use-seen.ts). So
+   the header has that room itself, by as much as the letters are larger than usual. */
+.nx-name { flex: 1 1 0; min-width: 0; padding-bottom: max(0px, calc((1rem - 16px) * 0.3)) }
 .nx-word { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.1875rem; font-weight: 600; line-height: 1.1; /* It is cut after three lines; what hangs below the line needs this much room. */ padding-block: 0.12em; margin-block: -0.12em; overflow-wrap: anywhere; hyphens: auto; text-shadow: var(--nx-text-glow); -webkit-box-orient: vertical; -webkit-line-clamp: 3 }
 .nx-name p { margin: 1px 0 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap }
 /* Today's talk brings its name and her state for the middle of a header: here only the name counts. */
