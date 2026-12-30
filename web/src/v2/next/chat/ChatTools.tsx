@@ -1,5 +1,6 @@
 // Under the message box while Novie answers: when she gets what he writes, and Stop (UI-MAP, "Chat"). What each does is today's (data/novie-tab.ts); nothing here answers a question of hers.
 import { useState } from 'react';
+import { Square } from 'lucide-react';
 import type { NovieState, NovieTab } from '../../data/novie-tab';
 import { useT } from '../../i18n';
 import '../../i18n/common';
@@ -25,11 +26,18 @@ export function ChatTools({ state, tab, when, choose, long }: { state: NovieStat
         <button type="button" className="nx-chip" data-novie-when="now" aria-pressed={is === 'now'} disabled={!!why} aria-describedby={why ? 'nxc-not-now' : undefined} onClick={() => choose('now')}>{t('nextChat.tell')}</button>
         <button type="button" className="nx-chip" data-novie-when="after" aria-pressed={is === 'after'} onClick={() => choose('after')}>{t('nextChat.after')}</button>
       </div>
-      <button type="button" className="nx-chip" data-novie-stop="" disabled={!live.run || live.stopping} onClick={() => void tab.stop()}>{t(live.stopping ? 'nextChat.stopping' : 'nextChat.stop')}</button>
+      <button type="button" className="nx-chip" data-novie-stop="" disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="nxc-sign" /><span>{t(live.stopping ? 'nextChat.stopping' : 'nextChat.stop')}</span></button>
       {/* "Too long" has its own sentence above the box. */}
       {why && why !== 'long' && <p id="nxc-not-now">{t(why === 'files' ? 'nextChat.nowFiles' : 'nextChat.nowNot')}</p>}
     </div>
   );
+}
+
+/** Stop as a sign, in the row with the answers while the box waits (`alone`, `low`): it is never out of reach. It answers nothing. */
+export function StopSign({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT(), { live } = state;
+  if (!live || live.lost) return null;
+  return <button type="button" className="nx-chip nxc-stop" data-novie-stop="sign" aria-label={t(live.stopping ? 'nextChat.stopping' : 'nextChat.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="nxc-sign" /></button>;
 }
 
 /** At the end of the box: "Talk" and Send, in words. Where talking isn't switched on it says so when he presses. While she answers the microphone is off, as on today's page. */

@@ -28,8 +28,19 @@ html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny] { position
 html[data-front="next"] .nt-docked[data-room="compact"] { gap: var(--sp-1); padding-block: var(--sp-2) }
 html[data-front="next"] .nt-docked[data-room="compact"] > [data-approval-reads] > :nth-child(2) > :last-child, html[data-front="next"] .nt-docked[data-room="compact"] .nt-left { display: none }
 /* The box has one row of buttons then: what he writes goes to her when she is done, and she waits for his answer anyway. */
-html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box :is([data-novie-tell], [data-novie-stop]) { display: none }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box [data-novie-tell] { display: none }
 html[data-front="next"] .nt-docked[data-room="compact"] .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) }
+/* Stop never steps aside. While he writes it is a sign at the end of his line; while the box waits it stands with the answers, and where everything scrolls together it stays beside "Deny". */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box { position: relative }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box:has(> .nxc-tools) .composer { padding-inline-end: 50px }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .composer > textarea { flex-basis: min(8.5rem, 100%); min-width: min(8.5rem, 100%) }
+html[data-front="next"] .nt-docked .nxc-stop { flex: none; width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; order: 2; margin-inline-start: auto }
+html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex: 1 1 60%; order: 1 }
+@media (max-height: 480px) { html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex-basis: 0 } }
+html[data-front="next"] .nt-docked[data-room="low"] { gap: var(--sp-2) }
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop { position: sticky; bottom: 0; order: 0; align-self: flex-end; margin-top: calc(-44px - var(--sp-2)); background: var(--elevated) }
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop + .nt-left { flex: none; order: 0 }
+html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny]:has(+ .nxc-stop) { margin-inline-end: 52px }
 /* What is new in the talk is said over the talk, as without a question: she asks further down, and nothing of that can lie under it. */
 html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below:has([data-novie-below="new"]) { height: 0 }
 html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below button[data-novie-below="new"] { position: absolute; margin: 0; transform: translateX(-50%) }
@@ -60,5 +71,5 @@ html[data-front="next"]:root .nt .nt-docked[data-room="low"] .nt-foot [data-novi
 html[data-front="next"]:root .nt .nt-docked.nv-approval[data-room="compact"] { padding-block: 8px 0 }
 /* A question that ends by itself moves nothing under his finger: the row under the box goes with her answer, and its room stays until the question goes too. */
 html[data-front="next"] .nt-foot-run > .nt-docked[data-ended] + .nt-box.nx-box:not(:has(> .nxc-tools)) { padding-bottom: 57px }
-/* High contrast keeps the edge of an approval (tokens.css). */
+/* High contrast keeps the edge of an approval (tokens.css). design-lint: allow side-tab — the thick edge is how a question for a permission is known where no colour is */
 @media (forced-colors: active) { html[data-front="next"]:root .nt .nt-docked.nv-approval { border: 1px solid CanvasText; border-left-width: 4px } }

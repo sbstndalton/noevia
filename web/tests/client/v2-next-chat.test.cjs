@@ -166,7 +166,7 @@ test('while she asks for a permission the tasks don’t come in beside the talk 
       const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() }, she = first === 'asks' ? { approval: card } : {}, side = () => d.qa('[data-next-beside]').length;
       const p = await withRows(d, [asksRow({ state: 'working' })], { runs: RUN, she });
       if (first === 'asks') { await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 0, 'nothing comes in'); return; }
-      await d.waitFor(() => side() === 1, { what: 'the tasks' }); she.approval = card; await d.act(async () => { await p.tab.look(); await tick(2); }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 1, 'and nothing goes');
+      await d.waitFor(() => side() === 1, { what: 'the tasks' }); await d.act(async () => { p.tab.set({ card, cardEnds: Date.now() + 300000 }); await tick(2); }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 1, 'and nothing goes');
     } finally { d.w.matchMedia = was; }
   });
 });
