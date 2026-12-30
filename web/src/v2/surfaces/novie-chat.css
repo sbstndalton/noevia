@@ -198,7 +198,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
    talk stay in view. */
 @supports (height: round(down, 4em, 1lh)) { .nt-box .composer > textarea { max-height: min(9lh + 20px, max(1lh, round(down, var(--box-most) - 20px, 1lh)) + 20px) }
   /* The limits of a low view, further down, end with a whole line too. */
-  :root[data-short-viewport]:root .nt-box .composer > textarea { max-height: calc(max(1lh, round(down, min(96px, 120px - 1.4rem) - 20px, 1lh)) + 20px) }
+  :root[data-short-viewport]:root .nt-box .composer > textarea { max-height: calc(max(1lh, round(down, min(96px, 120px - 1.4rem, var(--visible-viewport-height, 100dvh) * .3) - 20px, 1lh)) + 20px) }
   :root[data-short-viewport]:root .nt-queue[data-told] ~ .nt-box .composer > textarea { max-height: calc(max(1lh, round(down, min(96px, 148px - 3.25rem) - 20px, 1lh)) + 20px) }
   :root[data-short-viewport]:root .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px } }
 .nt-box { --box-most: calc(var(--visible-viewport-height, 100dvh) * .4) }
