@@ -71,12 +71,13 @@ const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurfa
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
-const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
+// The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
+const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
-const fetchNextPages = () => { for (const get of [() => import('../next/chat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
+const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
@@ -403,10 +404,11 @@ function Shell() {
   const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
+    // In the next front end her screen always has its place: the page itself says that there is nothing to show.
+    if (!activeApp || !healthSettled || health[activeApp] || noPage || (next && activeApp === 'novie-computer')) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, noPage, t]);
+  }, [activeApp, healthSettled, health, noPage, t, next]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -663,7 +665,7 @@ function Shell() {
             {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && health[activeApp] ? <Later>{next ? <Cover title={t('next.menu.screen')}><NovieComputer /></Cover> : <NovieComputer />}</Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover> : <NovieComputer />}</Later> : null)
               : activeApp
               ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (

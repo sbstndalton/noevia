@@ -16,6 +16,7 @@ import { useShell } from './shell-context';
 import { isNext } from '../front';
 import { NextName } from '../next/Frame';
 import { WaitingChip } from '../next/WaitingChip';
+import { useOneTitle } from '../next/one-title';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
@@ -106,7 +107,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen, one } = useShell();
   const bar = usePhoneBar(isMobile);
   // The next front end's header is on every page and always says its name.
-  const next = isNext();
+  const next = isNext(), names = useOneTitle(bar.canvas, next);
   // Null for the page you see; the address it is held at for one kept under Settings.
   const under = useContext(HeldHash) !== null;
   const pageLead = useContext(PageLead);
@@ -142,7 +143,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <span>{back.label}</span>
         </button>
       )}
-      {next ? <NextName title={title} /> : <div className="title" title={!isMobile && typeof title === 'string' ? title : undefined}>{title}</div>}
+      {next ? <NextName title={title} heading={names} /> : <div className="title" title={!isMobile && typeof title === 'string' ? title : undefined}>{title}</div>}
       <span className="sp" />
       {center && !isMobile && <div className="row">{center}</div>}
       {isMobile && !calm && <AiBusyPill />}

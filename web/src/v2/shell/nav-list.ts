@@ -199,7 +199,7 @@ function next(who: NavWho, at: NavAt, base: Base): Nav {
   };
   const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
   const day = (leads: boolean): NavPlace[] => [...(who.diary ? ['diary' as const] : []), 'classic' as const, ...(leads && who.novie ? ['novie' as const, 'tasks' as const] : []), ...(who.code ? ['code' as const] : [])].map(place);
-  const own: NavPlace[] = who.novie ? ['made' as const, 'agent' as const, 'tasks' as const, ...(who.screen ? ['screen' as const] : [])].map(place) : [];
+  const own: NavPlace[] = who.novie ? (['made', 'agent', 'tasks', 'screen'] as const).map(place) : [];
   const hers = who.novie && isHers(at.page, at.sub, at.app);
   return { ...from, hers, bar: at.wide ? null : hers ? [place('back'), ...own] : day(true), round: null, menu: { ...menu, ...(at.wide ? { first: day(false), second: own } : {}) }, header };
 }
