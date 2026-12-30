@@ -26,4 +26,6 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.her.working": "Arbetar",
   "next.her.awake": "Vaken",
   "next.her.asleep": "Sover",
+  "next.menu.allChannels": "Alla kanaler",
+  "next.menu.earlierTalks": "Tidigare samtal och uppgifter",
 };

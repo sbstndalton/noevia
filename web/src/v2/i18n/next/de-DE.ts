@@ -26,4 +26,6 @@ export const DE_DE_NEXT: Record<NextKey, string> = {
   "next.her.working": "Arbeitet",
   "next.her.awake": "Wach",
   "next.her.asleep": "Schläft",
+  "next.menu.allChannels": "Alle Kanäle",
+  "next.menu.earlierTalks": "Frühere Gespräche und Aufgaben",
 };
