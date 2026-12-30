@@ -1,5 +1,7 @@
 /* Her menu's pages in the next front end. Only what look.css hasn't got. */
 html[data-front="next"] .nx-row[aria-selected="true"],
-html[data-front="next"] [data-chat-row][data-restored] .nx-row { background: var(--nx-on2); box-shadow: var(--nx-edge); }
+html[data-front="next"] [data-chat-row][data-restored] .nx-row { border-radius: var(--nx-radius-chip); background: var(--nx-on2); box-shadow: var(--nx-edge); }
+/* A row with a button beside it is wrapped: the last one still has no line under it. */
+html[data-front="next"] .nx-group > :last-child > .nx-row { border-bottom: 0; }
 /* What stands under a page that fills the window: her place, her screen. It never takes more than a third of it. */
 html[data-front="next"] .nx-under { flex: none; max-height: 34dvh; overflow: auto; padding: var(--sp-2) var(--sp-4); }

@@ -135,7 +135,7 @@ export function NextMadePage() {
             </div>
           )}
 
-          {facts.spacesAvailable && spacesState.spaces.length > 1 && (
+          {outputs.length > 0 && facts.spacesAvailable && spacesState.spaces.length > 1 && (
             <div className="nx-actions">
               <select
                 data-next-made-space-select=""

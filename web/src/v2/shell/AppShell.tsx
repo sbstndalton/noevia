@@ -74,7 +74,6 @@ const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
-const NextChannelNote = lazyNamed(() => import('../next/menu/channels'), 'NextChannelNote');
 const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
@@ -135,8 +134,6 @@ function AgentsRoute() {
     if (parts[0] === TASKS_SUB) return <Cover title={t('next.bar.tasks')}><NextTasks id={parts[1]} /></Cover>;
     if (page === 'made') return <Cover title={t('next.menu.made')}><NextMenuPage page={page} rest={parts.slice(2)} /></Cover>;
     if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
-    // One channel is today's page. Whose it is stands above it.
-    if (parts[0] === 'channels' && available) return <><NextChannelNote /><AgentsSurface /></>;
   }
   if (novie.on && plain) return <NovieChat />;
   if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;

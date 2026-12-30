@@ -51,6 +51,7 @@ import '../i18n/common';
 import { toolListRetryDelay } from '../data/tool-list-retry';
 import { isNext } from '../front';
 import { MORE_SUB } from '../next/menu/pages';
+import { Later, lazyNamed } from '../shell/lazy';
 import { useAgentsBackend, type ApiAgentRun, type ApiFeedItemBase, type ApprovalState } from '../data/agents-api';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval } from '../../shared/code/api';
@@ -61,6 +62,8 @@ import { isInAppBox, toolboxCopy } from '../../shared/toolbox-copy';
 import { toolLabel } from '../../shared/tool-copy';
 import { t as sharedT } from '../../shared/i18n';
 import type { AgentTask, FeedItem, RunNode, TaskState } from '../data/agents-types';
+
+const NextChannelNote = lazyNamed(() => import('../next/menu/channels'), 'NextChannelNote');
 
 function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; depth?: number; selected: string; onSelect: (id: string) => void }) {
   const t = useT();
@@ -891,6 +894,8 @@ export function AgentsSurface() {
       inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
       inspector={tasksPanel}
     >
+      {/* The next front end says whose a channel is, and has the way back to all of them. */}
+      {isNext() && activeChannel && <Later fallback={null}><NextChannelNote /></Later>}
       {live ? (
         <EverythingFeed
           backend={backend}
