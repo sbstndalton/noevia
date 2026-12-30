@@ -471,6 +471,19 @@ test('F: the same words under the same number in another task are another questi
   });
 });
 
+test('an answer of hers is called an answer and nothing more: it may be a "no", and none of the words of a task says "Ready", in no language', async () => {
+  const fs = require('node:fs'), dir = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n'), all = { 'en-GB': 'She answered', 'de-DE': 'Sie hat geantwortet', 'fr-FR': 'Elle a répondu', 'es-ES': 'Ella ha respondido', 'it-IT': 'Lei ha risposto', 'nl-NL': 'Ze heeft geantwoord', 'pt-BR': 'Ela respondeu', 'nb-NO': 'Hun har svart', 'sv-SE': 'Hon har svarat' };
+  const old = /\bready\b|fertig zum|bereit zum|\bprête? à|\blista para|\bpronta (?:da|para)|\bklaar om|\bklar (?:til|att) /i;
+  for (const [l, says] of Object.entries(all)) {
+    const said = ['novie', 'nextTasks'].flatMap((area) => { const f = path.join(dir, area, `${l}.ts`); return fs.existsSync(f) ? [...fs.readFileSync(f, 'utf8').matchAll(/^ {2}"((?:novie\.task|nextTasks)\.[^"]+)": "(.*)",$/gm)].map((m) => [m[1], m[2]]) : []; });
+    const ready = said.filter(([k]) => /\.ready$/.test(k)); assert.ok(ready.length >= 2, l); for (const [k, v] of ready) assert.equal(v, says, `${l} ${k}`); for (const [k, v] of said) assert.doesNotMatch(v, old, `${l} ${k}`);
+  }
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'I would rather not.'); const tab = await show(d, m, 'NovieTasks'), page = () => d.w.document.body.textContent + d.qa('[aria-label]').map((x) => x.getAttribute('aria-label')).join(' ');
+    assert.match(d.q('[data-task-group=ready]').textContent, /She answered/); assert.doesNotMatch(page(), /\bReady\b/i); await show(d, m, 'NovieTask', { id }, tab); assert.match(d.q('[data-task-stands]').textContent, /She answered/); assert.equal(d.q('[data-novie-task]').dataset.state, 'ready', 'its name in the code stays'); assert.doesNotMatch(page(), /\bReady\b/i); tab.close();
+  });
+});
+
 test('nine languages have all the words, and the sentence with a time keeps its place for it', async () => {
   const fs = require('node:fs'), dir = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n', 'novie'), read = (l) => Object.fromEntries([...fs.readFileSync(path.join(dir, `${l}.ts`), 'utf8').matchAll(/^ {2}"(novie\.task\.[^"]+)": "(.*)",$/gm)].map((x) => [x[1], x[2]]));
   const base = read('en-GB'), holes = (s) => (s.match(/\{\w+\}/g) ?? []).sort().join();
