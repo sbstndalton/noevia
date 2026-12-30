@@ -361,6 +361,56 @@ test('opened with the password he sets nothing, allows nothing, adds nothing, an
   assert.deepEqual(m.steps('/sessions close').at(-1), { step: 'close', session: 's_me' });
 }));
 
+/** Her question on his page, from a door that takes the password for it. */
+async function question(d, more = {}, opts) {
+  const m = madeUp({ set: true, does: ['sessions'], runs: ['r_1'], approval: { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon(300000) }, ...more });
+  m.answers['/approval answer'] = (b) => { m.she.approval = null; m.she.runs = []; return { choice: b.choice }; };
+  const tab = await page(d, m, opts);
+  await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
+  await d.settle(20);
+  return { m, tab, opener: () => d.q('[data-novie-ask] [data-novie-fresh-open="password"]'), why: () => d.q('[data-novie-fresh-why]')?.dataset.novieFreshWhy ?? null };
+}
+
+test('her question on a page the password has opened: typed again it allows this one, with his yes in the same request', () => withDom(server, {}, async (d) => {
+  const { m, tab, opener, why } = await question(d, { how: 'password' });
+  assert.deepEqual([!!d.q('[data-novie-allow]'), !!d.q('[data-novie-deny]'), !!d.q('[data-novie-ask-less]'), opener()?.textContent], [false, true, false, 'Allow once']);
+  await d.click(opener());
+  assert.ok(d.w.document.activeElement === box(d, 'fresh'));
+  assert.equal(m.steps('/approval').length, 0, 'the press alone allows nothing');
+  // A wrong one: nothing was done, the question stands, and he types it anew.
+  m.says['/approval answer'] = () => refuse('wrong', {}, 403);
+  await d.setValue(box(d, 'fresh'), 'not this one'); await submit(d, 'form[data-novie-fresh="once"]'); await d.settle(20);
+  assert.deepEqual([why(), box(d, 'fresh').value, !!d.q('[data-novie-ask]'), d.q('[data-novie-deny]').disabled], ['wrong', '', true, false]);
+  // No answer from her door is no yes.
+  m.says['/approval answer'] = () => ({ choice: 'deny' });
+  await d.setValue(box(d, 'fresh'), WORD); await submit(d, 'form[data-novie-fresh="once"]'); await d.settle(20);
+  assert.deepEqual([why(), !!d.q('[data-novie-ask]'), !!d.q('[data-novie-answered]')], ['lost', true, false]);
+  delete m.says['/approval answer'];
+  await d.setValue(box(d, 'fresh'), WORD); await submit(d, 'form[data-novie-fresh="once"]'); await d.settle(20);
+  assert.deepEqual(m.steps('/approval').at(-1), { step: 'answer', run: 'r_1', request: 'a_1', generation: 1, choice: 'once', password: WORD });
+  assert.deepEqual([!!d.q('[data-novie-ask]'), d.q('[data-novie-answered]')?.dataset.novieAnswered, !!box(d, 'fresh'), m.touches.length], [false, 'once', false, 0]);
+  assert.equal(anywhere(d, tab, WORD), false);
+}));
+
+test('her question on a page a passkey has opened: the passkey first, the password beside it, and nothing of it where a tap is enough or her door doesn’t take one', () => withDom(server, {}, async (d) => {
+  const { m, tab, opener } = await question(d), look = () => d.act(() => tab.password.deps.look());
+  const allow = () => d.q('[data-novie-allow]');
+  assert.equal(opener().textContent, 'Use a password instead');
+  assert.ok(allow().compareDocumentPosition(opener()) & 4, 'the passkey stands first');
+  // Other words under the same number: the box goes, with what stood in it.
+  await d.click(opener()); await d.setValue(box(d, 'fresh'), WORD);
+  m.she.approval = { ...m.she.approval, command: 'rm made-up' }; await d.act(() => tab.open()); await d.settle(20);
+  assert.deepEqual([!!box(d, 'fresh'), m.steps('/approval').length], [false, 0]);
+  m.she.tap = false; await look();
+  assert.deepEqual([!!allow(), !!opener()], [true, false], 'a tap is enough');
+  m.she.tap = true; await look();
+  assert.ok(opener());
+  m.she.set = false; await look();
+  assert.deepEqual([!!opener(), !!d.q('[data-novie-fresh-none]')], [false, false], 'his passkey is enough, and nobody asked');
+  m.she.set = true; m.she.does = null; await look();
+  assert.deepEqual([!!allow(), !!opener()], [true, false], 'an older door');
+}));
+
 test('after four hours the lock says why; closed before its time it claims nothing', () => withDom(server, {}, async (d) => {
   const m = madeUp({ how: 'password', set: true, until: soon(50) }), tab = await page(d, m);
   m.she.unlocked = false; m.later(60000);

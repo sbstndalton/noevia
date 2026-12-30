@@ -1484,6 +1484,21 @@ export class NovieTab {
       if (code === 'locked') this.lock();
     } finally { if (this.shows(card)) this.set({ cardBusy: false, cardTouch: false }); }
   }
+
+  /** His yes with the password typed for exactly this question, both in one request. What became of it goes to the box it was typed into (novie-fresh.ts). */
+  async allowWith(card: Card, password: string): Promise<void> {
+    if (!this.shows(card) || this.state.cardBusy || !card.choices.includes('once')) throw new Refused('changed');
+    this.set({ cardBusy: true, cardWhy: null });
+    try {
+      const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', run: card.run, request: card.request, generation: card.generation, choice: 'once', password });
+      if (done.choice !== 'once') throw new Refused('door_failed');
+      if (!this.state.card || this.shows(card)) this.decided(card, 'once');
+    } catch (e) {
+      const { code } = codeOf(e);
+      if (this.shows(card) && (code === 'approval_over' || code === 'not_found')) { this.answered.set(card.request, questionOf(card)); this.set({ card: null, note: { code: 'approval_over', cameBack: false, retryAfter: null } }); }
+      throw e;
+    } finally { if (this.shows(card)) this.set({ cardBusy: false }); }
+  }
 }
 
 interface Status { /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; /** Nor these. */ password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;

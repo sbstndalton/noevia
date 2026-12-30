@@ -39,11 +39,11 @@ const LONGEST_S: i64 = 4 * 3600;
 const NOBODYS: &str = "p_0000000000000000000000000000000000000000";
 
 /// His password, on its way. Wiped when it goes.
-struct Secret(Zeroizing<String>);
+pub(super) struct Secret(pub(super) Zeroizing<String>);
 
 impl Secret {
     /// Out of the request's own bytes. A parser would keep a copy of its own of anything with a `\` in it.
-    fn read(raw: &RawValue) -> Option<Self> {
+    pub(super) fn read(raw: &RawValue) -> Option<Self> {
         let inside = raw.get().strip_prefix('"')?.strip_suffix('"')?;
         // Never longer than how it was written, so it doesn't move while it is filled.
         let mut text = Zeroizing::new(String::with_capacity(inside.len()));
@@ -127,13 +127,16 @@ struct Said<'a> {
 }
 
 /// The body, in one place from the start, wiped afterwards. Where a piece is nobody else's, it is wiped too.
-async fn bytes_of(mut body: Body) -> Result<Zeroizing<Vec<u8>>, Refusal> {
-    let mut all = Zeroizing::new(Vec::with_capacity(BODY));
+pub(super) async fn bytes_of(
+    mut body: Body,
+    most: usize,
+) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+    let mut all = Zeroizing::new(Vec::with_capacity(most));
     while let Some(frame) = body.frame().await {
         let Ok(data) = frame.map_err(|_| bad_request())?.into_data() else {
             continue;
         };
-        if all.len() + data.len() > BODY {
+        if all.len() + data.len() > most {
             return Err(Refusal::code(Code::TooLarge));
         }
         all.extend_from_slice(&data);
@@ -153,7 +156,7 @@ pub async fn serve(
     parts: &Parts,
     body: Body,
 ) -> Reply {
-    let bytes = bytes_of(body).await?;
+    let bytes = bytes_of(body, BODY).await?;
     // serde's own message can quote the input, so it goes no further than here.
     let said: Said = serde_json::from_slice(&bytes).map_err(|_| bad_request())?;
     let read = |raw: Option<&RawValue>| match raw {
@@ -287,7 +290,7 @@ async fn does(settings: &Settings) -> Result<Option<Vec<Does>>, Refusal> {
 }
 
 /// Whether it was typed on a page of the app's own. When nobody can say, it wasn't.
-async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool {
+pub(super) async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool {
     let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
     let host = headers.get(HOST).and_then(|v| v.to_str().ok());
     let host = host.map(str::to_owned);
@@ -298,7 +301,7 @@ async fn typed_here(app: &Arc<App>, creds: &Creds, headers: &HeaderMap) -> bool 
 
 /// Who typed it, for a door that takes that. Asked first when nobody has asked since the start: an older door refuses
 /// the whole request for a field it doesn't know.
-async fn sender_of(app: &App, settings: &Settings, parts: &Parts) -> Option<String> {
+pub(super) async fn sender_of(app: &App, settings: &Settings, parts: &Parts) -> Option<String> {
     let ConnectInfo(conn) = parts.extensions.get::<ConnectInfo<Conn>>()?;
     let sender = sender::of(app.config.trust_proxy, conn.peer.ip(), &parts.headers)?;
     if !settings.knows.it() {

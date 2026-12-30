@@ -204,17 +204,75 @@ async fn allow_by_a_tap_is_the_same_with_the_password() {
     assert_eq!(code(&said), (423, "locked".into()));
     let said = there.post("/approval", once.clone()).await;
     assert_eq!(said.json(), json!({"choice": "once"}), "{}", said.text);
-    // Once her answer has ended, her door doesn't know the question any more.
-    let again = code(&there.post("/approval", once).await);
-    assert!(
-        again.0 == 409 && ["approval_over", "not_found"].contains(&again.1.as_str()),
-        "{again:?}"
-    );
+    let again = there.post("/approval", once).await;
+    assert!(is_over(&again), "{} {}", again.status, again.text);
     // The rest needs a passkey as before.
     let said = there
         .post("/password", set("another one, long enough"))
         .await;
     assert_eq!(code(&said), (403, "need_passkey".into()));
+}
+
+/// Typed for one question, the password allows that one, on a page that it has opened and on any other.
+#[tokio::test]
+async fn typed_for_one_question_the_password_allows_that_one() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"password": WORD, "does": []}));
+    let there = opened(him.at).await;
+    let answers = || {
+        let heard = door.heard().into_iter();
+        heard.filter(|h| h["do"] == "approval").collect::<Vec<_>>()
+    };
+    for page in [&there, &him] {
+        let (card, _rest) = page.say_until("#command", "approval").await;
+        let bare = question(&card, "once");
+        let mut once = bare.clone();
+        once["password"] = json!(WORD);
+        // Nothing but a whole yes takes one, and never together with a touch.
+        let before = answers().len();
+        for (key, other) in [
+            ("step", json!("begin")),
+            ("choice", json!("deny")),
+            ("choice", json!("always")),
+            ("challenge_id", json!("c_1")),
+            ("password", json!("")),
+            ("password", json!(7)),
+        ] {
+            let mut odd = once.clone();
+            odd[key] = other;
+            let said = page.post("/approval", odd).await;
+            assert_eq!(code(&said), (400, "bad_request".into()), "{key}");
+        }
+        assert_eq!(answers().len(), before, "none of them got to the door");
+        let mut wrong = once.clone();
+        wrong["password"] = json!("not this one at all");
+        let said = page.post("/approval", wrong).await;
+        assert_eq!(code(&said), (403, "wrong".into()));
+        assert!(!said.text.contains("not this"), "{}", said.text);
+
+        let said = page.post("/approval", once.clone()).await;
+        assert_eq!(said.json(), json!({"choice": "once"}), "{}", said.text);
+        let told = answers().pop().unwrap();
+        assert_eq!(told["password"], WORD, "letter by letter");
+        assert!(told.get("challenge_id").is_none() && told.get("credential").is_none());
+        let again = page.post("/approval", once).await;
+        assert!(is_over(&again), "{} {}", again.status, again.text);
+        // It was for that question. The next one asks for it again.
+        let (next, _rest) = page.say_until("#command", "approval").await;
+        let said = page.post("/approval", question(&next, "once")).await;
+        assert_eq!(code(&said), (403, "need_passkey".into()));
+        let said = page.post("/approval", question(&next, "deny")).await;
+        assert_eq!(said.json(), json!({"choice": "deny"}));
+    }
+    // Who isn't in has no question to allow, and an older door knows nothing of this.
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let mut once = question(&card, "once");
+    once["password"] = json!(WORD);
+    let said = stranger(him.at).post("/approval", once.clone()).await;
+    assert_eq!(code(&said), (423, "locked".into()));
+    door.set(json!({"does": null}));
+    let said = him.post("/approval", once).await;
+    assert_eq!(code(&said), (400, "bad_request".into()));
 }
 
 /// The door can't know it, so this server looks, as often as a sign-in may be tried and no more.
@@ -722,6 +780,11 @@ async fn what_is_typed_comes_from_the_apps_own_page() {
         ];
         let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
         assert_eq!(said.status == 200, good, "{origin}: {}", said.text);
+        // For her question the same. This browser hasn't unlocked her, and only a page of the app's own hears that.
+        let yes = json!({"step": "answer", "run": "r_1", "request": "a_1", "generation": 1, "choice": "once", "password": WORD});
+        let yes = yes.to_string();
+        let said = call(at, "POST", "/api/novie-tab/approval", &headers, &yes).await;
+        assert_eq!(said.status == 423, good, "{origin}: {}", said.text);
     }
 }
 

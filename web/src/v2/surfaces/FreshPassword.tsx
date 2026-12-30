@@ -1,5 +1,5 @@
 // "Use a password instead", beside every button that asks for a passkey: a box in the same place, for this one thing (data/novie-fresh.ts). One component for all places.
-import { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../components/ui/button';
 import { takesPassword, type Fresh, type FreshFor, type FreshKind } from '../data/novie-fresh';
 import '../i18n/common';
@@ -12,7 +12,7 @@ const TOUCH = 'pointer-coarse:min-h-touch';
 /** What her door (or her computer) takes here. `none`: it would, but no password is set. `older`: it doesn't know this, and then the place says what it always said. */
 export type FreshDoor = 'takes' | 'none' | 'older';
 
-export function FreshPassword({ fresh, what, of, door, ends, held = false, code = false, send }: {
+export function FreshPassword({ fresh, what, of, door, ends, held = false, code = false, only = false, opens, send }: {
   fresh: Fresh; what: FreshFor;
   /** The one it is for. Another one closes the box. */
   of: string;
@@ -21,6 +21,10 @@ export function FreshPassword({ fresh, what, of, door, ends, held = false, code 
   held?: boolean;
   /** Her door takes the recovery code here. */
   code?: boolean;
+  /** There is no passkey's button beside it: then this one says what it does, and is "instead" of nothing. */
+  only?: boolean;
+  /** A place with a rule of its own for what a press needs draws the button itself. */
+  opens?: (label: string, open: () => void) => ReactNode;
   send: (word: string, kind: FreshKind) => Promise<void>;
 }) {
   const t = useT();
@@ -34,9 +38,10 @@ export function FreshPassword({ fresh, what, of, door, ends, held = false, code 
   useEffect(() => { if (was.current && !mine) ways.current?.querySelector('button')?.focus(); was.current = !!mine; }, [mine]);
   const pass = door === 'takes' && takesPassword(what);
   if (!mine) {
+    const label = t(only ? `password.fresh.${what}.do` : 'password.fresh.button'), open = () => fresh.open(what, of);
     return (
       <div ref={ways} className="np-acts" data-novie-fresh={what}>
-        {pass && <Button type="button" variant="secondary" className={TOUCH} data-novie-fresh-open="password" onClick={() => fresh.open(what, of)}>{t('password.fresh.button')}</Button>}
+        {pass && (opens ? opens(label, open) : <Button type="button" variant="secondary" className={TOUCH} data-novie-fresh-open="password" onClick={open}>{label}</Button>)}
         {code && door !== 'older' && <Button type="button" variant="ghost" className={TOUCH} data-novie-fresh-open="code" onClick={() => fresh.open(what, of, 'code')}>{t('password.fresh.code.button')}</Button>}
         {door === 'none' && takesPassword(what) && <p className="nt-left" data-novie-fresh-none="">{t('password.fresh.none')}</p>}
       </div>

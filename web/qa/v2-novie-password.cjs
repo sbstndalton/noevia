@@ -297,6 +297,25 @@ const CASES = [
     check(once.length === 1 && !once[0].challenge_id && (await door()).touches === 0, `${name}: one tap, one answer, no touch`);
     await panel(d); check(await page.locator('[data-novie-needs="all"]').count() === 1 && await page.locator('[data-novie-password-change]').count() === 0, `${name}: the password itself still needs a passkey`);
   })),
+  // Her door wants more than a tap, and takes the password for one question: typed again for each.
+  ...[['typed-320', SMALL], ['typed-side', SIDE], ['typed-computer', LARGE]].map(([name, how]) => (browser) => withDoor(browser, name, async ({ base, door, make }) => {
+    await door({ password: WORD, does: [] });
+    const d = await make(how, 'none'), page = d.page, card = page.locator('[data-novie-ask]'), opener = card.locator('[data-novie-fresh-open="password"]');
+    await open(page, base); await word(page).waitFor({ timeout: 10000 }); await enter(page, WORD); await isOpen(page);
+    for (const [round, typed] of [[1, 'not this one, my friend'], [2, WORD]]) {
+      if (round === 1) { await page.locator('[data-novie-box]').fill('#command'); await page.locator('[data-novie-send]').click(); await card.waitFor({ timeout: 8000 }); await looks(d, `${name}-question`); }
+      if (await page.locator('[data-novie-more]').count()) await page.locator('[data-novie-more]').click();
+      if (round === 1) { await card.locator('[data-novie-fresh-open="password"]:enabled').waitFor({ timeout: 8000 }); await page.waitForTimeout(700); await opener.click(); }
+      await word(page, 'fresh').fill(typed);
+      if (round === 1) { await looks(d, `${name}-box`); check(await card.locator('[data-novie-fresh-send]').isEnabled() && await card.locator('[data-novie-deny]').isEnabled(), `${name}: with the box open he can send it, and still say no`); }
+      await card.locator('[data-novie-fresh-send]').click();
+      if (round === 1) { await page.locator('[data-novie-fresh-why="wrong"]').waitFor({ timeout: 8000 }); await looks(d, `${name}-wrong`); }
+    }
+    await page.locator('[data-novie-answered="once"]').waitFor({ timeout: 8000 });
+    const all = (await heard(door, 'approval')).filter((x) => x.choice === 'once');
+    check(all.length === 2 && all.every((x) => 'password' in x && !x.challenge_id) && (await door()).touches === 0, `${name}: one wrong, one right, no touch`);
+    check(!await left(d, WORD), `${name}: the password is left nowhere`);
+  })),
   // Several are open: all others, and this one too.
   (browser) => withDoor(browser, 'several', async ({ base, door, make }) => {
     await door({ password: WORD });

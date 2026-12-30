@@ -155,7 +155,8 @@ When another tab of the same browser has answered or counted, the others fetch t
 
 **What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and for setting the password. The page
 doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says
-`"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
+`"once_touch": false`: then a page opened with the password allows as any other does. Where her door says `password.does`, the password typed
+for that one question allows it too, on any page: `answer` with `password` in the same request, never with a touch, and the next question asks for it again. Whoever adds the Diary to her page asks `password.mayDiary()` and
 shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
 
 A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),

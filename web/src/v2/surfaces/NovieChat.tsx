@@ -26,6 +26,7 @@ import { NoviePictures } from './NoviePictures';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
 import { HerPassword, Notices, UsePassword, canPasskey, usePassword } from './NoviePassword';
+import { FreshPassword } from './FreshPassword';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
 import type { NovieMadeStore } from '../data/novie-made';
@@ -723,7 +724,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   // One rule for every question (use-seen.ts): its beginning and its end were before him, as they stand there now. That a press does nothing for the first half second
   // is the buttons' own (use-armed.ts).
-  const says = useSeen(questionOf(card), end, false, start), byPassword = usePassword(tab.password).with === 'password' && !state.byTap, more = may(card) && (says === 'below' || says === 'above');
+  const says = useSeen(questionOf(card), end, false, start), word = usePassword(tab.password), byPassword = word.with === 'password' && !state.byTap, more = may(card) && (says === 'below' || says === 'above');
   const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
   useEffect(() => {
     const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
@@ -740,6 +741,14 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   useLayoutEffect(() => { if (leads) lead(); }, [leads]);
   /** His passkey didn't come: maybe this device has none for her. */
   const stuck = !state.cardBusy && !over && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  /** Her door takes the password for this one question, on any page of his. While a tap is enough nothing is typed. */
+  const typed = may(card) && !locked && !state.byTap && word.codes === true, only = byPassword || noKey;
+  const instead = typed && (
+    <FreshPassword
+      fresh={tab.fresh} what="once" of={questionOf(card)} door={word.set ? 'takes' : only || stuck ? 'none' : 'older'} ends={word.ends} only={only} held={over || state.cardBusy} send={(password) => tab.allowWith(card, password)}
+      opens={(label, open) => <ApproveButton quiet={!only} data-novie-fresh-open="password" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={open}>{label}</ApproveButton>}
+    />
+  );
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
@@ -748,10 +757,10 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
       {card.reason && <p className="nt-reason">{t('novie.ask.why')} <bdi>{showDirectionControls(card.reason)}</bdi></p>}
       {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
       {!may(card) && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
-      {may(card) && !locked && byPassword && <p className="nt-reason" data-novie-ask-less="">{t('password.need.allow')}</p>}
+      {may(card) && !locked && byPassword && !typed && <p className="nt-reason" data-novie-ask-less="">{t('password.need.allow')}</p>}
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
       {/* Before he presses, and not in the row that stays in sight: on a small phone that would lie over the command. That there is no passkey for her here is something no browser tells. */}
-      {may(card) && (locked || (noKey && !byPassword)) && <p className="nt-reason" data-novie-ask-key={noKey ? 'cannot' : 'locked'}>{t(noKey ? 'novie.key.cannot' : 'novie.ask.unlock')}</p>}
+      {may(card) && (locked || (noKey && !byPassword && !typed)) && <p className="nt-reason" data-novie-ask-key={noKey ? 'cannot' : 'locked'}>{t(noKey ? 'novie.key.cannot' : 'novie.ask.unlock')}</p>}
       <div className="nt-foot">
         {/* The line goes away once he has been there: the focus stays with the question, not nowhere. */}
         {more && (
@@ -759,14 +768,16 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
             {says === 'above' ? <><ArrowUp aria-hidden className="size-4" /> {t('common.beginsAbove')}</> : <><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</>}
           </button>
         )}
+        {only && instead}
         <div className="nt-acts">
-          {may(card) && !locked && !byPassword && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          {may(card) && !locked && !(typed ? only : byPassword) && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
+        {!only && instead}
         <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
         <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
-        {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over} />}
+        {may(card) && !locked && (!byPassword || typed) && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over} />}
         {stuck && !noKey && !locked && !byPassword && may(card) && (
           <div className="nt-key" data-novie-key="">
             <p>{t('novie.ask.elsewhere')}</p>

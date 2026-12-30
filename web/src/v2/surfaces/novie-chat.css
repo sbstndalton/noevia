@@ -140,6 +140,8 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-end { display: block; height: 1px; margin-top: calc(var(--sp-3) * -1) }
 /* The row with the answers stays in sight while the command is longer than the page. */
 .nt-foot { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: var(--sp-2); margin: 0 calc(var(--sp-4) * -1) calc(var(--sp-4) * -1); padding: var(--sp-3) var(--sp-4) var(--sp-4); border-radius: 0 0 var(--radius-lg) 0; background: var(--surface) }
+/* While he types a password for her question the row is as high as the box: at the bottom it would lie over the question. It stands below it, and the box is where he looks. */
+.nt-foot:has(.np-form) { position: static }
 .nt-more { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; color: var(--warning); font-size: 0.875rem; font-weight: 600; text-align: start }
 .nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
 .nt-left { color: var(--text-muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums }

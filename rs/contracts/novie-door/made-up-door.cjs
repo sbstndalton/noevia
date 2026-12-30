@@ -41,7 +41,8 @@ const SHAPES = {
   drop: [[{ files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId), ...pass }]],
   stop: [[{ run: anId }]],
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
-    [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass], [{ step: is('answer'), choice: is('once'), ...which }, pass]],
+    [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass], [{ step: is('answer'), choice: is('once'), ...which }, pass],
+    [{ step: is('answer'), choice: is('once'), password: text(4096), ...which }, { ...pass, sender: text(64) }]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
   picture: [[{ picture: anId, ...pass }]],
@@ -463,6 +464,19 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     next();
   }
 
+  /** One try with the password. All places count together. */
+  const tried = (word) => {
+    if (paused > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((paused - Date.now()) / 1000) });
+    if (misses >= 50) throw new Problem('too_many');
+    if (!secret || !crypto.timingSafeEqual(hashOf(word, secret.salt), secret.hash)) {
+      misses += 1;
+      const pause = misses < 3 ? 0 : Math.min(pauseMs * 2 ** (misses - 3), 3600000);
+      paused = pause ? Date.now() + pause : 0;
+      throw new Problem('wrong', { retry_after: pause ? Math.ceil(pause / 1000) : null, ...door.falsely?.wrong });
+    }
+    misses = 0; paused = 0;
+  };
+
   const answers = {
     unlock(body) {
       if (body.step === 'begin') return [challenge('unlock', [])];
@@ -491,16 +505,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         return [newPass('password', { name: plainName(body.name), from: plainName(body.from), new: fresh })];
       }
       if (body.step === 'open') {
-        if (paused > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((paused - Date.now()) / 1000) });
-        if (misses >= 50) throw new Problem('too_many');
-        const right = !!secret && crypto.timingSafeEqual(hashOf(body.password, secret.salt), secret.hash);
-        if (!right) {
-          misses += 1;
-          const pause = misses < 3 ? 0 : Math.min(pauseMs * 2 ** (misses - 3), 3600000);
-          paused = pause ? Date.now() + pause : 0;
-          throw new Problem('wrong', { retry_after: pause ? Math.ceil(pause / 1000) : null, ...door.falsely?.wrong });
-        }
-        misses = 0; paused = 0;
+        tried(body.password);
         const fresh = !known.has(body.device);
         known.add(body.device);
         if (fresh) signins += 1;
@@ -546,14 +551,17 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     drop(body) { needPass(body); for (const f of body.files) { files.delete(f); door.dropped.push(f); } return [{ event: 'dropped' }]; },
     approval(body) {
       // `byTap`: a "once" without any touch is enough, but not with `needKey`. One that has a touch is checked as ever. Who opened her with the password has only the tap.
-      const bare = body.choice === 'once' && body.challenge_id === undefined && body.credential === undefined;
-      if (body.choice === 'once') { needPass(body); if (!(bare && door.byTap && body.step === 'answer')) needTouch(body); }
+      // `password`: typed for this one question, by a door that says `does`, with any pass.
+      const bare = body.choice === 'once' && body.challenge_id === undefined && body.credential === undefined, typed = 'password' in body;
+      if (typed && !door.does) throw new Problem('bad_request');
+      if (body.choice === 'once') { needPass(body); if (!(bare && (door.byTap || typed) && body.step === 'answer')) needTouch(body); }
       const run = aRun(body.run), a = run.approval;
       if (!a || a.request !== body.request || a.generation !== body.generation || a.until <= Date.now()) throw new Problem('approval_over');
       if (!a.choices.includes(body.choice)) throw new Problem('bad_request');
       const bound = [run.id, a.request, a.generation, body.choice, sha(a.command).toString('hex')];
       if (body.step === 'begin') return [challenge('once', bound)];
-      if (bare && (!door.byTap || door.needKey)) throw new Problem('need_passkey');
+      if (typed) tried(body.password);
+      else if (bare && (!door.byTap || door.needKey)) throw new Problem('need_passkey');
       if (body.choice === 'once' && !bare) touched(body, 'once', bound);
       a.answer(body.choice);
       return [{ event: 'answered', request: a.request, choice: body.choice, ...door.falsely?.answered }];

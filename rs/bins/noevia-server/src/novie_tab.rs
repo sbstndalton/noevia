@@ -25,11 +25,13 @@ pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use axum::http::{header, request::Parts, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
 use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Picture, Purpose, Refusal};
 use http_body_util::BodyExt;
+use password::Secret;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
 use sha2::{Digest, Sha256};
@@ -80,6 +82,8 @@ const LONGEST_PASS_S: i64 = 12 * 3600;
 const TEXT: usize = 64 * 1024;
 /// 64 KiB of text with every byte escaped, and the fields around it.
 const BODY: usize = 400 * 1024;
+/// An answer to her question, with the touch or the password for it.
+const YES: usize = 32 * 1024;
 /// `name=&size=&sha256=`, written like a query.
 const FILE_HEADER: &str = "x-novie-file";
 /// The largest file her door takes, and the most files with one message.
@@ -454,7 +458,7 @@ enum Step {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Approval {
+struct Approval<'a> {
     step: Step,
     run: Id,
     request: Id,
@@ -462,6 +466,9 @@ struct Approval {
     choice: Choice,
     challenge_id: Option<Id>,
     credential: Option<Credentials>,
+    /// Typed for exactly this question, in a touch's stead.
+    #[serde(borrow, default)]
+    password: Option<&'a RawValue>,
 }
 
 /// What the browser's passkey window gave back. The app looks at its shape and passes it on; the door checks it.
@@ -569,7 +576,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
         ("POST", "/approval") => (
             "approval",
-            approval(app, &settings, &creds, pass, body).await,
+            approval(app, &settings, &creds, pass, &parts, body).await,
         ),
         ("POST", "/hear") if settings.hears() => {
             let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
@@ -1193,15 +1200,17 @@ async fn once_by_a_tap(settings: &Settings, pass: &Pass) -> Result<bool, Refusal
     }
 }
 
-/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own, or in one when her door says that
-/// it needs none.
+/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own, or in one: with his password typed
+/// for it, or when her door says that it needs nothing.
 async fn approval(
     app: &Arc<App>,
     settings: &Settings,
     creds: &Creds,
     pass: Option<Pass>,
+    parts: &Parts,
     body: Body,
 ) -> Reply {
+    let bytes = password::bytes_of(body, YES).await?;
     let Approval {
         step,
         run,
@@ -1210,25 +1219,41 @@ async fn approval(
         choice,
         challenge_id,
         credential,
-    } = body_of(body).await?;
+        password,
+    } = serde_json::from_slice(&bytes).map_err(|_| bad_request())?;
+    let typed = match password {
+        Some(raw) => Some(Secret::read(raw).ok_or_else(bad_request)?),
+        None => None,
+    };
+    drop(bytes);
     let mut fields = json!({"step": match step { Step::Begin => "begin", Step::Answer => "answer" }, "run": run,
         "request": request, "generation": generation, "choice": choice});
     let Some(o) = fields.as_object_mut() else {
         return Err(Refusal::Odd);
     };
-    let lane = match (step, choice, challenge_id, credential) {
-        (Step::Answer, Choice::Deny, None, None) => &settings.urgent,
-        (Step::Begin, Choice::Once, None, None) => {
+    let lane = match (step, choice, challenge_id, credential, typed.is_some()) {
+        (Step::Answer, Choice::Deny, None, None, false) => &settings.urgent,
+        (Step::Begin, Choice::Once, None, None, false) => {
             o.insert("pass".into(), json!(need(pass)?.secret()));
             &settings.shorts
         }
-        (Step::Answer, Choice::Once, Some(challenge_id), Some(credential)) => {
+        (Step::Answer, Choice::Once, Some(challenge_id), Some(credential), false) => {
             o.insert("pass".into(), json!(need(pass)?.secret()));
             o.insert("challenge_id".into(), json!(challenge_id));
             o.insert("credential".into(), credential.0);
             &settings.shorts
         }
-        (Step::Answer, Choice::Once, None, None) => {
+        // Her door looks at it, counts the tries, and knows whether it takes one here.
+        (Step::Answer, Choice::Once, None, None, true) => {
+            if !password::typed_here(app, creds, &parts.headers).await {
+                return Err(bad_request());
+            }
+            o.insert("pass".into(), json!(need(pass)?.secret()));
+            let sender = password::sender_of(app, settings, parts).await;
+            o.extend(sender.map(|v| ("sender".into(), json!(v))));
+            &settings.shorts
+        }
+        (Step::Answer, Choice::Once, None, None, false) => {
             // No touch vouches for this one, so the browser must say that it comes from the app's own page.
             if !says_own_origin(app, creds).await {
                 return Err(bad_request());
@@ -1240,11 +1265,17 @@ async fn approval(
             o.insert("pass".into(), json!(pass.secret()));
             &settings.shorts
         }
-        // A "deny" with a touch, a "once" with half of one, a "begin" for "deny".
+        // A "deny" with a touch or a password, a "once" with half of a touch or with both, a "begin" for "deny".
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;
-    let event = only(door::once(settings, Ask::new("approval", fields)).await?)?;
+    let ask = match &typed {
+        Some(typed) => Ask::with_secrets("approval", fields, &[("password", typed.0.as_str())])
+            .ok_or(Refusal::Odd)?,
+        None => Ask::new("approval", fields),
+    };
+    drop(typed);
+    let event = only(door::once(settings, ask).await?)?;
     if step == Step::Begin {
         return challenge(app, event, Purpose::Once).await;
     }
