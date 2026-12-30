@@ -140,7 +140,7 @@ test('his finger: the dots around it make way and come back by themselves, and t
   assert.ok(near() < before / 3, `${near()} of ${before}`); assert.ok([...e.x].some((x, i) => Math.hypot(x - home[0][i], e.y[i] - home[1][i]) > 15)); assert.ok([...e.x].every((x, i) => Math.hypot(home[0][i] - at[0], home[1][i] - at[1]) < 130 || Math.hypot(x - home[0][i], e.y[i] - home[1][i]) < 1), 'far away nothing stirs');
   e.lift(); assert.ok(run(6000) > 5); assert.equal(made.raf, null, 'no loop is left'); assert.ok([...e.x].every((x, i) => Math.hypot(x - home[0][i], e.y[i] - home[1][i]) < 1.6), 'all of them are back');
   e.touch(at[0], at[1]); run(100); e.finger.at -= 2000; run(6000); assert.equal(made.raf, null, 'a finger that only rests there ends by itself');
-  let paints = new Set(); e.touch(100, 150, true); run(6000, 60, (d) => { for (const x of d) paints.add(x.paint); }); assert.deepEqual([...paints], ['ink']); assert.equal(made.raf, null); assert.ok(e.check().pass);
+  let paints = new Set(); e.touch(100, 150, true); run(6000, 60, (d) => { for (const x of d) paints.add(x.paint); }); assert.deepEqual([...paints].sort(), ['dust', 'ink'], 'no colour, and behind words the grey as ever'); assert.equal(made.raf, null); assert.ok(e.check().pass);
   const calm = start({ reduced: true }); calm.run(1000); calm.e.touch(...at); calm.e.touch(...at, true); assert.equal(made.raf, null); assert.equal(calm.e.waves.length, 0); LINES.at = 0;
 });
 test('counting is not enough: over twelve seconds in which nothing happens the light travels, in small steps, and with reduced motion it doesn\'t', () => {

@@ -14,7 +14,7 @@ const QUIET_MS = 2000;
 /** The talk fades over so many px at its top (tokens.css). */
 const FADE = 24;
 /** Where his finger moves no dots: whatever can be pressed or has a ground of its own. */
-const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre, [role="button"], [data-approval], .msg-u, .nt-told, .nt-new-key, .nt-made, .nt-thing-card, .nt-picture, .nt-foot-run, .nt-bar';
+const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre, [role="button"], [data-novie-ask], .msg-u, .nt-told, .nt-new-key, .nt-made, .nt-thing-card, .nt-picture, .nt-foot-run, .nt-bar';
 /** A touch this short that goes no further than this is a tap. */
 const TAP = { ms: 300, px: 8 };
 /** The room her page keeps for what she is doing (.nt-sky). */
