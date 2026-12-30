@@ -44,8 +44,9 @@ test('files, and from there back into the day, the calendar and the search', asy
     await press(t, '[data-diary-files]'); await t.waitFor(() => place(t) === 'files'); assert.equal(t.w.location.hash, '#/diary/files');
     assert.equal(t.q('[data-diary-top] h1').textContent, 'Diary files');
     await t.waitFor(() => t.q('[data-diary-section=files]')?.querySelector('button'), { what: 'the files' });
-    for (const what of [/Extras/, /Where it’s kept/, /Sharing|Apps with access/]) assert.ok(t.byText('[data-diary-files-more] button', what), String(what));
-    await t.click(t.byText('[data-diary-files-more] button', /Extras/)); await t.waitFor(() => place(t) === 'extras');
+    for (const what of ['Extras', 'Where it’s kept']) assert.ok(t.byText('[data-diary-files-more] button', what), what);
+    assert.ok(t.byText('[data-diary-files-more] button', 'Sharing') ?? t.byText('[data-diary-files-more] button', 'Apps with access'));
+    await t.click(t.byText('[data-diary-files-more] button', 'Extras')); await t.waitFor(() => place(t) === 'extras');
     await press(t, '[data-diary-find]'); await t.waitFor(() => place(t) === 'list' && t.w.document.activeElement?.getAttribute('role') === 'searchbox', { what: 'the search from the files' });
     assert.equal(t.w.location.hash, '#/diary');
     await press(t, '[data-diary-files]'); await t.waitFor(() => place(t) === 'files');
