@@ -60,7 +60,7 @@ test('a box that gets lower keeps the end of his words in view while he writes t
 });
 
 test('nine lines at most, by what he sees with the keyboard open, and fewer while she asks something', () => {
-  const css = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/novie-chat.css'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/v2/next/chat/box.css'), 'utf8');
   assert.match(css, /\.nt-box \.composer > textarea \{[^}]*max-height: min\(9lh \+ 20px, var\(--box-most\)\)/);
   assert.match(css, /\.nt-box \{ --box-most: calc\(var\(--visible-viewport-height, 100dvh\) \* \.4\) \}/); assert.match(css, /\.nt\[data-asks\] \.nt-box \{ --box-most: min\(4lh \+ 20px, var\(--visible-viewport-height, 100dvh\) \* \.2\) \}/);
 });

@@ -38,6 +38,9 @@ html[data-front="next"] [data-nav="next"] .top + .run { --bar-top: 0px; margin-t
 .nx-waits { display: contents }
 .nx-waits > .nx-chip { flex: none; text-decoration: none }
 
+/* A large title that says what the header says already (one-title.ts). */
+[data-nav="next"] h1[data-said] { display: none }
+
 /* A page comes in. */
 @keyframes nx-in { from { opacity: 0; transform: translateY(6px) } }
 html[data-front="next"] [data-nav="next"] .nv-route-in { animation: nx-in var(--nx-dur-page) var(--ease-standard) }

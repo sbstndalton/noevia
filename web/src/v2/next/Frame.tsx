@@ -71,7 +71,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(say);
     watch?.observe(el);
     return () => { watch?.disconnect(); around.style.removeProperty('--nx-bar'); };
-  }, [there, places.length === 0]);
+  }, [there, places.length === 0]); // the empty one that keeps the place is another element: gone from the page it has no measures, and would say NaN
   // The places stay, so the focus does; only the way back has turned into the Diary, which he didn't ask for: then it goes to where he is.
   const known = useRef(hers);
   useLayoutEffect(() => {
@@ -142,9 +142,10 @@ function useSays(): { id: string; text: string } | null {
   return hers && her ? { id: her, text: t(her) } : null;
 }
 
-export function NextName({ title }: { title: ReactNode }) {
+/** `heading`: it is the page's heading for a screen reader too (one-title.ts). */
+export function NextName({ title, heading = true }: { title: ReactNode; heading?: boolean }) {
   const says = useSays();
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
-  return <div className="nx-name"><div className="nx-word">{title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+  return <div className="nx-name"><div className="nx-word" role={heading ? 'heading' : undefined} aria-level={heading ? 1 : undefined}>{title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
 }
