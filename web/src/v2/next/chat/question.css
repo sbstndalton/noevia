@@ -1,9 +1,6 @@
 /* Her question above the message box, one surface with it (lib/question-room.ts gives it its height). It grows upwards, and the talk gives way. What he reads scrolls by itself; the answers and
    every line that is said stand below that and can never lie over it, and the row with the answers is the lowest, so that no such line moves it. */
-html[data-front="next"] .nt-docked { --ask-most: 50dvh; --reads-most: none; flex: none; width: auto; max-width: calc(var(--prose-max) - 2 * var(--sp-3)); max-height: var(--ask-most); margin-inline: var(--sp-3); padding-bottom: var(--sp-3); border-end-end-radius: 0 }
-@media (min-width: 768px) { html[data-front="next"] .nt-docked { width: calc(100% - 2 * var(--sp-3)); margin-inline: auto } }
-@media (max-width: 767px) { html[data-front="next"] .nt-docked { margin-inline: var(--sp-2) } }
-@media (max-width: 359px) { html[data-front="next"] .nt-docked { margin-inline: var(--sp-1) } }
+html[data-front="next"] .nt-docked { --ask-most: 50dvh; --reads-most: none; flex: none; width: calc(100% - 20px); max-width: 700px; max-height: var(--ask-most); margin-inline: auto; padding-bottom: var(--sp-3); border-end-end-radius: 0 }
 html[data-front="next"] .nt-docked > [data-approval-reads] { flex: 0 1 auto; max-height: var(--reads-most); padding-bottom: 2px; overscroll-behavior: contain }
 /* Nothing in it gives way: the mark of its end would shrink to nothing, and what is nothing is never seen. */
 html[data-front="next"] .nt-docked > [data-approval-reads] > * { flex: none }

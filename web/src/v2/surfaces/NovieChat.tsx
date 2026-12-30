@@ -140,14 +140,17 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const moving = useMovingBackground();
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
+  // In the new front end the frame's header has her name and a word on what she is doing (next/Frame.tsx). What that word can't say, until when she sleeps or is away or that the line is
+  // gone, stands in the quiet place below it.
+  const framed = front() === 'next', until = framed && at === 'open' && !state.card && (state.live?.lost || (state.mood === 'away' && !!away) || (state.mood === 'asleep' && !!state.wakes && !slept)) ? line : null;
   return (
-    <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+    <SurfaceLayout bare runs ownHeading calm title={isMobile && !framed ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <BehindContext.Provider value={behind}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
-          {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
+          {isMobile || framed ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
-          <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
+          <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}{until && <p className="nt-up" data-next-until="">{until}</p>}</div>
           {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={behind === 'question' ? state.card!.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
@@ -942,7 +945,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const none = useRef<HTMLFormElement>(null); // today's box keeps its height
   useTallBox(next ? form : none, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
-    <div className="nt-box" data-sky-floor={next ? '' : undefined} data-novie-hears={at}>
+    <div className={next ? 'nt-box nx-box' : 'nt-box'} data-sky-floor={next ? '' : undefined} data-novie-hears={at}>
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       {mayHear && (

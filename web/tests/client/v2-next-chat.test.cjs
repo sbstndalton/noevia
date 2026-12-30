@@ -14,7 +14,7 @@ const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promis
 const AT = '2026-12-28T18:05:00Z', line = (id, who, text) => ({ message: id, at: AT, who, text, cut: false, pictures: 0 });
 
 /** Her page with a made-up server. `next`: with the mark of the new front end. */
-async function chat(d, { next = true, runs = [], waiting = [], steer = true, tasks = false } = {}) {
+async function chat(d, { next = true, runs = [], waiting = [], steer = true, tasks = false, she = {} } = {}) {
   if (next) { const m = d.w.document.createElement('meta'); m.name = 'noevia-front'; m.content = 'next'; d.w.document.head.append(m); }
   d.w.IntersectionObserver = global.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
   const copies = []; Object.defineProperty(d.w.navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { copies.push(x); } } });
@@ -23,7 +23,7 @@ async function chat(d, { next = true, runs = [], waiting = [], steer = true, tas
   const deps = {
     fetch: async (url, init = {}) => {
       const p = url.replace('/api/novie-tab', ''), body = init.body ? JSON.parse(init.body) : undefined; asked.push({ p, body });
-      if (p === '/status') return ok({ unlocked: true, until, novie: runs.length ? 'answering' : 'awake', wakes: null, runs, waiting, steer, approval: null });
+      if (p === '/status') return ok({ unlocked: true, until, novie: runs.length ? 'answering' : 'awake', wakes: null, runs, waiting, steer, approval: null, ...she });
       if (p.startsWith('/history')) return ok({ messages: [line('m_1', 'him', 'Water the fern on Friday'), line('m_2', 'novie', 'I will remind you.')], older: null });
       return new Response('{}', { status: 404 });
     },
@@ -58,6 +58,15 @@ test('where she can’t be told now, that is off and says why, and what he sends
 }));
 
 test('nothing is under the box while she isn’t answering', () => withDom(server, {}, async (d) => { await chat(d); assert.equal(d.q('.nxc-tools'), null); }));
+
+test('her name and what she is doing stand in the frame’s header, so the page doesn’t say it once more; until when she sleeps stands below', () => withDom(server, {}, async (d) => {
+  await chat(d); assert.equal(d.q('header.nt-bar, .nt-bar'), null); assert.equal(d.qa('h1').filter((h) => h.textContent === 'Novie').length, 1); assert.equal(d.q('[data-next-until]'), null);
+  assert.equal(d.q('.nt-box').classList.contains('nx-box') && !!d.q('.nx-box .composer'), true, 'one panel');
+}));
+
+test('she sleeps: until when is said on her page, in words', () => withDom(server, {}, async (d) => {
+  await chat(d, { she: { novie: 'asleep', wakes: new Date(Date.now() + 3 * 3600_000).toISOString() } }); assert.match(d.q('[data-next-until]').textContent, /^Asleep until \d/);
+}));
 
 test('what waits stands in the talk, and under it he changes it or takes it back', () => withDom(server, {}, async (d) => {
   const p = await chat(d, { runs: ['r_1', 'r_2'], waiting: [{ run: 'r_2', message_id: 'w_1', since: Date.now(), why: 'behind', text: 'And the letters', cut: false, files: [] }] }), li = d.q('.nt-scroll [data-novie-waits]');
