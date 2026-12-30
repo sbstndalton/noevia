@@ -108,6 +108,8 @@ test('rooms CSS keeps Account/passkey/two-step strictly colours-only and exclude
   const settingsCss = read('src/v2/next/rooms/settings.css');
   const workspaceCss = read('src/v2/next/rooms/workspace.css');
   assert.equal(workspaceCss.includes('data-models-home'), false, 'ModelsHome is not restyled in workspace.css');
+  assert.match(workspaceCss, /\.text-fg-muted:not\(\[data-approval\] \*\)/);
+  assert.match(workspaceCss, /:is\(\.border-border, \.border-t\):not\(\[data-approval\] \*\)/);
 
   // Every rule targeting account or privacy-data directly (without :not(...)) may only set colour properties.
   const blocks = [...settingsCss.matchAll(/([^{}]+)\{([^{}]+)\}/g)];

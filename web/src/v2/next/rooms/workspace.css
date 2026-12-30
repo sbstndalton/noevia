@@ -11,7 +11,7 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(h2, h3) {
   color: var(--text);
   text-shadow: var(--nx-text-glow);
 }
-html[data-front="next"] .nxm-ground [data-column="page"] .text-fg-muted {
+html[data-front="next"] .nxm-ground [data-column="page"] .text-fg-muted:not([data-approval] *) {
   text-shadow: var(--nx-text-glow);
 }
 
@@ -57,7 +57,7 @@ html[data-front="next"] .nxm-ground [data-column="page"] [data-project-linked-fo
   background: var(--nx-on);
   box-shadow: var(--nx-edge);
 }
-html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .border-t) {
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .border-t):not([data-approval] *) {
   border-color: var(--nx-line);
 }
 

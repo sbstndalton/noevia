@@ -210,7 +210,7 @@ html[data-front="next"] .nx-group.nxt-ask {
   text-shadow: var(--nx-text-glow);
 }
 .nxt-ask .nx-ask-acts { margin: 8px 0 0; }
-.nxt-ask .nx-acts { margin: 0; }
+html[data-front="next"] .nxt-ask .nx-ask-acts .nx-actions { margin: 0; }
 /* The page is a `.nt` too, so that her question gets the clothes it has in the talk (next/chat/question.css). What scrolls keeps its own distance from the header. */
 html[data-front="next"] .nt.nxt { padding-block: 0; }
 html[data-front="next"] .nxt > .nt-foot-run > .nt-docked ~ * { display: none; }

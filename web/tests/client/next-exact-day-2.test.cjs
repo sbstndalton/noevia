@@ -113,3 +113,9 @@ test('row 15: search input focus uses one accent edge instead of stacking plain 
   assert.doesNotMatch(css, /var\(--nx-edge\),\s*var\(--nx-focus-ring\)/);
   assert.match(css, /forced-colors:\s*active/);
 });
+
+test('task question action row resets margin with /next specificity', () => {
+  const css = read('src/v2/next/tasks/next-tasks.css');
+  assert.match(css, /html\[data-front="next"\] \.nxt-ask \.nx-ask-acts \.nx-actions\s*\{\s*margin:\s*0;\s*\}/);
+  assert.doesNotMatch(css, /\.nxt-ask \.nx-acts\b/);
+});
