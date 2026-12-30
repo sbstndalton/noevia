@@ -887,21 +887,37 @@ async fn a_stop_after_an_allow_wins_and_the_time_of_the_allow_stays() {
     drop(app);
 }
 
-/// Her door passed the Allow on and heard nothing: it says `away`, and nobody knows. The time stays, also when he presses
-/// once more and hears that the question is over.
+/// Her door passed the Allow on and heard nothing: it says `away`, and nobody knows. The time stays, also when another
+/// device of his, which had begun before that, answers now and hears that the question is over.
 #[tokio::test]
 async fn an_allow_nobody_can_answer_for_keeps_its_time() {
     let (_data, door, _app, him) = begin().await;
     let task = him.add("#command #holds Clear the folder").await;
     him.until(&task, "needs_you").await;
     let card = him.card().await;
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        let mut ask = question(&card, "once");
+        ask["step"] = json!("begin");
+        ask["task"] = task["task"].clone();
+        let begun = him.post("/approval", ask.clone()).await;
+        assert_eq!(begun.status, 200, "{}", begun.text);
+        ask["step"] = json!("answer");
+        ask["challenge_id"] = begun.json()["challenge_id"].clone();
+        ask["credential"] = door.touch(&begun.json());
+        both.push(ask);
+    }
     door.set(json!({"yesLost": true}));
-    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    let said = him.post("/approval", both[0].clone()).await;
     assert_eq!(code(&said).1, "away");
     let at = him.task(&task).await["allowed"].clone();
     assert!(at.is_i64());
     door.set(json!({"yesLost": false}));
-    assert!(allow(&him, &door, &card, Some(&task["task"])).await.status >= 400);
+    let late = him.post("/approval", both[1].clone()).await;
+    assert_eq!(code(&late), (409, "approval_over".into()));
+    let answers = sent(&door, "approval");
+    let answers = answers.iter().filter(|a| a["step"] == "answer").count();
+    assert_eq!(answers, 2, "both answers were at her door");
     assert_eq!(him.task(&task).await["allowed"], at);
     him.until(&task, "working").await;
     him.just("stop", &task).await;
