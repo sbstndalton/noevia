@@ -5,7 +5,8 @@
 //!    anything else refuses startup) **and** `app.config.try_new.has(&authn.user.id)`. When either
 //!    gate is off, the endpoint returns `404 Not Found`.
 //! 2. Strictly **offers-only**: reads zero task stores, creates zero tasks, launches nothing, and
-//!    never logs raw message text.
+//!    never logs raw message text (`chat_graph::used_diary` may persist the sticky Diary mark if
+//!    it discovers a Diary tool call in a transcript or archive).
 //! 3. **Diary provenance exclusion**: decided by WHERE the request came from (`isDiary`,
 //!    `diaryTainted`, `diaryJournal`, `spaceId`, `projectId`, `chatId` via `chat_graph::used_diary`
 //!    and `projects.json`/`free-chats.json`, plus `x-noevia-space` and `referer` extras), NEVER by
@@ -101,7 +102,11 @@ fn chat_entry_is_diary(chat: &JValue) -> bool {
 
 fn project_is_diary(project: &JValue) -> bool {
     // Match ids/space/kind/flags only — never display name (avoids guessing on "Journal club").
-    jvalue_is_diary_marker(project.get("id"))
+    let id_is_diary = project
+        .get("id")
+        .as_str()
+        .is_some_and(|id| is_diary_marker(id) || chat_graph::diary_scope(None, None, Some(id)));
+    id_is_diary
         || jvalue_is_diary_marker(project.get("spaceId"))
         || jvalue_is_diary_marker(project.get("space"))
         || jvalue_is_diary_marker(project.get("kind"))
@@ -165,9 +170,10 @@ fn chat_id_is_diary_in_store(app: &App, user_id: &str, chat_id: &str) -> bool {
         let JValue::Arr(chats) = project.get("chats") else {
             return false;
         };
-        chats
-            .iter()
-            .any(|chat| chat.get("id").as_str() == Some(chat_id) && (project_is_diary(project) || chat_entry_is_diary(chat)))
+        chats.iter().any(|chat| {
+            chat.get("id").as_str() == Some(chat_id)
+                && (project_is_diary(project) || chat_entry_is_diary(chat))
+        })
     })
 }
 

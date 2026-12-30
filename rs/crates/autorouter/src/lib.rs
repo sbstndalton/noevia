@@ -342,7 +342,8 @@ impl Autorouter {
         });
 
         let task_offer_is_diary = req.project.is_diary || req.project.is_diary_tainted;
-        let task_offer_category = if !task_offer_is_diary && final_category == Category::DiaryPrivate {
+        let task_offer_category =
+            if !task_offer_is_diary && final_category == Category::DiaryPrivate {
             let mut non_diary_req = req.clone();
             non_diary_req.features.has_diary_mention = false;
             crate::task_offer::fallback_category(&non_diary_req)

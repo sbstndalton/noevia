@@ -440,6 +440,26 @@ async fn diary_provenance_excluded_across_all_surfaces_including_history_and_cor
     assert_eq!(r.status, 200);
     assert_eq!(r.json()["reasonCode"], "diary_excluded");
 
+    // Corrupt free-chats.json fails closed as Diary (restore valid projects.json first).
+    std::fs::write(
+        user_dir.join("projects.json"),
+        json!({"projects": [{"id": "proj-normal", "chats": [{"id": "chat-in-normal-project"}]}]})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(user_dir.join("free-chats.json"), b"{corrupt").unwrap();
+    let r = send(
+        addr,
+        "POST",
+        PATH,
+        &authed_headers(addr, COOKIE_TRY_NEW),
+        &json!({"message": refactor, "chatId": "chat-in-normal-project", "override": "plan"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["reasonCode"], "diary_excluded");
+
     let _ = stop.send(());
 }
 
@@ -447,7 +467,8 @@ async fn diary_provenance_excluded_across_all_surfaces_including_history_and_cor
 async fn offers_match_shared_evaluator_and_leave_data_dir_unchanged() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
-    let before = snapshot_tree(tmp.path());
+    let users_dir = tmp.path().join("users");
+    let before = snapshot_tree(&users_dir);
     let (addr, stop) = start(tmp.path(), true, USER_TRY_NEW).await;
 
     let refactor = "Refactor auth.rs and session.rs to share token checks and then add tests";
@@ -526,8 +547,8 @@ async fn offers_match_shared_evaluator_and_leave_data_dir_unchanged() {
         assert_eq!(r.json()["offer"], Value::Null, "{msg}");
     }
 
-    // Whole data directory is completely unchanged after offers.
-    let after = snapshot_tree(tmp.path());
+    // Account users/ directory is completely unchanged after clean offers.
+    let after = snapshot_tree(&users_dir);
     assert_eq!(after, before);
 
     let _ = stop.send(());

@@ -271,7 +271,9 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
             "commit",
         ],
     );
-    let has_work_verb = has_broad_verb || has_risky_tool_verb;
+    let opening_work_verb =
+        starts_with_work_verb(&lower) && !f.has_creative_signal && !f.has_creative_long_signal;
+    let has_work_verb = has_broad_verb || has_risky_tool_verb || opening_work_verb;
     let has_research_scope = f.has_research_signal
         || input.category == Category::ResearchBrowse
         || contains_any(
@@ -457,7 +459,7 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
     //    Runs before Research so "deploy the latest release" or "URL + work verb" plans first.
     if has_multi_step
         || f.imperative_tool_signal
-        || has_risky_tool_verb
+        || opening_work_verb
         || f.has_long_writing_signal
         || input.category == Category::ToolAgent
     {
@@ -506,9 +508,8 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
 
     let has_any_work_signal = has_work_verb || f.has_creative_long_signal || is_vague_work_ask;
 
-    // 7. Short greetings / chitchat / short creative asks with no work signal.
-    if (input.category == Category::Chitchat
-        || input.category == Category::CreativeShort
+    // 7. Short greetings / chitchat / short creative asks with real feature evidence only.
+    if (input.category == Category::CreativeShort
         || f.has_greeting_only
         || (f.has_creative_signal && !f.has_creative_long_signal))
         && !has_any_work_signal
@@ -523,11 +524,8 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
         };
     }
 
-    // 8. Short quick facts / single-question lookups / standalone math Q&A with no work signal.
-    if (input.category == Category::QuickFact
-        || input.category == Category::ReasoningMath
-        || f.has_quick_fact_signal
-        || f.has_math)
+    // 8. Short quick facts / standalone math Q&A with real feature evidence only.
+    if (input.category == Category::ReasoningMath || f.has_quick_fact_signal || f.has_math)
         && !has_any_work_signal
         && effective_len <= 200
     {
@@ -741,7 +739,6 @@ fn has_multi_step_phrase(lower: &str) -> bool {
             "in phases",
             "phase 1",
             "phase 2",
-            "across docs",
             "across files",
             "across modules",
             "across crates",
@@ -764,6 +761,77 @@ fn has_multi_step_phrase(lower: &str) -> bool {
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn starts_with_work_verb(lower: &str) -> bool {
+    let body = strip_polite_prefix(lower.trim_start());
+    const OPENING_VERBS: &[&str] = &[
+        "set up ",
+        "setup ",
+        "fix ",
+        "add ",
+        "create ",
+        "make ",
+        "move ",
+        "install ",
+        "configure ",
+        "rename ",
+        "erase ",
+        "delete ",
+        "remove ",
+        "drop ",
+        "deploy ",
+        "redeploy ",
+        "restart ",
+        "stop ",
+        "push ",
+        "commit ",
+        "run ",
+        "execute ",
+        "send ",
+        "publish ",
+        "release ",
+        "rollback ",
+        "uninstall ",
+        "wipe ",
+        "reset ",
+        "terminate ",
+        "refactor ",
+        "migrate ",
+        "rewrite ",
+        "redesign ",
+        "implement ",
+        "build ",
+        "update ",
+        "upgrade ",
+    ];
+    OPENING_VERBS.iter().any(|v| {
+        if *v == "make " && body.starts_with("make me ") {
+            return false;
+        }
+        body.starts_with(v)
+    })
+}
+
+fn strip_polite_prefix(lower: &str) -> &str {
+    const PREFIXES: &[&str] = &[
+        "can you please ",
+        "could you please ",
+        "would you please ",
+        "please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "help me ",
+        "i need you to ",
+        "i want you to ",
+    ];
+    for prefix in PREFIXES {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return rest.trim_start();
+        }
+    }
+    lower
 }
 
 fn has_word_any(words: &[&str], targets: &[&str]) -> bool {
@@ -883,6 +951,9 @@ mod tests {
             "What's the weather in Oslo today?",
             "Tell me a joke",
             "Who was the first person on the moon?",
+            "What's the release date of Dune?",
+            "How do I stop hiccups?",
+            "I can't stop thinking about it",
             "Prove that the square root of 2 is irrational",
             long_personal.as_str(),
         ] {
@@ -901,6 +972,10 @@ mod tests {
             "Restart the service",
             "Commit and push",
             "Can you check https://example.com/spec and implement the handler?",
+            "Set up nightly backups for the home server",
+            "Fix the login page",
+            "Add dark mode to settings",
+            "Erase the production database",
         ] {
             let sig = eval_shared(msg, TaskOfferOverride::Auto);
             assert!(sig.suggest_task, "{msg}: {sig:?}");
