@@ -207,7 +207,8 @@ html[data-front="next"] .nxt-ask {
   font-weight: 600;
   text-shadow: var(--nx-text-glow);
 }
-.nxt-ask .nxt-acts { margin: 8px 0 0; }
+.nxt-ask .nx-ask-acts { margin: 8px 0 0; }
+.nxt-ask .nx-acts { margin: 0; }
 /* The page is a `.nt` too, so that her question gets the clothes it has in the talk (next/chat/question.css). What scrolls keeps its own distance from the header. */
 html[data-front="next"] .nt.nxt { padding-block: 0; }
 html[data-front="next"] .nxt > .nt-foot-run > .nt-docked ~ * { display: none; }
@@ -221,7 +222,7 @@ html[data-front="next"]:root .nt.nxt .nt-docked.nv-approval { padding-bottom: 14
 
 /* The message box is the look's (.nx-box), as in Chat; here only that it grows with his words. */
 html[data-front="next"] .nxt-box .nx-box-row { align-items: flex-end; }
-html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.5; }
+html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.45; }
 
 /* No word here is pink: what folds out or leads on stands back. */
 html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }

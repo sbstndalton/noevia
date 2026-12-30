@@ -59,3 +59,42 @@ test('tasks schedules and inside-task notes mark glass cards and apply quiet hel
     tab.close();
   });
 });
+
+test('chat and task ask place choices and HisAnswer in one wrapping row with concept padding and composer line-height', async () => {
+  const hisCss = read('src/v2/next/his-answer.css');
+  assert.match(hisCss, /\.nx-ask-acts\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap/);
+  assert.match(hisCss, /\.nx-his\s*\{[^}]*display:\s*inline-flex;[^}]*margin-top:\s*0/);
+  assert.match(hisCss, /\.nx-his \.nx-chip-quiet\s*\{[^}]*padding-inline:\s*6px/);
+  assert.match(read('src/v2/next/chat/chat.css'), /\.composer > textarea\s*\{[^}]*line-height:\s*1\.45/);
+  assert.match(read('src/v2/next/chat/chat.css'), /\.nxc-ask \.nx-chip:not\(\.nx-chip-quiet\)\s*\{[^}]*padding:\s*10px 14px/);
+  assert.match(read('src/v2/next/tasks/next-tasks.css'), /\.nxt-box \.nx-box-input\s*\{[^}]*line-height:\s*1\.45/);
+
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp();
+    const one = m.its.add('Pick cover photo');
+    m.hers.asks('Pick cover photo', 'Which picture should come first?', ['The dark one', 'The bright one']);
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { TaskAsk } = await d.ssr('/src/v2/next/chat/TaskAsk.tsx');
+    const { NextTasks } = await d.ssr('/src/v2/next/tasks/NextTasks.tsx');
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    await tick(20);
+    await d.mount(d.React.createElement(NextTasks, { tab, id: one.task }));
+    await settle(d);
+    const taskRow = d.q('[data-task-question] .nx-ask-acts');
+    assert.ok(taskRow, 'task choices and HisAnswer share .nx-ask-acts');
+    assert.ok(taskRow.querySelector('[data-task-choice]'));
+    assert.ok(taskRow.querySelector('.nx-his'));
+    assert.equal(taskRow.querySelector('.nx-his [data-task-choice]'), null);
+
+    const row = tab.tasks.snapshot().list.rows.find((r) => r.task === one.task);
+    await d.mount(d.React.createElement(TaskAsk, { tab, row }));
+    await settle(d);
+    const chatRow = d.q('[data-next-ask] .nx-ask-acts');
+    assert.ok(chatRow, 'chat choices and HisAnswer share .nx-ask-acts');
+    assert.ok(chatRow.querySelector('[data-next-choice]'));
+    assert.ok(chatRow.querySelector('.nx-his'));
+    assert.equal(chatRow.querySelector('.nx-his [data-next-choice]'), null);
+    tab.close();
+  });
+});
