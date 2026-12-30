@@ -56,7 +56,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   let scroll: HTMLElement | null = null;
   let stage: HTMLElement | null = null;
   let floor: HTMLElement | null = null;
-  let asked = 0, from = 0;
+  let asked = 0, glassAsked = 0, from = 0;
 
   const sizes = new ResizeObserver(() => both());
   sizes.observe(el);
@@ -88,6 +88,14 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
     return changed;
   };
 
+  const glassSoon = () => {
+    glassAsked ||= requestAnimationFrame(() => {
+      glassAsked = 0;
+      const at = deps.ground();
+      if (!at) return;
+      deps.onGlass?.(el, at.x, at.y, at.height);
+    });
+  };
   const again = () => {
     asked ||= requestAnimationFrame(() => {
       asked = 0;
@@ -115,7 +123,8 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
     if (!current || e.target !== current) return;
     deps.onScrollAt(performance.now());
     deps.over();
-    again();
+    glassSoon();
+    if (Math.abs(current.scrollTop - from) > current.clientHeight / 2) again();
   };
 
   el.addEventListener('scroll', scrolls, { capture: true, passive: true });
@@ -127,6 +136,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
     sizes.disconnect();
     changes.disconnect();
     if (asked) cancelAnimationFrame(asked);
+    if (glassAsked) cancelAnimationFrame(glassAsked);
     el.removeEventListener('scroll', scrolls, { capture: true });
     window.removeEventListener('resize', both);
   };

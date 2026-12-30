@@ -97,7 +97,8 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll');
     if (!g || !scroll || typeof ResizeObserver === 'undefined') return undefined;
     const { el } = g;
-    let asked = 0, from = 0;
+    let asked = 0, glassAsked = 0, from = 0;
+    const glassSoon = () => { if (!nextFace) return; glassAsked ||= requestAnimationFrame(() => { glassAsked = 0; const at = it.current?.ground(); if (!at) return; it.current?.through(collectGlass(at.root, at.x, at.y, at.y, at.y + at.height)); }); };
     // Once for each frame at most, and only what stands elsewhere than before is drawn again.
     const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (nextFace) it.current?.through(collectGlass(at.root, at.x, at.y, at.y, at.y + at.height)); if (measure(words, el, scroll, at.x, at.y, at.root)) it.current?.over(); }); };
     const both = () => { look.current(); again(); };
@@ -110,7 +111,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
-    const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (nextFace || Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); glassSoon(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
     const writes = () => document.documentElement.hasAttribute('data-short-viewport') && !!document.activeElement?.matches('input, textarea, [contenteditable="true"]');
@@ -140,7 +141,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); if (glassAsked) cancelAnimationFrame(glassAsked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       for (const n of TOUCH) el.removeEventListener(n, touched); for (const n of MOUSE) el.removeEventListener(n, mouse);
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
