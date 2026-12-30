@@ -261,11 +261,11 @@ export function Question({ task, store }: { task: Task; store: NovieTasksStore }
 /** The longest the server takes. */
 const MOST = 16 * 1024;
 /** The box at the foot, for a new task or for words to one. What he types stays his until it is with her. */
-export function TaskBox({ store, state, name, placeholder, asks = null, busy, send }: { /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
+export function TaskBox({ store, state, name, placeholder, asks = null, floor, busy, send }: { /** The lowest thing in view: the sky of the new front end ends above it. */ floor?: boolean; /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
   const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > MOST, box = useRef<HTMLTextAreaElement>(null);
   const go = () => { if (draft.trim() && !busy && !long && !state.lost) { send(draft); if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) box.current?.focus(); } };
   return (
-    <div className="nk-box" data-sky-floor="" data-task-box={name || 'new'}>
+    <div className="nk-box" data-sky-floor={floor ? '' : undefined} data-task-box={name || 'new'}>
       <Way task={name} store={store} why={long ? 'too_large' : state.why[name]} />
       <Meant writing={!!draft.trim()} asks={asks} />
       <LeftOpen store={store} state={state} />

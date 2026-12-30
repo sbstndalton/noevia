@@ -76,9 +76,14 @@ function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasks
   const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
   return (
     <section className="nxt-list" aria-label={t('nextTasks.title')}>
-      <div ref={scroll} data-sky-scroll="" className="nxt-scroll run-scroll"><div className="nx-page">
+      <header className="nxt-head">
         <h1 className="nx-title" data-next-count={lost ? undefined : list?.needs}>{!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}</h1>
         {list && !lost && <p className="nx-subtitle">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
+      </header>
+      {/* With a task open the sky goes by that one: on a phone this list isn't in view then. */}
+      <div ref={scroll} data-sky-scroll={at ? undefined : ''} className="nxt-scroll run-scroll"><div className="nx-page">
+        {/* The planet's room, its height comes from next/Sky. */}
+        {!at && <div data-sky-stage="" aria-hidden="true" />}
         <Known state={state} />
         {!list && (lost ? <Unreached unloaded={state.unloaded} again={() => tab.open()} /> : <p role="status">{t('common.loading')}</p>)}
         {!!list?.rows.length && <input type="search" className="nx-box-input nxt-search" data-task-search="" value={words} placeholder={t('novie.task.search')} aria-label={t('novie.task.search')} onChange={(e) => setWords(e.target.value)} />}
@@ -88,7 +93,7 @@ function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasks
         {!words && <Schedules />}
         <Group name="done" rows={rows} at={at} now={lost ? null : now} go={go} />
       </div></div>
-      <TaskBox store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} />
+      <TaskBox floor={!at} store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} />
     </section>
   );
 }
@@ -180,6 +185,6 @@ function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost
 }
 function Foot({ it, id, store, state, works, t }: { it: Task; id: string; store: NovieTasksStore; state: TasksState; works: boolean; t: Translate }) {
   const asks = asksNow(it);
-  if (asks || it.can.reply) return <TaskBox store={store} state={state} name={id} placeholder={t(asks ? 'novie.task.answer' : 'nextTasks.reply')} asks={asks ? it.round : null} busy={store.busy(asks ? 'answer' : 'reply', id)} send={(text) => { if (asks) store.answer(id, it.round, { text }); else store.reply(id, text); }} />;
+  if (asks || it.can.reply) return <TaskBox floor store={store} state={state} name={id} placeholder={t(asks ? 'novie.task.answer' : 'nextTasks.reply')} asks={asks ? it.round : null} busy={store.busy(asks ? 'answer' : 'reply', id)} send={(text) => { if (asks) store.answer(id, it.round, { text }); else store.reply(id, text); }} />;
   return <div className="nxt-foot" data-sky-floor=""><Way task={id} store={store} why={state.why[id]} />{(works || it.state === 'done') && <NotYet name="reply" what={t(works ? 'nextTasks.not.join' : 'nextTasks.not.reopen')} />}</div>;
 }
