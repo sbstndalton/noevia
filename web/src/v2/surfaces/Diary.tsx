@@ -258,7 +258,7 @@ export function DiarySurface() {
   // The new front (front.ts): the same page with its own top and foot. In today's, both are left out.
   const topFor = front() === 'next' && ((place: DiaryPlace, day: string) => <DiaryTop place={place} day={day} today={today} talks={talkOn} onDay={selectDay} onBack={() => setView('talk')}
     onCalendar={() => { changeMonth(day.slice(0, 7)); setRestore(day === today ? null : day); setView('calendar'); }}
-    onList={openList} onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
+    onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
 
   // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
   if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('diary.reading')}</p></SurfaceLayout>;
@@ -312,7 +312,7 @@ export function DiarySurface() {
           </div>
         )}
         {writing}
-        {!topFor && view !== 'day' && (
+        {view !== 'day' && (
           <div className="journal-view" role="group" aria-label={t('diary.entries')}>
             <button type="button" aria-pressed={view === 'calendar'} onClick={() => {
               setRestore(null);

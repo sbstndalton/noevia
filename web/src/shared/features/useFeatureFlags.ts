@@ -15,10 +15,10 @@ const RETRIES = 10;
 // A read that failed is asked again, less and less often.
 const AGAIN_MAX_MS = 60_000;
 // #4585: for about 20 seconds after a start the server doesn't know its switches yet and says so with this code. That is not "off", so
-// what this page knows stays until the fifth try, about 45 seconds after the first (0, 3, 9, 21, 45); from then on it counts as a read that
-// got no answer.
+// what this page knows stays while it asks again, 2, 7, 17, 37 and 67 s after it first heard so. From then on it counts as a read that got
+// no answer and is asked again every 60 s. A hidden tab stays quiet and asks when it is looked at again, after any read without an answer.
 const NOT_KNOWN_YET = 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE';
-const NOT_KNOWN_TRIES = 4;
+const NOT_KNOWN_ASKS = [2000, 7000, 17_000, 37_000, 67_000];
 
 /** No answer at all, or one that says nothing about the flags (a 5xx, too many, a time-out). A 4xx is an answer: this account has none. */
 const noAnswer = (error: unknown): boolean => { const status = (error as { status?: unknown } | null)?.status; return typeof status !== 'number' || status >= 500 || status === 429 || status === 408; };
@@ -30,50 +30,93 @@ function cached(): FeatureFlags {
   } catch { return {}; }
 }
 
-/** Reads the flags now, again whenever `FEATURES_CHANGED` fires, and after a failure; `failed` says that `{}` is not the server's word. Returns the cleanup. Exported for tests. */
-export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void): () => void {
+/** Reads the flags now, again whenever `FEATURES_CHANGED` fires, and after a failure; `failed` says that `{}` is not the server's word, and `starting` is called when the server says it has just started. Returns the cleanup. Exported for tests. */
+export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void, now: () => number = Date.now, starting?: () => void): () => void {
+  const doc = typeof document !== 'undefined' ? document : undefined;
+  const isHidden = () => doc?.visibilityState === 'hidden';
   let live = true;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
   let failures = 0;
-  const load = () => read().then((next) => { failures = 0; if (live) { clearTimeout(retry); apply(next); } }).catch((error: unknown) => {
-    if (!live) return;
-    // #1643: another tab is signing in and nothing was sent. That says nothing about the flags, so the
-    // last ones stay (switching everything off until a remount is wrong if that sign-in is refused), and
-    // the read is repeated until the sign-in has settled. A changed account reloads the page instead.
-    const refused = error as { name?: string; reason?: string; code?: string } | null;
-    if (refused?.name === 'AccountChangedError') {
-      if (refused.reason === 'signing-in' && attempts++ < RETRIES) { clearTimeout(retry); retry = setTimeout(load, RETRY_MS); }
-      return;
-    }
-    // An answer, good or not, ends the wait: a try still planned from before it would only ask again.
-    if (!noAnswer(error)) { clearTimeout(retry); apply({}); return; }
-    if (refused?.code !== NOT_KNOWN_YET || failures >= NOT_KNOWN_TRIES) apply({}, true);
+  let unknownSince: number | null = null;
+  /** The last read got no answer, so another one is due. */
+  let waiting = false;
+  let inFlight = false;
+  const schedule = (ms: number) => {
     clearTimeout(retry);
-    retry = setTimeout(load, Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
+    retry = setTimeout(() => { if (live && !isHidden()) load(); }, ms);
     (retry as { unref?: () => void }).unref?.();
-  });
+  };
+  const load = () => {
+    inFlight = true;
+    read().then((next) => {
+      inFlight = false;
+      failures = 0;
+      unknownSince = null;
+      waiting = false;
+      if (live) { clearTimeout(retry); apply(next); }
+    }).catch((error: unknown) => {
+      inFlight = false;
+      if (!live) return;
+      // #1643: another tab is signing in and nothing was sent. That says nothing about the flags, so the
+      // last ones stay (switching everything off until a remount is wrong if that sign-in is refused), and
+      // the read is repeated until the sign-in has settled. A changed account reloads the page instead.
+      const refused = error as { name?: string; reason?: string; code?: string } | null;
+      if (refused?.name === 'AccountChangedError') {
+        if (refused.reason === 'signing-in' && attempts++ < RETRIES) { clearTimeout(retry); retry = setTimeout(load, RETRY_MS); }
+        return;
+      }
+      // An answer, good or not, ends the wait: a try still planned from before it would only ask again.
+      if (!noAnswer(error)) { waiting = false; unknownSince = null; clearTimeout(retry); apply({}); return; }
+      waiting = true;
+      if (refused?.code === NOT_KNOWN_YET) {
+        unknownSince ??= now();
+        // By the clock, not by counting: coming back to the tab asks at once, and must use nothing up.
+        const elapsed = now() - unknownSince;
+        const next = NOT_KNOWN_ASKS.find((at) => at > elapsed);
+        if (next === undefined) apply({}, true); else starting?.();
+        schedule(next === undefined ? AGAIN_MAX_MS : Math.max(next - elapsed, 1000));
+        return;
+      }
+      unknownSince = null;
+      apply({}, true);
+      schedule(Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
+    });
+  };
+  const onVisible = () => {
+    if (!live || !waiting || inFlight || isHidden()) return;
+    clearTimeout(retry);
+    load();
+  };
   load();
   window.addEventListener(FEATURES_CHANGED, load);
-  return () => { live = false; clearTimeout(retry); window.removeEventListener(FEATURES_CHANGED, load); };
+  doc?.addEventListener('visibilitychange', onVisible);
+  return () => {
+    live = false;
+    clearTimeout(retry);
+    window.removeEventListener(FEATURES_CHANGED, load);
+    doc?.removeEventListener('visibilitychange', onVisible);
+  };
 }
 
 /** The flags plus whether the server has answered yet (#1839): until then `flags` is only the cached paint. `failed`: the last read got no answer, so everything is
- *  off without the server having said so. */
-export function useFeatureFlagState(): { flags: FeatureFlags; settled: boolean; failed: boolean } {
+ *  off without the server having said so. `starting`: the last answer was that the server has just started and doesn't know yet; it is asked again. */
+export function useFeatureFlagState(): { flags: FeatureFlags; settled: boolean; failed: boolean; starting: boolean } {
   const [flags, setFlags] = useState<FeatureFlags>(cached);
   const [settled, setSettled] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [starting, setStarting] = useState(false);
   useEffect(() => startFlagReads(fetchFeatureFlags, (next, noWord = false) => {
     setFlags(next);
     setSettled(true);
     setFailed(noWord);
+    setStarting(false);
     if (noWord) return;
     // #1643: not under a new account's name once another tab has replaced this tab's account.
     if (accountChangedElsewhere()) return;
     try { safeLocal.set(CACHE_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
-  }), []);
-  return { flags, settled, failed };
+  }, undefined, () => setStarting(true)), []);
+  return { flags, settled, failed, starting };
 }
 
 export function useFeatureFlags(): FeatureFlags { return useFeatureFlagState().flags; }

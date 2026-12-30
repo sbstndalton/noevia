@@ -1,4 +1,4 @@
-// What she made page for the next front end: honest notice for Novie's files and a separate section for the old agents' results.
+// "What she made" in the next front end: everything Novie gave him, and apart from that what the old agents made.
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Download, FilePlus2 } from 'lucide-react';
 import { relativeTime } from '../../../../shared/spaces-format';
@@ -7,13 +7,16 @@ import { useMakeOutputs, useMakeSpaces } from '../../../data/make-data';
 import { useSession } from '../../../data/session';
 import { formatOutputMarkdown, outputDownloadName, type MakeOutputItem } from '../../../lib/make-model';
 import { useNavFacts } from '../../../shell/nav-facts';
-import { go, goPath } from '../../../shell/routes';
+import { useNovieHome } from '../../../shell/novie-home';
+import { goPath } from '../../../shell/routes';
+import { HerFoot } from '../../chat/HerFoot';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { activeLocale, useT } from '../../../i18n';
 import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import { AllSheMade } from './AllSheMade';
 
 const OUTPUTS_LIMIT = 24;
 
@@ -33,7 +36,7 @@ function downloadMarkdown(title: string, markdown: string): void {
 export function NextMadePage() {
   const t = useT();
   const locale = activeLocale();
-  const facts = useNavFacts();
+  const facts = useNavFacts(), hers = useNovieHome().on;
   const { user } = useSession();
   const userId = user?.id ?? '';
   const agentsAvailable = useAgentsAvailable();
@@ -91,33 +94,18 @@ export function NextMadePage() {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (!outputsState.loading && !outputsState.allowed && agentsAvailable);
   const outputs = outputsState.outputs;
+  // Nothing of theirs is no news: then the page is hers alone. What can't be told is said.
+  const nothing = !agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0;
 
   return (
-    <SurfaceLayout title={t('nextMenu.made.title')} ownHeading>
+    <SurfaceLayout bare runs title={t('nextMenu.made.title')}>
+      <div className="nx-scroll run-scroll" data-sky-scroll=""><div data-sky-stage="" aria-hidden="true" />
       <div className="nx-page" data-next-page="made">
         <h1 className="nx-title">{t('nextMenu.made.title')}</h1>
 
-        <div className="nx-not-yet" data-next-made-not-yet="">
-          <p className="m-0">{t('nextMenu.made.notYet')}</p>
-          <div className="nx-actions">
-            <a
-              href="#/agents"
-              className="nx-btn"
-              data-next-made-open-chat=""
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                e.preventDefault();
-                go('agents');
-              }}
-            >
-              {t('rail.hers.talk')}
-            </a>
-          </div>
-        </div>
+        {hers && <AllSheMade userId={userId} />}
 
-        {/* NovieMadeCards / NovieMadeOpen plug in here once the server can list Novie's files. */}
-
-        <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
+        {!nothing && <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
           <h2 className="nx-heading">{t('nextMenu.made.oldAgentsTitle')}</h2>
 
           {facts.spacesAvailable && spacesState.error && (
@@ -200,12 +188,6 @@ export function NextMadePage() {
                 </button>
               </div>
             </div>
-          )}
-
-          {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0 && (
-            <p className="nx-empty" data-next-made="empty">
-              {t('nextMenu.made.empty')}
-            </p>
           )}
 
           {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length > 0 && (
@@ -291,8 +273,9 @@ export function NextMadePage() {
               )}
             </>
           )}
-        </section>
-      </div>
+        </section>}
+      </div></div>
+      <HerFoot runs />
     </SurfaceLayout>
   );
 }

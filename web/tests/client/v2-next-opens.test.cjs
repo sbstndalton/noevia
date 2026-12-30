@@ -140,3 +140,18 @@ test('what opens her, while she is locked or nobody can say it', () => withDom(s
     await d.waitFor(() => d.qa('[data-novie-keys] li').length === 2, { what: 'the keys' });
   }
 }));
+
+test('what opens her leaves room for the sky only when open, not when locked', () => withDom(server, {}, async (d) => {
+  await mount(d, madeUp(), opens(d));
+  assert.equal(d.q('[data-sky-scroll]'), null);
+  assert.equal(d.q('[data-sky-stage]'), null);
+
+  await mount(d, madeUp({ unlocked: true }), opens(d));
+  const scroller = d.q('[data-sky-scroll]');
+  const stage = d.q('[data-sky-stage]');
+  const page = d.q('[data-nx-opens]');
+  assert.ok(scroller && stage && page);
+  assert.equal(scroller.firstElementChild, stage);
+  assert.ok(scroller.contains(page));
+  assert.ok(stage.compareDocumentPosition(page) & 4, 'stage precedes the page heading');
+}));

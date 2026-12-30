@@ -5,8 +5,8 @@ import { useFeature } from '../data/features';
 import { HOME_KEY } from '../data/first-load';
 import { readPref, writePref } from '../lib/persist';
 
-/** `known` is false until the server has answered: then nothing of hers is shown yet. `failed`: it was asked and nothing came; it is asked again. */
-export interface NovieHome { on: boolean; known: boolean; failed?: boolean }
+/** `known` is false until the server has answered: then nothing of hers is shown yet. `failed`: it was asked and nothing came; it is asked again. `starting`: nothing is known yet because the server has just started, in its own words. */
+export interface NovieHome { on: boolean; known: boolean; failed?: boolean; starting?: boolean }
 export const NovieHomeContext = createContext<NovieHome | null>(null);
 export function useNovieHome(): NovieHome {
   const own = useAskNovieHome();
@@ -14,11 +14,11 @@ export function useNovieHome(): NovieHome {
 }
 /** The asking itself. A read that failed is no answer, and takes back none that was there. */
 export function useAskNovieHome(): NovieHome {
-  const { on, known, failed } = useFeature('novieTab');
+  const { on, known, failed, starting } = useFeature('novieTab');
   const last = useRef<boolean | null>(null);
   if (known && !failed) last.current = on;
   const said = last.current;
-  return useMemo(() => ({ on: said === true, known: said !== null, failed: failed && said === null }), [said, failed]);
+  return useMemo(() => ({ on: said === true, known: said !== null, failed: failed && said === null, starting: starting && said === null }), [said, failed, starting]);
 }
 
 /** Whose start page this is: hers, the old Agents page's, or (an account with neither) Chat's. */

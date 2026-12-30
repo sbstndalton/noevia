@@ -18,7 +18,7 @@ async function device(browser, base, { w, h, locale, phone = false, light = fals
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: phone, hasTouch: phone, colorScheme: light ? 'light' : 'dark', locale, reducedMotion: 'reduce', deviceScaleFactor: 2 });
   if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
   await ctx.addInitScript(([l, how]) => {
-    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ }
+    try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ }
     if (how === 'none') { delete window.PublicKeyCredential; try { Object.defineProperty(navigator, 'credentials', { value: undefined }); } catch { /* as it is */ } }
     if (how === 'fails') { window.__asked = 0; navigator.credentials.get = async () => { window.__asked += 1; await new Promise((r) => setTimeout(r, 1200)); throw new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'); }; }
     if (window.PublicKeyCredential) window.PublicKeyCredential.getClientCapabilities = async () => ({ hybridTransport: how !== 'fails' });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isNext } from '../front';
-import { usePref } from '../lib/persist';
+import { readPref, usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
 import { ownBarStrength, ownFloatStrength, ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
@@ -87,12 +87,17 @@ export type Appearance = {
   trueBlack: boolean;
 };
 
+/** Storage keys under `noevia.v2.`. Each face keeps its own so /next starts clean and leaves today's app untouched. */
+export const THEME_KEY = 'theme', NEXT_THEME_KEY = 'themeNext';
+export const APPEARANCE_KEY = 'appearance', NEXT_APPEARANCE_KEY = 'appearanceNext';
+
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
   preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'off', radius: 'default', reduceMotion: false, trueBlack: true,
 };
+export const DEFAULT_NEXT_APPEARANCE: Appearance = { ...DEFAULT_APPEARANCE, glass: 'tinted' };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
 const HEX6 = /^#?([0-9a-f]{6})$/i;
@@ -419,6 +424,21 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   return merged;
 }
 
+/**
+ * /next's saved appearance. When `appearanceNext` exists, only it is read (missing or invalid `glass` defaults to `tinted`).
+ * When it does not exist yet, /next starts from its own defaults (Burgundy, true black, reduce motion off, glow subtle) and keeps
+ * only a prior `nextGlass` choice from `appearance` — never colour, motion, true black, glow or today's `glass`.
+ */
+export function resolveNextAppearance(stored: Partial<Appearance> | null | undefined, legacy?: Partial<Appearance> | null): Appearance {
+  if (stored && typeof stored === 'object') {
+    const merged = resolveAppearance(stored);
+    if (!TRANSPARENCIES.includes((stored as { glass?: unknown }).glass as Transparency)) merged.glass = 'tinted';
+    return merged;
+  }
+  const glass = legacy && typeof legacy === 'object' && TRANSPARENCIES.includes(legacy.nextGlass as Transparency) ? legacy.nextGlass! : 'tinted';
+  return { ...DEFAULT_NEXT_APPEARANCE, glass };
+}
+
 /** What the page shows: today's as it is saved, the next front end with its own glass. */
 export const forFront = (look: Appearance, next: boolean): Appearance => (next ? { ...look, glass: look.nextGlass && TRANSPARENCIES.includes(look.nextGlass) ? look.nextGlass : 'tinted' } : look);
 
@@ -478,11 +498,16 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
   ownGlass: 'works' | 'solid' | null;
 } {
-  const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
-  const [stored, store] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
   const next = isNext();
-  const loaded = forFront(resolveAppearance(stored), next);
-  const setAppearance = useCallback((to: Appearance) => store(next ? { ...to, glass: resolveAppearance(stored).glass, nextGlass: to === DEFAULT_APPEARANCE ? undefined : to.glass } : to), [store, next, stored]);
+  const [rawTheme, setTheme] = usePref<ThemeChoice>(next ? NEXT_THEME_KEY : THEME_KEY, DEFAULT_THEME);
+  const theme: ThemeChoice = rawTheme === 'light' || rawTheme === 'dark' || rawTheme === 'system' ? rawTheme : DEFAULT_THEME;
+  const [stored, store] = usePref<Appearance | null>(next ? NEXT_APPEARANCE_KEY : APPEARANCE_KEY, null);
+  const legacyNextGlass = useMemo(() => (next && (!stored || typeof stored !== 'object') ? readPref<Partial<Appearance> | null>(APPEARANCE_KEY, null)?.nextGlass : undefined), [next, stored]);
+  const loaded = next ? resolveNextAppearance(stored, legacyNextGlass ? { nextGlass: legacyNextGlass } : null) : resolveAppearance(stored);
+  const setAppearance = useCallback((to: Appearance) => {
+    if (next) store(to === DEFAULT_APPEARANCE ? DEFAULT_NEXT_APPEARANCE : { ...to, nextGlass: undefined });
+    else store(to);
+  }, [store, next]);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const themeMode = resolveMode(theme, prefersLight);
   const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);
@@ -490,7 +515,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   const [peeked, peek] = useState<Look | null>(null);
   const [ownGlass, setOwnGlass] = useState<'works' | 'solid' | null>(null);
   const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
-  const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
+  const modOverrides = useMemo(() => (next ? null : peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [next, peeked, savedMods]);
   const { custom } = appearance;
   const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : themeMode;
 

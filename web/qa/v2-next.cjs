@@ -39,7 +39,7 @@ async function open(browser, base, size, focus = true) {
   await fetch(`${base}/api/auth/login/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) });
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: size.scheme || 'dark', isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
   await ctx.addInitScript(({ s, f, l }) => {
-    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ }
+    try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify(s)); } catch { /* none */ }
     Document.prototype.hasFocus = () => f;
     if (l) document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${l}%`; });
   }, { s: size.scheme || 'dark', f: focus, l: size.letters });
@@ -201,6 +201,11 @@ async function walk(browser, size) {
       else await press(page, `[data-next-place="${id === 'day' ? 'back' : id}"]`);
       check(await where() === hash, `${at}: ${id} leads to ${hash}`, await where());
       l = await fits(page, id); const lit = id === 'day' ? (hash === CODE ? 'code' : 'diary') : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
+      // With large letters her screen's page scrolls: at its end both ways on are there, whole and above the message box.
+      if (id === 'screen') {
+        const end = await page.evaluate(() => { const e = document.querySelector('.her-screen'); if (!e || e.scrollHeight <= e.clientHeight + 4 || getComputedStyle(e).overflowY !== 'auto') return null; e.scrollTop = e.scrollHeight; const foot = document.querySelector('.nx-foot')?.getBoundingClientRect(); return { foot: foot?.height ? foot.top : innerHeight, ways: [...document.querySelectorAll('.her-screen-act > *')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), b.scrollWidth - b.clientWidth]; }) }; });
+        if (end) { await shot(page, '3-screen-end'); check(end.ways.length > 0 && end.ways.every(([top, bottom, over]) => top >= 0 && bottom <= end.foot + 1 && over <= 1), `${at}: screen: at the end of the page the ways on are whole and above the box`, end); await page.evaluate(() => { document.querySelector('.her-screen').scrollTop = 0; }); }
+      }
       if (size.phone) check(l.slots.length === 5 && l.slots.every((x, i) => Math.abs(x - (l.bar.x + 4 + i * (l.bar.w - 8) / 5)) <= 1), `${at}: ${id}: five equal places, the same in both bars`, l.slots);
       if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,made,agent,tasks,screen' : 'diary,classic,novie,tasks,code'), `${at}: ${id}: the bar that belongs there`, l.places);
     }
@@ -266,11 +271,11 @@ async function walk(browser, size) {
     const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });
     await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); await page.waitForTimeout(1500);
     const lies = await sky(); const none = size.letters || size.height <= 480; if (lies.n) check(lies.n === 1 && lies.root && (none ? !(await page.locator('[data-sky-canvas]').isVisible()) : Math.abs(lies.bottom) <= 1), `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
-    await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackground', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); }); await page.waitForTimeout(2600);
+    await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackgroundNext', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackgroundNext' })); }); await page.waitForTimeout(2600);
     check((await sky()).n === 0, `${at}: switched off, nothing of the dots is left`, await sky());
     // And no empty room is left where the picture was.
     const room = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-sky-stage]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)))); check(room === 0, `${at}: nor an empty room for the picture`, room); await shot(page, '9-tasks-no-dots');
-    await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackground'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); });
+    await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackgroundNext'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackgroundNext' })); });
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
