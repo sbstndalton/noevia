@@ -318,6 +318,30 @@ where
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// Only a strict integer JSON number in `0..=100`; floats, strings, booleans, negatives, and larger values are absent.
+fn if_memory_percent<'de, D>(d: D) -> Result<Option<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Value::deserialize(d)?;
+    Ok(v.as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|p| *p <= 100))
+}
+
+/// Whether she currently puts her screen card in the talk (contract: only `{"shown": true}`).
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenCard {
+    shown: bool,
+}
+
+impl ScreenCard {
+    pub fn is_shown(self) -> bool {
+        self.shown
+    }
+}
+
 /// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
 #[derive(Serialize, Deserialize)]
 pub struct Began {
@@ -1036,6 +1060,12 @@ pub enum Event {
         /// What it can do beyond that, by name.
         #[serde(default, deserialize_with = "if_good")]
         own_has: Option<Vec<String>>,
+        /// Her screen card is shown right now (only `{"shown": true}`). Absent otherwise.
+        #[serde(default, deserialize_with = "if_good")]
+        screen: Option<ScreenCard>,
+        /// How full her two memory notes are (integer 0..=100). Absent when it can't be told.
+        #[serde(default, deserialize_with = "if_memory_percent")]
+        memory_percent: Option<u8>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -1479,11 +1509,20 @@ pub async fn first_of(settings: &Settings, ask: Ask) -> Result<(Event, Answer), 
 
 /// A short request: everything it answered before its `end`, or why not.
 pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
+    once_within(settings, ask, SHORT).await
+}
+
+/// A short request bounded by `wait` end-to-end and per line. Fails closed with [`Refusal::Lost`] when late.
+pub async fn once_within(
+    settings: &Settings,
+    ask: Ask,
+    wait: Duration,
+) -> Result<Vec<Event>, Refusal> {
     let all = async {
         let mut answer = open(settings, ask).await?;
         let mut events = Vec::new();
         loop {
-            match good(answer.next(SHORT).await?)? {
+            match good(answer.next(wait).await?)? {
                 Event::End => return Ok(events),
                 event => events.push(event),
             }
@@ -1492,7 +1531,7 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
             }
         }
     };
-    timeout(SHORT, all).await.unwrap_or(Err(Refusal::Lost))
+    timeout(wait, all).await.unwrap_or(Err(Refusal::Lost))
 }
 
 #[derive(Deserialize)]

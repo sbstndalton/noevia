@@ -304,7 +304,7 @@ async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
 
 pub(crate) type Inside = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
-async fn sign_in(settings: &Settings) -> Result<screen_view::Screen<Inside>, Why> {
+pub(crate) async fn sign_in(settings: &Settings) -> Result<screen_view::Screen<Inside>, Why> {
     let tcp = timeout(CONNECT, egress::tcp_connect_checked(settings.target))
         .await
         .map_err(|_| Why::Unreachable)?
