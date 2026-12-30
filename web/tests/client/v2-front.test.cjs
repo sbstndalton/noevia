@@ -371,9 +371,10 @@ test('the chip in the header names what it counts, so its number never seems to 
 
 test('her place has the header of every page: her name for it, what she is doing, the menu once, and no line of today\'s above it', async () => {
   const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
-  for (const phone of [true, false]) await app({ phone, place: 'ok', waits: { code }, hash: '#/workspace/novies-place', flags: { ...BOTH, workspaceNoviesPlace: true } }, async (d) => {
-    await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]'), { what: 'her page' });
-    await d.waitFor(() => d.q('main [data-next-her]'), { what: 'what she is doing' });
+  for (const phone of [true, false]) await app({ phone, place: 'ok', waits: { code }, flags: { ...BOTH, workspaceNoviesPlace: true } }, async (d) => {
+    // From the talk, which is what knows how she is. Straight to this address nobody has asked her yet, and nothing is said.
+    await d.waitFor(() => d.q('main [data-next-her]'), { what: 'the talk' }); await d.act(async () => { d.w.location.hash = '#/workspace/novies-place'; });
+    await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]') && d.q('main .nx-word')?.textContent === 'Her place', { what: 'her page' });
     assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
     assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a').textContent, 'Code 1'); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
   });
