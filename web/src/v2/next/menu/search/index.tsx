@@ -32,6 +32,7 @@ import '../../../i18n/next';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import './search.css';
 
 const QUICK_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistants', 'engine', 'spaces'];
 const MAX_CHATS = 12;
@@ -343,7 +344,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
           {groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.label}>
               <div className="nx-heading">{g.label}</div>
-              <div className="nx-group">
+              <div data-sky-glass="" className="nx-group">
                 {g.items.map((item) => {
                   cursor += 1;
                   const mine = cursor;

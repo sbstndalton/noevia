@@ -23,10 +23,17 @@ export function TaskAsk({ tab, row }: { tab: NovieTab; row: TaskRow }) {
     <section className="nxc-ask" data-next-ask={row.task} aria-label={t('nextChat.asks')}>
       <p><span className="nx-mark" data-state="needs" aria-hidden /><button type="button" onClick={() => goPath('agents', TASKS_SUB, row.task)}><bdi>{showDirectionControls(row.title)}</bdi></button></p>
       <b dir="auto">{showDirectionControls(row.question!)}</b>
-      {buttons
-        ? <div className="nx-actions" data-next-choices="">{row.choices.map((c, i) => <button key={i} type="button" className="nx-chip" data-next-choice={i} disabled={busy} dir="auto" onClick={() => store.answer(row.task, row.round, { choice: i })}>{showDirectionControls(c)}</button>)}</div>
-        : row.choices.length > 0 && <ul data-next-choices="text">{row.choices.map((c, i) => <li key={i} dir="auto">{showDirectionControls(c)}</li>)}</ul>}
-      <HisAnswer store={store} task={row.task} round={row.round} off={busy} />
+      {buttons ? (
+        <div className="nx-ask-acts">
+          <div className="nx-actions" data-next-choices="">{row.choices.map((c, i) => <button key={i} type="button" className="nx-chip" data-next-choice={i} disabled={busy} dir="auto" onClick={() => store.answer(row.task, row.round, { choice: i })}>{showDirectionControls(c)}</button>)}</div>
+          <HisAnswer store={store} task={row.task} round={row.round} off={busy} />
+        </div>
+      ) : (
+        <>
+          {row.choices.length > 0 && <ul data-next-choices="text">{row.choices.map((c, i) => <li key={i} dir="auto">{showDirectionControls(c)}</li>)}</ul>}
+          <HisAnswer store={store} task={row.task} round={row.round} off={busy} />
+        </>
+      )}
       {why && <p role="alert">{t(`novie.task.why.${why}`)}</p>}
     </section>
   );
