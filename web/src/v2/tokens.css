@@ -2437,7 +2437,8 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
       -webkit-backdrop-filter: var(--tint-filter-pane);
       backdrop-filter: var(--tint-filter-pane);
     }
-    & :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
+    /* (&:root: as strong as the sheets' own rule for a person's own colours further up, or those sheets would not be tinted.) */
+    &:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
       background: var(--tint-top);
       box-shadow: var(--tint-edge), var(--tint-drop);
       -webkit-backdrop-filter: var(--tint-filter-top);
