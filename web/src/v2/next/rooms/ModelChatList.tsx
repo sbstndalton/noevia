@@ -1,7 +1,7 @@
 // Reusable Chat-with-a-model side-bar list for the /next place side bar (SIDE.md, point 1).
 // Reads only data already held by WorkspaceProvider and NavFacts — zero extra fetches, never touches the Diary.
 import { useMemo } from 'react';
-import { Bot, Cpu, Folder, FolderOpen, MessageSquarePlus, Pin } from 'lucide-react';
+import { Bot, Cpu, Folder, FolderOpen, MessageSquarePlus, Pin, Sparkles } from 'lucide-react';
 import { useWorkspace } from '../../data/workspace';
 import { useNavFacts } from '../../shell/nav-facts';
 import { surfaceVisible } from '../../lib/unfinished-model';
@@ -16,6 +16,8 @@ export interface ModelChatListProps {
   query?: string;
   /** Currently open chat id (`#/chat/<id>`). */
   activeChatId?: string;
+  /** Optional configured workspace apps to show so no menu line is lost (SIDE-LINES.md). */
+  apps?: readonly { id: string; name: string; href: string; onOpen?: () => void }[];
   /** Called after choosing a destination so a phone sheet can close itself. */
   onNavigate?: () => void;
 }
@@ -27,7 +29,7 @@ function dayStart(ms: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-export function ModelChatList({ query = '', activeChatId, onNavigate }: ModelChatListProps) {
+export function ModelChatList({ query = '', activeChatId, apps = [], onNavigate }: ModelChatListProps) {
   const t = useT();
   const facts = useNavFacts();
   const { chats, loaded } = useWorkspace();
@@ -55,9 +57,8 @@ export function ModelChatList({ query = '', activeChatId, onNavigate }: ModelCha
     else go('chat');
     onNavigate?.();
   };
-  const openPlace = (place: 'projects' | 'spaces' | 'assistants' | 'engine') => {
-    if (place === 'engine') window.location.hash = '#/settings/engine';
-    else go(place);
+  const openPlace = (place: 'projects' | 'spaces' | 'assistants' | 'make' | 'engine') => {
+    go(place);
     onNavigate?.();
   };
 
@@ -92,13 +93,15 @@ export function ModelChatList({ query = '', activeChatId, onNavigate }: ModelCha
     surfaceVisible('projects', facts) && { id: 'projects' as const, label: t('shell.nav.projects'), Icon: Folder },
     surfaceVisible('spaces', facts) && { id: 'spaces' as const, label: t('shell.nav.spaces'), Icon: FolderOpen },
     surfaceVisible('assistants', facts) && { id: 'assistants' as const, label: t('shell.nav.assistants'), Icon: Bot },
-  ].filter(Boolean) as { id: 'projects' | 'spaces' | 'assistants'; label: string; Icon: typeof Folder }[];
+    surfaceVisible('make', facts) && { id: 'make' as const, label: t('shell.make.title'), Icon: Sparkles },
+  ].filter(Boolean) as { id: 'projects' | 'spaces' | 'assistants' | 'make'; label: string; Icon: typeof Folder }[];
 
   return (
     <div className="nxr-chat-list" data-next-model-chat-list="">
       <a
         href="#/chat"
         className="nx-line"
+        data-next-line="model"
         data-next-chat-new=""
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -126,6 +129,7 @@ export function ModelChatList({ query = '', activeChatId, onNavigate }: ModelCha
               key={id}
               href={`#/${id}`}
               className="nx-line"
+              data-next-line={id}
               data-next-chat-folder={id}
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -137,12 +141,32 @@ export function ModelChatList({ query = '', activeChatId, onNavigate }: ModelCha
               <span>{label}</span>
             </a>
           ))}
+          {apps.map((app) => (
+            <a
+              key={app.id}
+              href={app.href}
+              className="nx-line"
+              data-next-line={`app:${app.id}`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                if (app.onOpen) {
+                  e.preventDefault();
+                  app.onOpen();
+                }
+                onNavigate?.();
+              }}
+            >
+              <Folder className="nx-icon" aria-hidden />
+              <span>{app.name}</span>
+            </a>
+          ))}
         </section>
       )}
 
       <a
-        href="#/settings/engine"
+        href="#/engine"
         className="nx-line"
+        data-next-line="models"
         data-next-chat-models=""
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
