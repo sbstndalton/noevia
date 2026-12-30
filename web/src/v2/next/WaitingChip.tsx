@@ -30,7 +30,7 @@ function Chip() {
   return (
     <div role="status" data-active-tasks="" className="nx-waits">
       {hers ? <a href={asksIn ? `#/agents/${TASKS_SUB}/${asksIn}` : '#/agents'} className="nx-chip" data-waiting-line="hers" aria-label={[t('shell.waiting.hers'), n > 0 && all].filter(Boolean).join(' · ')}>{t('next.waits.hers')}</a>
-        : says !== null && <a href="#/waiting" className="nx-chip" data-waiting-line={says === 'unknown' ? says : n} aria-label={says === 'unknown' ? all : `${where}. ${all}`} onClick={waitingFrom.note}>{says === 'unknown' ? '?' : parts.map((x, i) => <span key={x}>{i > 0 && <i> · </i>}{x}</span>)}</a>}
+        : says !== null && <a href="#/waiting" className="nx-chip" data-waiting-line={says === 'unknown' ? says : n} aria-label={says === 'unknown' ? all : `${where}. ${all}`} onClick={waitingFrom.note}>{says === 'unknown' ? '?' : parts.length > 1 ? <span className="nx-waits-two">{parts.map((x, i) => <span key={x}>{i > 0 && <i> · </i>}{x}</span>)}</span> : where}</a>}
     </div>
   );
 }
