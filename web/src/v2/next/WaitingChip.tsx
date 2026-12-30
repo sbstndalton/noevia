@@ -26,11 +26,11 @@ function Chip() {
   const says = listed ? null : waitingLine([code, agents], hash);
   const n = says !== null && says !== 'unknown' ? says.n : 0;
   const all = says === null ? '' : says === 'unknown' ? t('shell.waiting.unknown') : t.plural(says.atLeast ? 'shell.waiting.atLeast' : hers ? 'shell.waiting.more' : 'shell.waiting.line', n);
-  const where = ([['code', code], ['agents', agents]] as const).flatMap(([place, read]) => { const k = counted(read).length; return k > 0 ? [`${place === 'agents' && novie ? t('next.menu.earlier') : surfaceLabel(t, place)} ${formatCount(k)}${known(read) ? '' : '+'}`] : []; }).join(' · ');
+  const parts = ([['code', code], ['agents', agents]] as const).flatMap(([place, read]) => { const k = counted(read).length; return k > 0 ? [`${place === 'agents' && novie ? t('next.menu.earlier') : surfaceLabel(t, place)} ${formatCount(k)}${known(read) ? '' : '+'}`] : []; }), where = parts.join(' · ');
   return (
     <div role="status" data-active-tasks="" className="nx-waits">
       {hers ? <a href={asksIn ? `#/agents/${TASKS_SUB}/${asksIn}` : '#/agents'} className="nx-chip" data-waiting-line="hers" aria-label={[t('shell.waiting.hers'), n > 0 && all].filter(Boolean).join(' · ')}>{t('next.waits.hers')}</a>
-        : says !== null && <a href="#/waiting" className="nx-chip" data-waiting-line={says === 'unknown' ? says : n} aria-label={says === 'unknown' ? all : `${where}. ${all}`} onClick={waitingFrom.note}>{says === 'unknown' ? '?' : where}</a>}
+        : says !== null && <a href="#/waiting" className="nx-chip" data-waiting-line={says === 'unknown' ? says : n} aria-label={says === 'unknown' ? all : `${where}. ${all}`} onClick={waitingFrom.note}>{says === 'unknown' ? '?' : parts.map((x, i) => <span key={x}>{i > 0 && <i> · </i>}{x}</span>)}</a>}
     </div>
   );
 }

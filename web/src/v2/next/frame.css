@@ -40,6 +40,9 @@ html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { 
 [data-nav="next"] :is(.app-head, [data-novies-place-caption]) { padding-inline-start: 16px }
 .nx-waits { display: contents }
 .nx-waits > .nx-chip { flex: none; text-decoration: none }
+.nx-waits i { font-style: normal; white-space: pre }
+/* On the narrowest phones the two stand one above the other, so the page's name keeps its room. */
+@media (max-width: 359px) { .nx-waits > .nx-chip:has(> span + span) { display: grid; align-content: center; justify-items: start; font-size: 0.8125rem; line-height: 1.2 } .nx-waits i { display: none } }
 
 /* A large title that says what the header says already (one-title.ts). */
 [data-nav="next"] h1[data-said] { display: none }
