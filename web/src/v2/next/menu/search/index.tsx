@@ -31,6 +31,7 @@ import '../../../i18n/common';
 import '../../../i18n/next';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
+import '../menu.css';
 
 const QUICK_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistants', 'engine', 'spaces'];
 const MAX_CHATS = 12;
@@ -296,34 +297,32 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
   let cursor = -1;
   return (
     <SurfaceLayout title={t('nextMenu.search.title')} ownHeading>
-      <div className="nx-page" data-next-page="search">
-        <h1 className="nx-title">{t('nextMenu.search.title')}</h1>
+      <div className="nx-page nxm-page" data-next-page="search">
+        <h1 className="nx-title nxm-big">{t('nextMenu.search.title')}</h1>
 
-        <div className="nx-box">
-          <div className="nx-box-row">
-            <input
-              ref={inputRef}
-              type="search"
-              className="nx-box-input"
-              data-next-search-input=""
-              role="combobox"
-              aria-expanded={flat.length > 0}
-              aria-controls="next-search-results"
-              aria-activedescendant={flat.length ? `next-search-opt-${safeActive}` : undefined}
-              aria-label={t('nextMenu.search.label')}
-              placeholder={t('nextMenu.search.placeholder')}
-              value={query}
-              onChange={(e) => { setQuery(e.target.value); setActive(0); }}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'ArrowDown') { e.preventDefault(); setActive((safeActive + 1) % Math.max(1, flat.length)); }
-                else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((safeActive - 1 + flat.length) % Math.max(1, flat.length)); }
-                else if (e.key === 'Enter') { e.preventDefault(); choose(flat[safeActive]); }
-              }}
-            />
-          </div>
+        <div className="nxm-find">
+          <input
+            ref={inputRef}
+            type="search"
+            className="nx-box-input nxm-find-input"
+            data-next-search-input=""
+            role="combobox"
+            aria-expanded={flat.length > 0}
+            aria-controls="next-search-results"
+            aria-activedescendant={flat.length ? `next-search-opt-${safeActive}` : undefined}
+            aria-label={t('nextMenu.search.label')}
+            placeholder={t('nextMenu.search.placeholder')}
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'ArrowDown') { e.preventDefault(); setActive((safeActive + 1) % Math.max(1, flat.length)); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((safeActive - 1 + flat.length) % Math.max(1, flat.length)); }
+              else if (e.key === 'Enter') { e.preventDefault(); choose(flat[safeActive]); }
+            }}
+          />
         </div>
-        <p className="nx-row-meta" data-next-search-never-diary="">{t('nextMenu.search.neverDiary')}</p>
+        <p className="nx-row-meta nxm-sub" data-next-search-never-diary="">{t('nextMenu.search.neverDiary')}</p>
 
         <p className="nx-not-yet" data-next-search-not-yet="">
           {t(hasTasks ? 'nextMenu.search.notYet' : 'nextMenu.search.notYetWithTasks')}
@@ -331,10 +330,10 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
 
         {failures.length > 0 && (
           <div className="nx-unknown" role="alert" data-next-search-error="">
-            <p>{t('nextMenu.search.unknown')}</p>
-            {failures.map((msg) => <p key={msg} className="nx-row-meta">{msg}</p>)}
-            <div className="nx-actions">
-              <button type="button" className="nx-btn" data-next-search-retry="" onClick={retryFailed}>
+            <p className="nx-row-title nxm-b m-0">{t('nextMenu.search.unknown')}</p>
+            {failures.map((msg) => <p key={msg} className="nx-row-meta nxm-small m-0">{msg}</p>)}
+            <div className="nx-actions nxm-acts">
+              <button type="button" className="nx-btn nxm-chip" data-next-search-retry="" onClick={retryFailed}>
                 {t('nextMenu.search.retry')}
               </button>
             </div>
@@ -360,21 +359,21 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
         <div id="next-search-results" ref={listRef} role="listbox" aria-label={t('nextMenu.search.title')}>
           {groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.label}>
-              <div className="nx-menu-cat">{g.label}</div>
-              <div className="nx-group">
+              <div className="nx-menu-cat nxm-h2">{g.label}</div>
+              <div className="nx-group nxm-group">
                 {g.items.map((item) => {
                   cursor += 1;
                   const mine = cursor;
                   const meta = [item.kindLabel, item.hint].filter(Boolean).join(' · ');
                   const inner = (
                     <>
-                      <span className="nx-mark" aria-hidden />
-                      <span className="nx-row-title">{item.label}</span>
-                      <span className="nx-row-meta">
+                      <span className="nx-mark nxm-seat" aria-hidden />
+                      <b className="nx-row-title nxm-b">{item.label}</b>
+                      <small className="nx-row-meta nxm-small">
                         {meta}
                         {item.excerpt ? ' · ' : ''}
                         {item.excerpt && highlightSegments(item.excerpt.normalize('NFC'), textQuery).map((s) => (s.match ? <mark key={s.key}>{s.text}</mark> : s.text))}
-                      </span>
+                      </small>
                     </>
                   );
                   return item.href ? (
@@ -384,7 +383,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
                       href={item.href}
                       role="option"
                       aria-selected={mine === safeActive}
-                      className="nx-row"
+                      className="nx-row nxm-row"
                       data-next-search-hit={item.key}
                       onMouseMove={() => setActive(mine)}
                       onClick={(e) => {
@@ -402,7 +401,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
                       id={`next-search-opt-${mine}`}
                       role="option"
                       aria-selected={mine === safeActive}
-                      className="nx-row"
+                      className="nx-row nxm-row"
                       data-next-search-hit={item.key}
                       onMouseMove={() => setActive(mine)}
                       onMouseDown={item.more ? (e) => e.preventDefault() : undefined}
