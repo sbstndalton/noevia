@@ -13,19 +13,22 @@ const of = (step: string | null | undefined): SceneName | null => (step && Objec
 export interface Behind { picture: SceneName; works: boolean }
 const REST: Behind = { picture: 'rest', works: false }, SLEEPS: Behind = { picture: 'sleep', works: false };
 
-/** `doing`, `away` and `sure` as the page reads them (NovieTab.doing, awayUntil, sure): old news is none. */
-export function pictureOf(state: NovieState, { doing, away, sure }: { doing: Doing | null; away: string | null; sure: boolean }): Behind {
+/** `doing`, `away` and `sure` as the page reads them (NovieTab.doing, awayUntil, sure): old news is none. null: nobody can tell just now (she is away without a time, or her line is
+ *  gone). Then the last picture stays, still: the sun would say "nothing for you right now". */
+export function pictureOf(state: NovieState, { doing, away, sure }: { doing: Doing | null; away: string | null; sure: boolean }): Behind | null {
   const { live, card, mood } = state;
   if (state.at !== 'open') return REST;
   if (live) {
     if (live.asleepUntil || away) return SLEEPS;
-    if (live.stopping || !live.run || live.began === false || mood === 'away') return REST; // "Stopping", "Sending", "She has your message", "She isn't there"
+    if (live.stopping || !live.run || live.began === false) return REST; // "Stopping", "Sending", "She has your message"
+    if (mood === 'away') return null; // "She isn't there"
     const step = live.steps.at(-1)?.kind ?? (!live.attached && doing?.kind === 'here' ? doing.step : null), picture = of(step);
     // She waits for him, or her line is gone: the picture stays what it was, and still.
-    return picture ? { picture, works: !card && !live.lost } : REST;
+    return picture ? { picture, works: !card && !live.lost } : live.lost ? null : REST;
   }
   if (away) return SLEEPS;
-  if (card || !sure) return REST;
+  if (card) return REST;
+  if (!sure || mood === 'away') return null;
   if (mood === 'asleep') return SLEEPS;
   if (mood === 'awake' && (doing?.kind === 'elsewhere' || doing?.kind === 'own')) { const picture = of(doing.step); if (picture) return { picture, works: true }; }
   return REST;

@@ -1,6 +1,6 @@
 // How tasks live in the background dots: counts, sky places, and steering for swarms, meteors, and comets.
 // Everything a task uses is lent from the dust and given back when it ends.
-import { clamp } from './pictures';
+import { clamp, ringAt, SAT } from './pictures';
 import type { Words } from './words';
 
 export type TaskState = 'working' | 'needs' | 'ready';
@@ -51,11 +51,16 @@ export interface SkyBox {
 /** Where a task sits in the sky, above the words where there is room and beside them otherwise. */
 export function taskSpot(j: number, state: TaskState, one: boolean, box: SkyBox): [number, number, boolean] {
   const { stage: s, W, H, R, cx, cy, cover, sky: t, planet } = box;
-  if (planet && one && state !== 'working') {
-    const q = PLANET_SKY[state][j % 8]!;
-    const x = clamp(cx + q[0] * R + 7 * Math.sin(t * 0.17 + j * 1.9), state === 'ready' ? 54 : 16, W - (state === 'needs' ? 38 : 16));
-    const y = Math.max(cy + q[1] * R + 5 * Math.cos(t * 0.14 + j), state === 'ready' ? 56 : 40);
-    return [x, y, false];
+  if (planet) {
+    if (one && state !== 'working') {
+      const q = PLANET_SKY[state][j % 8]!;
+      const x = clamp(cx + q[0] * R + 7 * Math.sin(t * 0.17 + j * 1.9), state === 'ready' ? 54 : 16, W - (state === 'needs' ? 38 : 16));
+      const y = Math.max(cy + q[1] * R + 5 * Math.cos(t * 0.14 + j), state === 'ready' ? 56 : 40);
+      return [x, y, false];
+    }
+    const th = j * 2.399963 + 0.9 + t * (0.13 + 0.022 * (j % 3));
+    const p = ringAt(th, 1.17 + 0.08 * (j % 3));
+    return [cx + p[0] * R, cy + p[1] * R, Math.sin(th) < 0 && Math.hypot(p[0], p[1]) < SAT + 0.06];
   }
   const f1 = (j * 0.618034 + 0.17) % 1;
   const f2 = (j * 0.381966 + 0.13) % 1;
@@ -123,7 +128,7 @@ export function steerTask(k: TaskLight, box: SkyBox, out: DotTargets): void {
       out.tx[i] = hx + mx;
       out.ty[i] = hy + my;
       out.ts[i] = 4.3 + 1.3 * lit;
-      out.ta[i] = k.behind ? 0 : 1 - Math.sqrt(1 - Math.min(0.98, 0.25 + 0.75 * lit));
+      out.ta[i] = k.behind ? 0.12 : Math.max(0.12, 1 - Math.sqrt(1 - Math.min(0.98, 0.25 + 0.75 * lit)));
       out.dotColour[i] = 0;
     } else {
       const th = n * 2.399963 + t * (0.22 + 0.03 * (n % 4));

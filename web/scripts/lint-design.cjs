@@ -48,7 +48,8 @@ function* files(target) {
 }
 
 // The sizes a font-size may use, in px at 100 %, written in rem (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
-const TYPE_SCALE = new Set([11, 12, 13, 14, 15, 16, 17, 20, 22, 26, 32, 40, 52]);
+// 14.5: the concept page's small lines under a question (next front end, 30 Dec 2026: its values are taken over, not rounded).
+const TYPE_SCALE = new Set([11, 12, 13, 14, 14.5, 15, 16, 17, /* the page's name in the next front end */ 19, 20, 22, /* the plus in its message box */ 24, 26, /* the name of a task there */ 27, 32, 40, 52]);
 // #951: 580 is the variable-font title weight from the reference (page titles, section headings).
 const WEIGHTS = new Set(['400', '500', '580', '600', '700', 'normal', 'bold', 'inherit']);
 // #529: the only literal corners a component may write. Everything else reads a --radius-* role.

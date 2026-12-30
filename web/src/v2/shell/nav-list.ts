@@ -7,7 +7,8 @@ import type { Surface } from './routes';
 
 /** `next`: the next front end's (../front.ts): the one navigation with another bar and her menu. */
 export type NavLook = 'today' | 'one' | 'next';
-export type PlaceId = ModeIntent | 'tasks' | 'screen' | 'make' | 'settings';
+/** `novie`: the way into her own bar, `back`: out of it, `made`: what she made. Only in the next front end. */
+export type PlaceId = ModeIntent | 'tasks' | 'screen' | 'make' | 'settings' | 'novie' | 'back' | 'made';
 
 /** What this account has. Only what the server said; until then `novieKnown` and `agentsKnown` are false. */
 export interface NavWho {
@@ -59,6 +60,8 @@ export interface Nav {
   mode: ModeIntent;
   /** The phone's bar. Null: none on this page. Empty: its place is kept until the server has answered. */
   bar: NavPlace[] | null;
+  /** The next front end has two bars: his everyday one, and Novie's own. Which of them follows from the address alone. */
+  hers?: boolean;
   /** The button beside the bar. */
   round: NavPlace | null;
   menu: {
@@ -66,6 +69,8 @@ export interface Nav {
     on: boolean;
     /** The wide screen's places: today's slim menu, or the first rows of the one that is always open. */
     first: NavPlace[];
+    /** The next front end's second group at the side of a wide screen: Novie's own places. */
+    second?: NavPlace[];
     /** Which list it shows. `hers`: her channels and what is hers. Null: none, because she is locked. */
     list: RailMode | 'hers' | null;
     /** The Diary's own pages, under its row. */
@@ -151,11 +156,11 @@ function one(who: NavWho, at: NavAt, base: Base): Nav {
   if (!who.novieKnown) return { ...base, bar: at.wide ? null : [], round: null, menu: { on: false, first: [], list: null, diaryOpen: false, foot: [] }, header: { menu: false, end: at.page === 'settings' ? null : 'settings', back } };
   const inCode = at.page === 'code' && who.code;
   const ofTasks = at.page === 'agents' && at.sub[0] === TASKS_SUB;
-  const lit: Record<PlaceId, boolean> = {
+  const lit: Partial<Record<PlaceId, boolean>> = {
     agent: at.page === 'agents' && !ofTasks && (hers ? !at.sub[0] : true), tasks: ofTasks, screen: at.app === 'novie-computer', classic: CHATS.includes(at.page),
     code: inCode, diary: at.page === 'diary', make: at.page === 'make', settings: at.page === 'settings',
   };
-  const place = (id: PlaceId): NavPlace => ({ id, lit: lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
+  const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
   const bar: PlaceId[] = hers ? ['agent', ...(who.tasks ? ['tasks' as const] : []), ...(who.screen ? ['screen' as const] : [])] : ['classic', ...(who.diary ? ['diary' as const] : [])];
   // One place alone is no choice: then there is no bar, and the menu has the place.
   const enough = bar.length + (who.code ? 1 : 0) > 1;
@@ -175,7 +180,13 @@ function one(who: NavWho, at: NavAt, base: Base): Nav {
   };
 }
 
-/** The next front end: Chat, Tasks, Diary and Code in the bar, always in this order, and everything else in her menu (next/HerMenu.tsx). The header's end holds nothing. */
+/** Whether an address is one of Novie's own places: the talk with her, a channel, her tasks, what she made, her screen and her place. `parts`: what stands after `#/agents`. */
+export const isHers = (page: Surface | null, parts: readonly string[], app: string | null): boolean =>
+  app === 'novie-computer' || app === 'novies-place' || (page === 'agents' && (!parts[0] || parts[0] === TASKS_SUB || parts[0] === 'channels' || (parts[0] === 'more' && parts[1] === 'made')));
+
+/** The next front end (the owner, 30 Dec): two bars of five equal places. Every day the Diary, the chat with a model, Novie, Tasks and Code; at one of her places Novie's own: the way back, what she
+ *  made, the talk with her, her tasks and her screen. So the talk stands where her sign was, and Tasks stays under the finger. Her sign and the everyday Tasks only lead to her: they are never lit.
+ *  Everything else is in the menu behind the logo (next/HerMenu.tsx). A wide screen has both as two groups at its side. The header's end holds nothing. */
 function next(who: NavWho, at: NavAt, base: Base): Nav {
   const from = one(who, at, base);
   const header: Nav['header'] = { menu: !at.wide, end: null, back: from.header.back };
@@ -183,9 +194,12 @@ function next(who: NavWho, at: NavAt, base: Base): Nav {
   // Whose app it is isn't known: the bar's place is kept, and the menu still has the way to Settings.
   if (!who.novieKnown) return { ...from, bar: at.wide ? null : [], round: null, menu, header };
   const lit: Partial<Record<PlaceId, boolean>> = {
-    agent: at.page === 'agents' && !at.sub[0], tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, classic: at.page === 'chat', diary: at.page === 'diary', code: at.page === 'code' && who.code,
+    diary: at.page === 'diary', classic: at.page === 'chat', code: at.page === 'code' && who.code,
+    agent: at.page === 'agents' && (!at.sub[0] || at.sub[0] === 'channels'), tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, made: at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'made', screen: at.app === 'novie-computer',
   };
-  const ids: PlaceId[] = [...(who.novie ? ['agent' as const, 'tasks' as const] : ['classic' as const]), ...(who.diary ? ['diary' as const] : []), ...(who.code ? ['code' as const] : [])];
-  const places = ids.map((id): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) }));
-  return { ...from, bar: at.wide ? null : places, round: null, menu: { ...menu, first: at.wide ? places : [] }, header };
+  const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
+  const day = (leads: boolean): NavPlace[] => [...(who.diary ? ['diary' as const] : []), 'classic' as const, ...(leads && who.novie ? ['novie' as const, 'tasks' as const] : []), ...(who.code ? ['code' as const] : [])].map(place);
+  const own: NavPlace[] = who.novie ? (['made', 'agent', 'tasks', 'screen'] as const).map(place) : [];
+  const hers = who.novie && isHers(at.page, at.sub, at.app);
+  return { ...from, hers, bar: at.wide ? null : hers ? [place('back'), ...own] : day(true), round: null, menu: { ...menu, ...(at.wide ? { first: day(false), second: own } : {}) }, header };
 }

@@ -24,7 +24,9 @@ test('font sizes come from the type scale and weights from four steps', () => {
   assert.deepEqual(rules('p { font-size: 0.8125rem; }'), []);
   assert.deepEqual(rules('p { font-size: 13px; }'), ['type-scale'], 'px letters stay small when the browser asks for large ones');
   assert.deepEqual(rules('p { font-size: 0.78125rem; }'), ['type-scale']);
-  assert.deepEqual(rules('p { font-size: 0.90625rem; }'), ['type-scale']);
+  // The next front end takes its concept's own sizes over: 14.5, 19 and 24.
+  for (const own of ['0.90625rem', '1.1875rem', '1.5rem']) assert.deepEqual(rules(`p { font-size: ${own}; }`), []);
+  assert.deepEqual(rules('p { font-size: 0.96875rem; }'), ['type-scale']);
   assert.deepEqual(rules('p { font-size: 1.125rem; }'), ['type-scale']);
   assert.deepEqual(rules('p { font-size: 0.7rem; }'), ['type-scale']);
   assert.deepEqual(rules('p { font-size: inherit; font-size: 1em; }'), []);

@@ -1275,8 +1275,8 @@ export function Rail({
         <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} computer={computer} />
       </div>
       {hers && <div className="side-stop"><AgentStopSection collapsed={false} /></div>}
+      <TryNext className="nav-i mx-2 w-auto flex-none" />
       <div className="side-foot">
-        <TryNext />
         <ProfileButton onSettings={onSettings} />
       </div>
     </nav>

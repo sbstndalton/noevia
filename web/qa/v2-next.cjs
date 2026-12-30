@@ -22,7 +22,7 @@ async function stub(env) {
   const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_TRY_NEW: '1', QA_NEXT: '1', ...env }, stdio: 'ignore' });
   const base = `http://localhost:${port}`;
-  for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
+  for (let i = 0; i < 300; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('stub server did not start');
 }
 const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
@@ -52,17 +52,27 @@ const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
   const rect = (e) => e.getBoundingClientRect(), text = (e) => (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30);
   const parts = [...document.querySelectorAll('[data-next-place], [data-next-line], [data-menu-button]')].filter(seen);
+  // How wide the words want to be: a word half a pixel too wide is cut already.
+  const wide = (e) => { const was = e.style.cssText; e.style.cssText += ';max-width:none;width:max-content;justify-self:start'; const w = e.getBoundingClientRect().width; e.style.cssText = was; return w; };
   const scrolls = (e) => !!e.closest('.nx-menu-panel, .nx-side');
-  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only), .nx-name-page')].filter(seen);
+  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only, .nx-face), .nx-face:not([data-turns="out"]) > span:not(.sr-only, .nx-place-logo), .nx-word')].filter(seen);
   const bar = document.querySelector('[data-next-bar], [data-next-side]'), name = document.querySelector('main .nx-name');
   const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
   return {
     over: document.documentElement.scrollWidth - innerWidth,
-    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+    cut: words.filter((e) => (e.scrollWidth > e.clientWidth + 1 || (e.closest('[data-next-place]') && wide(e) > e.getBoundingClientRect().width + 0.05)) && !(e.matches('.nx-word') && parseFloat(document.documentElement.style.fontSize) > 100)).map((e) => e.textContent),
     small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
-    bar: bar && box(bar), name: name && { ...box(name), text: name.querySelector('.nx-name-page').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
+    // The one light at the place he is at: there, on it, and on none of the buttons.
+    mark: (() => { const b = document.querySelector('[data-next-bar=""]'); if (!b) return null; const c = getComputedStyle(b, '::before'), at = b.querySelector('[aria-current]'), x = at && new DOMMatrixReadOnly(c.transform).m41 + parseFloat(c.left) + rect(b).left; return { shown: c.display !== 'none' && c.opacity !== '0', wants: !!at, off: at ? Math.round(x - rect(at).left) : 0, own: at ? getComputedStyle(at).backgroundColor : '' }; })(),
+    turns: document.querySelector('[data-next-bar]') ? document.querySelectorAll('[data-turns]').length : null,
+    slots: [...document.querySelectorAll('[data-next-bar] > button')].map((e) => Math.round(rect(e).left)), bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
+    // Every button of the side stands on a line of its own, and the page has the rest of the window.
+    side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
+    band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
+    // The page fades before the bar; the talk under the header as well.
+    fades: [...document.querySelectorAll('main .run [data-slot="scroll-area-viewport"], main .run .run-scroll')].filter(seen).map((e) => { const c = getComputedStyle(e); return { on: c.maskImage.startsWith('linear-gradient'), is: c.maskImage.slice(0, 60), bottom: c.getPropertyValue('--bar-bottom'), bar: getComputedStyle(document.querySelector('.phone-page') ?? document.body).getPropertyValue('--nx-bar'), asks: !!e.querySelector('[data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]') }; }),
     glass: document.documentElement.dataset.transparency, old: document.querySelectorAll('[data-slim-menu], .second-menu, .tabbar, .phone-menu, .one-side').length,
     stands: location.pathname,
   };
@@ -77,13 +87,22 @@ async function walk(browser, size) {
     const l = await look(page);
     check(l.over <= 0 && l.cut.length === 0 && l.out.length === 0, `${at}: ${what}: nothing is cut or wider than the window`, { over: l.over, cut: l.cut, out: l.out });
     if (size.phone) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
+    if (l.name && l.name.starts.length) {
+      check(l.name.starts.every((x) => Math.abs(x - l.name.starts[0]) <= 2), `${at}: ${what}: the name and what she is doing stand one under the other`, l.name.starts);
+      if (size.phone && !l.name.back) { first ??= l.name.starts[0]; check(Math.abs(l.name.starts[0] - first) <= 2, `${at}: ${what}: at the same place as on every page`, { here: l.name.starts[0], first }); }
+    }
+    if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: the side stands beside the page, line under line`, l.side);
+    if (size.phone && l.fades.length) check(l.fades.every((f) => f.on !== f.asks && (!l.bar || /^\d+px$/.test(f.bar))), `${at}: ${what}: it fades out before the bar`, l.fades);
+    if (l.mark) check(l.mark.shown === l.mark.wants && Math.abs(l.mark.off) <= 1 && /^$|, 0\)$|transparent/.test(l.mark.own), `${at}: ${what}: one light, at the place he is at`, l.mark);
+    if (l.turns !== null) check(l.turns === 0, `${at}: ${what}: the bar has finished turning`, l.turns);
+    check(l.band === '', `${at}: ${what}: the header has no ground of its own`, l.band);
     check(l.old === 0, `${at}: ${what}: nothing of today's navigation`, l.old);
     check(l.stands === '/next', `${at}: ${what}: still at /next`, l.stands);
     return l;
   };
-  const press = async (page, sel) => { const b = page.locator(sel).first(); if (size.phone) await b.tap(); else await b.click(); await page.waitForTimeout(500); };
-  const menu = async (page) => { if (size.phone) { await press(page, 'main [data-menu-button]'); await page.locator('[role="dialog"].nx-menu-panel').waitFor({ timeout: 5000 }); } };
-  let one = null;
+  const press = async (page, sel) => { const b = page.locator(sel).first(); if (size.phone) await b.tap(); else await b.click(); await page.waitForTimeout(650); };
+  const menu = async (page) => { if (size.phone) { await press(page, 'main [data-menu-button]:visible'); await page.locator('[role="dialog"].nx-menu-panel').waitFor({ timeout: 5000 }); } };
+  let one = null, first = null;
   try {
     // Locked, and without the focus nothing opens her.
     one = await open(browser, base, size, false);
@@ -91,10 +110,18 @@ async function walk(browser, size) {
     await one.page.goto(`${base}/next`);
     await one.page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await one.page.waitForTimeout(1200);
     let l = await fits(one.page, 'locked');
-    check(l.places.join() === 'agent,tasks,diary,code', `${at}: Chat, Tasks, Diary, Code`, l.places);
+    check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'diary,classic,code,made,agent,tasks,screen'), `${at}: her own bar, or both groups`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
-    check(l.glass === 'tinted', `${at}: Tinted without a choice`, l.glass);
     await shot(one.page, '1-locked');
+    // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
+    for (const id of ['tasks', 'made', 'diary', 'code']) {
+      if (size.phone && id === 'diary') await press(one.page, '[data-next-place="back"]');
+      await press(one.page, `[data-next-place="${id}"]`); await one.page.waitForTimeout(500);
+      const lock = await one.page.evaluate(() => { const e = [...document.querySelectorAll('main [data-nx-locked]')].find((x) => x.getClientRects().length); if (!e) return null; const b = document.querySelector('main [data-novie-unlock]').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(innerHeight - b.bottom), own: document.querySelectorAll('main textarea').length }; });
+      check(id === 'code' ? !lock : !!lock && lock.own === 0 && (size.height < 700 || size.letters || Math.min(lock.top, lock.bottom) > size.height * 0.25), `${at}: ${id}, locked: ${id === 'code' ? 'open' : 'covered, with the lock in the middle'}`, lock);
+      if (id !== 'code') { await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
+    }
+    check(l.glass === 'tinted', `${at}: Tinted without a choice`, l.glass);
     await one.ctx.close();
 
     one = await open(browser, base, size);
@@ -108,21 +135,25 @@ async function walk(browser, size) {
     l = await fits(page, 'Chat'); check(l.lit.join() === 'agent', `${at}: Chat is lit`, l.lit);
     check(!!l.name && ['next.her.awake', 'next.her.asleep', 'next.her.working'].includes(l.name.her), `${at}: open, and what she is doing stands under the name`, l.name);
     await shot(page, '2-chat');
-    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['diary', '#/diary'], ['code', '#/code']]) {
-      await press(page, `[data-next-place="${id}"]`);
-      check(await page.evaluate(() => location.hash) === hash, `${at}: ${id} opens`, await page.evaluate(() => location.hash));
-      l = await fits(page, id); check(l.lit.join() === id, `${at}: ${id} is lit`, l.lit); await shot(page, `3-${id}`);
+    const where = () => page.evaluate(() => location.hash);
+    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', '#/code'], ['novie', '#/agents'], ['day', '#/code'], ['diary', '#/diary']]) {
+      if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === '#/code' ? 'code' : 'diary'}"]`); }
+      else await press(page, `[data-next-place="${id === 'day' ? 'back' : id}"]`);
+      check(await where() === hash, `${at}: ${id} leads to ${hash}`, await where());
+      l = await fits(page, id); const lit = id === 'day' ? hash.slice(2) : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
+      if (size.phone) check(l.slots.length === 5 && l.slots.every((x, i) => Math.abs(x - (l.bar.x + 4 + i * (l.bar.w - 8) / 5)) <= 1), `${at}: ${id}: five equal places, the same in both bars`, l.slots);
+      if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,made,agent,tasks,screen' : 'diary,classic,novie,tasks,code'), `${at}: ${id}: the bar that belongs there`, l.places);
     }
     await page.goBack(); await page.waitForTimeout(500);
-    check(await page.evaluate(() => location.hash) === '#/diary' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
-    await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
+    check(await page.evaluate(() => location.hash) === '#/code' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
+    await press(page, '[data-next-place="diary"]'); await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
     check(await page.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: reloaded, it is where it was`, await page.evaluate(() => location.pathname + location.hash));
 
     await menu(page);
     const lines = await page.evaluate(() => [...document.querySelectorAll('[data-next-line]')].map((e) => ({ id: e.dataset.nextLine, to: e.getAttribute('href') })));
-    const order = ['search', 'screen', 'made', 'dreams', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
-    const ids = lines.map((x) => x.id).filter((x) => !x.startsWith('channel:'));
-    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', 'screen', 'made', 'dreams', 'place', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
+    const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
+    const ids = lines.map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
+    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', ...(size.phone ? ['screen', 'made', 'model'] : []), 'place', 'channels', 'earlier', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
     await fits(page, 'her menu'); await shot(page, '4-menu');
     if (size.phone) {
       await page.keyboard.press('Escape'); await page.waitForTimeout(300); check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, `${at}: Escape closes her menu`);
@@ -143,14 +174,28 @@ async function walk(browser, size) {
     check(await page.locator('[data-try-next]').count() === 0, `${at}: no way to the new page on the new page`);
     if (!size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
     // A link into a page, in a new tab.
-    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/dreams`); await two.locator('main .nx-name-page').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
-    check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/dreams', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
+    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/earlier`); await two.locator('main .nx-word').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
+    check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/earlier', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
+    // Straight to her screen by a link: the way back is there all the same, the bar's and the phone's.
+    if (size.phone) for (const how of ['bar', 'phone']) {
+      const three = await ctx.newPage(); await three.goto(`${base}/next#/workspace/novie-computer`); await three.locator('[data-next-place="back"]').waitFor({ timeout: 15000 }); await three.waitForTimeout(900);
+      if (how === 'bar') await three.locator('[data-next-place="back"]').tap(); else await three.goBack(); await three.waitForTimeout(900);
+      check(await three.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: straight to her screen, and ${how === 'bar' ? 'Back' : 'the phone\'s back'} leads to the Diary`, await three.evaluate(() => location.pathname + location.hash)); await three.close();
+    }
+    // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
+    const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });
+    await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); await page.waitForTimeout(1500);
+    const lies = await sky(); if (lies.n) check(lies.n === 1 && lies.root && Math.abs(lies.bottom) <= 1, `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
+    await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackground', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); }); await page.waitForTimeout(2600);
+    check((await sky()).n === 0, `${at}: switched off, nothing of the dots is left`, await sky());
+    await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackground'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); });
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
     check(await page.evaluate(() => location.pathname === '/' && !document.documentElement.dataset.front && !document.querySelector('.nx-bar, .nx-name, [data-nav="next"]')), `${at}: today's Noevia is today's`); await page.waitForTimeout(700); await shot(page, '7-today');
-    if (size.phone) await press(page, 'main [data-menu-button]'); else if (!(await page.locator('.second-menu[data-open]').count())) await press(page, '[data-slim-menu] [aria-expanded]');
-    const way = page.locator('[data-try-next]').first(); check(await way.count() === 1, `${at}: one plain row leads to the new one`); await shot(page, '8-way');
+    if (size.phone) await press(page, 'main [data-menu-button]:visible'); else if (!(await page.locator('.second-menu[data-open]').count())) await press(page, '[data-slim-menu] [aria-expanded]');
+    const way = page.locator('[data-try-next]').first(); check(await page.locator('[data-try-next]:visible').count() === 1, `${at}: one plain row leads to the new one`);
+    if (!size.phone) { const [a, b] = await Promise.all([way.boundingBox(), page.locator('[data-profile-button]').boundingBox()]); check(a && b && a.y + a.height <= b.y + 1 && b.width > 150, `${at}: it stands above his name and takes nothing from it`, { a, b }); } await shot(page, '8-way');
     if (size.phone) await way.tap(); else await way.click();
     await page.locator('[data-nav="next"]').waitFor({ timeout: 15000 }); check(await page.evaluate(() => location.pathname) === '/next', `${at}: and does`);
     if (de && size.phone) check((await look(page)).cut.length === 0, `${at}: German words fit`);

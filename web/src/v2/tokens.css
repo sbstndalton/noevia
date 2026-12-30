@@ -2437,7 +2437,8 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
       -webkit-backdrop-filter: var(--tint-filter-pane);
       backdrop-filter: var(--tint-filter-pane);
     }
-    & :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
+    /* (&:root: as strong as the sheets' own rule for a person's own colours further up, or those sheets would not be tinted.) */
+    &:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
       background: var(--tint-top);
       box-shadow: var(--tint-edge), var(--tint-drop);
       -webkit-backdrop-filter: var(--tint-filter-top);
@@ -2465,7 +2466,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
     & .btn.ink { background: var(--tint-btn-main); color: var(--text); box-shadow: var(--tint-edge); }
     & .composer .chip-btn { background: var(--tint-on-pane); }
     & .composer :is(.chip-btn.on, .chip-btn[aria-pressed="true"]) { background: var(--tint-on2-pane); }
-    & .composer :is(p, textarea::placeholder) { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
+    & .composer p, & .composer textarea::placeholder { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
     & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; }
     & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
@@ -2800,9 +2801,21 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   [data-slot="button"]:not([aria-label]) { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal }
 }
 
-/* Next front end (html[data-front="next"]): Tinted glass and Subtle glow are the defaults. Without data-front="next", nothing here applies.
-   Glow is drawn once behind the picture (.nx-glow) with fine noise to prevent banding on OLED; none on light themes, and black stays #000000 away from it. */
+/* Next front end (html[data-front="next"]): values ported line by line from the concept's data-g=d look (burgundy, slate, paper).
+   Without data-front="next", nothing here applies. Today's app (:root[data-transparency="tinted"]) keeps its own measured tokens above.
+   The backdrop glow behind the picture is drawn by the dots' engine itself (no .nx-glow layer here). */
 html[data-front="next"] {
+  --nx-dur-page: 200ms;
+  --nx-dur-slide: 380ms;
+  --nx-dur-veil: 260ms;
+  --nx-dur-turn: 300ms;
+  --nx-dur-turned: 180ms;
+  --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
+  /* From the top of the message box to the end of the page, where a page doesn't measure it. */
+  --nx-foot: 150px;
+  --nx-font-ui: Onest, "Onest Stand-in", system-ui, sans-serif;
+  --nx-font-display: Kodchasan, "Kodchasan Stand-in", Onest, system-ui, sans-serif;
+  --nx-font-mono: ui-monospace, Menlo, monospace;
   --nx-radius-card: 20px;
   --nx-radius-code: 16px;
   --nx-radius-chip: 14px;
@@ -2812,67 +2825,116 @@ html[data-front="next"] {
   --nx-radius-box-chip: 17px;
   --nx-radius-bar-item: 20px;
   --nx-radius-top: 26px;
-  --nx-base: color-mix(in oklab, var(--surface) 46%, #000000);
+  --nx-radius-shot: 20px;
+  --nx-radius-art: 18px;
+  --nx-radius-mark: 2px;
+  --nx-radius-badge: 9px;
+  --nx-radius-icon: 10px;
+  --nx-dur-in: 200ms;
+  --nx-ease-in: cubic-bezier(0.2, 0, 0, 1);
+  --nx-dur-chip: 120ms;
+  --nx-dur-ask: 500ms;
+  --nx-dur-pool: 1500ms;
+  --nx-ease-pool: cubic-bezier(0.2, 0, 0.3, 1);
+  --nx-dur-menu: 380ms;
+  --nx-ease-menu: cubic-bezier(0.16, 1, 0.3, 1);
+  --nx-ease-veil: ease-out;
+  --nx-dur-fade: 200ms;
+  --nx-dur-back: 250ms;
+  --nx-dur-idea: 340ms;
+  --nx-dur-lit: 300ms;
+  --nx-sky: clamp(190px, 39dvh, 400px);
+  --nx-start: clamp(140px, 28.5dvh, 300px);
+  --nx-stage-min: clamp(120px, 25dvh, 250px);
+  --nx-stage-task: clamp(104px, 20dvh, 220px);
+  --nx-stage-desk: clamp(96px, 17dvh, 190px);
+  --nx-shot-h: clamp(118px, 19dvh, 210px);
+  --nx-mask-top: 34px;
+  --nx-foot2: 72px;
+  --nx-logo-0: #fdf3f1;
+  --nx-logo-1: #f2b9c1;
+  --nx-logo-2: #c9697f;
+  --nx-logo-3: #8a3a4e;
+  --nx-base: color-mix(in srgb, var(--surface) 46%, #000000);
   --nx-bubble: var(--bubble);
-  --nx-c1: color-mix(in oklab, var(--nx-base) 78%, transparent);
-  --nx-c2: color-mix(in oklab, var(--nx-base) 68%, transparent);
-  --nx-c3: color-mix(in oklab, var(--nx-base) 82%, transparent);
-  --nx-hi: color-mix(in oklab, #ffffff 30%, transparent);
-  --nx-rim: color-mix(in oklab, color-mix(in oklab, var(--accent) 45%, #ffffff) 13%, transparent);
-  --nx-on: color-mix(in oklab, #ffffff 10%, transparent);
-  --nx-on2: color-mix(in oklab, #ffffff 16%, transparent);
-  --nx-on-pane: color-mix(in oklab, #ffffff 4.5%, transparent);
-  --nx-on2-pane: color-mix(in oklab, #ffffff 12%, transparent);
-  --nx-line: color-mix(in oklab, #ffffff 11%, transparent);
-  --nx-shade: #000000bf;
+  --nx-c1: color-mix(in srgb, var(--nx-base) 48%, transparent);
+  --nx-c2: color-mix(in srgb, var(--nx-base) 68%, transparent);
+  --nx-c3: color-mix(in srgb, var(--nx-base) 82%, transparent);
+  --nx-hi: color-mix(in srgb, #ffffff 30%, transparent);
+  --nx-rim: color-mix(in srgb, color-mix(in srgb, var(--accent) 45%, #ffffff) 13%, transparent);
+  --nx-on: color-mix(in srgb, #ffffff 12%, transparent);
+  --nx-on2: color-mix(in srgb, #ffffff 20%, transparent);
+  --nx-on-pane: color-mix(in srgb, #ffffff 4.5%, transparent);
+  --nx-on2-pane: color-mix(in srgb, #ffffff 13%, transparent);
+  --nx-line: color-mix(in srgb, #ffffff 11%, transparent);
+  --nx-shade: rgba(0, 0, 0, 0.75);
   --nx-veil: #000000;
   --nx-veil-on: 0.42;
   --nx-edge: inset 0 1px 0 var(--nx-hi), inset 0 0 0 1px var(--nx-rim);
-  --nx-drop: 0 0 var(--nx-glow-r1) var(--nx-glow-halo), 0 16px 30px -18px #000000;
+  --nx-drop: 0 0 var(--nx-glow-r1, 0px) var(--nx-glow-halo, #0000), 0 16px 30px -18px #000000;
   --nx-drop-menu: 0 30px 80px -10px var(--nx-shade);
   --nx-drop-tray: 0 -10px 60px -10px var(--nx-shade);
-  --nx-focus-ring: inset 0 0 0 1px color-mix(in oklab, var(--accent) 60%, transparent);
-  --nx-go: color-mix(in oklab, var(--accent) 46%, #000000);
-  --nx-card: linear-gradient(180deg, color-mix(in oklab, var(--nx-bubble) 26%, transparent), color-mix(in oklab, var(--surface) 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in oklab, var(--elevated) 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in oklab, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in oklab, var(--accent) 15%, transparent), transparent), linear-gradient(color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 62%, var(--nx-base)) 84%, transparent), color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 62%, var(--nx-base)) 84%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-btn-main: linear-gradient(180deg, color-mix(in oklab, var(--nx-go) 62%, transparent), color-mix(in oklab, var(--nx-go) 46%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-state-colour: var(--warning);
-  --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--nx-state-colour) 20%, transparent), transparent 78%);
-  --nx-placeholder: color-mix(in oklab, var(--text) 90%, var(--text-muted));
-  /* Subtle glow is the default in the next face on dark themes. */
-  --nx-glow-peak: 11.5%;
-  --nx-glow-mid: 6%;
-  --nx-glow-far: 1.6%;
-  --nx-glow-halo: color-mix(in oklab, var(--accent) 15%, transparent);
-  --nx-glow-ink: color-mix(in oklab, var(--accent) 30%, transparent);
+  --nx-focus-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+  --nx-glow: 20%;
+  --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, var(--nx-bubble) 26%, transparent), color-mix(in srgb, var(--surface) 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in srgb, var(--elevated) 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in srgb, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, var(--accent) 15%, transparent), transparent), color-mix(in srgb, var(--nx-bubble) 84%, transparent);
+  --nx-btn-main: linear-gradient(180deg, color-mix(in srgb, var(--nx-go) 62%, transparent), color-mix(in srgb, var(--nx-go) 46%, transparent));
+  --nx-placeholder: color-mix(in srgb, var(--text) 90%, var(--text-muted));
+  --nx-group-meta: color-mix(in srgb, var(--text) 55%, var(--text-muted));
+  --nx-menu-muted: color-mix(in srgb, var(--text) 86%, transparent);
+  --nx-ask-muted: color-mix(in srgb, var(--text) 90%, transparent);
+  --nx-cap-bg: color-mix(in srgb, var(--elevated) 46%, transparent);
+  --nx-cap-fg: #ffffff;
+  --nx-cap-muted: #ece2e6;
+  --nx-cap-edge: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  /* Subtle glow (1) is the default in the next face on dark themes. */
+  --nx-glow-halo: color-mix(in srgb, var(--accent) 15%, transparent);
+  --nx-glow-ink: color-mix(in srgb, var(--accent) 30%, transparent);
   --nx-glow-r1: 44px;
   --nx-glow-r2: 22px;
   --nx-text-glow: 0 0 var(--nx-glow-r2) var(--nx-glow-ink);
+  --nx-text-halo: 0 0 10px var(--bg), 0 0 4px var(--bg);
   --nx-btn-glow: 0 0 var(--nx-glow-r2) var(--nx-glow-halo);
-  --nx-mark-glow-needs: 0 0 12px 1px color-mix(in oklab, var(--warning) 60%, transparent);
-  --nx-mark-glow-ready: 0 0 12px 1px color-mix(in oklab, var(--success) 60%, transparent);
-  --nx-glow-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
+  --nx-mark-glow-needs: 0 0 12px 1px color-mix(in srgb, var(--warning) 60%, transparent);
+  --nx-mark-glow-ready: 0 0 12px 1px color-mix(in srgb, var(--success) 60%, transparent);
+  --nx-badge-glow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent);
   --nx-filter-pane: blur(9px) saturate(2.4) brightness(2);
   --nx-filter-top: blur(26px) saturate(2.2) brightness(1.4);
+  --nx-filter-cap: blur(13px) saturate(2) brightness(0.5);
+}
+@media (min-width: 900px) {
+  html[data-front="next"] {
+    --nx-sky: clamp(240px, 48dvh, 520px);
+    --nx-start: clamp(190px, 35dvh, 380px);
+  }
+}
+@media (max-height: 620px) {
+  html[data-front="next"] {
+    --nx-sky: 170px;
+    --nx-start: 118px;
+  }
+}
+html[data-front="next"][data-theme="dark"][data-preset="slate"] {
+  --nx-logo-0: #f1f8fa;
+  --nx-logo-1: #b5d9e6;
+  --nx-logo-2: #6fa3b6;
+  --nx-logo-3: #3f6b7b;
+}
+html[data-front="next"][data-theme="dark"]:is(:not([data-preset]):not([data-custom]), [data-preset="burgundy"]) {
+  --nx-go: color-mix(in srgb, var(--accent) 74%, #000000);
 }
 html[data-front="next"][data-custom] { --nx-bubble: var(--elevated); }
-html[data-front="next"][data-theme="dark"][data-oled] { --nx-base: #000000; }
 html[data-front="next"][data-glow="more"] {
-  --nx-glow-peak: 20%;
-  --nx-glow-mid: 10.4%;
-  --nx-glow-far: 2.8%;
-  --nx-glow-halo: color-mix(in oklab, var(--accent) 28%, transparent);
-  --nx-glow-ink: color-mix(in oklab, var(--accent) 55%, transparent);
+  --nx-glow-halo: color-mix(in srgb, var(--accent) 28%, transparent);
+  --nx-glow-ink: color-mix(in srgb, var(--accent) 55%, transparent);
   --nx-glow-r1: 56px;
   --nx-glow-r2: 28px;
 }
 html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) {
-  --nx-glow-peak: 0%;
-  --nx-glow-mid: 0%;
-  --nx-glow-far: 0%;
-  --nx-glow-halo: transparent;
+  --nx-glow-halo: #0000;
   --nx-glow-ink: transparent;
   --nx-glow-r1: 0px;
   --nx-glow-r2: 0px;
@@ -2880,64 +2942,137 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) {
   --nx-btn-glow: none;
   --nx-mark-glow-needs: none;
   --nx-mark-glow-ready: none;
+  --nx-badge-glow: none;
 }
 html[data-front="next"][data-theme="light"] {
+  --nx-logo-0: #5a1026;
+  --nx-logo-1: #881f38;
+  --nx-logo-2: #b04a63;
+  --nx-logo-3: #d08c9c;
   --nx-base: #ffffff;
   --nx-hi: #ffffff;
-  --nx-rim: color-mix(in oklab, var(--accent) 16%, transparent);
-  --nx-on: #ffffff9e;
+  --nx-rim: color-mix(in srgb, var(--accent) 16%, transparent);
+  --nx-on: rgba(255, 255, 255, 0.62);
   --nx-on2: #ffffff;
-  --nx-on-pane: #ffffff9e;
+  --nx-on-pane: rgba(255, 255, 255, 0.62);
   --nx-on2-pane: #ffffff;
-  --nx-line: color-mix(in oklab, var(--accent) 14%, transparent);
-  --nx-shade: color-mix(in oklab, var(--accent) 28%, transparent);
+  --nx-line: color-mix(in srgb, var(--accent) 14%, transparent);
+  --nx-shade: color-mix(in srgb, var(--accent) 28%, transparent);
   --nx-veil-on: 0.2;
   --nx-drop: 0 14px 30px -18px var(--nx-shade);
-  --nx-go: color-mix(in oklab, var(--accent) 50%, #ffffff);
-  --nx-card: linear-gradient(180deg, #ffffffa8, color-mix(in oklab, var(--surface) 44%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, #ffffffb3, color-mix(in oklab, var(--surface) 72%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, #ffffffb8, color-mix(in oklab, var(--surface) 74%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: color-mix(in oklab, var(--nx-bubble) 88%, transparent);
+  --nx-glow: 20%;
+  --nx-go: color-mix(in srgb, var(--accent) 50%, #ffffff);
+  --nx-card: linear-gradient(180deg, rgba(255, 255, 255, 0.66), color-mix(in srgb, var(--surface) 44%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, rgba(255, 255, 255, 0.7), color-mix(in srgb, var(--surface) 72%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, rgba(255, 255, 255, 0.72), color-mix(in srgb, var(--surface) 74%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: color-mix(in srgb, var(--nx-bubble) 88%, transparent);
+  --nx-cap-bg: rgba(255, 255, 255, 0.66);
+  --nx-cap-fg: var(--text);
+  --nx-cap-muted: var(--text-muted);
   --nx-filter-pane: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
   --nx-filter-top: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
+  --nx-filter-cap: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
+}
+html[data-front="next"][data-theme="light"]:is(:not([data-preset]):not([data-custom]), [data-preset="burgundy"]) {
+  --nx-shade: rgba(96, 24, 44, 0.28);
 }
 html[data-front="next"][data-theme="light"][data-custom] { --nx-bubble: var(--surface); }
 html[data-front="next"][data-custom][data-own-glass] {
-  --nx-c1: color-mix(in oklab, var(--nx-base) var(--glass-strength), transparent);
-  --nx-c2: color-mix(in oklab, var(--nx-base) var(--see-strength), transparent);
-  --nx-c3: color-mix(in oklab, var(--nx-base) var(--see-float), transparent);
+  --nx-c1: color-mix(in srgb, var(--nx-base) var(--glass-strength), transparent);
+  --nx-c2: color-mix(in srgb, var(--nx-base) var(--see-strength), transparent);
+  --nx-c3: color-mix(in srgb, var(--nx-base) var(--see-float), transparent);
 }
-/* Readability lift on all next surfaces. */
+/* Danger keeps its lift on next surfaces; warning, success and muted text keep the theme's own values. */
 html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray) {
-  --text-muted: color-mix(in oklab, var(--text) 94%, var(--nx-base));
-  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--nx-base));
   --danger: var(--danger-lift);
-  --warning: var(--warning-lift);
-  --success: var(--success-lift);
 }
-/* Fixed glow canvas/layer behind the picture, drawn once with fine noise; hidden on light themes and when off. */
-html[data-front="next"] .nx-glow {
-  position: fixed;
+/* Undo today's Tinted lifts for text-muted, text-subtle, warning and success where its parts stand inside /next (danger keeps its lift). */
+html[data-front="next"][data-transparency="tinted"]:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float, .nv-glass, .feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"], .msg-u, .code-said > div) {
+  --text-muted: inherit;
+  --text-subtle: inherit;
+  --warning: inherit;
+  --success: inherit;
+}
+/* State light: worked out on the layer itself (written on the root it would keep the root's yellow, and "ready" would look like "needs you"), and under the words, never over them. */
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box, .nx-wash) { isolation: isolate; }
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
+html[data-front="next"] .nx-wash::after {
+  --nx-state-colour: var(--warning);
+  --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow), transparent), transparent 78%);
   z-index: -1;
-  inset: 0 0 auto;
-  height: min(62dvh, 520px);
-  pointer-events: none;
-  background-image:
-    var(--nx-glow-noise),
-    radial-gradient(ellipse 68% 72% at 50% 24%, color-mix(in oklab, var(--accent) var(--nx-glow-peak), transparent) 0%, color-mix(in oklab, var(--accent) var(--nx-glow-mid), transparent) 38%, color-mix(in oklab, var(--accent) var(--nx-glow-far), transparent) 68%, transparent 100%);
 }
-html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) .nx-glow { display: none; }
+/* Written out: a ::before inside :is() is no selector, and the whole rule would be dropped. */
+html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after { --nx-state-colour: var(--success); }
+html[data-front="next"] .nx-wash::after { --nx-glow: 74%; }
+/* Readability halo over dots when glow is off or on light themes. */
+html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-title, .nx-subtitle, .nx-heading, .nx-reply, .nx-prose) {
+  text-shadow: var(--nx-text-halo);
+}
+/* No band across the page: the header, the foot of the Diary's talk and of Novie's, and the field inside a message box have no ground and no blur, so what moves behind the page stays sharp; only the
+   box itself is glass. A page must end above such a foot, since nothing covers it there. (!important, because every solid rule of the glass is meant to win over a choice, and there is no choice here.)
+   High contrast keeps its plain grounds. */
+@media not (forced-colors: active) {
+  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nxt .run-foot, .nx-box .composer) {
+    border-color: transparent !important;
+    background: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
+  html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+}
+/* That panel (next/chat/question.css has its place and its size): solid, so that nothing of the page is seen through a command, and one amber light on it. */
+html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked) { background: var(--nx-pane), linear-gradient(var(--bg), var(--bg)) !important; box-shadow: var(--nx-edge), var(--nx-drop) !important; }
+html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked):has(.nt-box:focus-within) { box-shadow: var(--nx-focus-ring), var(--nx-drop) !important }
+html[data-front="next"] .nt-foot-run:has(> .nt-docked)::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 20%, transparent), transparent 78%); pointer-events: none }
+/* The row chosen with the arrow keys (Search): the ground of the active place in the menu, a little wider than its words, and the ring of the focus, because the ground alone differs by less than 3:1. The mouse chooses rows too: under it there is the ground only. */
+html[data-front="next"] .nx-row[aria-selected="true"] { position: relative; isolation: isolate; border-bottom-color: transparent; }
+html[data-front="next"] .nx-row[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -10px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nx-row[aria-selected="true"]:not(:hover)::before { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A row that was just brought back (Earlier): a light on it that stands a moment and fades within 4 s. Nothing moves; with reduced motion it is there and then gone. */
+html[data-front="next"] .nx-row[data-restored] { position: relative; isolation: isolate; }
+html[data-front="next"] .nx-row[data-restored]::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -10px;
+  border-radius: var(--nx-radius-chip);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  animation: nx-restored 4s var(--ease-standard);
+}
+@keyframes nx-restored { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"]:not([data-motion="full"]) .nx-row[data-restored]::after { animation: nx-restored-still 4s step-end !important; }
+}
+html[data-front="next"][data-motion="reduce"] .nx-row[data-restored]::after { animation: nx-restored-still 4s step-end !important; }
+@keyframes nx-restored-still { from { opacity: 1; } to { opacity: 0; } }
+html[data-front="next"] .phone-page > .nx-bar { z-index: var(--z-raise); }
+/* A place of the bar turns into the other bar's: the old sign goes, the new one comes, a little soft (next/frame.css says when). */
+@keyframes nx-turn-in { from { opacity: 0; transform: scale(0.86); filter: blur(3px); } }
+@keyframes nx-turn-out { from { opacity: 1; } to { opacity: 0; transform: scale(1.06); filter: blur(3px); } }
 /* Positioning and stacking for menu and tray live here so next/look.css stays clean of fixed and z-index. */
 html[data-front="next"] .nx-menu { position: fixed; z-index: var(--z-overlay); inset: 0; }
 html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); inset: auto 10px max(10px, env(safe-area-inset-bottom, 0px)); }
 @media (min-width: 900px) {
   html[data-front="next"] .nx-tray { inset: auto 10px 10px auto; width: 420px; }
 }
-/* Blur only on panels and menus (never on cards, bubbles or buttons). */
+/* Blur only on panels, menus and image captions (never on cards, bubbles or buttons). */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
 }
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */
@@ -2947,7 +3082,8 @@ html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [dat
   --nx-top: var(--elevated);
   --nx-me: var(--nx-bubble);
   --nx-btn-main: var(--surface);
-  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  --nx-cap-bg: var(--elevated);
+  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) {
   background: var(--elevated);
@@ -2962,24 +3098,51 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
     --nx-top: var(--elevated);
     --nx-me: var(--nx-bubble);
     --nx-btn-main: var(--surface);
-    --nx-glow-peak: 0%;
+    --nx-cap-bg: var(--elevated);
     --nx-text-glow: none;
     --nx-btn-glow: none;
     --nx-mark-glow-needs: none;
     --nx-mark-glow-ready: none;
+    --nx-badge-glow: none;
   }
-  html[data-front="next"] .nx-glow { display: none; }
-  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
-  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
+  html[data-front="next"] .nx-wash::after { display: none; }
+  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
-  html[data-front="next"] .nx-glow { display: none; }
-  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
-  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip) {
+  html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
+  html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
+  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
+  html[data-front="next"] .nx-wash::after { display: none; }
+  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap) {
     background-color: Canvas;
     background-image: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
   }
+}
+/* Inside /next, point every painted --tint-* token at its --nx-* twin so today's Tinted rules paint the concept look without overriding each component.
+   :root:root raises specificity above :root[data-transparency="tinted"][data-theme="light"][data-custom] and [data-own-glass]; solid guards set background-color and still win. */
+html[data-front="next"][data-transparency="tinted"]:root:root {
+  --tint-base: var(--nx-base);
+  --tint-go: var(--nx-go);
+  --tint-card: var(--nx-card);
+  --tint-pane: var(--nx-pane);
+  --tint-top: var(--nx-top);
+  --tint-me: var(--nx-me);
+  --tint-btn-main: var(--nx-btn-main);
+  --tint-on: var(--nx-on);
+  --tint-on2: var(--nx-on2);
+  --tint-on-pane: var(--nx-on-pane);
+  --tint-on2-pane: var(--nx-on2-pane);
+  --tint-line: var(--nx-line);
+  --tint-edge: var(--nx-edge);
+  --tint-drop: var(--nx-drop);
+  --tint-blur-top: 26px;
+  --tint-filter-pane: var(--nx-filter-pane);
+  --tint-filter-top: var(--nx-filter-top);
+}
+html[data-front="next"][data-transparency="tinted"][data-theme="light"]:root:root {
+  --tint-blur-top: 13px;
 }

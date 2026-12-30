@@ -293,23 +293,24 @@ those switches them on for a device in Settings. Without both the routes answer 
   only when it is his, must arrive within 10 seconds, takes one of 16 places, 64 KB and 50 seconds at most.
 - **Her question.** She gets his words with the task's number and one note (`framed` in `novie_tab/tasks.rs`; he can open it on the page of the task, letter for
   letter). An answer that ends with exactly this block is a question, anything else is her answer (`read`): a line `TASK-QUESTION: <question>`, then up to
-  eight lines that begin with `- `. Three of them are buttons, the others text. Not in a quote or in code, and not when that line stands in his own words.
+  eight lines that begin with `- `. Up to three are buttons. With more none is, and her words stand on the page as she wrote them. Not in a quote or in code, and not when that line stands in his own words.
   **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
 - **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
   (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
-- **The state is the server's.** `working`, `needs_you` (`question` or `approval`), `ready`, `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
+- **The state is the server's.** `waiting` (she has it and hasn't begun, with why where her door says it), `working` (from her first sign on), `needs_you` (`question` or `approval`), `ready`, `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
   `done`. One task is with her at a time; a second is refused (`one_at_a_time`) and stays in the box.
 - **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
   That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is
   asked again now and then. Nothing is sent to find out.
-- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so.
+- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so. It wins against an answer of his in the same moment. When he had allowed a command in that
+  run, the time of it is kept (`allowed`), and the page says that it may already have run.
 
 ## What is kept
 
-Of the talk, nothing. Of a task that he adds: his words and answers, the state, the runs, the times, her question with its choices and the first 500 letters of
-her answer, in `novie-tasks.db` in the data folder (`0600`, in its backups, deleted with the account). Once her door doesn't say for sure (`diary` is `false`) that
-the Diary was not touched in that talk, only his first words, the state, the runs and the times stay, for the whole task; the rest is in memory until a restart, and in the task's
-talk at her door. The flag covers this task's context; what she remembers by herself is outside it. Deleting the account deletes the keys, too; the talks at her door stay with her.
+Of the talk, nothing. Of a task that he adds: his first words, the state, the runs and the times, in `novie-tasks.db` in the data folder (`0600`, in its backups,
+deleted with the account). Her question with its choices, his later answers and what she said are never in it, whatever her door says of the Diary: it knows what was opened in that talk,
+and not what her own memory brings into it (`VOUCHED`). Her question and her answer are in this process's memory; after a restart they are read from the task's talk at her door with the first look at her. His later answers aren't: then "Try again" is there for the first message of a task only.
+Deleting the account deletes the keys, too; the talks at her door stay with her.
 No unlock, and no word of a task in a log or in the browser's storage. The browser keeps the random number, the kind and the time of a write under way
 (`noevia.v2.novieTasks.`), five for each tab at most and for a day at most, until he has heard what became of it.
 

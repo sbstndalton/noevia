@@ -1,0 +1,250 @@
+'use strict';
+// The sky behind all pages of the next front end (src/v2/next/Sky.tsx, lib/dots/*):
+// always 2,400 dots, known=false freezes picture and moons, Diary clears tasks quietly without a wave,
+// moonForDay stays identical during one local day and refreshes after midnight, and switch defaults match next vs today.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer } = require('./v2-dom-harness.cjs');
+
+let server, engine, parts, words, sky, moonMod;
+const PAINT = {
+  ink: 'ink',
+  accent: 'accent',
+  dust: 'dust',
+  yellow: 'yellow',
+  green: 'green',
+  flow: Array.from({ length: 12 }, (_, i) => `flow${i}`),
+  greenFlow: Array.from({ length: 12 }, (_, i) => `gflow${i}`),
+};
+const made = { drawn: [], stroke: [], raf: null, turned: null, hidden: false };
+const canvas = () => {
+  const c = { style: {}, paint: '' };
+  const p = {
+    setTransform() {},
+    clearRect() {},
+    beginPath() {},
+    arc() {},
+    fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); },
+    rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); },
+    fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); },
+    drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); },
+    globalAlpha: 1,
+    fillStyle: '',
+  };
+  c.getContext = () => p;
+  return c;
+};
+const had = {};
+const store = new Map();
+test.before(async () => {
+  server = await startServer();
+  engine = await server.ssrLoadModule('/src/v2/lib/dots/engine.ts');
+  parts = await server.ssrLoadModule('/src/v2/lib/dots/pictures.ts');
+  words = await server.ssrLoadModule('/src/v2/lib/dots/words.ts');
+  moonMod = await server.ssrLoadModule('/src/v2/lib/dots/moon.ts');
+  sky = await server.ssrLoadModule('/src/v2/next/Sky.tsx');
+  for (const k of ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage']) had[k] = Object.getOwnPropertyDescriptor(global, k);
+  global.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas };
+  global.window = { devicePixelRatio: 2, addEventListener() {}, removeEventListener() {} };
+  global.requestAnimationFrame = (f) => { made.raf = f; return 1; };
+  global.cancelAnimationFrame = () => { made.raf = null; };
+});
+test.after(async () => { await server.close(); for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(global, k, d); else delete global[k]; });
+
+const STAGE = { x: 0, y: 54, w: 390, h: 194 };
+const LINES = { at: -1000, still: [[90, 20, 300, 38]], talk: Array.from({ length: 30 }, (_, i) => [16, 170 + i * 24, 16 + 120 + (i * 71) % 230, 188 + i * 24]) };
+const word = (x, y, near = 0) => { const at = ([l, t, r, b], up) => x >= l - near && x <= r + near && y >= t - up - near && y <= b - up + near; return LINES.still.some((b) => at(b, 0)) || (y >= 54 && y <= 500 && LINES.talk.some((b) => at(b, LINES.at))); };
+function start(more = {}) {
+  made.raf = null; made.drawn = [];
+  const e = new engine.NoeviaDots({ back: canvas(), ...more });
+  let now = 1000, h = 720, stage = STAGE;
+  e.words = new words.Words(() => LINES.at);
+  e.words.set(LINES.still, LINES.talk, { top: 54, bottom: 500 });
+  e.paint(PAINT);
+  e.asks(null);
+  e.tasks([]);
+  const it = {
+    e,
+    run: (ms, fps = 60, each = () => {}) => {
+      let n = 0;
+      for (const end = now + ms; now < end;) {
+        now += 1000 / fps;
+        const f = made.raf;
+        made.raf = null;
+        if (!f) break;
+        made.drawn = [];
+        f(now);
+        if (made.drawn.length) { n++; each(made.drawn, stage, h); }
+      }
+      return n;
+    },
+  };
+  e.place(390, h, stage, h * 0.7);
+  return it;
+}
+
+test('still (known=false) freezes picture, dust, and orbiting moons', () => {
+  const { e, run } = start();
+  e.show(parts.PICTURES.planet);
+  e.working = true;
+  e.tasks([{ id: 'w1', state: 'working' }, { id: 'n1', state: 'needs' }]);
+  run(1500, 60);
+  const beforeX = e.x.slice(), beforeY = e.y.slice(), beforeClock = e.clock, beforeSky = e.sky;
+  e.still = true;
+  e.go();
+  run(2000, 60, (drawn) => assert.equal(drawn.length, engine.COUNT));
+  assert.equal(made.raf, null, 'loop stops while state is unknown');
+  assert.equal(e.clock, beforeClock, 'planet clock does not advance');
+  assert.equal(e.sky, beforeSky, 'sky/moon clock does not advance');
+  for (let i = 0; i < engine.COUNT; i++) {
+    assert.equal(e.x[i], beforeX[i], `dot ${i} stayed put`);
+    assert.equal(e.y[i], beforeY[i], `dot ${i} stayed put`);
+  }
+  assert.equal(sky.resolveSkyPicture('planet', parts.PICTURES.code, false), parts.PICTURES.code);
+  assert.equal(sky.resolveSkyPicture('planet', null, false), parts.PICTURES.rest);
+  const kept = [{ id: 'w1', state: 'working' }];
+  assert.equal(sky.resolveSkyTasks('planet', [], kept, false), kept);
+});
+
+test('2,400 dots in every drawing across planet, moon, code, rest with 0, 1, and 8 tasks, asks, and reduced motion', () => {
+  const pics = [parts.PICTURES.planet, sky.moonForDay(new Date('2025-03-14T06:55:00Z')), parts.PICTURES.code, parts.PICTURES.rest];
+  for (const reduced of [false, true]) {
+    const { e, run } = start({ reduced });
+    for (const pic of pics) {
+      e.show(pic);
+      for (const n of [0, 1, 8]) {
+        const list = Array.from({ length: n }, (_, i) => ({ id: `t${i}`, state: i % 3 === 0 ? 'working' : i % 3 === 1 ? 'needs' : 'ready' }));
+        e.tasks(list);
+        e.asks(n === 1 ? 'q1' : null);
+        run(300, 60, (drawn) => {
+          assert.equal(drawn.length, engine.COUNT);
+          for (const d of drawn) {
+            assert.ok(d.x >= 0 && d.x <= 390 && d.y >= 0 && d.y <= 720);
+            if (word(d.x, d.y)) assert.equal(d.paint, 'dust');
+          }
+        });
+      }
+    }
+    e.asks(null);
+    e.tasks([], [], true);
+    run(500, 60, (drawn) => assert.equal(drawn.length, engine.COUNT));
+    assert.ok(e.check().pass, JSON.stringify(e.check()));
+  }
+});
+
+test('Diary moon gets no tasks, enters and leaves quietly without waves, and caches one Picture per local day', () => {
+  const { e, run } = start();
+  const tasks = [{ id: 'a', state: 'ready' }, { id: 'b', state: 'working' }];
+  e.tasks(tasks);
+  run(1500, 60);
+  e.waves = [];
+  // Entering Diary clears tasks quietly without any green wave.
+  assert.deepEqual(sky.resolveSkyTasks('moon', tasks, tasks, true), []);
+  e.tasks([], [], true);
+  assert.equal(e.waves.length, 0, 'no wave on entering Diary');
+  assert.equal([...e.lent].filter(Boolean).length, 0, 'all dust returned');
+  // Leaving Diary restores tasks quietly without arrival waves.
+  e.tasks(tasks, [], true);
+  assert.equal(e.waves.length, 0, 'no wave on leaving Diary');
+  assert.ok([...e.lent].filter(Boolean).length > 0);
+  // Same local day returns identical Picture object; next day returns a fresh one.
+  const d1 = new Date(2025, 2, 14, 8, 0, 0);
+  const d1Later = new Date(2025, 2, 14, 23, 59, 0);
+  const d2 = new Date(2025, 2, 15, 0, 1, 0);
+  const p1 = sky.moonForDay(d1);
+  const p1b = sky.moonForDay(d1Later);
+  const p2 = sky.moonForDay(d2);
+  assert.equal(p1, p1b, 'same local day reuses the exact same Picture instance');
+  assert.notEqual(p1, p2, 'midnight rollover refreshes the moon picture');
+});
+
+test('moon never moves and lit fraction is within 2 % at the quarters', () => {
+  const m = parts.moonPicture(new Date('2025-03-14T06:55:00Z'));
+  assert.equal(m.move, undefined);
+  const { e, run } = start();
+  e.show(m);
+  e.working = true;
+  run(3000, 60);
+  assert.equal(made.raf, null, 'moon stands still even when working is true');
+  const disc = Array.from({ length: 400 }, (_, i) => {
+    const r = 0.95 * Math.sqrt((i + 0.5) / 400), th = i * 2.399963;
+    return { u: r * Math.cos(th), v: r * Math.sin(th), s: 1.7, a: 0.8 };
+  });
+  for (const phase of [0.25, 0.75]) {
+    const lit = moonMod.litMoon(disc, phase).filter((d) => d.a > 0.13).length / disc.length;
+    assert.ok(Math.abs(lit - 0.5) <= 0.02, `phase ${phase}: lit ${lit}`);
+  }
+});
+
+test('movingBackground switch defaults on for next, off for today, and respects a stored value', () => {
+  const prevQuery = global.document.querySelector;
+  let face = 'today';
+  global.document.querySelector = (sel) => (sel === 'meta[name="noevia-front"]' && face === 'next' ? { getAttribute: () => 'next' } : null);
+  try {
+    store.clear();
+    face = 'next';
+    assert.equal(sky.readSkyEnabled(), true, 'next defaults on');
+    face = 'today';
+    assert.equal(sky.readSkyEnabled(), false, 'today defaults off');
+    store.set('movingBackground', 'false');
+    face = 'next';
+    assert.equal(sky.readSkyEnabled(), false, 'stored off wins on next');
+    store.set('movingBackground', 'true');
+    face = 'today';
+    assert.equal(sky.readSkyEnabled(), true, 'stored on wins on today');
+    store.clear();
+  } finally {
+    global.document.querySelector = prevQuery;
+  }
+});
+
+test('planet scene is still when nobody works, accent dots stay out of words, and working moon orbits behind it', () => {
+  LINES.at = 80;
+  const { e, run } = start();
+  e.show(parts.PICTURES.planet);
+  let last;
+  run(3000, 60, (d) => { last = d; });
+  assert.equal(made.raf, null);
+  assert.ok(last.some((d) => d.paint === 'accent'));
+  assert.ok(last.every((d) => !word(d.x, d.y) || d.paint === 'dust'));
+  LINES.at = -1000;
+  e.over();
+  e.tasks([{ id: 'm1', state: 'working' }]);
+  run(1000, 60);
+  const k = e.taskList[0];
+  let sawBehind = false;
+  for (let i = 0; i < 900; i++) {
+    run(100, 60, (drawn) => assert.equal(drawn.length, engine.COUNT));
+    if (k.behind) sawBehind = true;
+  }
+  assert.ok(sawBehind, 'working moon goes behind planet');
+});
+
+test('page change sweeps within 1.5 s and jumps after 1.5 s', () => {
+  const { e, run } = start();
+  e.show(parts.PICTURES.planet);
+  run(3000, 60);
+  const before = e.x.slice();
+  const realNow = performance.now;
+  let clock = realNow.call(performance);
+  performance.now = () => clock;
+  try {
+    e.leaveOff();
+    clock += 500;
+    e.show(parts.PICTURES.code);
+    e.place(390, 720, STAGE, 720 * 0.7);
+    assert.ok(e.x.every((x, i) => Math.abs(x - before[i]) < 0.01));
+    e.leaveOff();
+    clock += 2000;
+    e.show(parts.PICTURES.rest);
+    e.place(390, 720, STAGE, 720 * 0.7);
+    assert.ok(e.x.every((x, i) => Math.abs(x - e.tx[i]) < 0.01));
+  } finally {
+    performance.now = realNow;
+  }
+});

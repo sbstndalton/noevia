@@ -5,8 +5,8 @@ import { usePrefersReducedMotion } from '../../lib/motion';
 import { mix, normalizeColor } from '../../shell/theme';
 import { counted } from '../../lib/dots/count';
 import { dustColour } from '../../lib/dots/dust';
-import { NoeviaDots } from '../../lib/dots/engine';
-import { PICTURES, type SceneName } from '../../lib/dots/pictures';
+import { NoeviaDots, type TaskItem } from '../../lib/dots/engine';
+import { PICTURES, type Picture, type SceneName } from '../../lib/dots/pictures';
 import type { Words } from '../../lib/dots/words';
 
 interface Made { dots: NoeviaDots; back: HTMLCanvasElement }
@@ -18,7 +18,7 @@ function theDots(): Made | null {
   back.dataset.dots = 'back';
   return (made = { dots: new NoeviaDots({ back, stats: counted }), back });
 }
-const TOKENS = { ink: '--text', muted: '--text-muted', subtle: '--text-subtle', accent: '--accent', danger: '--danger', yellow: '--warning', bg: '--bg' } as const;
+const TOKENS = { ink: '--text', muted: '--text-muted', subtle: '--text-subtle', accent: '--accent', danger: '--danger', yellow: '--warning', green: '--success', bg: '--bg' } as const;
 /** The page's colours as they are now, or null when one can't be read. */
 function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
   const cs = getComputedStyle(document.documentElement);
@@ -33,7 +33,7 @@ const FLOW = Array.from({ length: 12 }, (_, n) => 0.08 + (0.8 * n) / 11);
 export interface Place { top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
 export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
 /** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
-export function MovingBackground({ picture, works, asks, words, ref }: { picture: SceneName; works: boolean; asks: string | null; words: Words; ref: Ref<MovingBackgroundRef> }) {
+export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, quietTasks = false, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; quietTasks?: boolean; ref: Ref<MovingBackgroundRef> }) {
   const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
   const reduced = usePrefersReducedMotion();
   // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
@@ -73,15 +73,16 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
       const c = pageColours(), key = JSON.stringify(c);
       if (!c || key === had) return;
       had = key;
-      it.dots.paint({ ink: c.ink, yellow: c.yellow, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
+      it.dots.paint({ ink: c.ink, accent: c.accent, yellow: c.yellow, green: c.green, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), greenFlow: FLOW.map((k) => mix(c.green, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
     };
     paint(); was.current = ''; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
     return () => { watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.back.remove(); };
   }, [words]);
-  useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.show(PICTURES[picture]); d.go(); }, [reduced, works, picture]);
+  useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.still = still; d.show(typeof picture === 'string' ? PICTURES[picture] : picture); d.go(); }, [reduced, works, still, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
+  useEffect(() => { if (!made || tasks === undefined) return; made.dots.tasks(tasks, done ?? [], quietTasks); }, [tasks, done, quietTasks]);
   // The strip stands in the page itself: whoever asks how high it is (components/use-seen.ts) finds the strip and not a box around it.
-  return <><div ref={here} aria-hidden="true" data-moving-background={picture} data-works={works ? '' : undefined}><div ref={all} /></div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
+  return <><div ref={here} aria-hidden="true" data-moving-background={typeof picture === 'string' ? picture : 'moon'} data-works={works ? '' : undefined}><div ref={all} /></div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
 }

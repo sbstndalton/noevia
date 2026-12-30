@@ -411,6 +411,7 @@ const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dar
 export function resolveAppearance(stored: Partial<Appearance> | null | undefined): Appearance {
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
+  if (!TRANSPARENCIES.includes(merged.glass)) merged.glass = DEFAULT_APPEARANCE.glass;
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
   if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
     merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'mix';
@@ -471,7 +472,7 @@ export function overridesWhileLooking(mod: ThemeModTokens | null, look: Look): T
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
 export function useTheme(savedMods: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
-  appearance: Appearance; /** `reset`: back to what it is where nobody has chosen. */ setAppearance: (a: Appearance, reset?: boolean) => void; mode: 'light' | 'dark';
+  appearance: Appearance; /** DEFAULT_APPEARANCE itself: back to what it is where nobody has chosen. */ setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
   /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
   peek: (look: Look | null) => void;
   /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
@@ -481,7 +482,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   const [stored, store] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
   const next = isNext();
   const loaded = forFront(resolveAppearance(stored), next);
-  const setAppearance = useCallback((to: Appearance, reset = false) => store(next ? { ...to, glass: resolveAppearance(stored).glass, nextGlass: reset ? undefined : to.glass } : to), [store, next, stored]);
+  const setAppearance = useCallback((to: Appearance) => store(next ? { ...to, glass: resolveAppearance(stored).glass, nextGlass: to === DEFAULT_APPEARANCE ? undefined : to.glass } : to), [store, next, stored]);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const themeMode = resolveMode(theme, prefersLight);
   const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);

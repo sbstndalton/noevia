@@ -54,8 +54,10 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
     const side = page.current && getComputedStyle(page.current).direction === 'rtl' ? -1 : 1;
     shell.current?.toggleAttribute('data-menu-out', p > 0);
     if (over) {
-      if (panel.current) panel.current.style.transform = p > 0 ? `translateX(${side * (p - 1) * 112}%)` : '';
-      if (shade.current) shade.current.style.opacity = p > 0 ? `calc(var(--nx-veil-on) * ${Math.min(1, p)})` : '';
+      const between = p > 0 && p < 1;
+      shell.current?.toggleAttribute('data-menu-drag', between);
+      if (panel.current) panel.current.style.transform = between ? `translateX(${side * (p - 1) * 112}%)` : '';
+      if (shade.current) shade.current.style.opacity = between ? `calc(var(--nx-veil-on) * ${p})` : '';
       return;
     }
     if (page.current) page.current.style.transform = p > 0 ? `translateX(${side * p * (panel.current?.offsetWidth ?? 0)}px)` : '';
@@ -75,7 +77,8 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
     // In view before the focus moves into it (the effect below): something hidden cannot take the focus.
     if (to) shell.current?.setAttribute('data-menu-out', '');
     setOpen(to === 1);
-    if (prefersReducedMotion() || (to === now.p && !speed)) { place(to); return; }
+    // Over the page the stylesheet moves it (next/frame.css), from wherever the finger left it.
+    if (over || prefersReducedMotion() || (to === now.p && !speed)) { place(to); return; }
     let last = 0;
     const step = (t: number) => {
       const next = spring(now.p, now.v, to, last ? (t - last) / 1000 : 1 / 60);
@@ -85,7 +88,7 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
       if (!next.done) now.frame = requestAnimationFrame(step);
     };
     now.frame = requestAnimationFrame(step);
-  }, [place]);
+  }, [place, over]);
   const show = useCallback((next: boolean) => { if (!next || enabled) go(next ? 1 : 0); }, [enabled, go]);
 
   // A page without a menu (Settings) or a wider screen: nothing stays half way out.

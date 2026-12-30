@@ -285,10 +285,10 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod fork_door;
 pub mod hermes_diary_bridge;
+pub mod mail_connect;
 pub mod node_presence;
 pub mod novie_door;
 pub mod novie_hand;
-pub mod mail_connect;
 pub mod novie_screen;
 pub mod novie_tab;
 pub mod novies_place_routes;
@@ -1247,9 +1247,7 @@ impl App {
             inference_queue: Arc::new(inference_queue::LocalQueue::default()),
             mail_connect: Arc::new(mail_connect::State::new()),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy)
-                .with_old_cookie_names(
-                    config.auth.as_ref().is_ok_and(|a| a.old_cookie_names),
-                ),
+                .with_old_cookie_names(config.auth.as_ref().is_ok_and(|a| a.old_cookie_names)),
             statics: static_files::StaticFiles::new(config.dist.clone())
                 .with_v2_default(config.ui_v2_default),
             version,
@@ -1499,8 +1497,7 @@ async fn handle_request(
             let (who, extra) = store
                 .read(|r| {
                     let who = auth.authenticate_in(r, &peek_creds, now)?;
-                    let extra =
-                        auth.transition_cookies(r, &peek_creds, who.as_ref(), now)?;
+                    let extra = auth.transition_cookies(r, &peek_creds, who.as_ref(), now)?;
                     Ok((who, extra))
                 })
                 .ok()?;
@@ -1573,8 +1570,7 @@ async fn handle_request(
                     let name = c.split('=').next().unwrap_or("").trim();
                     if !existing.iter().any(|e| e == name) {
                         if let Ok(v) = axum::http::HeaderValue::from_str(&c) {
-                            res.headers_mut()
-                                .append(axum::http::header::SET_COOKIE, v);
+                            res.headers_mut().append(axum::http::header::SET_COOKIE, v);
                         }
                     }
                 }
@@ -1642,7 +1638,8 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     // Before any dispatch (static, ready, proxy): a request that arrived on web's own
     // code-network address gets 403 and nothing else (#1246). No local address: refuse.
     if app.code_net.enabled() {
-        let refused = match conn.local { // host-hygiene: allow local-hostname -- Rust field access conn.local, not a hostname
+        let local = conn.local; // host-hygiene: allow local-hostname -- Rust field access conn.local, not a hostname
+        let refused = match local {
             Some(local) => app.code_net.refuses(local).await,
             None => true,
         };
@@ -2726,8 +2723,8 @@ mod api_origin_answer_tests {
         previous: Option<&str>,
     ) -> (tempfile::TempDir, Arc<App>) {
         let dir = tempfile::tempdir().unwrap();
-        let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
-            .unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
         db.execute_batch(include_str!(
             "../../../crates/server-store/tests/fixtures/node-schema.sql"
         ))
@@ -2995,15 +2992,26 @@ mod api_origin_answer_tests {
             "GET",
             "/api/auth/session",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("sec-fetch-site", "same-site"),
             ],
         )
         .await;
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-        assert!(refused.headers().get_all(header::SET_COOKIE).iter().next().is_none());
+        assert!(refused
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .next()
+            .is_none());
         assert_eq!(
-            refused.headers().get("cross-origin-resource-policy").and_then(|v| v.to_str().ok()),
+            refused
+                .headers()
+                .get("cross-origin-resource-policy")
+                .and_then(|v| v.to_str().ok()),
             Some("same-origin")
         );
 
@@ -3013,14 +3021,19 @@ mod api_origin_answer_tests {
             "GET",
             "/api/auth/session",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("sec-fetch-site", "same-origin"),
             ],
         )
         .await;
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(
-            ok.headers().get("cross-origin-resource-policy").and_then(|v| v.to_str().ok()),
+            ok.headers()
+                .get("cross-origin-resource-policy")
+                .and_then(|v| v.to_str().ok()),
             Some("same-origin")
         );
         let cookies: Vec<String> = ok
@@ -3039,7 +3052,10 @@ mod api_origin_answer_tests {
                 .unwrap()
                 .parse()
                 .unwrap();
-            assert!(age > 3500 && age <= 3600, "expected remaining Max-Age, got {age} in {c}");
+            assert!(
+                age > 3500 && age <= 3600,
+                "expected remaining Max-Age, got {age} in {c}"
+            );
             assert!(c.ends_with("; Secure") && !c.contains("Domain="));
         }
 
@@ -3070,7 +3086,9 @@ mod api_origin_answer_tests {
             ],
         )
         .await;
-        let cb_body = axum::body::to_bytes(cb_nav.into_body(), 4096).await.unwrap();
+        let cb_body = axum::body::to_bytes(cb_nav.into_body(), 4096)
+            .await
+            .unwrap();
         assert!(
             !String::from_utf8_lossy(&cb_body).contains("origin not allowed"),
             "top-level navigation must pass origin gate"
@@ -3083,14 +3101,27 @@ mod api_origin_answer_tests {
             Arc::clone(&http_app),
             "GET",
             "/api/auth/session",
-            &[("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf")],
+            &[(
+                "cookie",
+                "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+            )],
         )
         .await;
         assert_eq!(http_ok.status(), StatusCode::OK);
-        assert!(http_ok.headers().get_all(header::SET_COOKIE).iter().next().is_none());
-        let http_body = axum::body::to_bytes(http_ok.into_body(), 4096).await.unwrap();
+        assert!(http_ok
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .next()
+            .is_none());
+        let http_body = axum::body::to_bytes(http_ok.into_body(), 4096)
+            .await
+            .unwrap();
         let http_json: serde_json::Value = serde_json::from_slice(&http_body).unwrap();
-        assert_eq!(http_json.get("oldCookieNames"), Some(&serde_json::Value::Bool(true)));
+        assert_eq!(
+            http_json.get("oldCookieNames"),
+            Some(&serde_json::Value::Bool(true))
+        );
 
         // Plain HTTP write with Origin works in Release A and clears legacy cookies on logout without __Host-.
         let http_logout = send(
@@ -3098,7 +3129,10 @@ mod api_origin_answer_tests {
             "POST",
             "/api/auth/logout",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("x-csrf-token", "legacy-csrf"),
                 ("origin", "http://127.0.0.1:8021"),
             ],
@@ -3111,9 +3145,16 @@ mod api_origin_answer_tests {
             .iter()
             .map(|v| v.to_str().unwrap().to_owned())
             .collect();
-        assert!(logout_cookies.iter().any(|c| c.starts_with("cowork_session=;")));
-        assert!(logout_cookies.iter().any(|c| c.starts_with("cowork_csrf=;")));
-        assert!(logout_cookies.iter().all(|c| !c.starts_with("__Host-")), "{logout_cookies:?}");
+        assert!(logout_cookies
+            .iter()
+            .any(|c| c.starts_with("cowork_session=;")));
+        assert!(logout_cookies
+            .iter()
+            .any(|c| c.starts_with("cowork_csrf=;")));
+        assert!(
+            logout_cookies.iter().all(|c| !c.starts_with("__Host-")),
+            "{logout_cookies:?}"
+        );
 
         // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// PUBLIC_ORIGIN in Config::from_lookup.
         let cfg_err = config::Config::from_lookup(|k| match k {
@@ -3133,15 +3174,26 @@ mod api_origin_answer_tests {
             "GET",
             "/api/chats",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("sec-fetch-site", "same-site"),
             ],
         )
         .await;
         assert_eq!(node_refused.status(), StatusCode::FORBIDDEN);
-        assert!(node_refused.headers().get_all(header::SET_COOKIE).iter().next().is_none());
+        assert!(node_refused
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .next()
+            .is_none());
         assert_eq!(
-            node_refused.headers().get("cross-origin-resource-policy").and_then(|v| v.to_str().ok()),
+            node_refused
+                .headers()
+                .get("cross-origin-resource-policy")
+                .and_then(|v| v.to_str().ok()),
             Some("same-origin")
         );
 
@@ -3151,7 +3203,10 @@ mod api_origin_answer_tests {
             "GET",
             "/api/auth/session",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("sec-fetch-site", "none"),
             ],
         )
@@ -3172,7 +3227,9 @@ mod api_origin_answer_tests {
             ],
         )
         .await;
-        let cb_null_body = axum::body::to_bytes(cb_null.into_body(), 4096).await.unwrap();
+        let cb_null_body = axum::body::to_bytes(cb_null.into_body(), 4096)
+            .await
+            .unwrap();
         assert!(
             !String::from_utf8_lossy(&cb_null_body).contains("origin not allowed"),
             "Origin: null top-level navigation must pass origin gate"
@@ -3184,13 +3241,16 @@ mod api_origin_answer_tests {
             identity::Status::Refused(msg) => {
                 assert!(msg.contains("NOEVIA_OLD_COOKIE_NAMES=0"), "{msg}");
             }
-            other => panic!("expected Refused for http with NOEVIA_OLD_COOKIE_NAMES=0, got {other:?}"),
+            other => {
+                panic!("expected Refused for http with NOEVIA_OLD_COOKIE_NAMES=0, got {other:?}")
+            }
         }
 
         // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// entry in stored previous_origins.
         let (_dbp, b_prev_app) = test_app("https://noevia.example.test", false);
         {
-            let pdb = server_store::rusqlite::Connection::open(server_store::db_path(_dbp.path())).unwrap();
+            let pdb = server_store::rusqlite::Connection::open(server_store::db_path(_dbp.path()))
+                .unwrap();
             pdb.execute(
                 "INSERT INTO settings(key,value) VALUES('previous_origins','[\"http://192.0.2.11:8021\"]')",
                 [],
@@ -3199,7 +3259,10 @@ mod api_origin_answer_tests {
         }
         match b_prev_app.identity.status() {
             identity::Status::Refused(msg) => {
-                assert!(msg.contains("NOEVIA_OLD_COOKIE_NAMES=0") && msg.contains("previous_origins"), "{msg}");
+                assert!(
+                    msg.contains("NOEVIA_OLD_COOKIE_NAMES=0") && msg.contains("previous_origins"),
+                    "{msg}"
+                );
             }
             other => panic!("expected Refused for http previous_origins, got {other:?}"),
         }
@@ -3212,7 +3275,10 @@ mod api_origin_answer_tests {
             "GET",
             "/api/auth/session",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("sec-fetch-site", "none"),
             ],
         )
@@ -3223,7 +3289,10 @@ mod api_origin_answer_tests {
             "GET",
             "/api/auth/session",
             &[
-                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                (
+                    "cookie",
+                    "cowork_session=legacy-sess; cowork_csrf=legacy-csrf",
+                ),
                 ("sec-fetch-site", "same-origin"),
             ],
         )
@@ -3235,7 +3304,17 @@ mod api_origin_answer_tests {
             .iter()
             .map(|v| v.to_str().unwrap().to_owned())
             .collect();
-        assert!(b_clears.iter().any(|c| c.starts_with("cowork_session=;") && c.contains("Max-Age=0") && c.contains("; Secure")), "{b_clears:?}");
-        assert!(b_clears.iter().any(|c| c.starts_with("cowork_csrf=;") && c.contains("Max-Age=0") && c.contains("; Secure")), "{b_clears:?}");
+        assert!(
+            b_clears.iter().any(|c| c.starts_with("cowork_session=;")
+                && c.contains("Max-Age=0")
+                && c.contains("; Secure")),
+            "{b_clears:?}"
+        );
+        assert!(
+            b_clears.iter().any(|c| c.starts_with("cowork_csrf=;")
+                && c.contains("Max-Age=0")
+                && c.contains("; Secure")),
+            "{b_clears:?}"
+        );
     }
 }
