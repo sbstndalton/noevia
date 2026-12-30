@@ -73,7 +73,7 @@ fn off_by_default_and_strict_config_validation() {
     let s = read_settings(&env, None).unwrap().unwrap();
     assert_eq!(format!("{s:?}"), "fork_door::Settings(..)");
     assert_eq!(s.route_mode, RouteMode::Home);
-    assert_eq!(s.signed_out_mode, SignedOutMode::NotThere);
+    assert_eq!(s.signed_out_mode, SignedOutMode::Start);
     assert_eq!(s.recheck_interval, Duration::from_millis(15_000));
     assert_eq!(s.hard_cut, Duration::from_millis(30_000));
     assert_eq!(s.door_ws_origin, "wss://fork.example.test");
@@ -151,10 +151,10 @@ fn off_by_default_and_strict_config_validation() {
     assert!(read_settings(&same, None).unwrap_err().contains("must differ"));
 
     let mut se = env.clone();
-    se.insert(SIGNED_OUT_ENV, "start".into());
+    se.insert(SIGNED_OUT_ENV, "not_there".into());
     assert_eq!(
         read_settings(&se, None).unwrap().unwrap().signed_out_mode,
-        SignedOutMode::Start
+        SignedOutMode::NotThere
     );
 }
 
@@ -890,6 +890,20 @@ fn total_counter_cannot_be_evicted_by_10k_ips() {
     assert!(st.start_total_limited());
     assert!(st.exchange_total_limited());
     assert!(st.ticket_total_limited());
+}
+
+#[test]
+fn signed_out_backoff_cannot_push_out_sign_in_backoff() {
+    let st = State::new();
+    for _ in 0..BACKOFF_FREE_FAILURES {
+        st.record_failure("exchange:198.51.100.1");
+        st.record_desktop_failure("desktop_exchange:198.51.100.1");
+    }
+    for i in 0..(BACKOFF_MAX_ENTRIES * 2) {
+        st.record_signed_out_failure(&format!("signed_out:{i}"));
+    }
+    assert!(st.backoff_blocked("exchange:198.51.100.1"));
+    assert!(st.desktop_backoff_blocked("desktop_exchange:198.51.100.1"));
 }
 
 #[test]

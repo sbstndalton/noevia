@@ -172,6 +172,8 @@ pub struct State {
     desktop_exchange_total: TotalCounter,
     signed_out_total: TotalCounter,
     backoff: Mutex<FailureBackoff>,
+    /// Its own table: any stranger path writes here, and must not push out sign-in entries.
+    signed_out_backoff: Mutex<FailureBackoff>,
     desktop_backoff: Mutex<DesktopFailureBackoff>,
     pub http_slots: Arc<Semaphore>,
     pub ws_slots: Arc<Semaphore>,
@@ -200,6 +202,7 @@ impl State {
             desktop_exchange_total: TotalCounter::new(RATE_EXCHANGE_TOTAL_PER_MIN),
             signed_out_total: TotalCounter::new(RATE_SIGNED_OUT_TOTAL_PER_MIN),
             backoff: Mutex::new(FailureBackoff::new()),
+            signed_out_backoff: Mutex::new(FailureBackoff::new()),
             desktop_backoff: Mutex::new(DesktopFailureBackoff::new()),
             http_slots: Arc::new(Semaphore::new(settings::HTTP_MAX_OPEN)),
             ws_slots: Arc::new(Semaphore::new(settings::WS_MAX_OPEN)),
@@ -220,6 +223,8 @@ impl State {
     pub fn backoff_blocked(&self, key: &str) -> bool { self.backoff.lock().map_or(true, |mut b| b.is_blocked(key, identity::now_ms())) }
     pub fn record_failure(&self, key: &str) { if let Ok(mut b) = self.backoff.lock() { b.record_failure(key, identity::now_ms()); } }
     pub fn record_success(&self, key: &str) { if let Ok(mut b) = self.backoff.lock() { b.record_success(key); } }
+    pub fn signed_out_backoff_blocked(&self, key: &str) -> bool { self.signed_out_backoff.lock().map_or(true, |mut b| b.is_blocked(key, identity::now_ms())) }
+    pub fn record_signed_out_failure(&self, key: &str) { if let Ok(mut b) = self.signed_out_backoff.lock() { b.record_failure(key, identity::now_ms()); } }
     pub fn desktop_backoff_blocked(&self, key: &str) -> bool { self.desktop_backoff.lock().map_or(true, |mut b| b.is_blocked(key, identity::now_ms())) }
     pub fn record_desktop_failure(&self, key: &str) { if let Ok(mut b) = self.desktop_backoff.lock() { b.record_failure(key, identity::now_ms()); } }
     pub fn record_desktop_success(&self, key: &str) { if let Ok(mut b) = self.desktop_backoff.lock() { b.record_success(key); } }

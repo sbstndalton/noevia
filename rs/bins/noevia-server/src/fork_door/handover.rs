@@ -20,7 +20,7 @@ use super::settings::{
 use super::{ct_eq_32, not_found_response, random_token, sha256_bytes, sha256_prefixed, State};
 use crate::{identity, reply, App};
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use http_body_util::{BodyExt, Limited};
@@ -51,6 +51,12 @@ pub fn is_top_level_doc_nav(method: &Method, headers: &HeaderMap) -> bool {
     *method == Method::GET
         && matches!(single_header(headers, "sec-fetch-mode"), Ok(Some("navigate")))
         && matches!(single_header(headers, "sec-fetch-dest"), Ok(Some("document")))
+}
+
+/// The bare door address opened as a page: `GET /` as a top-level document, with no query
+/// (an empty `?` counts as a query).
+pub fn is_bare_root_nav(method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
+    uri.path() == "/" && uri.query().is_none() && is_top_level_doc_nav(method, headers)
 }
 
 pub fn origin_equals(headers: &HeaderMap, expected: &str) -> bool {
@@ -360,11 +366,12 @@ pub fn serve_logout(settings: &Settings, state: &State, req: &Request<Body>) -> 
     res
 }
 
-pub fn signed_out_response(settings: &Settings, state: &State, rate_key: &str, method: &Method, path: &str, headers: &HeaderMap) -> Response<Body> {
-    let is_root_nav = path == "/" && is_top_level_doc_nav(method, headers);
+/// No valid door session. The bare address (`is_bare_root_nav`) goes to the fixed relative
+/// `START_PATH`, limited per address, in total and by backoff; everything else is not found.
+pub fn signed_out_response(settings: &Settings, state: &State, rate_key: &str, bare_root_nav: bool) -> Response<Body> {
     let allowed = settings.signed_out_mode == SignedOutMode::Start
-        && is_root_nav
-        && !state.backoff_blocked(&format!("signed_out:{rate_key}"))
+        && bare_root_nav
+        && !state.signed_out_backoff_blocked(&format!("signed_out:{rate_key}"))
         && !state.rate_limited(&format!("signed_out:{rate_key}"), RATE_SIGNED_OUT_PER_MIN)
         && !state.signed_out_total_limited();
     if allowed {
@@ -375,7 +382,7 @@ pub fn signed_out_response(settings: &Settings, state: &State, rate_key: &str, m
         return r;
     }
     if settings.signed_out_mode == SignedOutMode::Start {
-        state.record_failure(&format!("signed_out:{rate_key}"));
+        state.record_signed_out_failure(&format!("signed_out:{rate_key}"));
     }
     not_found_response()
 }
