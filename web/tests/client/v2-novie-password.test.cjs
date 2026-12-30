@@ -797,7 +797,11 @@ test('every opening that nobody has answered for is told, open or over, with how
   await d.click(d.q('[data-novie-openings-more]'));
   assert.deepEqual(told(d), ['s_2', 's_3', 's_4', 's_5']);
   for (const [i, [, says]] of ways.entries()) if (i >= 2) assert.match(d.q(`[data-novie-opening="s_${i}"]`).textContent, says);
-  // "That wasn't me" for one that is over long ago.
+  // "That wasn't me" for one that is over long ago. Only her door's record says that she has it.
+  m.says['/sessions not_me'] = () => ({ list: m.she.list, openings: m.she.openings, openings_dropped: 0 });
+  await d.click(d.q('[data-novie-opening="s_3"] [data-novie-not-me]')); await d.settle(20);
+  assert.deepEqual([d.q('[data-novie-new-why]')?.dataset.novieNewWhy, !!d.q('[data-novie-password-said="closed"]'), told(d)], ['still', false, ['s_2', 's_3', 's_4', 's_5']]);
+  delete m.says['/sessions not_me']; m.asked.length = 0;
   await d.click(d.q('[data-novie-opening="s_3"] [data-novie-not-me]'));
   await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'the password is gone' });
   assert.deepEqual([m.steps('/sessions not_me'), told(d)], [[{ step: 'not_me', session: 's_3' }], ['s_2', 's_4', 's_5']]);
