@@ -202,13 +202,10 @@ async fn a_stop_held_between_its_look_and_its_mark_still_goes_out() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name).display().to_string();
-    // An `ssh` that writes down what it is told and says nothing. Another program makes it, so that nobody here has it open.
-    let made = std::process::Command::new("sh")
-        .arg("-ec")
-        .arg(r##"cd "$0"; printf '#!/bin/sh\ncat > "%s/heard"\n' "$0" > ssh; chmod 700 ssh"##)
-        .arg(dir.path())
-        .status();
-    assert!(made.unwrap().success());
+    // An `ssh` that writes down what it is told and says nothing. A link to a file that is only ever read, so that
+    // nobody here has a program open for writing when it is started.
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ssh-writes-down.sh");
+    std::os::unix::fs::symlink(fake, at("ssh")).unwrap();
     for (name, text) in [
         ("key", "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n"),
         ("host", "novie-door ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUpMadeUpMadeUpMadeUp00\n"),
