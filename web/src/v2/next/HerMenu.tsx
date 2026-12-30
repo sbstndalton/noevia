@@ -4,6 +4,8 @@ import type { ReactNode } from 'react';
 import { useAgentChannels } from '../data/agents-channels';
 import { useEngineStats } from '../data/engine-status';
 import { useHer } from '../data/novie-mood';
+import { useTaskLights } from '../lib/dots/task-lights';
+import { herState } from './her-state';
 import { shortAge, useWorkspace } from '../data/workspace';
 import { workspaceHash, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { useT } from '../i18n';
@@ -71,6 +73,7 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, side, onG
           {!side && <Line id="made" icon="made" to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Line>}
           {places.place && <Line id="place" to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Line>}
           <h2 className="nx-cat">{t('next.menu.channels')}</h2>
+          <Line id="our-talk" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('rail.hers.talk')}</Line>
           {!locked && <Channels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} onGo={onGo} />}
           <Line id="channels" to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.newChannel')}</Line>
           <h2 className="nx-cat">{t('next.menu.earlier')}</h2>
@@ -93,8 +96,16 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, side, onG
       {/* The way back: another page of the same address, in the same tab. */}
       <a href="/" className="nx-line" data-next-line="today"><span>{t('next.menu.today')}</span></a>
       <div className="nx-stop"><AgentStopSection collapsed={false} /></div>
+      {hers && <MenuFoot />}
     </div>
   );
+}
+
+/** Her real state at the foot of the menu (no synthetic capacity bar). */
+function MenuFoot() {
+  const t = useT(), her = herState(useHer(), useTaskLights());
+  if (!her || her === 'next.unknown') return null;
+  return <div className="nx-menu-foot" data-next-menu-foot=""><b>{t(her)}</b></div>;
 }
 
 /** The phone's drawer, over the page. Finger, focus, Tab and Escape are the shell's (use-phone-menu.ts). */

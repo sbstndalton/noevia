@@ -31,6 +31,18 @@ test('what she is doing stands under every page when known, never on Diary ("Pri
   for (const hash of OTHERS) assert.deepEqual(await said(hash, false), ['next.her.locked'], `${hash}, locked`);
 });
 
+test('in her private time (no mood or step) no state line is shown under her name, on her own page or another', async () => {
+  for (const hash of ['#/agents', '#/agents/more/search']) {
+    await app({ hash, flags: { ...BOTH }, open: true }, async (d) => {
+      const { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+      await d.settle(200);
+      await d.act(async () => { tellHer({ at: 'open', mood: null, working: false, running: false, asleepOver: false, wrote: false, stop: null, asksUntil: undefined, step: null }); });
+      await d.settle(100);
+      assert.deepEqual(d.qa('main [data-next-her]').map((e) => e.dataset.nextHer), [], hash);
+    });
+  }
+});
+
 test('right after a server start the page says so and comes by itself; today\'s page stands empty as before', async () => {
   let up = false;
   const features = () => (up ? null : new Response(JSON.stringify({ error: 'x', code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }), { status: 503, headers: { 'content-type': 'application/json' } }));
