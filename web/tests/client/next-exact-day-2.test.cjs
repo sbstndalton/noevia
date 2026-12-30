@@ -106,3 +106,10 @@ test('row 12: task result file cards use 20px shot radius and frosted caption to
   assert.match(css, /\.nxt-one \.nt-made-save\s*\{[^}]*background:\s*var\(--nx-cap-bg\);[^}]*box-shadow:\s*var\(--nx-cap-edge\);/s);
   assert.match(css, /\.nxt-one \.nt-made-what small\s*\{\s*color:\s*var\(--nx-cap-muted\);\s*\}/);
 });
+
+test('row 15: search input focus uses one accent edge instead of stacking plain and focus rings', () => {
+  const css = read('src/v2/next/menu/search/search.css');
+  assert.match(css, /\.nxm-find-input:focus-visible\s*\{\s*outline:\s*none;\s*box-shadow:\s*var\(--nx-focus-ring\);\s*\}/);
+  assert.doesNotMatch(css, /var\(--nx-edge\),\s*var\(--nx-focus-ring\)/);
+  assert.match(css, /forced-colors:\s*active/);
+});
