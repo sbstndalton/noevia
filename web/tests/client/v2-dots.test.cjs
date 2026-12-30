@@ -224,6 +224,13 @@ test('the picture lies behind the talk; the talk leaves its own top free for it 
   assert.equal(top({}), 243); assert.equal(top({ width: 1440, height: 900 }), 315);
   for (const [what, o] of [['her question stands', { asks: true }], ['the keyboard is open', { low: true }], ['a low screen', { height: 568, free: 400 }], ['large letters', { letter: 32 }], ['a tall message box', { free: 420 }]]) assert.equal(top(o), 0, what);
 });
+test('under the words more than half of the picture steps back, and only dust is ever lent, whichever picture stands there', () => {
+  for (const [name, p] of Object.entries(parts.PICTURES)) {
+    LINES.at = -1000; const { e, run } = start(); e.show(p); run(4000); e.asks('q'); assert.ok([...e.lent].every((v, i) => !v || i >= 1900), `${name}: only dust is lent`);
+  }
+  const share = (at) => { LINES.at = at; const { e, run } = start(); e.show(parts.PICTURES.weigh); let last; run(4000, 60, (d) => { last = d; }); LINES.at = 80; const all = last.filter((d) => d.paint === 'ink' && d.y > 140 && d.y < 196 && !word(d.x, d.y, 3)); LINES.at = 0; return all.filter((d) => d.a < 0.125).length / all.length; };
+  const free = share(-1000), under = share(80); assert.ok(free < 0.25, String(free)); assert.ok(under > 0.42, `${under} of them step back`);
+});
 test('where words lie over it there are fewer bright dots, by number; above them all of them; it follows without a jump, and only while something changes', () => {
   LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => { const at = LINES.at; LINES.at = 60; const n = last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 112 && d.y < 196 && !word(d.x, d.y, 3)).length; LINES.at = at; return n; }; // the same places both times
   run(4000, 60, see); const alone = bright(); assert.ok(alone > 40, String(alone)); assert.equal(made.raf, null);
@@ -244,7 +251,7 @@ test('the letters of the code picture never stand in one line with a word of the
 });
 test('under words the horizon falls apart into dust, softly, and never behind the message box', () => {
   LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 270); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
-  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 271), `${Math.max(...last.map((d) => d.y))}`); const rows = new Set(line.map((d) => Math.round(d.y / 4))); assert.ok(rows.size > 8, 'no line runs through the words');
+  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 271), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
 });
 test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
   let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));
