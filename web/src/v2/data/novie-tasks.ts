@@ -1,0 +1,380 @@
+// Tasks: what she works on that he can come back to (server: rs/bins/noevia-server/src/novie_tab/tasks.rs; format: section 27 of her door). Her door works out everything there is
+// to say of one, the count included, and Hermes shows the same. So this object holds only the door's last word, and forgets it on a lock. Of its own it keeps two things, both his:
+// words he hasn't sent, and a write that is under way, with the id it was made with, so that a broken line or a reload can't make it count twice.
+import { useSyncExternalStore } from 'react';
+import { safeSession } from '../../shared/safe-storage';
+import { madeOf, type Made } from './novie-made';
+import { goPath } from '../shell/routes';
+
+/** `unknown`: a word of a later door. Then nothing is said of how it stands, and no button is offered. */
+export type TaskState = 'needs_you' | 'working' | 'waiting' | 'done' | 'resting' | 'stopped' | 'declined' | 'failed' | 'ready' | 'offered' | 'unknown';
+export type TaskWhose = 'him' | 'her' | 'both' | 'unknown';
+export interface TaskRow {
+  task: string; title: string; whose: TaskWhose; origin: string; state: TaskState;
+  /** When this state began, on the server's clock; for `working` this round. */ since: string; updated: string;
+  line: string | null; closing: string | null; question: string | null; reason: string | null;
+  /** The next round starts a step over. */ again: boolean; /** Stop is taken, and the round hasn't ended yet. */ stopping: boolean;
+  made: number; picture: string | null;
+  /** The newest result or failure, and the newest one he has opened. */ outcome: number; opened: number;
+  can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
+  from: { chat: string; message: string | null } | null;
+}
+export interface TaskStep { step: string; words: string; state: 'todo' | 'now' | 'done' | 'skipped' | 'failed' | 'unknown'; detail: string | null; since: string | null; ended: string | null }
+export type TaskEvent = 'started' | 'stopped' | 'done' | 'declined' | 'rested' | 'retried' | 'unknown';
+export interface TaskEntry {
+  entry: string; who: 'him' | 'her'; at: string; kind: 'reply' | 'line' | 'question' | 'answer' | 'result' | 'event' | 'unknown'; text: string | null;
+  event?: TaskEvent; choices?: string[]; answer?: string | null; /** His, by name. */ files?: string[]; made?: Made[];
+}
+export interface Task extends TaskRow { promise: string | null; steps: TaskStep[]; record: TaskEntry[]; files: Made[]; older: string | null; /** Somebody was faster: who, and when. */ settled?: { question: string; by: 'him' | 'her'; at: string } }
+export interface Attention { needs_you: number; ready_unopened: number; failed_unopened: number; questions_outside: number }
+
+/** THE count: badge, head, menu and list all read this one, and nothing is added to it. Null: nobody knows. Then there is no number, and never a 0. */
+export const countOf = (a: Attention | null | undefined): number | null => (a ? a.needs_you + a.ready_unopened + a.failed_unopened + a.questions_outside : null);
+
+export type TaskGroup = 'needs_you' | 'ready' | 'failed' | 'working' | 'waiting' | 'offered' | 'unknown' | 'resting' | 'done';
+const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'failed', 'working', 'waiting', 'offered', 'unknown', 'resting', 'done'];
+/** Folded until he opens them. */
+export const FOLDED: ReadonlySet<TaskGroup> = new Set<TaskGroup>(['resting', 'done']);
+export const groupOf = (state: TaskState): TaskGroup => (state === 'stopped' || state === 'declined' ? 'resting' : state);
+/** The groups that have something in them. Inside a group the order is the door's. */
+export function groupTasks(rows: readonly TaskRow[]): { group: TaskGroup; rows: TaskRow[] }[] {
+  return GROUPS.map((group) => ({ group, rows: rows.filter((r) => groupOf(r.state) === group) })).filter((g) => g.rows.length > 0);
+}
+/** What stands under the title: the next concrete thing. Null: she hasn't said one, and nothing is made up. */
+export const nextOf = (r: TaskRow): string | null => (r.state === 'needs_you' ? r.question ?? r.line : r.state === 'done' ? r.closing : r.reason ?? r.line);
+/** Looks through everything a row says. */
+export function findTasks(rows: readonly TaskRow[], words: string, locale?: string): TaskRow[] {
+  const low = (s: string) => s.normalize('NFC').toLocaleLowerCase(locale), all = low(words).split(/\s+/).filter(Boolean);
+  return all.length ? rows.filter((r) => { const text = low([r.title, r.line, r.question, r.closing, r.reason].filter(Boolean).join('\n')); return all.every((w) => text.includes(w)); }) : [...rows];
+}
+
+/** A task named above an answer of hers. */
+export interface NamedTask { task: string; title: string }
+/** A question or a result of a task, back in the talk it began in. Only the server's own field makes one, never the words of a message. */
+export type TaskBack = { task: string; turn: number; kind: 'question'; question: string; choices: string[]; answer: string | null } | { task: string; turn: number; kind: 'result'; outcome: number };
+const ID = /^k_[a-z0-9]{10}$/;
+const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
+export function namedOf(raw: unknown): { tasks?: NamedTask[] } {
+  const tasks = (Array.isArray(raw) ? raw as Partial<NamedTask>[] : []).filter((x): x is NamedTask => isId(x?.task) && typeof x.title === 'string' && !!x.title.trim()).slice(0, 4).map(({ task, title }) => ({ task, title }));
+  return tasks.length ? { tasks } : {};
+}
+export function backOf(raw: unknown): { back?: TaskBack } {
+  const b = raw as Partial<Record<string, unknown>> | null | undefined;
+  if (!b || !isId(b.task) || !Number.isSafeInteger(b.turn)) return {};
+  const { task } = b, turn = b.turn as number;
+  if (b.kind === 'result' && Number.isSafeInteger(b.outcome)) return { back: { task, turn, kind: 'result', outcome: b.outcome as number } };
+  if (b.kind !== 'question' || typeof b.question !== 'string' || !Array.isArray(b.choices) || b.choices.length > 4 || !b.choices.every((c) => typeof c === 'string')) return {};
+  return { back: { task, turn, kind: 'question', question: b.question, choices: b.choices as string[], answer: typeof b.answer === 'string' ? b.answer : null } };
+}
+/** One card for each question and each outcome of a task, however often the page gets it. */
+export const backKey = (b: TaskBack): string => `${b.task} ${b.kind === 'question' ? b.question : b.outcome}`;
+export function onceEach<T>(lines: readonly T[], backIn: (line: T) => TaskBack | undefined): T[] {
+  const seen = new Set<string>();
+  return lines.filter((l) => { const back = backIn(l), key = back && backKey(back); if (!key) return true; if (seen.has(key)) return false; seen.add(key); return true; });
+}
+
+/** Why something didn't work. `lost`: nobody knows whether it arrived. */
+export type TaskWhy = 'lost' | 'moved_on' | 'gone' | 'too_large' | 'too_many' | 'wrong' | 'locked';
+export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop' | 'opened';
+/** One write that is under way. It keeps its id until the door has said what became of it. */
+export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost' }
+export interface TasksState {
+  /** Her door has tasks at all. */
+  on: boolean;
+  list: { rows: TaskRow[]; attention: Attention; number: number; older: string | null; /** When it was so, on the server's clock. */ at: number } | null;
+  /** The last look got no answer: what is here is the last that was known. */
+  lost: boolean;
+  loadingOlder: boolean;
+  tasks: Record<string, { it: Task | null; how: 'loading' | 'here' | 'gone' | 'lost'; loadingOlder: boolean }>;
+  tries: TaskTry[];
+  /** His unsent words: `''` for a new task, else by the task. */
+  drafts: Record<string, string>;
+  /** What became of the last thing he did, by the same names. */
+  why: Record<string, TaskWhy>;
+}
+export interface TasksDeps {
+  /** Throws something with a `code`. */
+  ask: <T>(method: 'GET' | 'POST', path: string, body?: unknown) => Promise<T>;
+  /** The talk that is open, and the way to a message in it. */
+  talk: { open: () => string | null; goTo: (line: string) => void };
+  /** Asks how she is; what it says of tasks comes back through `told`. */
+  look: () => Promise<void>;
+  uuid: () => string; now: () => number; clock: () => number;
+  /** Tells the shell what the bar and the menu may know: whether her door has tasks, and the one count. Null: this account is gone from here. */
+  shell?: (said: { on: boolean; count: number | null } | null) => void;
+  later: (fn: () => void, ms: number) => () => void; visible: () => boolean; locked: () => void;
+}
+
+const LOOK_MS = 4000;
+/** After these nobody knows whether it arrived: the same write goes out again. */
+const UNKNOWN = new Set(['lost', 'away', 'door_failed', 'update']);
+const WAITS = [1500, 4000, 10_000, 30_000];
+/** A press of long ago would stop or start something he has forgotten about. His own words wait longer. */
+const PRESS_MS = 60_000, WORDS_MS = 600_000;
+const KEY = 'noevia.v2.novieTasks.';
+const START: TasksState = { on: false, list: null, lost: false, loadingOlder: false, tasks: {}, tries: [], drafts: {}, why: {} };
+const codeOf = (e: unknown): string => { const code = (e as { code?: unknown } | null)?.code; return typeof code === 'string' ? code : 'lost'; };
+const WHY: Record<string, TaskWhy> = { moved_on: 'moved_on', not_found: 'gone', too_large: 'too_large', too_many: 'too_many', locked: 'locked' };
+const without = <T>(all: Record<string, T>, name: string): Record<string, T> => { const { [name]: _, ...rest } = all; return rest; };
+
+type RawEntry = Omit<TaskEntry, 'files' | 'made'> & { files?: unknown };
+type RawTask = Omit<Task, 'files' | 'record'> & { files?: unknown; record: RawEntry[]; event?: unknown; repeated?: unknown };
+const EVENTS = new Set<unknown>(['started', 'stopped', 'done', 'declined', 'rested', 'retried'] satisfies TaskEvent[]);
+/** The server has checked every field; here only files get the names and kinds the page knows. */
+function taskOf(raw: RawTask): Task {
+  const { event: _, repeated: __, files, record, ...rest } = raw;
+  return {
+    ...rest, files: madeOf(files, 20).made ?? [],
+    record: record.map(({ files: under, ...e }) => {
+      const list = Array.isArray(under) ? under as { name?: unknown; made?: unknown }[] : [], names = list.filter((f) => f?.made === undefined && typeof f?.name === 'string').map((f) => f.name as string);
+      // Her door says an event by its word; the server puts that into `event`.
+      return { ...e, ...(e.kind === 'event' && !e.event ? { event: EVENTS.has(e.text) ? e.text as TaskEvent : 'unknown' as const } : {}), ...madeOf(under), ...(names.length ? { files: names } : {}) };
+    }),
+  };
+}
+
+export class NovieTasksStore {
+  private state: TasksState;
+  private readonly listeners = new Set<() => void>();
+  private closed = false;
+  /** The newest number her door has said, and the one asking for the list that counts. */
+  private told: number | null = null;
+  private turn = 0;
+  /** The number for which the list is being asked right now: every look would otherwise start again. */
+  private loading: number | null = null;
+  private readonly turns = new Map<string, number>();
+  private watching = 0;
+  private readonly open = new Map<string, number>();
+  private stopLooking: (() => void) | null = null;
+  private readonly waits = new Map<string, () => void>();
+
+  constructor(readonly userId: string, private readonly deps: TasksDeps) { this.state = { ...START, ...this.kept() }; }
+
+  subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  snapshot = (): TasksState => this.state;
+  private set(next: Partial<TasksState>): void { this.state = { ...this.state, ...next }; this.tellShell(); for (const fn of [...this.listeners]) fn(); }
+
+  /** Her door has tasks, as it said last: a lock takes the number away, and not their place. Null: it hasn't said yet, and then the shell is told nothing. */
+  private had: boolean | null = null;
+  private shellHas = '';
+  private tellShell(): void {
+    if (this.closed || this.had === null) return;
+    const { on, lost, list } = this.state, said = { on: on || this.had, count: on && !lost ? countOf(list?.attention) : null }, now = JSON.stringify(said);
+    if (now !== this.shellHas) { this.shellHas = now; this.deps.shell?.(said); }
+  }
+
+  // ── His own part: unsent words, and what is under way ─────────────────────────────────────
+
+  private kept(): Pick<TasksState, 'drafts' | 'tries'> {
+    try {
+      const { drafts, tries } = JSON.parse(safeSession.getItem(KEY + this.userId) || '{}') as Partial<TasksState>;
+      const words = Object.fromEntries(Object.entries(drafts ?? {}).filter(([k, v]) => (k === '' || ID.test(k)) && typeof v === 'string'));
+      return { drafts: words, tries: (Array.isArray(tries) ? tries : []).filter((x) => typeof x?.write === 'string' && typeof x.act === 'string' && !!x.body) };
+    } catch { return { drafts: {}, tries: [] }; }
+  }
+  private keep(): void {
+    const { drafts, tries } = this.state;
+    if (!Object.keys(drafts).length && !tries.length) safeSession.removeItem(KEY + this.userId); else safeSession.setItem(KEY + this.userId, JSON.stringify({ drafts, tries }));
+  }
+  type(task: string, words: string): void { this.set({ drafts: words ? { ...this.state.drafts, [task]: words } : without(this.state.drafts, task), why: without(this.state.why, task) }); this.keep(); }
+
+  // ── What her door says ────────────────────────────────────────────────────────────────────
+
+  /** With every look at her: her door's number for all of them. Not there: a door without tasks, and then nothing of them is anywhere. */
+  tell(number: unknown): void {
+    if (this.closed) return;
+    this.had = Number.isSafeInteger(number);
+    if (!this.had) { this.told = null; if (!this.state.on) this.tellShell(); else { this.turn += 1; this.set({ on: false, list: null, lost: false, tasks: {} }); } return; }
+    const first = !this.state.on;
+    this.told = number as number;
+    if (first) { this.set({ on: true }); for (const it of this.state.tries) void this.go(it); }
+    if ((this.state.lost || this.state.list?.number !== this.told) && this.loading !== this.told) void this.load();
+  }
+  /** Her page or her door can't be reached: what is here is old from now on. */
+  unreachable(): void { if (this.state.on && !this.state.lost) this.set({ lost: true }); }
+
+  async load(): Promise<void> {
+    const mine = this.turn += 1;
+    this.loading = this.told;
+    try {
+      const { tasks: rows, attention, number, older } = await this.deps.ask<{ tasks: TaskRow[]; attention: Attention; number: number; older: string | null }>('GET', '/tasks');
+      if (this.closed || mine !== this.turn) return;
+      this.set({ list: { rows, attention, number, older, at: this.deps.clock() }, lost: false });
+      for (const id of this.open.keys()) if (!this.isFresh(id)) void this.read(id);
+    } catch (e) { if (!this.closed && mine === this.turn) this.failed(codeOf(e)); } finally { if (mine === this.turn) this.loading = null; }
+  }
+  private failed(code: string): void { if (code === 'locked') this.deps.locked(); else this.set({ lost: true }); }
+  /** What is here of this task is as new as its row. */
+  private isFresh(id: string): boolean {
+    const row = this.state.list?.rows.find((r) => r.task === id), one = this.state.tasks[id];
+    return one?.how === 'here' && !!row && !!one.it && one.it.updated === row.updated && one.it.state === row.state && one.it.outcome === row.outcome && one.it.opened === row.opened && row.state !== 'working';
+  }
+
+  async loadOlder(): Promise<void> {
+    const { list, loadingOlder } = this.state, turn = this.turn;
+    if (!list?.older || loadingOlder) return;
+    this.set({ loadingOlder: true });
+    try {
+      const more = await this.deps.ask<{ tasks: TaskRow[]; older: string | null }>('GET', `/tasks?before=${encodeURIComponent(list.older)}`);
+      // Only behind the very list it was asked for.
+      if (!this.closed && turn === this.turn) { const there = new Set(list.rows.map((r) => r.task)); this.set({ list: { ...list, rows: [...list.rows, ...more.tasks.filter((r) => !there.has(r.task))], older: more.older } }); }
+    } catch (e) { if (!this.closed && codeOf(e) === 'locked') this.deps.locked(); } finally { if (!this.closed) this.set({ loadingOlder: false }); }
+  }
+
+  /** One task, whole. */
+  async read(id: string): Promise<void> {
+    if (!ID.test(id)) { this.set({ tasks: { ...this.state.tasks, [id]: { it: null, how: 'gone', loadingOlder: false } } }); return; }
+    const mine = (this.turns.get(id) ?? 0) + 1;
+    this.turns.set(id, mine);
+    const was = this.state.tasks[id];
+    if (!was) this.set({ tasks: { ...this.state.tasks, [id]: { it: null, how: 'loading', loadingOlder: false } } });
+    try {
+      const it = taskOf(await this.deps.ask<RawTask>('GET', `/task?task=${id}`));
+      if (!this.closed && this.turns.get(id) === mine) this.put(it);
+    } catch (e) {
+      if (this.closed || this.turns.get(id) !== mine) return;
+      const code = codeOf(e);
+      if (code === 'locked') { this.deps.locked(); return; }
+      this.set({ tasks: { ...this.state.tasks, [id]: { it: code === 'not_found' ? null : this.state.tasks[id]?.it ?? null, how: code === 'not_found' ? 'gone' : 'lost', loadingOlder: false } } });
+    }
+  }
+  /** The door's word on one task. Earlier lines that he has fetched stay in front of it while they join. */
+  private put(it: Task): void {
+    const was = this.state.tasks[it.task]?.it, first = it.record[0]?.entry, joins = was && first ? was.record.findIndex((e) => e.entry === first) : -1;
+    const whole = was && joins > 0 ? { ...it, record: [...was.record.slice(0, joins), ...it.record], older: was.older } : it;
+    const { list } = this.state;
+    this.set({
+      tasks: { ...this.state.tasks, [it.task]: { it: whole, how: 'here', loadingOlder: false } },
+      ...(list ? { list: { ...list, rows: list.rows.map((r) => (r.task === it.task ? rowOf(it) : r)) } } : {}),
+    });
+  }
+  async readOlder(id: string): Promise<void> {
+    const one = this.state.tasks[id];
+    if (!one?.it?.older || one.loadingOlder) return;
+    const { older } = one.it, loading = (loadingOlder: boolean) => { const now = this.state.tasks[id]; if (now) this.set({ tasks: { ...this.state.tasks, [id]: { ...now, loadingOlder } } }); };
+    loading(true);
+    try {
+      const more = taskOf(await this.deps.ask<RawTask>('GET', `/task?task=${id}&before=${encodeURIComponent(older)}`)), now = this.state.tasks[id];
+      if (!this.closed && now?.it?.older === older) this.set({ tasks: { ...this.state.tasks, [id]: { ...now, it: { ...now.it, record: [...more.record, ...now.it.record], older: more.older } } } });
+    } catch (e) { if (!this.closed && codeOf(e) === 'locked') this.deps.locked(); } finally { if (!this.closed) loading(false); }
+  }
+
+  /** He looks at the list, or at one task: it is kept as new as her door says, also while she answers him in the talk. */
+  watch(id?: string): () => void {
+    this.watching += 1;
+    if (id) { this.open.set(id, (this.open.get(id) ?? 0) + 1); void this.read(id); }
+    if (this.watching === 1) this.lookOn();
+    void this.deps.look();
+    return () => {
+      this.watching -= 1;
+      if (id) { const n = (this.open.get(id) ?? 1) - 1; if (n) this.open.set(id, n); else this.open.delete(id); }
+      if (!this.watching) { this.stopLooking?.(); this.stopLooking = null; }
+    };
+  }
+  private lookOn(): void {
+    this.stopLooking = this.deps.later(() => {
+      if (this.closed || !this.watching) return;
+      void (this.deps.visible() ? this.deps.look() : Promise.resolve()).finally(() => { if (this.watching && !this.closed) this.lookOn(); });
+    }, LOOK_MS);
+  }
+
+  // ── What he does ──────────────────────────────────────────────────────────────────────────
+
+  /** Whether this is under way already: a second press is the same press. */
+  busy(act: TaskAct, task: string | null = null): boolean { return this.state.tries.some((x) => x.act === act && x.task === task && x.how === 'going'); }
+  add(text: string, chat: string | null): void { this.words('add', null, text, chat ? { chat } : {}); }
+  reply(task: string, text: string): void { this.words('reply', task, text); }
+  /** By a button: `choice` is its place among them. In his words: `text`. */
+  answer(task: string, question: string, said: { choice: number } | { text: string }): void { if ('text' in said) this.words('answer', task, said.text, { question }); else this.begin('answer', task, { question, choice: said.choice }); }
+  retry(task: string): void { this.begin('retry', task, {}); }
+  done(task: string): void { this.begin('done', task, {}); }
+  stop(task: string): void { this.begin('stop', task, {}); }
+  /** A result or a failure stood before him. Once for each, and never while the page is hidden. */
+  opened(task: string, outcome: number): void {
+    const it = this.state.tasks[task]?.it;
+    if (!it || outcome <= it.opened || outcome > it.outcome || !this.deps.visible() || this.state.tries.some((x) => x.act === 'opened' && x.task === task)) return;
+    this.begin('opened', task, { outcome });
+  }
+  private words(act: TaskAct, task: string | null, text: string, more: Record<string, unknown> = {}): void {
+    if (!text.trim() || this.busy(act, task)) return;
+    this.set({ drafts: without(this.state.drafts, task ?? '') });
+    this.begin(act, task, { ...more, text });
+  }
+  private begin(act: TaskAct, task: string | null, fields: Record<string, unknown>): void {
+    if (this.closed || this.busy(act, task)) return;
+    // The id is made and kept before the first try: whatever happens to that, the next one is the same write.
+    const it: TaskTry = { write: this.deps.uuid(), act, task, body: { ...(task ? { task } : {}), ...fields }, at: this.deps.now(), how: 'going' };
+    this.set({ tries: [...this.state.tries.filter((x) => !(x.act === act && x.task === task)), it], why: without(this.state.why, task ?? '') });
+    this.keep();
+    void this.go(it);
+  }
+  /** The same write once more, after nobody could say what became of it. */
+  again(write: string): void {
+    const it = this.state.tries.find((x) => x.write === write);
+    if (!it) return;
+    const fresh = { ...it, at: this.deps.now(), how: 'going' as const };
+    this.swap(fresh);
+    void this.go(fresh);
+  }
+  /** He leaves it. If it did arrive, it shows by itself. */
+  drop(write: string): void { this.waits.get(write)?.(); this.waits.delete(write); this.set({ tries: this.state.tries.filter((x) => x.write !== write) }); this.keep(); }
+  private swap(it: TaskTry): void { this.set({ tries: this.state.tries.map((x) => (x.write === it.write ? it : x)) }); this.keep(); }
+
+  private async go(it: TaskTry, tried = 0): Promise<void> {
+    const there = () => !this.closed && this.state.tries.some((x) => x.write === it.write);
+    const { write, act, task, body } = it, name = task ?? '', long = typeof body.text === 'string' ? WORDS_MS : PRESS_MS;
+    if (it.how === 'lost' || !there()) return;
+    if (this.deps.now() - it.at > long) { this.swap({ ...it, how: 'lost' }); return; }
+    try {
+      const said = await this.deps.ask<RawTask | { stopping: true }>('POST', '/task', { act, write, ...body });
+      if (!there()) return;
+      this.drop(write);
+      if ('task' in said) { this.turns.set(said.task, (this.turns.get(said.task) ?? 0) + 1); this.put(taskOf(said)); }
+      void this.load();
+    } catch (e) {
+      if (!there()) return;
+      const code = codeOf(e);
+      if (UNKNOWN.has(code)) { this.waits.set(write, this.deps.later(() => { this.waits.delete(write); void this.go(it, tried + 1); }, WAITS[Math.min(tried, WAITS.length - 1)]!)); return; }
+      this.drop(write);
+      // It did not count. His words are his again, in front of anything he has typed since.
+      const { text } = body, since = this.state.drafts[name];
+      if (act !== 'opened') this.set({ why: { ...this.state.why, [name]: WHY[code] ?? 'wrong' } });
+      if (typeof text === 'string') { this.set({ drafts: { ...this.state.drafts, [name]: since ? `${text}\n\n${since}` : text } }); this.keep(); }
+      if (code === 'locked') { this.deps.locked(); return; }
+      void this.load();
+      if (task) void this.read(task);
+    }
+  }
+
+  /** The way back to the message a task began with, when that is in the talk that is open. Another talk isn't opened for it: that would change it on every device. */
+  wayBack(id: string): (() => void) | null {
+    const from = this.state.tasks[id]?.it?.from, line = from?.message;
+    return line && from?.chat === this.deps.talk.open() ? () => { this.deps.talk.goTo(line); goPath('agents'); } : null;
+  }
+
+  /** A lock: nothing her door has said stays. His own unsent words do, as in the talk. */
+  clear(): void {
+    this.turn += 1;
+    this.loading = null;
+    this.told = null;
+    for (const id of this.turns.keys()) this.turns.set(id, this.turns.get(id)! + 1);
+    for (const stop of this.waits.values()) stop();
+    this.waits.clear();
+    this.set({ ...START, drafts: this.state.drafts, tries: this.state.tries });
+  }
+  /** Another account, a sign-out: his words go, too. */
+  close(): void { this.clear(); this.closed = true; this.stopLooking?.(); this.stopLooking = null; safeSession.removeItem(KEY + this.userId); this.set(START); this.deps.shell?.(null); }
+}
+/** A whole task as its row in the list. */
+const rowOf = ({ promise: _a, steps: _b, record: _c, files: _d, older: _e, settled: _f, ...row }: Task): TaskRow => row;
+
+let active: NovieTasksStore | null = null;
+const readers = new Set<() => void>();
+/** The one of the talk that is open in this tab, for the head of a task's page. */
+export function setActiveTasks(store: NovieTasksStore | null): void { if (active !== store) { active = store; for (const fn of [...readers]) fn(); } }
+const NONE = () => () => undefined;
+export const useTasksOf = (store: NovieTasksStore): TasksState => useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+export function useNovieTasks(): { store: NovieTasksStore | null; state: TasksState } {
+  const store = useSyncExternalStore((fn) => { readers.add(fn); return () => { readers.delete(fn); }; }, () => active, () => null);
+  return { store, state: useSyncExternalStore(store?.subscribe ?? NONE, store?.snapshot ?? (() => START), () => START) };
+}

@@ -16,10 +16,10 @@ const UNDER = 10;
 const LARGEST = 5 * 1024 * 1024;
 
 /** Only what the page can use, with a name that hides and turns nothing. An older door names none, and then there is no field. */
-export function madeOf(raw: unknown): { made?: Made[] } {
+export function madeOf(raw: unknown, most = UNDER): { made?: Made[] } {
   const made: Made[] = [];
   for (const x of Array.isArray(raw) ? raw as Partial<Made>[] : []) {
-    if (typeof x?.made !== 'string' || !/^[\w-]{1,64}$/.test(x.made) || typeof x.name !== 'string' || !Number.isSafeInteger(x.size) || x.size! < 0 || made.length === UNDER || made.some((m) => m.made === x.made)) continue;
+    if (typeof x?.made !== 'string' || !/^[\w-]{1,64}$/.test(x.made) || typeof x.name !== 'string' || !Number.isSafeInteger(x.size) || x.size! < 0 || made.length === most || made.some((m) => m.made === x.made)) continue;
     made.push({ made: x.made, name: cleanFileName(x.name), type: typeof x.type === 'string' && Object.hasOwn(LOOKS, x.type) ? x.type : 'application/octet-stream', size: x.size! });
   }
   return made.length ? { made } : {};

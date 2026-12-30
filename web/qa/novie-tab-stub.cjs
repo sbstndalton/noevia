@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, other_text: 409, moved_on: 409, need_passkey: 403, code_needed: 403 };
 /** What the stub's account signs in to Noevia with (v2-stub-server.cjs): the front refuses it for Novie. */
 const NOEVIAS = 'qa-v2-password';
 
@@ -226,6 +226,26 @@ module.exports = (on, port, hears = false) => {
       if (!validThingSnapshot(rest)) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
       if (event === 'changed') { said(409, { changed: true, ...told(rest) }); return; }
       said(200, told(rest));
+      return;
+    }
+    // Her tasks. The front (tasks.rs) writes each field anew; the made-up door's are the same ones, so here they only pass.
+    if (route === 'GET /tasks') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'tasks', pass, ...(query.get('before') ? { before: query.get('before') } : {}) }), last = lines.at(-1);
+      if (last.event === 'error') { refuse(last); return; }
+      const { event: _, ...totals } = lines.find((l) => l.event === 'tasks');
+      said(200, { tasks: lines.filter((l) => l.event === 'task').map(({ event, ...t }) => t), ...totals });
+      return;
+    }
+    if (route === 'GET /task') {
+      if (!pass) { locked(); return; }
+      await one({ do: 'task', pass, task: query.get('task'), ...(query.get('before') ? { before: query.get('before') } : {}) }, (t) => said(200, t));
+      return;
+    }
+    if (route === 'POST /task') {
+      const { act, ...fields } = b;
+      if (!pass && act !== 'stop') { locked(); return; }
+      await one({ do: `task-${act}`, ...(pass ? { pass } : {}), ...fields }, (t) => said(200, t.task ? t : { stopping: true }));
       return;
     }
     if (route === 'POST /approval') {

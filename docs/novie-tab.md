@@ -52,6 +52,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 | `POST /seen` | He has seen what she wrote first, up to this `mark` |
+| `GET /tasks?before=`, `GET /task?task=&before=` | Every task as a row, with the one count; one task whole |
+| `POST /task` | One thing he does with a task: `add`, `reply`, `answer`, `retry`, `done`, `stop`, `opened` |
 | `POST /key` | A further device: `can`, `make`, `ask`, `wait`, `drop` on the new one, `begin`, `answer`, `refuse`, `noted` on one that opens her |
 | `POST /password` | Her password: `can`, `open` on a locked page; `set`, `remove` on one a passkey has opened |
 | `POST /sessions` | What is open: `list`, `close`, `close_all`, `seen`, `not_me` |
@@ -265,6 +267,30 @@ comes from the page in a header, because her door gives only the bytes here and 
 The name decides nothing. When her door's word and what the server found in the bytes don't agree, the file can only be saved. `not_found` means that the
 file is gone: her door keeps the newest ones, and an older message goes on naming those it no longer has. An older door has no `made`, and then there are no cards.
 
+## Tasks
+
+What she works on that he can come back to (section 27 of her door's format; `novie_tab/tasks.rs`,
+`web/src/v2/data/novie-tasks.ts`, `web/src/v2/surfaces/NovieTasks.tsx`). Her door has them only together with her program
+for them. Without that `status` has no `tasks`, and nothing of them is anywhere on the page.
+
+- **Her door works out everything:** the state, the order inside a group, the count, what he may do. The page adds
+  nothing and keeps nothing of it. Of its own it keeps his unsent words and a write that is under way, in the
+  browser's session storage, until her door has said what became of it.
+- **One count** (`countOf`): what `attention` says, added up. Locked, out of reach or with a door without tasks there is
+  no number, never a 0.
+- **Each write counts once.** The page makes its id before the first try and sends the same one again after a broken line
+  or a reload. After a minute (his own words: ten) it stops trying by itself and says that nobody knows.
+- **Stop works without an unlock.** The server then tells the page that it stops, and no field of the task, whatever the
+  door says.
+- **An answer to a task is never an "Allow".** It has its own route and its own card, and shares nothing with
+  `/approval`: no challenge, no touch.
+- **A question or a result comes back into the talk** only by the door's own field `back`, never by the words of a
+  message, and once for each question and each result.
+- **A result counts as opened** when it stood before him on the task's own page, from its beginning to its end. In the
+  talk, in the list or on a hidden page it does not.
+- Files she made for a task go through `GET /made` like all of hers.
+- After a lock nothing of a task is left on the page.
+
 ## What is kept
 
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
@@ -347,4 +373,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. Her tasks are in `made-up-tasks.cjs` beside it. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

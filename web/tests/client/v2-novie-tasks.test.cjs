@@ -1,0 +1,267 @@
+'use strict';
+// Tasks on Novie's page (src/v2/data/novie-tasks.ts, surfaces/NovieTasks.tsx) against the made-up door of the server's own tests: what her door says is what stands there, each thing he
+// does counts once, and nothing is said that nobody knows. The tests named C1 to C6 hold the page's side of Security's conditions for that section. No network, made-up words only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const path = require('node:path');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { makeDoor, signed } = require(path.join(__dirname, '..', '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
+const STATUS = { bad_request: 400, locked: 423 };
+const TITLE = 'Frost plan for the balcony';
+
+/** Her door behind a server that only passes on. `line.cut` breaks the line: `before` nothing arrives, `after` her door has it and the answer is lost. */
+function madeUp({ withTasks = true } = {}) {
+  const door = makeDoor({ stepMs: 1 }), line = { cut: null }, posts = [], timers = [];
+  door.set({ withTasks });
+  const ask = (fields) => new Promise((done) => { const lines = []; door.handle(JSON.stringify({ v: 1, id: crypto.randomUUID(), ...fields }), (l) => lines.push(JSON.parse(l)), () => done(lines)); });
+  let pass = null;
+  const open = async () => {
+    const [c] = await ask({ do: 'unlock', step: 'begin' }), challenge = signed('unlock', Buffer.from(c.options.challenge, 'base64url')).toString('base64url');
+    const [u] = await ask({ do: 'unlock', step: 'answer', challenge_id: c.challenge_id, credential: door.key.touch({ ...c.options, challenge }, door.origins[0]) });
+    pass = u.pass;
+  };
+  const visible = { now: true };
+  const deps = {
+    fetch: async (url, init = {}) => {
+      const [p, query = ''] = url.replace('/api/novie-tab', '').split('?'), q = Object.fromEntries(new URLSearchParams(query)), b = init.body ? JSON.parse(init.body) : {}, mine = pass ? { pass } : {};
+      if (init.method === 'POST') posts.push({ p, b });
+      const say = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { date: new Date().toUTCString() } });
+      if (line.cut === 'before') throw new Error('offline');
+      const answer = async (fields, good) => { const lines = await ask(fields), last = lines.at(-1); if (line.cut === 'after') throw new Error('offline'); return last.event === 'error' ? say(last, STATUS[last.code] ?? 409) : good(lines.slice(0, -1)); };
+      const bare = ({ v, id, n, event, ...x }) => x;
+      if (p === '/status') return answer({ do: 'status', ...mine }, ([s]) => say(bare(s)));
+      if (p === '/history') return answer({ do: 'history', ...mine, limit: 50, ...(q.before ? { before: q.before } : {}) }, (all) => say({ messages: all.filter((l) => l.event === 'message').map(bare), older: all.find((l) => l.event === 'page').older }));
+      if (p === '/tasks') return answer({ do: 'tasks', ...mine, ...q }, (all) => say({ tasks: all.filter((l) => l.event === 'task').map(bare), ...bare(all.at(-1)) }));
+      if (p === '/task' && init.method !== 'POST') return answer({ do: 'task', ...mine, ...q }, ([t]) => say(bare(t)));
+      if (p === '/task') { const { act, ...rest } = b; return answer({ do: `task-${act}`, ...mine, ...rest }, ([t]) => say(t.event === 'stopping' ? { stopping: true } : bare(t))); }
+      if (p === '/seen') return answer({ do: 'seen', ...mine, ...b }, ([s]) => say(bare(s)));
+      return say({ event: 'error', code: 'not_found' }, 409);
+    },
+    touch: async () => ({ id: 'k' }), uuid: () => crypto.randomUUID(), tab: () => 't1', now: () => Date.now(), visible: () => visible.now, opening: { take: () => false, still: () => false },
+    later: (fn, ms) => { const it = { fn, ms }; timers.push(it); return () => { const i = timers.indexOf(it); if (i >= 0) timers.splice(i, 1); }; },
+  };
+  const told = []; deps.shell = (said) => told.push(said);
+  const hers = (...all) => door.set({ hers: all });
+  /** Lets what waits for a while happen now. */
+  const later = async () => { for (const it of timers.splice(0)) it.fn(); await tick(30); };
+  return { told, door, line, posts, deps, open, hers, later, visible, tasks: () => door.tasks(), writes: (act) => posts.filter((x) => x.p === '/task' && x.b.act === act).map((x) => x.b), forget: () => { pass = null; } };
+}
+async function hersTab(d, m, user = 'u1') {
+  const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = new NovieTab(user, m.deps);
+  await tab.open(); await tick(20);
+  return tab;
+}
+const settle = async (d, n = 40) => { await d.act(async () => { await tick(n); }); };
+async function show(d, m, part, props = {}, tab = null) {
+  const its = tab ?? await hersTab(d, m), all = await d.ssr('/src/v2/surfaces/NovieTasks.tsx');
+  await d.mount(d.React.createElement(all[part], { tab: its, ...props })); await settle(d);
+  return its;
+}
+const press = async (d, el) => { await d.click(el); await settle(d); };
+/** One task of every kind. */
+const every = (m) => {
+  const start = (title, whose, more = {}) => ({ do: 'start', title, whose, ...more });
+  m.hers(start('Name the folders', 'her', { line: 'Twelve folders so far' }), start('Water plan', 'him'), start('Old photos', 'both'), start('Book list', 'him'), start('Paper boats', 'her'), start('Shelf', 'him'), start('Radio', 'him'), start(TITLE, 'both'),
+    { do: 'runs', task: 'Name the folders' }, { do: 'asks', task: TITLE, question: `Which one first?\n${'It is a long question. '.repeat(12)}Really?` }, { do: 'result', task: 'Old photos', text: 'Forty of them are sorted.' }, { do: 'fails', task: 'Book list', reason: 'The list didn’t open.' },
+    { do: 'declines', task: 'Paper boats', reason: 'Not this week.' }, { do: 'done', task: 'Shelf', closing: 'The shelf stands.' }, { do: 'rests', task: 'Radio' });
+};
+
+test('the list: her door\'s states in their groups, whose each is, the whole of a question, and one count that is nobody\'s but the door\'s', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); every(m); m.door.set({ outside: 2 });
+    const tab = await show(d, m, 'NovieTasks'), { countOf } = await d.ssr('/src/v2/data/novie-tasks.ts');
+    const names = () => d.qa('[data-task-group]').map((g) => [g.dataset.taskGroup, g.querySelectorAll('[data-task]').length]);
+    assert.deepEqual(names(), [['needs_you', 1], ['ready', 1], ['failed', 1], ['working', 1], ['waiting', 1], ['resting', 0], ['done', 0]], 'the last two are folded, and a group with nothing in it is not there');
+    const row = (title) => d.qa('[data-task]').find((r) => r.textContent.includes(title));
+    assert.match(row(TITLE).querySelector('.nk-next').textContent, /Really\?$/); assert.ok(row(TITLE).querySelector('.nk-next').hasAttribute('data-whole'), 'a question is never cut');
+    assert.match(row(TITLE).textContent, /Together/); assert.match(row('Name the folders').textContent, /Novie’s · Working for 0\smin/); assert.match(row('Water plan').textContent, /Yours/);
+    assert.match(row('Book list').textContent, /The list didn’t open\./);
+    assert.equal(row('Water plan').querySelector('.nk-next'), null, 'she hasn\'t said where she is, so nothing is made up');
+    // Two questions elsewhere, one here, a result and a failure he hasn't opened.
+    assert.equal(countOf(tab.tasks.snapshot().list.attention), 5);
+    await press(d, d.q('[data-task-group=resting] button[aria-expanded=false]')); assert.deepEqual(d.qa('[data-task-group=resting] [data-task]').map((r) => r.dataset.state).sort(), ['declined', 'resting']);
+    assert.match(row('Paper boats').textContent, /Not this week\..*Novie said no/s);
+    await press(d, d.q('[data-task-group=done] button')); assert.match(row('Shelf').textContent, /The shelf stands\./);
+    await d.setValue(d.q('[data-task-search]'), 'photos sorted'); await settle(d); assert.deepEqual(d.qa('[data-task]').length, 0); await d.setValue(d.q('[data-task-search]'), 'shelf stands'); await settle(d);
+    assert.deepEqual(d.qa('[data-task] .nk-title').map((x) => x.textContent), ['Shelf'], 'it looks through all a row says');
+  });
+});
+
+test('lies: nothing "works" that doesn\'t run, out of reach there is no clock and no number, and an older door has no tasks anywhere', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: 'Water plan', whose: 'him' }, { do: 'runs', task: 'Water plan' });
+    const tab = await show(d, m, 'NovieTasks'), row = () => d.q('[data-task]');
+    assert.ok(row().querySelector('[data-turns]'));
+    // He writes in the talk: her round stops, and its step begins again later. The place is taken, and nobody says by what.
+    m.door.tasks(); m.door.set({ restart: true }); await d.act(async () => { await m.later(); }); await settle(d);
+    assert.equal(row().dataset.state, 'waiting'); assert.equal(row().querySelector('[data-turns]'), null); assert.match(row().textContent, /This step starts again/); assert.doesNotMatch(row().textContent, /Working/);
+    m.hers({ do: 'runs', task: 'Water plan' }); await d.act(async () => { await m.later(); }); await settle(d); assert.ok(row().querySelector('[data-turns]'));
+    m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d);
+    assert.match(d.q('[data-task-lost]').textContent, /Out of reach right now\. This is how it was at/); assert.equal(row().querySelector('[data-turns]'), null, 'nothing turns'); assert.doesNotMatch(row().textContent, /\d\smin/, 'no clock');
+    assert.deepEqual(m.told.at(-1), { on: true, count: null }, 'no number, and never a 0');
+    m.line.cut = null; await d.act(async () => { await tab.open(); await tick(30); }); assert.deepEqual(m.told.at(-1), { on: true, count: 0 });
+    m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); assert.deepEqual(m.told.at(-1), { on: true, count: null }, 'locked: their place stays, the number goes'); await m.open(); await d.act(async () => { await tab.open(); await tick(30); });
+    m.door.set({ withTasks: false }); await d.act(async () => { await tab.open(); await tick(30); }); assert.deepEqual(m.told.at(-1), { on: false, count: null }); assert.equal(tab.tasks.snapshot().list, null);
+    tab.close(); assert.equal(m.told.at(-1), null, 'a sign-out leaves nothing');
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(), tab = await hersTab(d, m); assert.equal(tab.snapshot().at, 'locked'); assert.deepEqual(m.told, [], 'locked from the start, nobody knows, and nothing is told'); tab.close(); });
+  await withDom(server, {}, async (d) => { const m = madeUp({ withTasks: false }); await m.open(); await show(d, m, 'NovieTasks'); assert.equal(d.q('.nk'), null); assert.equal(m.door.heard.some((h) => h.do.startsWith('task')), false, 'it isn\'t asked for them'); });
+});
+
+test('each thing he does counts once: over a broken line, and over a reload with the same id', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); let tab = await show(d, m, 'NovieTasks');
+    const box = () => d.q('[data-task-box=new] textarea'), say = async (words) => { await d.setValue(box(), words); await press(d, d.q('[data-task-send]')); };
+    m.line.cut = 'after'; await say('Will it freeze?');
+    assert.match(d.q('[data-task-going]').textContent, /Sending/); assert.equal(box().value, ''); assert.equal(m.tasks().length, 1, 'her door has it, and the page doesn\'t know');
+    await press(d, d.q('[data-task-send]')); assert.equal(m.writes('add').length, 1, 'a second press is the same press');
+    const kept = JSON.parse(d.w.sessionStorage.getItem('noevia.v2.novieTasks.u1')); assert.equal(kept.tries[0].write, m.writes('add')[0].write, 'the id is there before anything came back');
+    assert.deepEqual(Object.keys(kept).sort(), ['drafts', 'tries'], 'and nothing else of tasks is kept in the browser');
+    m.line.cut = null; tab.tasks.clear(); // as a reload: a new page, with what the browser has
+    tab = await hersTab(d, m); await d.act(async () => { await tick(40); });
+    const ids = m.writes('add').map((b) => b.write); assert.ok(ids.length >= 2); assert.equal(new Set(ids).size, 1); assert.equal(m.tasks().length, 1); assert.equal(tab.tasks.snapshot().tries.length, 0); assert.equal(d.w.sessionStorage.getItem('noevia.v2.novieTasks.u1'), null);
+    assert.equal(tab.tasks.snapshot().list.rows.length, 1);
+  });
+});
+
+test('a write nobody can answer for is said, tried again with the same id, or left; one that is refused gives him his words back', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); let now = Date.now(); m.deps.now = () => now;
+    const tab = await show(d, m, 'NovieTasks');
+    m.line.cut = 'before'; await d.setValue(d.q('[data-task-box] textarea'), 'Buy soil'); await press(d, d.q('[data-task-send]'));
+    now += 700_000; await d.act(async () => { await m.later(); });
+    assert.match(d.q('[data-task-box]').textContent, /isn’t clear whether that arrived/); assert.equal(m.writes('add').length, 1, 'not for ever');
+    m.line.cut = null; await press(d, d.q('[data-task-again]')); assert.equal(new Set(m.writes('add').map((b) => b.write)).size, 1); assert.equal(m.tasks().length, 1); assert.equal(d.q('[data-task-again]'), null);
+    m.door.set({ fail: 'too_many' }); await d.act(async () => { tab.tasks.add('One more', null); await tick(30); });
+    assert.equal(d.q('[data-task-box] textarea').value, 'One more'); assert.match(d.q('[data-task-why]').textContent, /50 tasks are open/);
+  });
+});
+
+test('one task: what he gets, the step she is at, the others folded, and only the buttons her door gives', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both', promise: 'A plan for the cold nights.', steps: ['Look up the nights', 'Ask', 'Write the plan'], line: 'Looking up' }, { do: 'runs', task: TITLE }, { do: 'step', task: TITLE, detail: 'Two nights' }, { do: 'runs', task: TITLE });
+    const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTask', { id }), has = (n) => !!d.q(`[data-task-${n}]`);
+    assert.equal(d.q('h1').textContent, TITLE); assert.notEqual(d.w.document.activeElement, d.q('h1'), 'a page that opens by itself takes no focus'); assert.match(d.q('[data-task-stands]').textContent, /Working for 0\smins? · Together/); assert.match(d.q('.nk-promise').textContent, /cold nights/);
+    assert.equal(d.q('[data-step=now]').textContent, 'Ask'); assert.deepEqual(d.qa('.nk-fold button').map((b) => b.textContent), ['1 step done', '1 more step']); assert.ok(d.q('.nk-steps ol[hidden]'));
+    assert.deepEqual([has('stop'), has('done'), has('retry')], [true, true, false]);
+    m.door.set({ slowStop: true }); await press(d, d.q('[data-task-stop]'));
+    assert.match(d.q('[data-task-stands]').textContent, /Stopping…/); assert.equal(has('stop'), false); assert.equal(d.q('[data-novie-task]').dataset.state, 'working', 'it is not stopped before her round has ended');
+    m.hers({ do: 'stopped', task: id }); await d.act(async () => { await m.later(); }); await settle(d); assert.equal(d.q('[data-novie-task]').dataset.state, 'stopped'); assert.match(d.q('[data-task-stands]').textContent, /Stopped/);
+    m.hers({ do: 'fails', task: id }); await d.act(async () => { await tab.tasks.load(); await tick(30); }); assert.equal(has('retry'), true); await press(d, d.q('[data-task-retry]')); assert.equal(d.q('[data-novie-task]').dataset.state, 'waiting'); assert.equal(has('retry'), false);
+    m.door.set({ falsely: { task: { state: 'dreaming' } } }); // the server says `unknown` to such a word, and gives no buttons
+    m.door.set({ falsely: { task: { state: 'unknown', can: { reply: false, stop: false, retry: false, done: false } } } }); await d.act(async () => { await tab.tasks.read(id); await tick(20); });
+    assert.deepEqual([has('stop'), has('done'), has('retry'), has('box')], [false, false, false, false]); assert.match(d.q('[data-task-stands]').textContent, /doesn’t know how it stands/);
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(); await m.open(); await show(d, m, 'NovieTask', { id: 'k_0000000000' }); assert.match(d.q('[role=alert]').textContent, /isn’t there any more/); });
+});
+
+test('C2: an answer to a task is an answer: never the way of an "Allow", with nothing of it, and on two devices the first one counts', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'asks', task: TITLE, question: 'May I clear the folder?', choices: ['Allow once', 'No'] });
+    const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTask', { id }), other = await hersTab(d, m, 'u2');
+    assert.equal(d.qa('[data-novie-ask], [data-approve]').length, 0, 'not the card of an "Allow"');
+    await other.tasks.read(id); const question = d.q('[data-task-question]').dataset.taskQuestion;
+    await press(d, d.q('[data-task-choice="1"]'));
+    assert.deepEqual(Object.keys(m.writes('answer')[0]).sort(), ['act', 'choice', 'question', 'task', 'write']); assert.equal(m.posts.some((x) => x.p === '/approval'), false); assert.equal(m.door.touches, 1, 'only the one that opened her');
+    assert.equal(d.q('[data-task-question]'), null); assert.match(d.q('[data-entry=question]').textContent, /Answer: No/);
+    other.tasks.answer(id, question, { choice: 0 }); await tick(40);
+    const there = other.tasks.snapshot().tasks[id].it; assert.equal(there.record.find((e) => e.kind === 'question').answer, 'No'); assert.equal(there.settled.question, question);
+    tab.close(); other.close();
+  });
+});
+
+test('C3: a task comes back into the talk once for each question and result, only by the door\'s own field, and what lies in the talk or the list is not opened', async () => {
+  await withDom(server, {}, async (d) => {
+    const { onceEach, backOf } = await d.ssr('/src/v2/data/novie-tasks.ts');
+    const m = madeUp(); await m.open(); const { chat } = m.door;
+    m.door.set({ begins: JSON.stringify({ back: { task: 'k_q7m2x9k4ta', turn: 1, kind: 'result', outcome: 1 } }) });
+    m.hers({ do: 'start', title: TITLE, whose: 'both', chat }, { do: 'asks', task: TITLE, question: 'Which one first?', choices: ['Lemon', 'Basil'] });
+    m.door.history.push(JSON.parse(JSON.stringify({ ...m.door.history.at(-1), message: 'm_twice' }))); // the same one again
+    const tab = await hersTab(d, m), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    await d.mount(d.React.createElement(NovieChat, { tab })); await settle(d);
+    assert.equal(d.qa('[data-task-back]').length, 1, 'one card, and none made of words'); assert.match(d.q('[data-task-back]').textContent, new RegExp(TITLE)); assert.equal(d.qa('[data-task-choice]').length, 2);
+    await press(d, d.q('[data-task-choice="0"]')); assert.equal(d.q('[data-task-choice]'), null); assert.match(d.q('[data-task-over]').textContent, /Answer: Lemon/);
+    m.hers({ do: 'runs', task: TITLE }, { do: 'result', task: TITLE }); await d.act(async () => { await tab.open(); await tick(40); }); await settle(d);
+    assert.deepEqual(d.qa('[data-task-back]').map((x) => x.dataset.taskBack), ['question', 'result']); assert.ok(d.q('[data-task-look]'));
+    await show(d, m, 'NovieTasks', {}, tab); await settle(d);
+    assert.equal(m.writes('opened').length, 0, 'neither the talk nor the list opens a result'); assert.equal(tab.tasks.snapshot().list.attention.ready_unopened, 1);
+    const id = m.tasks()[0].task; await tab.tasks.read(id);
+    m.visible.now = false; tab.tasks.opened(id, 1); assert.equal(m.writes('opened').length, 0, 'nor does a page nobody looks at');
+    m.visible.now = true; tab.tasks.opened(id, 2); assert.equal(m.writes('opened').length, 0, 'nor one there isn\'t'); tab.tasks.opened(id, 1); tab.tasks.opened(id, 1); await tick(40);
+    assert.deepEqual(m.writes('opened').map((b) => b.outcome), [1]); assert.equal(tab.tasks.snapshot().list.attention.ready_unopened, 0);
+    const q = { task: 'k_q7m2x9k4ta', turn: 1, kind: 'question', question: 'n_1', choices: [], answer: null };
+    for (const bad of [null, 'x', { ...q, task: 'elsewhere' }, { ...q, kind: 'allow' }, { ...q, choices: ['a', 'b', 'c', 'd', 'e'] }, { ...q, kind: 'result' }]) assert.deepEqual(backOf(bad), {});
+    assert.equal(onceEach([q, { ...q, turn: 2 }, { ...q, question: 'n_2' }], (x) => backOf(x).back).length, 2, 'two questions of one turn are two cards');
+    tab.close();
+  });
+});
+
+test('C1 C6: a lock forgets everything her door has said of tasks; his own unsent words stay, and a sign-out takes those too', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); every(m); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTasks');
+    await tab.tasks.read(id); await d.setValue(d.q('[data-task-box] textarea'), 'half a thought'); await settle(d);
+    m.forget(); await d.act(async () => { await tab.open(); await tick(30); });
+    const s = tab.tasks.snapshot(); assert.deepEqual([s.on, s.list, s.tasks, s.drafts], [false, null, {}, { '': 'half a thought' }]); assert.equal(d.q('.nk'), null);
+    for (const all of [d.w.sessionStorage, d.w.localStorage]) assert.equal(JSON.stringify({ ...all }).includes('Frost'), false);
+    tab.close(); assert.equal(d.w.sessionStorage.getItem('noevia.v2.novieTasks.u1'), null); assert.deepEqual(tab.tasks.snapshot().drafts, {});
+  });
+});
+
+test('C4: what she made for a task are the same cards as under her messages, and nothing is fetched before a press', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'result', task: TITLE, files: [{ name: 'page.html', data: '<h1 style="color:red">x</h1>' }, { name: 'plan.md', data: '# x' }] });
+    const fetched = [], { fetch } = m.deps; m.deps.fetch = async (url, init) => { if (url.includes('/made')) fetched.push(url); return fetch(url, init); };
+    await show(d, m, 'NovieTask', { id: m.tasks()[0].task });
+    assert.deepEqual([...new Set(d.qa('[data-novie-made-file]').map((c) => c.dataset.novieMadeFile))], ['text/html', 'text/markdown']); assert.equal(fetched.length, 0); assert.equal(d.q('h1[style], iframe, .nk img'), null);
+  });
+});
+
+test('C4: a picture of a task is only an id: nothing draws or fetches it by itself, and a drawing that calls itself a PNG is never drawn', async () => {
+  const evil = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.__bad=1"><script>window.__bad=1</script></svg>';
+  for (const [part, props] of [['NovieTasks', () => ({})], ['NovieTask', (id) => ({ id })]]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'result', task: TITLE, files: [{ name: 'lemon.png', data: evil }] });
+    const id = m.tasks()[0].task, fetched = [], { fetch } = m.deps;
+    // Her door says PNG of it, and the server has looked at the bytes (made.rs): it is text.
+    m.door.set({ falsely: { task: { picture: 'a_0000000001' }, whole: part === 'NovieTask' ? { files: [{ made: 'a_0000000001', name: 'lemon.png', type: 'image/png', size: evil.length }] } : {} } });
+    m.deps.fetch = async (url, init) => { if (!url.includes('/made')) return fetch(url, init); fetched.push(url); return new Response(evil, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }); };
+    await show(d, m, part, props(id));
+    const drawn = () => [d.q('.nk img, .nk iframe, .nk object, .nk embed, .nk [style*="url("]'), d.w.document.querySelector('svg[onload]'), d.w.__bad];
+    assert.deepEqual([fetched.length, ...drawn()], [0, null, null, undefined], part);
+    if (part === 'NovieTasks') return;
+    await press(d, d.qa('[data-novie-made-file] .nt-made-look').at(-1)); const open = await d.waitFor(() => d.q('[data-novie-made-open=here]'), { what: 'the file' });
+    assert.match(open.textContent, /can’t be shown here/); assert.equal(open.querySelector('img, iframe'), null); assert.deepEqual(drawn(), [null, null, undefined]);
+  });
+});
+
+test('the page in today\'s look: the talk is not under it, locked it is her lock, and the way back leads to the message, also one that isn\'t loaded', async () => {
+  await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
+    const m = madeUp(); await m.open(); const { chat } = m.door;
+    for (let i = 0; i < 130; i += 1) m.door.history.push({ message: `m_${i}`, at: new Date(Date.now() - (200 - i) * 60_000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `line ${i}`, cut: false, pictures: 0 });
+    m.hers({ do: 'start', title: TITLE, whose: 'both', chat, message: 'm_3' }, { do: 'start', title: 'Elsewhere', whose: 'him', chat: 't_other', message: 'm_1' }, { do: 'start', title: 'Gone', whose: 'him', chat, message: 'm_nowhere' });
+    const { OurTasks } = await d.ssr('/src/v2/surfaces/NovieTasks.tsx'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx'), tab = await hersTab(d, m), E = d.React.createElement;
+    const id = (title) => m.tasks().find((x) => x.title === title).task, shell = { isMobile: true, isTablet: false, inspectorOpen: false, setInspectorOpen() {} };
+    const page = async (which) => { await d.mount(E(ShellContext.Provider, { value: shell }, which === 'talk' ? E(NovieChat, { key: 'talk', tab }) : E(OurTasks, { key: 'tasks', tab, id: which, closed: E('p', { 'data-lock': '' }) }))); await settle(d); };
+    await page(); assert.ok(d.q('[data-novie-tasks]')); assert.equal(d.qa('[data-novie-tab], [data-novie-ask], [data-line]').length, 0, 'nothing of the talk is drawn');
+    await page(id(TITLE)); assert.equal(d.qa('[data-novie-tab], [data-line]').length, 0); assert.ok(d.q('[data-task-from]'));
+    await press(d, d.q('.back-btn')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
+    assert.equal(tab.has('m_3'), false, 'it is further back than what is loaded'); await press(d, d.q('[data-task-from]')); await settle(d, 80);
+    assert.equal(d.w.location.hash, '#/agents'); assert.equal(tab.has('m_3'), true); await page('talk'); assert.equal(d.w.document.activeElement.dataset.line, 'm_3'); assert.equal(tab.wanted, null);
+    await page(id('Elsewhere')); assert.equal(d.q('[data-task-from]'), null, 'another talk is not opened for it: that would change it on every device');
+    await page(id('Gone')); await press(d, d.q('[data-task-from]')); await settle(d, 80); await page('talk'); assert.match(d.q('[data-novie-not-there]').textContent, /can’t be found in this talk/);
+    m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); await page(id(TITLE)); assert.ok(d.q('[data-lock]')); assert.equal(d.q('.nk'), null);
+    tab.close();
+  });
+});
+
+test('nine languages have all the words, and the sentence with a time keeps its place for it', async () => {
+  const fs = require('node:fs'), dir = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n', 'novie'), read = (l) => Object.fromEntries([...fs.readFileSync(path.join(dir, `${l}.ts`), 'utf8').matchAll(/^ {2}"(novie\.task\.[^"]+)": "(.*)",$/gm)].map((x) => [x[1], x[2]]));
+  const base = read('en-GB'), holes = (s) => (s.match(/\{\w+\}/g) ?? []).sort().join();
+  assert.ok(Object.keys(base).length > 60);
+  for (const l of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) { const its = read(l); assert.deepEqual(Object.keys(its).sort(), Object.keys(base).sort(), l); for (const k of Object.keys(base)) { assert.equal(holes(its[k]), holes(base[k]), `${l} ${k}`); assert.doesNotMatch(its[k], /—/); } }
+});

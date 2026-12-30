@@ -32,4 +32,57 @@
   --look-button-under: .25rem;
   --radius-look-button: var(--radius-lg);
   --radius-look-button-alone: var(--radius-full);
+
+  /* Tasks: the list, one task, and what a task leaves in the talk (surfaces/NovieTasks.tsx) */
+  --look-task-held: var(--tone-2);
+  --look-task-over: var(--tone-2);
+  --look-task-question: color-mix(in oklab, var(--warning) 11%, var(--bg));
+  --look-task-runs: conic-gradient(var(--accent) 0 62%, color-mix(in oklab, var(--accent) 26%, var(--bg)) 0);
+  --look-task-wide: calc(var(--prose-max) + 2rem);
+  --look-task-his-wide: 88%;
+  --look-task-letters-head: 1.5rem;
+  --look-task-letters-title: 1.0625rem;
+  --look-task-letters-next: .9375rem;
+  --look-task-letters-group: .875rem;
+  --look-task-letters-small: .8125rem;
+  /* Under 16 px an iPhone enlarges the page when he writes. */
+  --look-task-letters-box: max(1rem, 16px);
+  --look-task-weight: 500;
+  --look-task-weight-head: 600;
+  --look-task-line: 1.4;
+  --look-task-line-head: 1.25;
+  --look-task-tight: -.018em;
+  --look-task-gap-groups: 1.25rem;
+  --look-task-gap-page: .75rem;
+  --look-task-gap-sign: .75rem;
+  --look-task-gap-acts: .625rem;
+  --look-task-gap-stands: .375rem;
+  --look-task-gap-word: .25rem;
+  --look-task-gap-lines: .125rem;
+  --look-task-pad-page: .75rem 1rem 1.5rem;
+  --look-task-pad-page-narrow: .75rem .75rem 1.5rem;
+  --look-task-pad-group: 0 .25rem .25rem;
+  --look-task-pad-row: .625rem .25rem;
+  --look-task-pad-step: .375rem;
+  --look-task-step-in: 1.75rem;
+  --look-task-pad-search: 1rem;
+  --look-task-pad-his: .75rem 1rem;
+  --look-task-pad-question: 1.125rem;
+  --look-task-pad-foot: .25rem .75rem calc(.75rem + var(--bar-bottom, 0px));
+  --look-task-pad-box: .25rem;
+  --look-task-pad-words: .625rem .5rem .625rem .875rem;
+  --look-task-box-high: 12rem;
+  --look-task-sign: 1.25rem;
+  --look-task-sign-down: .0625rem;
+  --look-task-sign-letters: .8125rem;
+  --look-task-sign-weight: 700;
+  --look-task-dot: .4375rem;
+  --look-task-turn: 1.6s;
+  --look-task-round: rotate(1turn);
+  --look-task-unfolded: rotate(90deg);
+  --radius-look-task-row: var(--radius-md);
+  --radius-look-task-search: var(--radius-lg);
+  --radius-look-task-his: var(--radius-lg);
+  --radius-look-task-question: var(--radius-lg);
+  --radius-look-task-box: var(--radius-xl);
 }

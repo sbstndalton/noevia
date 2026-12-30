@@ -20,6 +20,7 @@ pub mod hear;
 mod key;
 pub mod made;
 mod password;
+pub mod tasks;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -543,6 +544,15 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             things::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
         ("POST", "/thing") => ("thing", things::set(&settings, pass, body).await),
+        ("GET", "/tasks") => (
+            "tasks",
+            tasks::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/task") => (
+            "task",
+            tasks::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("POST", "/task") => ("task", tasks::act(&settings, pass, body).await),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/drop") => ("drop", drop_files(&settings, pass, body).await),
@@ -624,6 +634,8 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
+            | Code::OtherText
+            | Code::MovedOn
             | Code::KeysFull => StatusCode::CONFLICT,
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Code::Unfinished | Code::FileBroken => StatusCode::CONFLICT,
@@ -729,6 +741,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         chat,
         things,
         whose,
+        tasks,
         files,
         once_touch,
         approval,
@@ -763,6 +776,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         state.insert("with".into(), json!(with));
         state.insert("session".into(), json!(session));
         state.insert("signins".into(), json!(signins));
+    }
+    // A door without them says nothing, and then nothing about tasks is offered.
+    if let (Some(tasks), Some(state)) = (tasks, state.as_object_mut()) {
+        state.insert("tasks".into(), json!(tasks));
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
@@ -821,6 +838,8 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 things,
                 made,
                 began,
+                tasks,
+                back,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
@@ -831,6 +850,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                         m.insert("things".into(), json!(things));
                     }
                     made::tell(made.as_ref(), &mut m);
+                    tasks::tell(tasks.as_ref(), back.as_ref(), &mut m);
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
