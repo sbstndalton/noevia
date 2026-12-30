@@ -9,8 +9,7 @@ export interface NavTasks {
   /** How many wait for his answer. Null: locked, out of reach, or not known. Then no number is shown. */
   count: number | null;
 }
-/** Her tasks, and one of them (`#/agents/our-tasks/<id>`; `#/agents/tasks` is the older agents' list). */
-export const TASKS_SUB = 'our-tasks';
+export { TASKS_SUB } from './nav-list';
 const HAS = 'hasTasks.';
 let told: NavTasks | null = null;
 const readers = new Set<() => void>();

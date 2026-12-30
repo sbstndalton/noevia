@@ -56,6 +56,18 @@ test('"deleted" is said of the last one only: not beside one that is half delete
   });
 });
 
+test('in the new front too: a message by its menu, the day by its button under it, one question for each', async () => {
+  const start = (dom) => { const m = dom.w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); dom.w.document.head.append(m); };
+  await diary(two(), async (t) => {
+    await t.waitFor(() => t.bubbles().length === 2 && t.q('[data-diary-under] [data-delete-day]'), { what: 'the day' }); assert.equal(t.q('[data-day-menu]'), null);
+    await askMessage(t, 1); await yes(t); await t.waitFor(() => t.q('[data-deleted=message]')); assert.deepEqual(t.bubbles(), ['second words']);
+    await t.click(t.q('[data-diary-under] [data-delete-day]')); await t.waitFor(() => win(t)); assert.match(words(t), /Delete this day\?/); assert.equal(asked(t).length, 1, 'nothing happens before he says yes');
+    await yes(t); await t.waitFor(() => t.q('[data-deleted=day]')); assert.deepEqual([t.bubbles(), t.q('[data-delete-day]')], [[], null]);
+    assert.deepEqual(asked(t).map((r) => !!r.wholeDay), [false, true]); await t.waitFor(() => t.w.document.activeElement === t.q('[data-diary-heading]'), { what: 'the focus on the day' });
+  }, { start });
+  await diary(two({ canDelete: false }), async (t) => { await t.waitFor(() => t.bubbles().length === 2); await t.settle(200); assert.equal(t.q('[data-delete-day]'), null, 'a server that can’t is not asked'); }, { start });
+});
+
 test('Keep it: nothing is asked of the server', async () => {
   await diary(two(), async (t) => { await opened(t, 2); await askMessage(t, 1); await t.click([...win(t).querySelectorAll('button')].find((b) => b.textContent === 'Keep it')); await t.waitFor(() => !win(t)); assert.deepEqual([asked(t), t.bubbles().length], [[], 2]); });
 });

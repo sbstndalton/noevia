@@ -31,6 +31,9 @@ import { DiaryWaiting } from './DiaryWaiting';
 import { useTalkSwitch } from '../data/diary-talk-switch';
 import { unsentDiaryWords } from '../../shared/diary-unsent';
 import { DiaryOnThisDay } from './DiaryOnThisDay';
+import { front } from '../front';
+import { DiaryTop, type DiaryPlace } from '../next/diary/DiaryTop';
+import { DiaryUnder } from '../next/diary/DiaryUnder';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
 import '../i18n/diary';
@@ -98,6 +101,12 @@ export function DiarySurface() {
   // Two addresses now live in Settings: where the Diary is kept and, for a Diary in the person's own storage, the apps that have access.
   const moved = sub === 'storage' ? 'Integrations' : sub === 'sharing' && hideSharing ? 'Devices' : null;
   const tab = (SECTIONS.includes(sub) && !moved ? sub : 'journal') as Section;
+  // Asked for from the new front's top: the box takes the focus once the month is read and the page is there.
+  const find = useRef(false);
+  useEffect(() => {
+    if (view !== 'list') find.current = false;
+    else if (find.current && tab === 'journal' && searchBox.current) { find.current = false; searchBox.current.focus(); }
+  });
   useEffect(() => {
     if (!moved || held) return;
     // First the plain Diary, so that Back and Close in Settings return here and not to the old address. No clean-up: the change itself re-renders this page,
@@ -242,11 +251,21 @@ export function DiarySurface() {
         </AlertDialog>
   );
 
+  const openList = () => {
+    if (months?.length && !months.some(m => m.id === open)) changeMonth(months[0].id);
+    setView('list');
+  };
+  // The new front (front.ts): the same page with its own top and foot. In today's, both are left out.
+  const topFor = front() === 'next' && ((place: DiaryPlace, day: string) => <DiaryTop place={place} day={day} today={today} talks={talkOn} onDay={selectDay} onBack={() => setView('talk')}
+    onCalendar={() => { changeMonth(day.slice(0, 7)); setRestore(day === today ? null : day); setView('calendar'); }}
+    onList={openList} onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
+
   // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
   if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('diary.reading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} storage={storage} onDeleted={() => setTick((n) => n + 1)} onDay={setTalkDay}
+        top={topFor ? topFor('talk', talkDay) : undefined} under={topFor ? (talk, state, onDeleteDay) => <DiaryUnder key={talkDay} day={talkDay} today={today} talk={talk} state={state} refresh={revision} onPage={openPage} onDay={selectDay} onDeleteDay={onDeleteDay} /> : undefined}
         onNewDay={(now, before) => { setToday(now); setEditing((d) => (d === today ? now : d)); setDay(now); setEvening(before); }} onPage={openPage}
         offers={<><StorageBanner storage={storage} /><ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />{offers}</>}
         onCalendar={() => { changeMonth(talkDay.slice(0, 7)); setRestore(talkDay === today ? null : talkDay); setView('calendar'); }} />
@@ -259,11 +278,11 @@ export function DiarySurface() {
   return (
     <SurfaceLayout title={heading} ownHeading>
       <Column width={tab === 'files' || (tab === 'journal' && view === 'calendar') ? 'page' : 'diary'} className={cn('journal-column flex flex-col gap-6 py-12', tab === 'journal' && view === 'calendar' && 'journal-wide')}>
-        <div className="diary-head"><div className="diary-head-t">
+        {topFor ? topFor(tab === 'journal' ? view : tab, tab === 'journal' && view === 'day' ? editing : today) : <div className="diary-head"><div className="diary-head-t">
           <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark className="size-4" />{tab === 'journal' ? t('diary.privateJournal') : t('diary.title')}</span>
           <h1 className="display h1" data-diary-heading={tab}>{heading}</h1>
           {tab === 'journal' && !talkOn && <p className="diary-priv-line">{t('diary.intro')}</p>}
-        </div></div>
+        </div></div>}
 
         <StorageBanner storage={storage} />
         <ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />
@@ -277,7 +296,7 @@ export function DiarySurface() {
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
-        {talkOn && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
+        {talkOn && !topFor && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
         {view === 'day' && (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {
@@ -293,16 +312,13 @@ export function DiarySurface() {
           </div>
         )}
         {writing}
-        {view !== 'day' && (
+        {!topFor && view !== 'day' && (
           <div className="journal-view" role="group" aria-label={t('diary.entries')}>
             <button type="button" aria-pressed={view === 'calendar'} onClick={() => {
               setRestore(null);
               setView('calendar');
             }}>{t('diary.cal.calendar')}</button>
-            <button type="button" data-journal-list aria-pressed={view === 'list'} onClick={() => {
-              if (months?.length && !months.some(m => m.id === open)) changeMonth(months[0].id);
-              setView('list');
-            }}>{t('diary.cal.list')}</button>
+            <button type="button" data-journal-list aria-pressed={view === 'list'} onClick={openList}>{t('diary.cal.list')}</button>
           </div>
         )}
         {view === 'calendar' && <DiaryCalendar month={open ?? today.slice(0, 7)} today={today} days={days}

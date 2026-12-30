@@ -169,6 +169,53 @@ test('after a reload and on a second device: since when she answers and the step
   });
 });
 
+test('once her hour is over "asleep until" is gone, below and at the top; her door is asked at once, and until it answers nobody says how she is', async () => {
+  const over = (d) => d.act(async () => { await new Promise((r) => { setTimeout(r, 1200); }); }), signs = async (d) => (await d.ssr('/src/v2/data/novie-mood.ts')), top = (d) => d.q('.nt-bar small').textContent.trim();
+  const mood = async (d) => { const { useHer } = await signs(d); let seen; const { createRoot } = require('react-dom/client'), at = d.w.document.createElement('div'), root = createRoot(at); await d.act(async () => { root.render(d.React.createElement(() => { seen = useHer().mood; return null; })); }); await d.act(async () => { root.unmount(); }); return seen; };
+  for (const [began, says, word] of [[false, 'awake', 'Awake'], [false, 'answering', ''], [true, 'answering', 'Answering'], [true, 'asleep', 'Asleep'], [false, 'away', 'Not answering right now']]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m), now = () => d.q('[data-novie-now]')?.textContent ?? null;
+    const late = held(() => status({ novie: says, runs: ['r_1'] })); m.she.answer['/status'] = late.answer;
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, ...(began ? [{ event: 'text', add: 'Let me see. ' }] : []), { event: 'asleep', until: new Date(m.deps.now() + 900).toISOString() }); await tick(); });
+    assert.match(d.text(), /[Uu]ntil \d/); assert.match(top(d), /^Asleep/); assert.equal(await mood(d), 'asleep'); m.asked.length = 0;
+    await over(d); // nothing is heard of her, and the page finds it out by itself
+    const below = began ? 'Still answering. It appears here when she is done.' : 'She has your message';
+    assert.deepEqual(m.asked.map((a) => a.p), ['/status'], 'asked once, over her open line'); assert.equal(now(), below); assert.equal(top(d), '', 'no word yet'); assert.equal(await mood(d), null, 'and her sun is empty'); assert.doesNotMatch(d.text(), /[Uu]ntil \d/);
+    await d.act(async () => { late.go(); await tick(); }); assert.equal(top(d), word); if (says !== 'away') assert.equal(now(), below, 'below nobody guesses'); assert.doesNotMatch(d.text(), /[Uu]ntil \d/);
+    ahead += 120000; await d.act(async () => { m.say({ event: 'text', add: 'Now' }); await tick(); }); ahead += 6000; await over(d); assert.match(now(), /^Answering · 0:0[6-8]$/); assert.equal(top(d), 'Answering');
+  });
+  await withDom(server, {}, async (d) => { // nothing of his is with her; her door doesn't answer, and then says a later hour
+    const m = madeUp(); Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 900).toISOString() }); const { tab } = await page(d, m); assert.match(top(d), /^Asleep until/);
+    m.she.answer['/status'] = () => { throw new TypeError('Failed to fetch'); }; await over(d); assert.equal(top(d), '');
+    m.she.answer['/status'] = () => status({ novie: 'asleep', wakes: new Date(Date.now() + 3600000).toISOString() }); await d.act(async () => { await tab.hourOver(); }); assert.match(top(d), /^Asleep until \d/, 'the new hour');
+  });
+});
+
+test('at the top "Answering" stands only once she has begun; until her first sign there is no word', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), top = () => d.q('.nt-bar small').textContent.trim(), say = (...e) => d.act(async () => { m.say(...e); await tick(); });
+    assert.equal(top(), 'Awake'); await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); }); assert.equal(top(), 'Sending…');
+    await say({ event: 'accepted', run: 'r_1' }); assert.equal(top(), ''); assert.match(d.q('[data-novie-now]').textContent, /^She has your message/);
+    await say({ event: 'text', add: 'Let me see. ' }); assert.equal(top(), 'Answering');
+  });
+});
+
+test('her first sign after her sleep is a question: the sleep is over, and the line says that she waits', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Let me see. ' }, { event: 'asleep', until: new Date(Date.now() + 3600000).toISOString() }, { event: 'approval', ...card() }); await tick(); });
+    assert.equal(tab.snapshot().live.asleepUntil, null); assert.equal(d.q('[data-novie-now]').textContent, 'Waiting for your answer');
+  });
+});
+
+test('a time from before she had begun is no time she answers, also with a door that says less', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); }); ahead += 65000;
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1'], waiting: [], messages: [line('m_1', 'him', 'Hello')] }); await d.act(async () => { m.cut(); await tick(20); await tab.refresh(true); });
+    assert.match(d.q('[data-novie-now]').textContent, /^Still answering\./);
+  });
+});
+
 test('no sign from her is counted from when the message left this page', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m);
@@ -506,6 +553,40 @@ test('after a reload the page shows what waits in his own words, and what she ke
     assert.equal(d.q('[data-novie-take-back]'), null);
     await tab.takeBack('id-2');
     assert.ok(!m.asked.some((a) => a.p === '/stop'));
+  });
+});
+
+test('Stop and her question: from the press on nothing is allowed here, "No" goes on, and he is never stuck', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), said = (m) => m.asked.filter((x) => x.p === '/approval').map((x) => [x.body.step, x.body.choice].join(' '));
+    const start = async (more = {}) => { const m = madeUp(); Object.assign(m.she, { novie: 'answering', runs: ['r_1'], approval: card(), ...more }); const tab = new NovieTab('u1', m.deps); await tab.open(); return { m, tab, halts: () => tab.halts(card0(tab)) }; }, card0 = (tab) => tab.snapshot().card;
+    for (const byTap of [false, true]) { // before any answer to the Stop has come, and after it
+      const { m, tab, halts } = await start(byTap ? { once_touch: false } : {}), stop = held(() => new Response('{"stopping":true}', { status: 200 })); m.she.answer['/stop'] = stop.answer; assert.equal(halts(), false);
+      const going = tab.stop(); assert.equal(halts(), true, 'at once'); await tab.allow(); await tab.allow(true); assert.deepEqual(said(m), []); assert.equal(m.touches.length, 0); stop.go(); await going; await tick(); assert.equal(halts(), true); await tab.allow(); assert.deepEqual(said(m), []);
+      await tab.deny(); assert.deepEqual(said(m), ['answer deny'], '"No" is never off');
+    }
+    { // his passkey is being asked for when he presses Stop
+      const { m, tab } = await start(), finger = held(() => ({ id: 'k' })); m.deps.touch = finger.answer; const yes = tab.allow(); await tick(); assert.deepEqual(said(m), ['begin once']); await tab.stop(); finger.go(); await yes; assert.deepEqual(said(m), ['begin once'], 'the yes goes nowhere'); assert.equal(tab.snapshot().cardBusy, false);
+    }
+    { // refused: she goes on, and so does he
+      const { m, tab, halts } = await start(); m.she.answer['/stop'] = () => refuse('busy', 503); assert.equal(await tab.stop(), false); assert.equal(halts(), false); await tab.allow(); assert.deepEqual(said(m), ['begin once', 'answer once']);
+    }
+    { // nobody knows whether it arrived: off until her door says that she still asks
+      const { m, tab, halts } = await start(); m.she.down = true; assert.equal(await tab.stop(), false); await tick(); assert.equal(halts(), true); await tab.allow(); assert.deepEqual(said(m), []); m.she.down = false; await tab.status(); assert.equal(halts(), false); await tab.allow(); assert.deepEqual(said(m), ['begin once', 'answer once']);
+    }
+    // A yes from before a Stop never goes out after it, whatever became of that Stop: refused here, so that he can allow again at once.
+    for (const at of ['begin', 'passkey', 'tap']) {
+      const { m, tab, halts } = await start(at === 'tap' ? { once_touch: false } : {}), slow = held(at === 'begin' ? () => new Response(JSON.stringify({ challenge_id: 'c_2', options: { for: 'once' } }), { status: 200 }) : at === 'tap' ? () => refuse('need_passkey', 401) : () => ({ id: 'k' }));
+      if (at === 'begin') m.she.answer['/approval begin'] = slow.answer; else if (at === 'tap') m.she.answer['/approval answer'] = slow.answer; else m.deps.touch = slow.answer;
+      const yes = tab.allow(); await tick(); const before = said(m); m.she.answer['/stop'] = () => refuse('busy', 503); await tab.stop(); assert.equal(halts(), false); slow.go(); await yes; await tick(); assert.deepEqual(said(m), before, `${at}: nothing more goes out`); assert.deepEqual(before, [at === 'tap' ? 'answer once' : 'begin once']);
+      if (at === 'begin') assert.equal(m.touches.length, 0, 'and no passkey is asked for'); assert.deepEqual([tab.snapshot().cardBusy, tab.snapshot().cardWhy], [false, null]); m.she.answer = {}; m.deps.touch = async () => ({ id: 'k' }); await tab.allow(); assert.equal(said(m).at(-1), 'answer once', `${at}: a new press counts`);
+    }
+    { // what her door was asked before the Stop came to nothing says nothing about it
+      const { m, tab, halts } = await start(), old = held(() => status({ runs: ['r_1'], novie: 'answering', approval: card0(tab) })); m.she.answer['/status'] = old.answer; const asked = tab.status(); await tick(); m.she.answer = {}; m.she.down = true; await tab.stop(); await tick(); old.go(); await asked; assert.equal(halts(), true); m.she.down = false; await tab.status(); assert.equal(halts(), false);
+    }
+    { // the next question is a new one
+      const { m, tab, halts } = await start(); m.she.down = true; await tab.stop(); m.she.down = false; m.she.approval = card({ request: 'a_2' }); await tab.open(); await tick(); assert.equal(card0(tab).request, 'a_2'); assert.equal(halts(), false);
+    }
   });
 });
 
@@ -3338,7 +3419,7 @@ test('the names: Novie only when the server says so for this account, never from
       d.w.localStorage.setItem('noevia:feature-flags', JSON.stringify({ novieTab: true }));
       (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
       const { SlimMenu } = await d.ssr('/src/v2/shell/SlimMenu.tsx');
-      await d.mount(d.React.createElement(SlimMenu, { modes: ['agent', 'classic'], pending: false, current: 'agent', onPage: true, needsYou: 0, onPick() {} }));
+      await d.mount(d.React.createElement(SlimMenu, { places: ['agent', 'classic'].map((id) => ({ id, lit: id === 'agent' })), current: 'agent', onPage: true, needsYou: 0, onPick() {} }));
       assert.match(d.q('.slim-item').textContent, /^Agents/, 'not before the server has said so');
       say();
       await d.settle();
@@ -3350,14 +3431,18 @@ test('the names: Novie only when the server says so for this account, never from
 test('the shell shows her page only behind the switch, and asks her routes nothing without it', () => {
   const src = (p) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', p), 'utf8');
   const shell = src('shell/AppShell.tsx');
-  assert.match(shell, /const novie = useNovieHome\(\);\n\s*const plain = useSubroute\(\) === '';\n\s*if \(novie\.on && plain\) return <NovieChat \/>;/);
+  assert.match(shell, /const novie = useNovieHome\(\);\n\s*const plain = useSubroute\(\) === '';\n/); assert.match(shell, /\n  if \(novie\.on && plain\) return <NovieChat \/>;/); assert.match(shell, /\n  if \(novie\.on && isNext\(\)\) \{\n[^}]*if \(plain\) return <NextChat \/>;/, 'the new front end asks for the same switch');
   assert.equal(shell.match(/<NovieChat/g).length, 1);
   assert.match(shell, /const NovieChat = lazyNamed\(/, 'its code is not even fetched');
   assert.match(shell, /useNovieAsks\(novie\.on, userId\);/, 'nor is her door asked from another page');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
+  // The moving background knows only the shape of what the page says (its types), and is fetched by her page alone.
+  for (const f of ['lib/dots/steps.ts', 'surfaces/NovieDots.tsx']) assert.match(src(f), /import type \{[^}]*\} from '[^']*data\/novie-tab'/); assert.equal([src('lib/dots/steps.ts'), src('surfaces/NovieDots.tsx')].join().match(/data\/novie-tab/g).length, 2);
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
+  // The pages of the new front end are hers too: they take her tab as it is, and none of them talks to her door by itself.
+  const next = users.filter((f) => f.startsWith('v2/next/')); for (const f of next) assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /api\/novie-tab|\bfetch\(/, f);
+  assert.deepEqual(users.filter((f) => !next.includes(f)), ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-mood.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/lib/dots/steps.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NovieDots.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieTasks.tsx', 'v2/surfaces/NovieWords.tsx', 'v2/surfaces/OurTasks.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
