@@ -33,7 +33,7 @@ const FLOW = Array.from({ length: 12 }, (_, n) => 0.08 + (0.8 * n) / 11);
 export interface Place { top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
 export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
 /** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
-export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, quietTasks = false, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; quietTasks?: boolean; ref: Ref<MovingBackgroundRef> }) {
+export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, calm = false, quietTasks = false, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; /** It hardly moves. */ calm?: boolean; quietTasks?: boolean; ref: Ref<MovingBackgroundRef> }) {
   const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
   const reduced = usePrefersReducedMotion();
   // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
@@ -80,7 +80,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
     return () => { watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.back.remove(); };
   }, [words]);
-  useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.still = still; d.show(typeof picture === 'string' ? PICTURES[picture] : picture); d.go(); }, [reduced, works, still, picture]);
+  useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.show(typeof picture === 'string' ? PICTURES[picture] : picture); d.go(); }, [reduced, works, still, calm, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
   useEffect(() => { if (!made || tasks === undefined) return; made.dots.tasks(tasks, done ?? [], quietTasks); }, [tasks, done, quietTasks]);
   // The strip stands in the page itself: whoever asks how high it is (components/use-seen.ts) finds the strip and not a box around it.

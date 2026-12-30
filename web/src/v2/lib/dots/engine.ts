@@ -29,6 +29,7 @@ export const MOTION = {
   finger: 58, // px around a finger in which dots make way
   rests: 1500, // ms after which a finger that doesn't move is none
   calmFps: 30, // while only the picture moves
+  gentle: 0.3, // how fast a picture moves that is only to be there, and as seldom drawn as the sky
   slow: 24, // fewer than this for four seconds, and the dots are drawn less finely
   skyFps: 15, // while only the sky does
   skyPace: 0.45, // and how fast it turns then
@@ -93,6 +94,8 @@ export class NoeviaDots {
   working = false;
   /** True when nobody can tell the current state: nothing moves, not even orbiting moons or drifting dust. */
   still = false;
+  /** The picture hardly moves: she writes. A device too slow even for that shows it still. */
+  gentle = false; private tired = false;
   reduced: boolean;
   /** Told once when a picture could not be drawn; nothing is drawn after that. */
   broken: (error: unknown) => void = () => undefined;
@@ -372,11 +375,11 @@ export class NoeviaDots {
     this.raf = 0; if (document.hidden || this.away) return;
     if (this.still) { this.words.look(); this.follow(0); this.draw(); this.last = this.hurry = 0; return; }
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
-    const active = !this.reduced && this.working && !!this.picture.move, live = active || (!this.reduced && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
-    if (calm && this.last && gap < 1000 / (live && !active ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
+    const active = !this.reduced && this.working && !!this.picture.move && !(this.gentle && this.tired), live = active || (!this.reduced && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
+    if (calm && this.last && gap < 1000 / (live && (!active || this.gentle) ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    if (active) { this.clock += dt; this.pace(gap); }
+    if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
     this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
@@ -388,7 +391,9 @@ export class NoeviaDots {
     if (gap > 1000) return; // it was away
     this.span += gap; this.shown += 1;
     if (this.span < 4000) return;
-    if (this.points > 2 && this.shown / (this.span / 1000) < MOTION.slow) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
+    const held = this.shown / (this.span / 1000);
+    if (this.gentle) { if (held < MOTION.skyFps * 0.7) this.tired = true; }
+    else if (this.points > 2 && held < MOTION.slow) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
     this.span = this.shown = 0;
   }
   /** Follows the place where the words begin. */

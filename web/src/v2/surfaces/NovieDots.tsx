@@ -9,6 +9,8 @@ import { measure, Words } from '../lib/dots/words';
 
 /** So long a step is shown at least: quick ones don't flicker. */
 const SHOWN_MS = 1200;
+/** So long the last picture goes on when a step is over: the next one mostly comes at once. */
+const BETWEEN_MS = 600;
 /** Room comes back only after so much quiet, never under his finger. */
 const QUIET_MS = 2000;
 /** The talk fades over so many px at its top (tokens.css). */
@@ -24,13 +26,13 @@ function useShown(now: Behind): Behind {
   const [picture, setPicture] = useState(now.picture), since = useRef(performance.now());
   useEffect(() => {
     if (picture === now.picture) return undefined;
-    const turn = () => { since.current = performance.now(); setPicture(now.picture); }, left = SHOWN_MS - (performance.now() - since.current);
+    const turn = () => { since.current = performance.now(); setPicture(now.picture); }, left = Math.max(now.between ? BETWEEN_MS : 0, SHOWN_MS - (performance.now() - since.current));
     if (left <= 0) { turn(); return undefined; }
     const timer = window.setTimeout(turn, left);
     return () => window.clearTimeout(timer);
-  }, [now.picture, picture]);
+  }, [now.picture, now.between, picture]);
   // What has stopped stands still at once, also while its picture is still there.
-  return { picture, works: now.works };
+  return { picture, works: now.works, ...(now.between && now.picture === picture ? { between: true as const } : {}) };
 }
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
@@ -126,5 +128,5 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} asks={asks} words={words} />;
+  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} />;
 }
