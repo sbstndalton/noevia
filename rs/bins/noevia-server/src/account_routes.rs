@@ -409,6 +409,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
+                viewer_may_try_new && app.config.draw_blocks,
+                &request.method,
+                &request.path,
+                crate::draw_blocks::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
                 viewer_may_see_next_page,
                 &request.method,
                 &request.path,

@@ -48,6 +48,7 @@ use tokio::sync::{watch, Semaphore};
 
 /// Strict opt-in env flag (`"1"` = on, unset/`""`/`"0"` = off; anything else refuses startup).
 pub const SWITCH: &str = "NOEVIA_DRAW_BLOCKS";
+pub const FLAG: &str = "drawBlocks";
 /// Exact public HTTP route path.
 pub const PATH: &str = "/api/draw/blocks";
 /// Maximum request body size (16 KiB).
