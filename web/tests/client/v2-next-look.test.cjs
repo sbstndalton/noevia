@@ -71,7 +71,7 @@ test('"ready" has a light of its own, worked out on the layer, and it lies under
   assert.equal(value('html[data-front="next"]', '--nx-state-wash'), null, 'on the root it would keep the root\'s yellow');
   const both = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)', pool = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before, html[data-front="next"] .nx-wash::after';
   assert.match(value(pool, '--nx-state-wash'), /var\(--nx-state-colour\)/); assert.equal(value(pool, 'z-index'), '-1'); assert.equal(value(both.replace('.nx-box-asks)', '.nx-box-asks, .nx-wash)'), 'isolation'), 'isolate');
-  assert.equal(value('html[data-front="next"] :is(.nx-card-ready::before, .nx-wash-ready::after)', '--nx-state-colour'), 'var(--success)');
+  assert.equal(value('html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after', '--nx-state-colour'), 'var(--success)');
 });
 
 test('the row chosen with the arrow keys has the ground of the active place in the menu, and a ring that is 3 to 1 on every preset, dark and light', () => {
@@ -100,4 +100,8 @@ test('the header, the feet of the talks and the field in a message box have no g
   assert.equal(found.length, 1); assert.equal(found[0].parent.params, 'not (forced-colors: active)');
   const has = {}; found[0].each((d) => { assert.ok(d.important, d.prop); has[d.prop] = d.value; });
   assert.deepEqual(has, { 'border-color': 'transparent', background: 'none', 'box-shadow': 'none', '-webkit-backdrop-filter': 'none', 'backdrop-filter': 'none' });
+});
+
+test('no pseudo-element stands inside :is() or :where(): a browser drops such a rule without a word', () => {
+  for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens]]) sheet.walkRules((r) => assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
 });

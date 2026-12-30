@@ -2996,7 +2996,8 @@ html[data-front="next"] .nx-wash::after {
   --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow), transparent), transparent 78%);
   z-index: -1;
 }
-html[data-front="next"] :is(.nx-card-ready::before, .nx-wash-ready::after) { --nx-state-colour: var(--success); }
+/* Written out: a ::before inside :is() is no selector, and the whole rule would be dropped. */
+html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after { --nx-state-colour: var(--success); }
 html[data-front="next"] .nx-wash::after { --nx-glow: 74%; }
 /* Readability halo over dots when glow is off or on light themes. */
 html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-title, .nx-subtitle, .nx-heading, .nx-reply, .nx-prose) {
