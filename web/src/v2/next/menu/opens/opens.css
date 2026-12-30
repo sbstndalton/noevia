@@ -1,4 +1,8 @@
 /* "What opens her" (OpensHer.tsx). Today's parts of it (surfaces/novie-password.css) in the new look; the buttons are in next/chat/locked.css. */
+html[data-front="next"] .nx-opens-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+/* What asks or tells him something stands on the page's own column here. */
+html[data-front="next"] .nx-opens > .nt-new-key { padding-inline: 0; overflow: visible }
+html[data-front="next"] .nx-opens > .nt-new-key > .nt-told { border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge), var(--nx-drop) }
 html[data-front="next"] .nx-opens-says { margin: var(--sp-1) 0 var(--sp-2); color: var(--text-muted); font-size: 0.9375rem; line-height: 1.45; text-wrap: pretty }
 html[data-front="next"] .nx-opens .np-part { margin-top: var(--sp-5); padding: var(--sp-4); border: 0; border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge), var(--nx-drop) }
 html[data-front="next"] .nx-opens .np-part > h3 { font-family: var(--display-font); text-shadow: var(--nx-text-glow) }

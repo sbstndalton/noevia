@@ -74,6 +74,9 @@ async function walk(browser, size) {
     await page.goto(`${base}${OPENS}`); await page.locator('[data-nx-locked] [data-novie-unlock]').waitFor({ timeout: 20000 }); await page.locator('[data-novie-password]').waitFor({ timeout: 10000 });
     check(await page.locator('[data-nx-opens]').count() === 0, `${at}: nothing of the page behind`);
     await looks(his, at, 'locked');
+    const middle = await page.evaluate(() => { const lock = document.querySelector('[data-nx-locked]').getBoundingClientRect(), of = [...document.querySelectorAll('.nx-lock-middle > *')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return { above: Math.round(Math.min(...of.map((r) => r.top)) - lock.top), below: Math.round(lock.bottom - Math.max(...of.map((r) => r.bottom))), scrolls: document.querySelector('[data-nx-locked]').scrollHeight > document.querySelector('[data-nx-locked]').clientHeight + 1 }; });
+    check(middle.scrolls || Math.abs(middle.above - middle.below) <= 48, `${at}: it stands in the middle`, middle);
+    check(await page.locator('[data-novie-unlock]').evaluate((e) => { const r = e.getBoundingClientRect(), lock = e.closest('[data-nx-locked]').getBoundingClientRect(); return r.top >= lock.top && r.bottom <= lock.bottom; }), `${at}: the button is in sight without scrolling`);
     await page.locator('[data-novie-password]').click(); await page.locator('[data-novie-word="open"]').waitFor({ timeout: 5000 }); await looks(his, at, 'locked with the box');
     await page.locator('[data-novie-unlock]').click(); await page.locator('[data-nx-opens]').waitFor({ timeout: 10000 }); await page.locator('[data-novie-session]').nth(1).waitFor({ timeout: 10000 });
     await looks(his, at, 'what opens her');

@@ -11,6 +11,6 @@ export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', 
 export function NextMenuPage({ page }: { page: MenuPage; rest: readonly string[] }) {
   const t = useT();
   const name = t(PAGE_NAME[page]);
-  if (page === 'opens') return <SurfaceLayout title={name}><OpensHer /></SurfaceLayout>;
+  if (page === 'opens') return <SurfaceLayout bare title={name}><OpensHer /></SurfaceLayout>;
   return <SurfaceLayout title={name}><div className="nx-page"><h1 className="nx-title">{name}</h1><p className="nx-not-yet">{t('next.notYet', { what: name })}</p></div></SurfaceLayout>;
 }
