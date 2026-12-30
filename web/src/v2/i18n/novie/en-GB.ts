@@ -127,7 +127,7 @@ export const EN_GB_NOVIE = {
   "novie.log.title": "What she’s doing",
   "novie.log.button": "{title}, {running}",
   "novie.log.answerFirst": "Answer her question first",
-  "novie.log.once": "What’s finished appears here.",
+  "novie.log.once": "What she writes down appears here.",
   "novie.log.kind.heartbeat": "Heartbeat",
   "novie.log.kind.chat": "Chat",
   "novie.log.kind.helper": "Helper",

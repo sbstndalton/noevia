@@ -12,10 +12,11 @@ test.after(async () => { await server.close(); });
 const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString().replace(/\.\d+/, '');
 const id = (n) => `e_${String(n).padStart(10, '0')}`;
-const e = (n, kind, min, more = {}) => ({ entry: id(n), kind, at: ago(min), ...more });
+/** What she does by herself has words of hers, unless a test takes them away (`line: undefined`). */
+const e = (n, kind, min, more = {}) => ({ entry: id(n), kind, at: ago(min), ...(kind === 'chat' ? {} : { line: 'words' }), ...more });
 const over = (_, end = 'done', line) => ({ end, ...(line ? { line } : {}) });
 /** No talk with him runs. */
-const NONE = 0, ONCE = 'What’s finished appears here.';
+const NONE = 0, ONCE = 'What she writes down appears here.';
 const refuse = (code, status) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
 const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
 
@@ -73,14 +74,14 @@ test('a talk with him that runs, and the log below it: her words as text, the ki
   assert.equal(d.q('[data-novie-log-line]').textContent, ONCE);
   assert.equal(d.w.document.activeElement === p.pane().querySelector('h2'), true);
   assert.deepEqual(d.qa('[data-novie-log-now] li').map((r) => r.querySelector('p').textContent.replace(/\s+/g, ' ')), ['Chat: planning **the** <b>beds</b> https://elsewhere.invalidfor 2 min']);
-  assert.deepEqual(p.rows().slice(1), ['Heartbeatdone', 'Helper: comparingstopped', 'Job: Weatherfailed', 'Chatdone']);
+  assert.deepEqual(p.rows().slice(1), ['Heartbeat: wordsdone', 'Helper: comparingstopped', 'Job: Weatherfailed', 'Chatdone']);
   assert.equal(p.pane().querySelectorAll('li b b, li a, li strong').length, 0, 'nothing in her words is read as a page');
   assert.equal(p.pane().querySelector('li bdi').textContent.includes('<b>beds</b>'), true);
 }));
 
 test('a line without an end that isn’t counted doesn’t run; a clock that is ahead says "just started"', () => withDom(server, {}, async (d) => {
   const m = madeUp([e(1, 'chat', -5, { open: true }), e(2, 'job', 60)]), p = await page(d, m); await p.open();
-  assert.deepEqual([d.q('[data-novie-log-line]').textContent, p.rows()], [ONCE, ['Chatjust started', 'Job']]);
+  assert.deepEqual([d.q('[data-novie-log-line]').textContent, p.rows()], [ONCE, ['Chatjust started', 'Job: words']]);
 }));
 
 test('an older door: no button, and nothing is asked', () => withDom(server, {}, async (d) => {
@@ -320,6 +321,19 @@ test('on a computer her question and the log stand beside each other; on a phone
 
 const SIGNED = (id, more = {}) => ({ session: id, with: 'password', here: false, opened: ago(2), last: ago(0), until: ago(-200), name: 'Firefox, Windows', from: 'internet', new: false, ...more });
 const ASKS = () => ({ most: 8, asking: { ask: 'k_1', name: 'Edge', since: ago(0), until: ago(-5) }, list: [{ ask: null, name: null, at: null, noted: true }] });
+
+test('an hour with rounds without words is the same page as a quiet one: no line, no "new", no day of its own, and no other number', () => withDom(server, {}, async (d) => {
+  const quiet = [e(1, 'chat', 3, over()), e(2, 'heartbeat', 9, over()), e(3, 'helper', 60, over()), e(4, 'job', 3000, over())];
+  const mute = [e(11, 'heartbeat', 1, { ...over(), line: undefined }), e(12, 'helper', 5, { ...over(), line: '' }), e(13, 'job', 1500, { ...over(), line: ' \u200d ' })], seen = [];
+  const drawn = (p) => p.pane().outerHTML.replace(/(id|aria-labelledby)="[^"]*"/g, '') + (p.button()?.outerHTML ?? '');
+  for (const rows of [quiet, [mute[0], quiet[0], mute[1], ...quiet.slice(1, 3), mute[2], quiet[3]]]) {
+    const m = madeUp(quiet), p = await page(d, m); await p.open();
+    await d.act(async () => { d.q('.nt-log-list').focus(); await tick(); }); // he reads: whatever is new would be counted
+    m.change(rows); await p.five(); assert.equal(p.rows().length, 4); assert.equal(!!d.q('[data-novie-log-new]'), false);
+    seen.push(drawn(p)); p.tab.close(); await d.mount(null);
+  }
+  assert.equal(seen[1], seen[0]);
+}));
 
 test('opened with the password: her door gives the same log, every line of it, and the page claims nothing else', () => withDom(server, {}, async (d) => {
   const rows = [e(3, 'chat', 1, { open: true, line: 'planning' }), e(2, 'heartbeat', 5, over()), e(1, 'job', 9, over(30, 'failed', 'Weather'))], seen = [];

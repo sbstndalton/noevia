@@ -72,7 +72,7 @@ const id = (n) => `e_${String(n).padStart(10, '0')}`, over = (seconds, end, line
 const WIDE = 'W'.repeat(80), EVIL = '<img src=x onerror="window.__bad=1"> **x** https://elsewhere.invalid/a';
 const DONE = [{ entry: id(20), kind: 'heartbeat', at: ago(30), ...over(40, 'done') }, { entry: id(19), kind: 'helper', at: ago(43), ...over(360, 'done', 'comparing seed prices') }, { entry: id(18), kind: 'job', at: ago(55), ...over(12, 'failed', 'Weather for the garden') },
   { entry: id(17), kind: 'private', at: ago(70), ...over(1500) }, { entry: id(16), kind: 'chat', at: ago(90), ...over(540, 'stopped', EVIL) }, { entry: id(15), kind: 'heartbeat', at: ago(100), ...over(60, 'done', WIDE) },
-  ...Array.from({ length: 90 }, (_, i) => ({ entry: id(1000 - i), kind: i % 3 ? 'heartbeat' : 'chat', at: ago(120 + i * 40), ...over(35 + i, 'done', i % 4 ? undefined : `line ${i} of the garden and its beds`) }))];
+  ...Array.from({ length: 90 }, (_, i) => ({ entry: id(1000 - i), kind: i % 3 ? 'heartbeat' : 'chat', at: ago(120 + i * 40), ...over(35 + i, 'done', i % 5 === 4 ? undefined : i % 4 ? 'watering' : `line ${i} of the garden and its beds`) }))];
 const RUNS = [{ entry: id(31), kind: 'chat', at: ago(2), open: true, line: 'planning the garden beds' }, { entry: id(30), kind: 'job', at: ago(18), open: true }];
 const LOG = () => ({ number: 5, entries: [...RUNS, ...DONE] });
 const GB = 1024 ** 3, ENGINE = (used) => ({ activity: [{ model: 'Model B', state: 'idle', tokensPerSecond: 41.2 }, { model: 'Model A', state: 'busy', tokensPerSecond: null }, { model: 'Model C', state: 'unknown' }], machines: [{ machineId: 'e', kind: 'engine', source: 'agent', devices: [{ id: 'g', kind: 'gpu', name: 'Card', inference: true, memTotalBytes: 32 * GB, memUsedBytes: used }] }] });
@@ -111,7 +111,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   check(await page.locator('[data-novie-log-now] li').count() === 1 && await page.locator(`[data-line="${id(30)}"]`).count() === 0, `${name}: a talk with him runs; what she does by herself stands there only when it is over`);
   const cut = await cutIn(page);
   check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
-  check(await page.locator(`[data-line="${id(17)}"]`).count() === 0 && await page.locator(`[data-line="${id(18)}"]`).count() === 1, `${name}: nothing stands for her private time`);
+  check(await page.locator(`[data-line="${id(17)}"], [data-line="${id(20)}"]`).count() === 0 && await page.locator(`[data-line="${id(18)}"]`).count() === 1, `${name}: nothing stands for her private time, nor for a round without words`);
   const broken = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row small')].filter((x) => x.getBoundingClientRect().height > 24).map((x) => x.textContent)); check(!broken.length, `${name}: a length stays in one piece`, broken.join(' | '));
   const off = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row')].filter((r) => { const p = r.querySelector('p').getBoundingClientRect(), x = r.querySelector('small')?.getBoundingClientRect(); return x?.width && x.left < p.left + 40 && Math.abs(x.left - p.left) > 1; }).length); check(!off, `${name}: a length on a line of its own begins where the words do`, String(off));
   const column = await page.evaluate(() => { const row = document.querySelector('.nt-log-row'), at = document.createRange(); at.selectNodeContents(row.querySelector('time')); return row.querySelector('p').getBoundingClientRect().left - at.getBoundingClientRect().right; }); check(column >= 4 && column <= 24, `${name}: the words stand close to the time`, String(column));
@@ -122,7 +122,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   // What the engine is at is not told here, and not asked for.
   engine(ENGINE(18.4 * GB)); await page.waitForTimeout(2500); check(asked() === 0 && !/Model A|Model B/.test(await page.locator(PANE).innerText()), `${name}: nothing of the engine`, String(asked()));
   // The same hour without her private time, from an older door that tells of it, and from the one that leaves it out and takes lengths away beside it: the same page, drawn to the letter.
-  let n = 0; const at = ago(0), own = DONE.filter((x) => x.kind !== 'private'), hour = [RUNS[1], { entry: id(60), kind: 'private', at: ago(1), open: true }, ...DONE];
+  let n = 0; const at = ago(0), told = (x) => x.kind === 'chat' || !!x.line, own = DONE.filter(told), mute = DONE.filter((x) => x.kind !== 'private'), hour = [RUNS[1], { entry: id(60), kind: 'private', at: ago(1), open: true }, ...DONE.filter((x) => told(x) || x.kind === 'private')];
   const drawn = async (entries, hides) => {
     n += 1; const mark = { entry: id(5000 + n), kind: 'job', at, ...over(1, 'done', `mark ${n}`) };
     await door({ log: { number: 100 + n, entries: [mark, ...entries], hides } }); await again(page); await page.locator(`[data-line="${mark.entry}"]`).waitFor({ timeout: 9000 }); await quiet(page);
@@ -130,13 +130,15 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   };
   const plain = await drawn(own, false), older = await drawn(hour, false), since = await drawn(hour, true);
   check(plain.length > 2000 && plain === older && plain === since, `${name}: an hour with her private time looks like one without`, `${plain.length} ${older.length} ${since.length}`);
+  const silent = await drawn(mute, false), both = await drawn(hour.concat(mute.filter((x) => !told(x))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)), true);
+  check(mute.length > own.length && plain === silent && plain === both, `${name}: and so does an hour with rounds without words`, `${plain.length} ${silent.length} ${both.length}`);
 
   // Untouched, a new line just comes. While he reads, it is counted and nothing moves.
-  await door({ log: { number: 6, entries: [{ entry: id(40), kind: 'heartbeat', at: ago(0), ...over(20, 'done') }, ...RUNS, ...DONE] } }); await again(page); await page.locator(`[data-line="${id(40)}"]`).waitFor({ timeout: 9000 });
+  await door({ log: { number: 6, entries: [{ entry: id(40), kind: 'heartbeat', at: ago(0), ...over(20, 'done', 'a round') }, ...RUNS, ...DONE] } }); await again(page); await page.locator(`[data-line="${id(40)}"]`).waitFor({ timeout: 9000 });
   check(await page.locator('[data-novie-log-new]').count() === 0, `${name}: at the top it just comes`);
   await inPane(page, (el) => { el.scrollTop = 500; }); await quiet(page);
   const first = await inPane(page, (el) => { const v = el.getBoundingClientRect().top; const li = [...el.querySelectorAll('[data-line]')].find((x) => x.getBoundingClientRect().top >= v + 60); return { id: li.dataset.line, top: li.getBoundingClientRect().top }; });
-  await door({ log: { number: 7, entries: [{ entry: id(42), kind: 'job', at: ago(0), ...over(3, 'done', 'a new one') }, { entry: id(41), kind: 'chat', at: ago(0), open: true }, { entry: id(40), kind: 'heartbeat', at: ago(0), ...over(20, 'done') }, ...RUNS, ...DONE] } }); await again(page);
+  await door({ log: { number: 7, entries: [{ entry: id(42), kind: 'job', at: ago(0), ...over(3, 'done', 'a new one') }, { entry: id(41), kind: 'chat', at: ago(0), open: true }, { entry: id(40), kind: 'heartbeat', at: ago(0), ...over(20, 'done', 'a round') }, ...RUNS, ...DONE] } }); await again(page);
   await page.locator('[data-novie-log-new="2"]').waitFor({ timeout: 9000 }); await quiet(page); await shot('new');
   const now = (await rect(page, `[data-line="${first.id}"]`)).top; check(Math.abs(now - first.top) <= 1, `${name}: what he reads stays`, `${first.top} ${now}`);
   if (how.h > 400) { const up = await inReach(page, '[data-novie-log-new]'); check(!up, `${name}: the way up is in reach`, up); }

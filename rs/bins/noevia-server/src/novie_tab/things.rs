@@ -47,6 +47,12 @@ fn is_disallowed_char(c: char) -> bool {
         )
 }
 
+/// Whether there is anything to see in it.
+pub(super) fn visible(v: &str) -> bool {
+    !v.chars()
+        .all(|c| c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe0f}'))
+}
+
 /// A single-line plain string, non-empty, up to `MOST` characters, with no control, line-break, or disallowed invisible signs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -55,10 +61,7 @@ pub struct PlainLine<const MOST: usize>(String);
 impl<const MOST: usize> TryFrom<String> for PlainLine<MOST> {
     type Error = &'static str;
     fn try_from(v: String) -> Result<Self, Self::Error> {
-        let has_visible = !v
-            .chars()
-            .all(|c| c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe0f}'));
-        let good = has_visible
+        let good = visible(&v)
             && v.chars().count() <= MOST
             && !v.chars().any(is_disallowed_char);
         good.then_some(PlainLine(v)).ok_or("bad plain line")

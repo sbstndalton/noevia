@@ -1,6 +1,6 @@
 // Her live log (server: rs/bins/noevia-server/src/novie_tab/log.rs, FORMAT.md section 17): what she does, one line a turn, newest first by when it began, in the order the door gives. A line comes when it is over, so a long round turns up further down, between lines that are here already. `status` carries a number that differs whenever
 // something changed; then what is here is asked for again, from the first line down. Everything is in memory only and gone with the unlock.
-// - Of her private time nothing comes here, not even a number: the server takes it out (log.rs), and with it whatever would have a hole there, like how long something took. A line that turns private is one that her door no longer names, and goes.
+// - Of her private time nothing comes here, not even a number: the server takes it out (log.rs), and with it whatever would have a hole there, like how long something took, and what she did by herself without a word about it. A line that turns private is one that her door no longer names, and goes.
 // - The page never makes a subject itself, and says that a talk with him runs only while her door says so. It never says that she is quiet: she may be at something that isn't told.
 import { useSyncExternalStore } from 'react';
 
@@ -44,7 +44,7 @@ const OPEN_MS = 5000;
 export const MOST_ROWS = 500;
 const START: NovieLogState = { able: false, open: false, running: null, rows: [], older: null, loadingOlder: false, full: false, lost: false, seenAt: null };
 
-const ENTRY = /^e_[a-z0-9]{10}$/, ENDS = new Set<unknown>(['done', 'stopped', 'failed']), KINDS = new Set<unknown>(LOG_KINDS);
+const ENTRY = /^e_[a-z0-9]{10}$/, SAYS = /[^\s\u200d\ufe0f]/, ENDS = new Set<unknown>(['done', 'stopped', 'failed']), KINDS = new Set<unknown>(LOG_KINDS);
 const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 /** The server has checked it; what this page can't use is no answer all the same. */
 export function readLog(raw: unknown): LogPage | null {
@@ -54,7 +54,9 @@ export function readLog(raw: unknown): LogPage | null {
   for (const e of page.entries as Partial<LogEntry>[]) {
     if (typeof e?.entry !== 'string' || !ENTRY.test(e.entry) || seen.has(e.entry) || !KINDS.has(e.kind) || typeof e.at !== 'string' || Number.isNaN(Date.parse(e.at))) return null;
     seen.add(e.entry);
-    entries.push({ entry: e.entry, kind: e.kind!, at: e.at, ...(ENDS.has(e.end) ? { end: e.end } : {}), ...(typeof e.line === 'string' && e.line.trim() ? { line: e.line } : {}) });
+    // Nothing without words of hers but his own talks: the server leaves it out, and if it ever came, it is no line here either.
+    if (e.kind !== 'chat' && !(typeof e.line === 'string' && SAYS.test(e.line))) continue;
+    entries.push({ entry: e.entry, kind: e.kind!, at: e.at, ...(ENDS.has(e.end) ? { end: e.end } : {}), ...(typeof e.line === 'string' && SAYS.test(e.line) ? { line: e.line } : {}) });
   }
   return { running: page.running, entries, older: page.older };
 }

@@ -53,7 +53,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 
 | Route under `/api/novie-tab` | Does |
 |---|---|
-| `GET /log?before=` | Her live log, 100 lines a page: how many talks with him run now, and for each line when, how it ended and her own words, if she wrote any. No line says how long it took, and what she does by herself comes only when it is over. `log` in `status` is another number when what is shown has changed. Nothing here or there tells of her private time: an older door still sends lines about it, a newer one leaves out the lengths beside it, and the answer is the same as without them. The page never says that she is quiet, and shows nothing of the engine: that moves with whatever she does |
+| `GET /log?before=` | Her live log, 100 lines a page: how many talks with him run now, and for each line when, how it ended and her own words, if she wrote any. No line says how long it took, and what she does by herself comes only when it is over and she wrote words for it. `log` in `status` is another number when what is shown has changed. Nothing here or there tells of her private time: an older door still sends lines about it, a newer one leaves out the lengths beside it, and the answer is the same as without them. The page never says that she is quiet, and shows nothing of the engine: that moves with whatever she does |
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |

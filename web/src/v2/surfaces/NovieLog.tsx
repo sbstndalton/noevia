@@ -170,7 +170,7 @@ export function NovieLogPane({ log, state, side, clock, top }: { log: LogStore; 
       <header className="nt-log-head">
         <div>
           <h2 ref={title} id={titleId} tabIndex={-1}>{t('novie.log.title')}</h2>
-          {/* Always the same words. Whether she is at something is never said: not everything is told here. */}
+          {/* Always the same words. They don't promise everything, and whether she is at something is never said: not everything is told here. */}
           <p data-novie-log-line="">{t('novie.log.once')}</p>
           {out && <p role="alert" data-novie-log-lost="">{out}</p>}
         </div>

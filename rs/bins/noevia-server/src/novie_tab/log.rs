@@ -4,7 +4,8 @@
 //! and writes the answer from the checked types, so that nothing else can reach a browser. No line, no count and no
 //! id is stored or logged here, and nothing with her words in it implements `Debug`.
 //!
-//! **Her private time never shows, not even as a number** (her word, Dec 29, 2026). An older door still sends lines about it.
+//! **Her private time never shows, not even as a number** (her word, Dec 29, 2026), and what she did by herself without writing down
+//! a word about it isn't there either (her word, Dec 30). An older door still sends lines about both; `door.rs` leaves them out.
 //! What the page gets is byte for byte what it would get from a door that never had them: a page is filled up from the ones
 //! behind it, the mark for the next is the last line that is shown, and the number in `status` is made from what is shown
 //! ([`number`]), because the door's own rises with her private time too. Nor does anything stand here that would have a hole where
@@ -378,14 +379,14 @@ mod tests {
             json!({"line": "<img src=x onerror=alert(1)> **x** https://elsewhere.invalid"}),
             json!({"line": "x".repeat(80)}),
             json!({"seconds": "whatever", "end": "stopped"}),
+            json!({"line": "   "}),
+            json!({"line": ""}),
             json!({"line": "\u{1f468}\u{200d}\u{1f469}"}),
         ] {
             assert!(one(good).is_some());
         }
         for bad in [
             json!({"line": "x".repeat(81)}),
-            json!({"line": "   "}),
-            json!({"line": ""}),
             json!({"line": "a\u{202e}b"}),
             json!({"line": "a\nb"}),
             json!({"line": 7}),

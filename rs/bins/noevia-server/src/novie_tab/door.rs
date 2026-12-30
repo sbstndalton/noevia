@@ -7,7 +7,7 @@
 
 use super::log::{Change, Doing as Kinds, End, EntryId};
 use super::made;
-use super::things::{By, PlainLine, ThingRefs, ThingRevs};
+use super::things::{self, By, PlainLine, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -291,6 +291,20 @@ where
     T: serde::de::DeserializeOwned,
 {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// Her words on a line of her log. Blank ones are none.
+fn her_words<'de, D>(d: D) -> Result<Option<PlainLine<80>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<Value>::deserialize(d)? {
+        Some(Value::String(words)) if !things::visible(&words) => Ok(None),
+        Some(words) => serde_json::from_value(words)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
 }
 
 /// The same, where "there is none" (null) is something else than "nobody says" (not there, or not readable).
@@ -907,7 +921,8 @@ pub enum Event {
     Running {
         chat: u16,
     },
-    /// A line of her log about her private time, as an older door sends it. Nothing of it is kept, whatever else it says ([`Lines::next`]).
+    /// A line of her log that isn't for him: her private time, as an older door sends it, and what she did by herself without writing down a
+    /// word about it. Nothing of it is kept, whatever else it says ([`Lines::next`]).
     #[serde(skip)]
     Hers,
     /// One line of her live log. While it runs it has no end. How long it took isn't read: the door leaves that out beside her private time.
@@ -917,7 +932,7 @@ pub enum Event {
         at: Time,
         #[serde(default)]
         end: Option<End>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "her_words")]
         line: Option<PlainLine<80>>,
     },
     State {
@@ -1416,12 +1431,27 @@ struct Head {
     event: Option<String>,
     #[serde(default)]
     kind: Option<Value>,
+    #[serde(default)]
+    line: Option<Value>,
 }
 
 impl Head {
     fn hers(&self) -> bool {
         self.event.as_deref() == Some("entry")
-            && self.kind.as_ref().and_then(Value::as_str) == Some("private")
+            && match self.kind.as_ref().and_then(Value::as_str) {
+                Some("private") => true,
+                Some("heartbeat" | "helper" | "job") => !self.has_words(),
+                _ => false,
+            }
+    }
+
+    /// Blank ones are none. Something else than words is looked at, and refused, where the line is read.
+    fn has_words(&self) -> bool {
+        match &self.line {
+            None => false,
+            Some(Value::String(words)) => things::visible(words),
+            Some(_) => true,
+        }
     }
 }
 

@@ -3405,7 +3405,7 @@ async fn her_live_log_follows_section_17_and_keeps_nothing() {
     let mut entries = vec![
         json!({"entry": "e_chat000001", "kind": "chat", "at": "2026-12-28T22:08:41Z", "open": true, "line": words}),
     ];
-    entries.extend((0..130).map(|n| json!({"entry": format!("e_{n:010}"), "kind": "job", "at": "2026-12-28T21:30:02Z", "seconds": n, "end": "done"})));
+    entries.extend((0..130).map(|n| json!({"entry": format!("e_{n:010}"), "kind": "job", "at": "2026-12-28T21:30:02Z", "seconds": n, "end": "done", "line": "watering"})));
     door.set(json!({"log": {"number": 17, "entries": entries}}));
     let number = shown_number(&door, &him).await;
     assert_ne!(number, 17, "not the door's own");
@@ -3512,7 +3512,7 @@ async fn whole_log(him: &Him) -> Vec<String> {
     }
 }
 
-/// Her private time never shows, not even as a number (her word). A door from before Dec 29 that still tells of it, the one since then that
+/// Her private time never shows, not even as a number (her word), and neither does what she did by herself without a word about it. A door from before Dec 29 that still tells of it, the one since then that
 /// leaves it out and takes the lengths beside it away, and one that never had any: the page gets the same bytes from all three, page
 /// after page, and the same number that says whether something has changed.
 #[tokio::test]
@@ -3533,6 +3533,9 @@ async fn her_private_time_cannot_be_told_from_none() {
         } else {
             e["kind"] = json!(["heartbeat", "helper", "job", "chat"][n % 4]);
             (e["seconds"], e["end"]) = (json!(60 + n % 500), json!("done"));
+            if e["kind"] != "chat" {
+                e["line"] = json!(format!("words {n}"));
+            }
         }
         e
     };
@@ -3551,6 +3554,20 @@ async fn her_private_time_cannot_be_told_from_none() {
             .map(|i| hers(i, begins, json!({"seconds": 60})))
             .collect::<Vec<_>>()
     };
+    // What she did by herself without a word about it, behind line `at`.
+    let mute = |at: usize, count: usize| {
+        let begins = time(10 * at as i64 + 5);
+        (0..count)
+            .map(|i| {
+                let kind = ["heartbeat", "helper", "job"][i % 3];
+                json!({"entry": format!("e_mute{i:06}"), "kind": kind, "at": begins, "seconds": 90, "end": "done"})
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut blank = mute(0, 3);
+    for (e, words) in blank.iter_mut().zip(["", "  ", "\u{200d} \u{fe0f}"]) {
+        e["line"] = json!(words);
+    }
     let lines = |n: usize| (0..n).map(line).collect::<Vec<_>>();
     let with = |n: usize, at: usize, more: Vec<Value>| {
         let mut all = lines(n);
@@ -3606,6 +3623,14 @@ async fn her_private_time_cannot_be_told_from_none() {
             with(3, 0, vec![round]),
             lines(3),
         ),
+        ("a round without words", with(3, 1, mute(0, 1)), lines(3)),
+        ("the last of all without words", with(3, 3, mute(2, 2)), lines(3)),
+        ("in the middle of a page without words", with(250, 50, mute(49, 3)), lines(250)),
+        ("where a page ends without words", with(250, 100, mute(99, 2)), lines(250)),
+        ("only one without words behind a full page", with(100, 100, mute(99, 1)), lines(100)),
+        ("more than a page without words", with(150, 40, mute(39, 230)), lines(150)),
+        ("nothing but rounds without words", mute(1, 130), vec![]),
+        ("blank words are none", with(3, 1, blank), lines(3)),
         (
             "a round of hers that has turned private",
             with(3, 0, vec![hers(1, 0, of_it), turned]),
@@ -3639,6 +3664,7 @@ async fn her_private_time_cannot_be_told_from_none() {
         vec![],
         vec![hers(1, 1, json!({"open": true}))],
         vec![hers(1, 1, json!({"seconds": 5400}))],
+        mute(0, 1),
     ]
     .into_iter()
     .enumerate()

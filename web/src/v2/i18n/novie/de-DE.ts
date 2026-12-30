@@ -128,7 +128,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.log.title": "Was sie macht",
   "novie.log.button": "{title}, {running}",
   "novie.log.answerFirst": "Beantworte zuerst ihre Frage",
-  "novie.log.once": "Was fertig ist, steht hier.",
+  "novie.log.once": "Was sie aufschreibt, steht hier.",
   "novie.log.kind.heartbeat": "Herzschlag",
   "novie.log.kind.chat": "Chat",
   "novie.log.kind.helper": "Helfer",
