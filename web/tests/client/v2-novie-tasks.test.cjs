@@ -157,6 +157,20 @@ test('stopped after he had allowed something: it says since when that may have r
   });
 });
 
+test('what a Stop did to her helpers: how many ended stays said, one that works only while that is known, and none only at a clear 0', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.is(TITLE, 'stopped', { helpers: null }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null; assert.equal(line(), null, 'nothing is known of helpers, and nothing is said');
+    for (const [helpers, says, away] of [
+      [{ ended: 2, left: 0 }, '2 helpers ended. Nothing of it runs any more.', '2 helpers ended. Nothing of it runs any more.'], [{ ended: 0, left: 0 }, 'Nothing of it runs any more.', 'Nothing of it runs any more.'],
+      [{ ended: 0, left: 1 }, '1 helper is still working.', null], [{ ended: 1, left: 2 }, '1 helper ended. 2 helpers are still working.', '1 helper ended.'],
+      [{ ended: 1, left: null }, '1 helper ended. Whether a helper is still at it, nobody can say.', '1 helper ended.'], [{ ended: null, left: null }, 'Whether a helper is still at it, nobody can say.', null], [{ ended: 0, left: '0' }, 'Whether a helper is still at it, nobody can say.', null], [{ ended: 3 }, null, null]]) {
+      m.hers.is(TITLE, 'stopped', { helpers, allowed: null }); await look(d, tab); assert.equal(line(), says, JSON.stringify(helpers)); assert.ok(!d.q('[data-task-stop]'), 'there is nothing he could stop');
+      m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.equal(line(), away, `out of reach: ${JSON.stringify(helpers)}`); m.line.cut = null; await look(d, tab);
+    }
+    tab.close();
+  });
+});
+
 test('stopped, and a helper she sent goes on: that is said beside "Stopped", together with what he had allowed, and not when nobody knows', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), at = Date.now(); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null;

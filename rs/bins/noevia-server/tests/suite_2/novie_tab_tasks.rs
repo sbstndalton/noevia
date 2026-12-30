@@ -1177,6 +1177,112 @@ async fn what_the_door_says_late_of_a_stop_is_not_about_his_next_message() {
     assert_eq!(sent(&door, "stop").len(), 2);
 }
 
+/// What his Stop did to her helpers comes seconds later, and he doesn't wait for it. Only a clear 0 says that none works any more.
+#[tokio::test]
+async fn how_many_helpers_a_stop_ended_is_said_when_her_door_says_it() {
+    let (_data, door, _app, him) = begin().await;
+    for (line, says) in [
+        (json!({"ended": 2, "left": 0}), json!({"ended": 2, "left": 0})),
+        (json!({"ended": 0, "left": 0}), json!({"ended": 0, "left": 0})),
+        (json!({"ended": 1, "left": 2}), json!({"ended": 1, "left": 2})),
+        (json!({"ended": 1, "left": null}), json!({"ended": 1, "left": null})),
+        (json!({"ended": 1, "left": "0"}), json!({"ended": 1, "left": null})),
+        (json!({"ended": 1}), json!({"ended": 1, "left": null})),
+        (json!({"line": false}), json!({"ended": null, "left": null})),
+    ] {
+        let left = line["left"].as_u64().unwrap_or(0);
+        let mut counts = json!({"ms": 2500});
+        counts.as_object_mut().unwrap().extend(line.as_object().unwrap().clone());
+        door.set(json!({"ownHas": ["begun", "stop_helpers"], "counts": counts, "helpers": left}));
+        let task = him.add("#tillstop Run it").await;
+        him.until(&task, "working").await;
+        let since = std::time::Instant::now();
+        him.just("stop", &task).await;
+        assert!(since.elapsed() < Duration::from_millis(2400), "{line}: he waits for it");
+        assert_eq!(him.until(&task, "stopped").await["helpers"], Value::Null, "{line}: nobody knows yet");
+        let mut now = Value::Null;
+        for _ in 0..100 {
+            now = him.task(&task).await;
+            if !now["helpers"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((&now["helpers"], &now["state"]), (&says, &json!("stopped")), "{line}");
+        assert_eq!(now["can"]["stop"], false, "{line}: there is nothing he could stop");
+        if says["left"] == 0 {
+            assert_eq!(now["why"], Value::Null, "{line}");
+        }
+        let stop = sent(&door, "stop").pop().unwrap();
+        assert!(stop["helpers"] == true && stop["pass"].is_string(), "{line}");
+        him.just("done", &task).await;
+    }
+}
+
+/// One still works: that is said as long as her door says so. When it names none any more, nobody can say, and never "none".
+#[tokio::test]
+async fn a_helper_that_is_left_is_never_counted_down_to_none() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"ownHas": ["stop_helpers"], "counts": {"ended": 0, "left": 2}, "helpers": 2}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    assert_eq!(him.task(&task).await["helpers"], json!({"ended": 0, "left": 2}));
+    door.set(json!({"helpers": 0}));
+    him.until_so(&task, "stopped", Value::Null).await;
+    assert_eq!(him.task(&task).await["helpers"], json!({"ended": 0, "left": null}));
+}
+
+/// A door that doesn't say it can count isn't asked, and nobody without an unlock asks either. One that refuses the question
+/// after all has stopped nothing: the Stop goes out again without it, and counts.
+#[tokio::test]
+async fn a_stop_never_fails_because_of_the_count() {
+    let (_data, door, _app, him) = begin().await;
+    let locked = Him::new(him.at);
+    for (set, by, stops) in [
+        (json!({}), &him, 1),
+        (json!({"ownHas": ["begun", "helps"]}), &him, 1),
+        (json!({"ownHas": ["stop_helpers"]}), &locked, 1),
+        (json!({"ownHas": ["stop_helpers"], "falsely": "forgets"}), &him, 2),
+    ] {
+        door.set(set.clone());
+        let before = sent(&door, "stop").len();
+        let task = him.add("#tillstop Run it").await;
+        him.until(&task, "working").await;
+        assert_eq!(by.press("stop", &task).await.status, 200, "{set}");
+        assert_eq!(him.until(&task, "stopped").await["helpers"], Value::Null, "{set}");
+        let mut all = sent(&door, "stop").split_off(before);
+        assert_eq!(all.len(), stops, "{set}");
+        let last = all.pop().unwrap();
+        assert!(last.get("helpers").is_none() && last.get("pass").is_none(), "{set}");
+        door.set(json!({"falsely": null}));
+        him.just("done", &task).await;
+    }
+}
+
+/// He has gone on when the count comes: it is about the message before, and nothing of it stands beside the new one.
+#[tokio::test]
+async fn a_count_that_comes_late_is_not_about_his_next_message() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"ownHas": ["stop_helpers"], "counts": {"ms": 3000, "ended": 1, "left": 1}}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+    him.just("retry", &task).await;
+    him.until(&task, "working").await;
+    for _ in 0..40 {
+        let now = him.task(&task).await;
+        let is = (&now["state"], &now["stopping"], &now["helpers"], &now["why"]);
+        assert_eq!(is, (&json!("working"), &json!(false), &Value::Null, &Value::Null));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    door.set(json!({"counts": {"ended": 0, "left": 0}}));
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+}
+
 /// Without that first word nothing was taken: he hears that it didn't get through, and nothing says that it stops.
 #[tokio::test]
 async fn a_stop_the_door_has_not_taken_leaves_the_task_as_it_was() {

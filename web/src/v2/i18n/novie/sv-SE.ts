@@ -389,6 +389,12 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowed": "Det du tillät kl. {time} kan redan ha körts.",
   "novie.task.r.allowedOn": "Det du tillät {day} kl. {time} kan redan ha körts.",
   "novie.task.r.helperGoesOn": "En hjälpare som hon har skickat håller fortfarande på.",
+  "novie.task.r.helpersEnded.one": "{count} hjälpare avslutades.",
+  "novie.task.r.helpersEnded.other": "{count} hjälpare avslutades.",
+  "novie.task.r.helpersLeft.one": "{count} hjälpare arbetar fortfarande.",
+  "novie.task.r.helpersLeft.other": "{count} hjälpare arbetar fortfarande.",
+  "novie.task.r.nothingRuns": "Inget av det körs längre.",
+  "novie.task.r.helpersUnknown": "Ingen kan säga om en hjälpare fortfarande håller på.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",
 };
