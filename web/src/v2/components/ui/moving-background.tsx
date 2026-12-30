@@ -9,15 +9,20 @@ import { NoeviaDots, type TaskItem } from '../../lib/dots/engine';
 import { PICTURES, type Picture, type SceneName } from '../../lib/dots/pictures';
 import type { Words } from '../../lib/dots/words';
 
-interface Made { dots: NoeviaDots; back: HTMLCanvasElement }
+interface Made { dots: NoeviaDots; back: HTMLCanvasElement; lastPic: Picture | null; lastTasks: readonly TaskItem[] }
 let made: Made | null = null;
 function theDots(): Made | null {
   if (made) return made;
   const back = document.createElement('canvas');
   if (!back.getContext('2d')) return null;
   back.dataset.dots = 'back';
-  return (made = { dots: new NoeviaDots({ back, stats: counted }), back });
+  return (made = { dots: new NoeviaDots({ back, stats: counted }), back, lastPic: null, lastTasks: [] });
 }
+const EMPTY_TASKS: readonly TaskItem[] = [];
+/** The last picture the shared dots were asked to show, across page changes. */
+export const lastPicture = (): Picture | null => made?.lastPic ?? null;
+/** The last task lights the shared dots were asked to show, across page changes. */
+export const lastTaskList = (): readonly TaskItem[] => made?.lastTasks ?? EMPTY_TASKS;
 const TOKENS = { ink: '--text', muted: '--text-muted', subtle: '--text-subtle', accent: '--accent', danger: '--danger', yellow: '--warning', green: '--success', bg: '--bg' } as const;
 /** The page's colours as they are now, or null when one can't be read. */
 function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
@@ -80,9 +85,15 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
     return () => { watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.back.remove(); };
   }, [words]);
-  useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.show(typeof picture === 'string' ? PICTURES[picture] : picture); d.go(); }, [reduced, works, still, calm, picture]);
+  useEffect(() => { const it = made; if (!it) return; const d = it.dots, next = typeof picture === 'string' ? PICTURES[picture] : picture; it.lastPic = next; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.show(next); d.go(); }, [reduced, works, still, calm, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
-  useEffect(() => { if (!made || tasks === undefined) return; made.dots.tasks(tasks, done ?? [], quietTasks); }, [tasks, done, quietTasks]);
+  useEffect(() => {
+    const it = made;
+    if (!it) return;
+    if (tasks === undefined) { it.lastTasks = EMPTY_TASKS; it.dots.tasks(EMPTY_TASKS, [], true); return; }
+    it.lastTasks = tasks;
+    it.dots.tasks(tasks, done ?? [], quietTasks);
+  }, [tasks, done, quietTasks]);
   // The strip stands in the page itself: whoever asks how high it is (components/use-seen.ts) finds the strip and not a box around it.
   return <><div ref={here} aria-hidden="true" data-moving-background={typeof picture === 'string' ? picture : 'moon'} data-works={works ? '' : undefined}><div ref={all} /></div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
 }
