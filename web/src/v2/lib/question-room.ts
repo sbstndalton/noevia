@@ -23,6 +23,16 @@ export function roomFor(h: Heights, writes: boolean): { room: Room; most: number
 }
 
 const zoomed = (): boolean => (window.visualViewport?.scale ?? 1) > 1.01;
+const px = (v: string): number => parseFloat(v) || 0;
+/** The lines that come and go above the answers: the way to what he hasn't read, and why a press did nothing. */
+const LINES = ['.nt-more', '.nt-why'];
+/** How high the row with the answers gets with both of them. That much is kept free from the beginning: if one took its room from the text, that would be less room to read in, and what he has read would be forgotten. */
+function rowOf(foot: HTMLElement | null): { row: number; lines: number[] } {
+  if (!foot) return { row: 0, lines: [0, 0] };
+  const gap = px(getComputedStyle(foot).rowGap), high = (e: HTMLElement | null) => (e?.textContent ? e.offsetHeight + gap : 0), lines = LINES.map((q) => high(foot.querySelector<HTMLElement>(q))), letters = px(getComputedStyle(foot).fontSize) || 14;
+  return { row: foot.offsetHeight - lines[0]! - lines[1]!, lines: [Math.max(lines[0]!, Math.max(36, letters * 1.5) + gap), Math.max(lines[1]!, letters * 1.5 + gap)] };
+}
+
 /** Whether something that is no part of the question is drawn over what he reads. The lines that are said below that count too, down to the answers: one that comes in there because of what lies over it
  *  must not move the text out from under it, and be gone again. */
 function covered(card: HTMLElement, text: HTMLElement, all: boolean): boolean {
@@ -40,7 +50,9 @@ export function useQuestionRoom(card: RefObject<HTMLElement | null>, on: boolean
   const [says, setSays] = useState<{ room: Room; shut: Shut; times: number }>({ room: 'normal', shut: null, times: 0 });
   const now = useRef(says);
   /** As high as they have been in this layout. Lines come and go in both, and from what stands there at this moment one choice would undo the other, for ever. */
-  const kept = useRef({ how: '', answers: 0, text: 0, sees: 0, free: 0 });
+  const kept = useRef({ how: '', row: 0, lines: [0, 0], frame: 0, text: 0, sees: 0, free: 0 });
+  /** It has never to go to and fro: if ever it does, it stays as it is for a moment, and "Allow" with it off. */
+  const turns = useRef({ since: 0, times: 0 });
   const look = useRef(() => undefined as void);
   look.current = () => {
     const el = card.current, text = el?.querySelector<HTMLElement>('[data-approval-reads]'), foot = el?.parentElement, talk = foot?.parentElement?.querySelector<HTMLElement>('.nt-scroll'), form = foot?.querySelector<HTMLElement>('.nt-box .composer');
@@ -48,18 +60,24 @@ export function useQuestionRoom(card: RefObject<HTMLElement | null>, on: boolean
     const tell = (room: Room, shut: Shut, less = false) => { const was = now.current; if (less || was.room !== room || was.shut !== shut) { now.current = { room, shut, times: was.times + (less || !shut !== !was.shut ? 1 : 0) }; setSays(now.current); } };
     // Not drawn, so there is nothing to measure.
     if (!el.getClientRects().length) { tell('normal', zoomed() ? 'zoom' : null); return; }
-    const answers = el.querySelector<HTMLElement>('.nt-foot'), box = foot.querySelector<HTMLElement>('.nt-box'), field = form?.querySelector('textarea'), look = getComputedStyle(el), px = (v: string) => parseFloat(v) || 0;
+    const answers = el.querySelector<HTMLElement>('.nt-foot'), box = foot.querySelector<HTMLElement>('.nt-box'), field = form?.querySelector('textarea'), look = getComputedStyle(el);
     const sees = window.visualViewport ? window.visualViewport.height * window.visualViewport.scale : window.innerHeight, free = Math.min(foot.getBoundingClientRect().bottom, foot.parentElement!.getBoundingClientRect().bottom) - talk.getBoundingClientRect().top /* a foot that runs out of the page has no more room for that */, line = px(getComputedStyle(text).lineHeight) || 20;
     // Another width or other letters: measured from the beginning, with everything standing there.
     const how = `${window.innerWidth} ${line} ${document.documentElement.hasAttribute('data-short-viewport')}`, was = kept.current, anew = was.how !== how;
     if (anew) delete el.dataset.room;
-    const high = kept.current = { how, answers: Math.max(anew ? 0 : was.answers, answers?.offsetHeight ?? 0), text: Math.max(anew ? 0 : was.text, text.scrollHeight), sees, free };
+    const high = kept.current = { how, ...((r) => ({ row: Math.max(anew ? 0 : was.row, r.row), lines: r.lines.map((h, i) => Math.max(anew ? 0 : was.lines[i]!, h)) }))(rowOf(answers)),
+      frame: Math.max(anew ? 0 : was.frame, el.offsetHeight - el.clientHeight + px(look.paddingTop) + px(look.paddingBottom) + px(look.rowGap)), text: Math.max(anew ? 0 : was.text, text.scrollHeight), sees, free };
     // The box as it would be with one line, whatever it holds now; hidden it is as high as it was.
     if (form && box && form.offsetHeight) el.dataset.box = String(box.offsetHeight - (field ? field.offsetHeight - Math.max(44, 20 + (px(getComputedStyle(field).lineHeight) || 24)) : 0));
-    const { room, most } = roomFor({ free, sees, answers: high.answers + el.offsetHeight - el.clientHeight + px(look.paddingTop) + px(look.paddingBottom) + px(look.rowGap), text: high.text, line, box: Number(el.dataset.box ?? 60) }, !!field && document.activeElement === field);
+    const below = high.row + high.lines[0]! + high.lines[1]! + high.frame;
+    const { room, most } = roomFor({ free, sees, answers: below, text: high.text, line, box: Number(el.dataset.box ?? 60) }, !!field && document.activeElement === field);
+    if (now.current.room !== room) {
+      const t = turns.current, at = performance.now();
+      turns.current = at - t.since > 1000 ? { since: at, times: 1 } : { ...t, times: t.times + 1 };
+      if (turns.current.times > 6) { if (!now.current.shut) tell(now.current.room, 'room'); return; }
+    }
     if (el.dataset.room !== room) el.dataset.room = room;
-    const height = `${Math.round(most)}px`;
-    if (el.style.getPropertyValue('--ask-most') !== height) el.style.setProperty('--ask-most', height);
+    for (const [name, high] of [['--ask-most', most], ['--reads-most', Math.max(line, most - below)]] as const) { const v = `${Math.floor(high)}px`; if (el.style.getPropertyValue(name) !== v) el.style.setProperty(name, v); }
     const reads = room === 'low' ? el.clientHeight - (el.querySelector<HTMLElement>('[data-novie-deny]')?.offsetHeight ?? 0) - 8 : text.clientHeight + 1;
     const shut: Shut = zoomed() ? 'zoom' : room === 'compact' || reads < Math.min(text.scrollHeight, (room === 'low' ? 1.5 : 2) * line) ? 'room' : covered(el, text, room === 'low') ? 'covered' : null;
     tell(room, shut, !!was.how && (was.sees - sees > 2 || was.free - free > 2));

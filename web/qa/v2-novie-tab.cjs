@@ -154,7 +154,8 @@ async function walk(browser, size, scheme) {
     const ask = page.locator('[data-novie-ask]');
     await ask.waitFor();
     await page.waitForTimeout(300);
-    // Also on a phone on its side: nobody scrolls anything.
+    // Also on a phone on its side: nobody scrolls anything. Where he had been writing and there is no room for both, "Read it" comes first.
+    if (await page.locator('[data-novie-read]').count()) { check(!await page.locator('[data-novie-allow]').count(), `${at}: no room to read: no "Allow"`); await page.locator('[data-novie-read]').click(); }
     await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 4000 }).catch(() => {});
     check(await page.locator('[data-novie-allow]').isEnabled(), `${at}: a short command can be allowed at once`);
     check(await ask.locator('pre').innerText() === 'rm -rf /tmp/made-up-folder', `${at}: the command as it is`);
@@ -170,6 +171,7 @@ async function walk(browser, size, scheme) {
     await say('#long please');
     await ask.waitFor();
     await page.waitForTimeout(400);
+    if (await page.locator('[data-novie-read]').count()) { await page.locator('[data-novie-read]').click(); await page.waitForTimeout(400); }
     const allow = page.locator('[data-novie-allow]');
     check(await allow.isDisabled(), `${at}: a long command can't be allowed unread`);
     check(await page.locator('[data-novie-deny]').isVisible() && await page.locator('[data-novie-deny]').evaluate((b) => { const r = b.getBoundingClientRect(); return r.bottom <= innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') === b; }), `${at}: "Deny" is in sight all the time`);

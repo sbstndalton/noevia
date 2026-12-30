@@ -303,7 +303,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 @media (min-width: 768px) { .nt-docked { width: calc(100% - 2 * var(--sp-3)); margin-inline: auto } }
 @media (max-width: 767px) { .nt-docked { margin-inline: var(--sp-2) } }
 @media (max-width: 359px) { .nt-docked { margin-inline: var(--sp-1) } }
-.nt-docked > [data-approval-reads] { flex: 0 1 auto; padding-bottom: 2px; overscroll-behavior: contain }
+.nt-docked > [data-approval-reads] { flex: 0 1 auto; max-height: var(--reads-most, none); padding-bottom: 2px; overscroll-behavior: contain }
 /* Nothing in it gives way: the mark of its end would shrink to nothing, and what is nothing is never seen. */
 .nt-docked > [data-approval-reads] > * { flex: none }
 .nt-docked .nt-foot { position: static; flex: none; flex-direction: column; align-items: stretch; margin: 0; padding: 0; border-radius: 0; background: none }
@@ -317,8 +317,9 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
    its end, and nothing could ever be allowed. */
 .nt-docked[data-room="low"] { overflow-y: auto; overscroll-behavior: contain }
 .nt-docked[data-room="low"] > * { flex: none }
-.nt-docked[data-room="low"] > [data-approval-reads] { overflow: visible }
+.nt-docked[data-room="low"] > [data-approval-reads] { max-height: none; overflow: visible }
 .nt-docked[data-room="low"] :is(.nt-foot, .nt-foot > .nt-acts) { display: contents }
+.nt-docked[data-room="low"] :is(.nt-foot, .nt-acts) > * { flex: none }
 .nt-docked[data-room="low"] [data-allow-around] { align-self: flex-start }
 .nt-docked[data-room="low"] [data-novie-deny] { position: sticky; bottom: 0; align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }
 /* While he writes and there is no room to read: what it is about, "Read it" and "Deny", in as little height as they need. */
