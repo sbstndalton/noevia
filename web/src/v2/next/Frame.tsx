@@ -11,6 +11,7 @@ import '../i18n/shell';
 import { isHers, TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
 import { useHashParts, useSurface } from '../shell/routes';
+import { useTaskLights, type TaskLightsSnapshot } from '../lib/dots/task-lights';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
 import { MORE_SUB } from './menu/pages';
@@ -122,15 +123,16 @@ export function NextMark({ open, onOpen }: { open: boolean; onOpen: () => void }
 }
 
 const STEPS = new Set(['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']);
-/** What she is doing, in a word or two. Null: not asked yet, so nothing is said. */
-export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'step'>): V2Key | null =>
+/** What she is doing, in a word or two. Null: not asked yet, so nothing is said. `lights`: his tasks as the picture behind the talk knows them (lib/dots/steps.ts), by the same rule: "Here" would say that there
+ *  is nothing for him while she works at one of them. */
+export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'step'>, lights?: TaskLightsSnapshot): V2Key | null =>
   her.asks ? 'next.her.asks' : her.at === 'checking' ? null : her.at === 'locked' ? 'next.her.locked' : her.at === 'unreachable' ? 'next.her.away'
     : her.step && STEPS.has(her.step) ? `next.step.${her.step}` as V2Key
-    : her.working ? 'next.her.working' : her.mood === 'awake' ? 'next.her.awake' : her.mood === 'asleep' ? 'next.her.asleep' : 'next.unknown';
+    : her.working ? 'next.her.working' : her.mood === 'awake' && lights?.tasks.some((k) => k.state === 'working') ? (lights.known ? 'next.her.onTask' : 'next.unknown') : her.mood === 'awake' ? 'next.her.awake' : her.mood === 'asleep' ? 'next.her.asleep' : 'next.unknown';
 
 /** The Diary says that it is private, Code what runs there, and her own places what she is doing. Under any other name (Settings, a channel, Earlier) "Here" would read as if she were there: nothing stands there. */
 function useSays(): { id: string; text: string } | null {
-  const t: Translate = useT(), surface = useSurface(), her = herState(useHer()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
+  const t: Translate = useT(), surface = useSurface(), her = herState(useHer(), useTaskLights()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
   const hers = on && surface === 'agents' && parts[0] !== 'channels' && isHers(surface, parts, null);
   if (surface === 'diary') return { id: 'private', text: t('next.her.private') };
   if (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code')) {

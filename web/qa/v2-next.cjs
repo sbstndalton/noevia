@@ -78,6 +78,11 @@ async function sheAsks(page, base, at, size, shot) {
   const f = await frame(); check(f.bar && f.lit.every((x) => x.includes('needs')), `${at}: she asks in a task: the page stays`, f); await shot(page, '9-asks-question');
   await hit(page.locator('[data-task-choice="0"]')); const over = await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false);
   check(over && (await page.locator('[data-next-task="here"]').getAttribute('data-state')) === 'working', `${at}: he answers it, and she works on it`); check((await frame()).bar, `${at}: answered: the page stays`); await shot(page, '9-asks-answered');
+  // She works at it, and he is in Chat: the picture and the line under her name say the same, and neither says "nothing for you". Stopped, both are as before.
+  const both = () => page.evaluate(() => { const p = document.querySelector('.nt [data-moving-background]'); return `${p?.dataset.movingBackground} ${p?.hasAttribute('data-works') ? 'moves' : 'still'}, ${document.querySelector('main [data-next-her]')?.dataset.nextHer}`; });
+  const becomes = async (want) => { let is = ''; for (let i = 0; i < 40; i += 1) { is = await both(); if (is === want) break; await page.waitForTimeout(500); } return is; };
+  await go('#/agents'); const works = await becomes('planet moves, next.her.onTask'); check(works === 'planet moves, next.her.onTask', `${at}: she works at a task and he is in Chat: planet and line say so`, works); await shot(page, '9-works-at-a-task');
+  await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('rest still, next.her.awake'); check(rests === 'rest still, next.her.awake', `${at}: stopped: the sun, and "Here"`, rests);
 }
 
 /** The number on Tasks lies on no word, at any size of letters. */

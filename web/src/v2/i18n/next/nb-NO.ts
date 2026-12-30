@@ -59,4 +59,5 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.menu.allChannels": "Alle kanaler",
   "next.bar.screen": "Skjerm",
   "next.screen.none": "Skjermen hennes kan ikke vises akkurat nå.",
+  "next.her.onTask": "Arbeider med en oppgave",
 };

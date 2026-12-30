@@ -58,5 +58,6 @@ export const EN_GB_NEXT = {
   "next.menu.allChannels": "All channels",
   "next.bar.screen": "Screen",
   "next.screen.none": "Her screen can’t be shown right now.",
+  "next.her.onTask": "Working on a task",
 };
 export type NextKey = keyof typeof EN_GB_NEXT;

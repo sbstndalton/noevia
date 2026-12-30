@@ -150,6 +150,10 @@ test('what it says she does is what is known, and "can\'t tell" where nothing is
     const her = (x) => herState({ at: 'open', asks: false, working: false, mood: 'awake', ...x });
     assert.deepEqual([her({}), her({ mood: 'asleep' }), her({ working: true }), her({ asks: true, working: true }), her({ at: 'locked', mood: null }), her({ at: 'unreachable', mood: null }), her({ mood: null }), her({ at: 'checking', mood: null })],
       ['next.her.awake', 'next.her.asleep', 'next.her.working', 'next.her.asks', 'next.her.locked', 'next.her.away', 'next.unknown', null]);
+    // She works at a task of his: said as the picture says it. Her question, a step and her sleep come first; a task that only waits changes nothing.
+    const on = (state, known = true) => ({ known, tasks: [{ id: 't1', state }] }), at = (x, lights) => herState({ at: 'open', asks: false, working: false, mood: 'awake', ...x }, lights);
+    assert.deepEqual([at({}, on('working')), at({}, on('working', false)), at({}, on('needs')), at({}, on('ready')), at({ asks: true }, on('working')), at({ step: 'reading' }, on('working')), at({ working: true }, on('working')), at({ mood: 'asleep' }, on('working')), at({ at: 'locked', mood: null }, on('working'))],
+      ['next.her.onTask', 'next.unknown', 'next.her.awake', 'next.her.awake', 'next.her.asks', 'next.step.reading', 'next.her.working', 'next.her.asleep', 'next.her.locked']);
   });
 });
 
