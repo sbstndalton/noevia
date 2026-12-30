@@ -567,7 +567,7 @@ function Shell() {
     else if (id === 'make') go('make');
     // Pressed again: hers goes to the end of the talk, on a phone the others open their menu.
     else if (place.lit && !activeApp && routedMode === id && (isMobile || id === AGENT_MODE)) pickTab(id, true);
-    else startMode.choose(id);
+    else if (id !== 'novie' && id !== 'back' && id !== 'made') startMode.choose(id);
   };
   /** What her menu holds, in the drawer and at the side. */
   const herLines = (onGo?: () => void): HerLinesProps => ({
