@@ -14,7 +14,6 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.loading": "Controleren wat beschikbaar is…",
   "nextMenu.code.unknown": "Kan het nu niet zeggen.",
   "nextMenu.code.retry": "Opnieuw proberen",
-  "nextMenu.code.back": "Terug naar Code",
   "nextMenu.search.title": "Zoeken",
   "nextMenu.search.placeholder": "Gesprekken, taken, code, wat ze maakte, plekken en instellingen. Nooit het dagboek.",
   "nextMenu.search.label": "Zoek in Noevia",

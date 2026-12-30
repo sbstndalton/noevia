@@ -13,7 +13,6 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.code.loading": "Checking what’s available…",
   "nextMenu.code.unknown": "Can’t tell right now.",
   "nextMenu.code.retry": "Try again",
-  "nextMenu.code.back": "Back to Code",
   "nextMenu.search.title": "Search",
   "nextMenu.search.placeholder": "Talks, tasks, code, what she made, places and settings. Never the Diary.",
   "nextMenu.search.label": "Search Noevia",

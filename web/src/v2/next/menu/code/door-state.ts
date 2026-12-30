@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FEATURES_CHANGED, fetchContinueOrigin } from '../../../../shared/features/api';
 import { continueOrigin, startAddress } from '../../../lib/continue-model';
 
@@ -13,31 +13,34 @@ export function parseDoorState(raw: unknown): Exclude<DoorState, { status: 'load
   return origin ? { status: 'on', href: startAddress(origin) } : { status: 'off' };
 }
 
-/** Reads whether the coding-app door is on for this account, keeping loading / off / error distinct. */
+/** Reads whether the coding-app door is on for this account, ignoring stale or post-unmount answers. */
 export function useDoorState(): [DoorState, () => void] {
   const [state, setState] = useState<DoorState>({ status: 'loading' });
+  const aliveRef = useRef(true);
+  const seqRef = useRef(0);
 
-  const load = useCallback(() => {
+  const read = useCallback(() => {
+    const mine = (seqRef.current += 1);
     setState({ status: 'loading' });
     fetchContinueOrigin()
-      .then((origin) => setState(parseDoorState(origin)))
-      .catch(() => setState({ status: 'error' }));
+      .then((origin) => {
+        if (aliveRef.current && mine === seqRef.current) setState(parseDoorState(origin));
+      })
+      .catch(() => {
+        if (aliveRef.current && mine === seqRef.current) setState({ status: 'error' });
+      });
   }, []);
 
   useEffect(() => {
-    let live = true;
-    const read = () => {
-      fetchContinueOrigin()
-        .then((origin) => { if (live) setState(parseDoorState(origin)); })
-        .catch(() => { if (live) setState({ status: 'error' }); });
-    };
+    aliveRef.current = true;
     read();
     window.addEventListener(FEATURES_CHANGED, read);
     return () => {
-      live = false;
+      aliveRef.current = false;
+      seqRef.current += 1;
       window.removeEventListener(FEATURES_CHANGED, read);
     };
-  }, []);
+  }, [read]);
 
-  return [state, load];
+  return [state, read];
 }

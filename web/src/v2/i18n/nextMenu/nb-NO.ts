@@ -14,7 +14,6 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.loading": "Sjekker hva som er tilgjengelig…",
   "nextMenu.code.unknown": "Kan ikke si det akkurat nå.",
   "nextMenu.code.retry": "Prøv igjen",
-  "nextMenu.code.back": "Tilbake til Kode",
   "nextMenu.search.title": "Søk",
   "nextMenu.search.placeholder": "Samtaler, oppgaver, kode, det hun laget, steder og innstillinger. Aldri dagboken.",
   "nextMenu.search.label": "Søk i Noevia",

@@ -14,7 +14,6 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.loading": "Kontrollerar vad som är tillgängligt…",
   "nextMenu.code.unknown": "Kan inte säga det just nu.",
   "nextMenu.code.retry": "Försök igen",
-  "nextMenu.code.back": "Tillbaka till Kod",
   "nextMenu.search.title": "Sök",
   "nextMenu.search.placeholder": "Samtal, uppgifter, kod, det hon skapade, platser och inställningar. Aldrig dagboken.",
   "nextMenu.search.label": "Sök i Noevia",

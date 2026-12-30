@@ -302,7 +302,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
 
         <div id="next-search-results" role="listbox" aria-label={t('nextMenu.search.title')}>
           {groups.map((g) => (
-            <section key={g.id} aria-label={g.label}>
+            <section key={g.id} role="group" aria-label={g.label}>
               <h2 className="nx-heading">{g.label}</h2>
               <div className="nx-group">
                 {g.items.map((item) => {
@@ -311,7 +311,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
                   const meta = [item.kindLabel, item.hint].filter(Boolean).join(' · ');
                   const inner = (
                     <>
-                      <span className="nx-mark" data-state={mine === safeActive ? 'working' : undefined} aria-hidden />
+                      <span className="nx-mark" aria-hidden />
                       <span className="nx-row-title">{item.label}</span>
                       <span className="nx-row-meta">
                         {meta}

@@ -14,7 +14,6 @@ export const IT_IT_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.loading": "Controllo cosa è disponibile…",
   "nextMenu.code.unknown": "Non si può dire adesso.",
   "nextMenu.code.retry": "Riprova",
-  "nextMenu.code.back": "Torna a Codice",
   "nextMenu.search.title": "Cerca",
   "nextMenu.search.placeholder": "Conversazioni, attività, codice, cosa ha creato, luoghi e impostazioni. Mai il Diario.",
   "nextMenu.search.label": "Cerca in Noevia",
