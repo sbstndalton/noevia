@@ -56,7 +56,7 @@ import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
-import { useHer } from '../data/novie-mood';
+import { useHerAt } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -301,7 +301,7 @@ function Shell() {
   const under = parseHash(beneath).surface;
   const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' ? under : resolveSurface(under, facts);
   // Her page, before it is open: no menu beside it.
-  const { at: herAt } = useHer();
+  const herAt = useHerAt();
   const pageSub = useSubroute();
   const hashParts = useHashParts();
   /** On the talk with her itself, not on the earlier tasks beside it. */

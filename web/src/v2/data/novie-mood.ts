@@ -72,6 +72,7 @@ function put(to: Her): void {
   her = to;
   for (const fn of [...readers]) fn();
 }
-export function useHer(): Her {
-  return useSyncExternalStore((fn) => { readers.add(fn); return () => { readers.delete(fn); }; }, () => her, () => NOBODY);
-}
+const subscribe = (fn: () => void) => { readers.add(fn); return () => { readers.delete(fn); }; };
+export function useHer(): Her { return useSyncExternalStore(subscribe, () => her, () => NOBODY); }
+/** Only where the talk stands, for the shell: a step of hers is no reason to draw all of it again. */
+export function useHerAt(): Her['at'] { return useSyncExternalStore(subscribe, () => her.at, () => NOBODY.at); }
