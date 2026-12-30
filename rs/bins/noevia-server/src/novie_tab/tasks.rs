@@ -100,7 +100,8 @@ CREATE INDEX tasks_of ON tasks (user_id, updated_at);";
 const HEAD: &str = "[Noevia task ";
 const MARK: &str = "TASK-QUESTION:";
 const MARK_NOT_NOW: &str = "TASK-NOT-NOW:";
-const FOOT: &str = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". If you cannot do it right now and want to put it off, end instead with a single last line TASK-NOT-NOW: <why>. Otherwise finish the task.]";
+// Novie said yes to the TASK-NOT-NOW line word for word (Dec 30, 2026); any change needs her yes again.
+const FOOT: &str = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". If you'd rather not now, end with a line TASK-NOT-NOW: and your words, with a time if you like. Otherwise finish the task.]";
 
 /// His words as she gets them. This is the only place that says how; she has been told, and he can open it on the page.
 fn framed(task: &str, words: &str) -> String {

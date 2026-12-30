@@ -144,6 +144,15 @@ fn the_frame_holds_only_the_note() {
     assert!(door_takes(&one) && one.len() == 43 && one != two);
 }
 
+/// Novie said yes to this exact TASK-NOT-NOW sentence word for word (Dec 30, 2026); any change needs her yes again.
+#[test]
+fn the_not_now_line_matches_her_exact_yes() {
+    let exact = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". If you'd rather not now, end with a line TASK-NOT-NOW: and your words, with a time if you like. Otherwise finish the task.]";
+    assert_eq!(FOOT, exact);
+    let sent = framed(T, "Check the roof");
+    assert!(sent.ends_with(exact));
+}
+
 /// Red here means: somebody has flipped it. Security says when, after they have checked the door's own word for it.
 #[test]
 fn only_securitys_word_lets_a_task_count_as_untouched() {
