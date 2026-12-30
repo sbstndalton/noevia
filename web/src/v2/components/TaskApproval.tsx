@@ -46,7 +46,7 @@ export function AnswerScope({ standing }: { standing: boolean }) {
 export function PlanApproval({ approval }: { approval: CodeApproval }) {
   const t = useT();
   // Without the plan itself the call names a part of it: shown, but not to be approved (`isWhole`).
-  const parts = isPlan(approval.plan) ? planParts(approval.plan) : planParts(approval.arguments);
+  const above = isPlan(approval.plan), parts = planParts(above ? approval.plan : approval.arguments);
   const { open } = besidePlan(approval);
   if (!parts.length && !open.length) return null;
   return (
@@ -54,7 +54,8 @@ export function PlanApproval({ approval }: { approval: CodeApproval }) {
       {parts.length > 0 && <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>}
       {open.length > 0 && (
         <div data-plan-beside="" className="flex min-w-0 flex-col gap-2">
-          <p data-beside-says="" className="text-sm font-medium text-warning">{t('projects.approval.besidePlan')}</p>
+          {/* It speaks of the plan above: without one it would be untrue. */}
+          {above && <p data-beside-says="" className="text-sm font-medium text-warning">{t('projects.approval.besidePlan')}</p>}
           <div className="code-parts">
             {open.map(({ name: field, text, steps }, i) => {
               const known = planFieldName(field), name = known ? t(known) : field;
