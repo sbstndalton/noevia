@@ -27,11 +27,11 @@ function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
 }
 
 /** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
-export interface Place { top: number; height: number; floor: number }
+export interface Place { top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
 export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void }
 /** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow dot of its own until then. `words`: where they stand. */
 export function MovingBackground({ picture, works, asks, words, ref }: { picture: SceneName; works: boolean; asks: string | null; words: Words; ref: Ref<MovingBackgroundRef> }) {
-  const here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
+  const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
   const reduced = usePrefersReducedMotion();
   // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
   const [broken, setBroken] = useState<{ error: unknown } | null>(null);
@@ -46,6 +46,7 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
   const place = (at: Place) => {
     last.current = at;
     const g = ground(), host = all.current, el = here.current;
+    if (g && el && fade.current) fade.current.style.top = `${at.edge + g.y - el.getBoundingClientRect().top}px`;
     if (!g || !host || !el || !made) return;
     const room = at.height >= 40 && g.width >= 1, from = el.getBoundingClientRect(), now = room ? [g.width, g.height, from.left - g.x, from.top - g.y, at.top, at.height, at.floor].map(Math.round) : [];
     if (now.join() === was.current) return;
@@ -77,5 +78,5 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
   }, [words]);
   useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.show(PICTURES[picture]); d.go(); }, [reduced, works, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
-  return <div ref={here} aria-hidden="true" data-moving-background={picture} data-works={works ? '' : undefined}><div ref={all} /></div>;
+  return <div ref={here} aria-hidden="true" data-moving-background={picture} data-works={works ? '' : undefined}><div ref={all} /><div ref={fade} data-dots-fade="" /></div>;
 }

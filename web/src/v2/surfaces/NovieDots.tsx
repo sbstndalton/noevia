@@ -11,6 +11,8 @@ import { measure, Words } from '../lib/dots/words';
 const SHOWN_MS = 1200;
 /** Room comes back only after so much quiet, never under his finger. */
 const QUIET_MS = 2000;
+/** The room her page keeps for what she is doing (.nt-sky). */
+const STEP = 40;
 
 function useShown(now: Behind): Behind {
   const [picture, setPicture] = useState(now.picture), since = useRef(performance.now());
@@ -35,17 +37,19 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   const look = useRef(() => {
     const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll'), box = g?.el.querySelector('.nt-box');
     if (!g || !scroll) return;
-    talk.current = scroll;
-    const { innerWidth: width, innerHeight: height } = window, top = scroll.getBoundingClientRect().top - g.y, floor = box?.getClientRects().length ? box.getBoundingClientRect().top - g.y : g.height, free = floor - top;
+    talk.current = scroll; g.el.toggleAttribute('data-dots-on', true);
+    const { innerWidth: width, innerHeight: height } = window, edge = scroll.getBoundingClientRect().top - g.y, sky = g.el.querySelector('.nt-sky')?.getBoundingClientRect(),
+      // Below the place of a step, whether one stands there or not: the picture doesn't move when that comes and goes.
+      top = sky?.width ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box?.getClientRects().length ? box.getBoundingClientRect().top - g.y : g.height, free = floor - top;
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
-    const put = (h: number) => { had.current = h; g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
+    const put = (h: number) => { had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0); g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
     owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current;
     if (had.current === null || (want < had.current && !owed.current)) put(want);
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
-    it.current?.place({ top, height: pictureHeight(width, height, free), floor });
+    it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
   });
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); }, [state.card?.request]);
@@ -67,7 +71,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      sizes.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top');
+      sizes.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);

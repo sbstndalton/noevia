@@ -21,8 +21,12 @@ const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; conso
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const START = Date.now() - 5000;
-async function stub(dist = DIST) {
-  const port = takePort(), child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: dist, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' }), base = `http://localhost:${port}`;
+/** The same random numbers in the made-up server of both sides, so that two pages differ only where they do. */
+const SAME = `const c = require('node:crypto'); let n = 0; const real = c.randomBytes; c.randomBytes = (size, done) => { const out = Buffer.concat(Array.from({ length: Math.ceil(size / 32) }, () => c.createHash('sha256').update('same' + (n += 1)).digest())).subarray(0, size); return done ? process.nextTick(done, null, out) : out; };`;
+const INPAGE = () => { let n = 0; window.crypto.randomUUID = () => `00000000-0000-4000-8000-${String(n += 1).padStart(12, '0')}`; };
+async function stub(dist = DIST, same = false) {
+  if (same) { fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, 'same.cjs'), SAME); }
+  const port = takePort(), child = spawn(process.execPath, [...(same ? ['--require', path.join(OUT, 'same.cjs')] : []), path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: dist, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' }), base = `http://localhost:${port}`;
   for (let i = 0; i < 150; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { base, stop: () => child.kill(), door: async (set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}) })).json() }; } catch { /* not up yet */ } await wait(100); }
   child.kill(); throw new Error('stub server did not start');
 }
@@ -45,7 +49,7 @@ const COUNT = () => {
 const LOOK = () => {
   const here = document.querySelector('[data-moving-background]'), c = document.querySelector('[data-dots="back"]');
   if (!here || !c) return null;
-  const nt = here.parentElement, scroll = nt.querySelector('.nt-scroll'), out = { picture: here.dataset.movingBackground, works: here.hasAttribute('data-works'), free: Math.round(parseFloat(getComputedStyle(nt).getPropertyValue('--dots-top')) || 0), room: Math.round(here.getBoundingClientRect().height), drawn: !!c.getClientRects().length, over: document.documentElement.scrollWidth - innerWidth, lines: 0, strong: [], inside: 0, bright: 0, yellow: 0 };
+  const nt = here.parentElement, scroll = nt.querySelector('.nt-scroll'), out = { picture: here.dataset.movingBackground, works: here.hasAttribute('data-works'), free: Math.max(0, Math.round((parseFloat(getComputedStyle(nt).getPropertyValue('--dots-top')) || 0) - 40)), gap: Math.round(scroll.getBoundingClientRect().top - (nt.querySelector('.nt-up') ?? nt.querySelector('header.nt-bar') ?? document.querySelector('.top')).getBoundingClientRect().bottom), room: Math.round(here.getBoundingClientRect().height), drawn: !!c.getClientRects().length, over: document.documentElement.scrollWidth - innerWidth, lines: 0, strong: [], inside: 0, bright: 0, yellow: 0 };
   if (!out.drawn) return out;
   const at = c.getBoundingClientRect(), dpr = c.width / at.width, W = c.width, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
   for (let i = 0; i < d.length; i += 4) { const a = d[i + 3]; if (!a) continue; out.inside += 1; if (a > 90) out.bright += 1; if (a > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) out.yellow += 1; }
@@ -84,13 +88,13 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const launch = (args = []) => (WEBKIT ? pw.webkit.launch() : pw.chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args }));
   const browser = await launch();
   /** Her page, open. `on` is the switch. */
-  const open = async (size, { on = true, scheme = 'dark', from = browser, reduced = false, look = {}, set = {}, dist, before = async () => {} } = {}) => {
-    const server = await stub(dist); await server.door({ history: TALK(size.locale === 'de-DE'), byTap: true, ...set });
+  const open = async (size, { on = true, scheme = 'dark', from = browser, reduced = false, look = {}, set = {}, dist, same = false, before = async () => {} } = {}) => {
+    const server = await stub(dist, same); await server.door({ history: TALK(size.locale === 'de-DE'), byTap: true, ...set });
     const ctx = await from.newContext({ viewport: { width: size.w, height: size.h }, deviceScaleFactor: size.dpr ?? 2, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!size.phone, reducedMotion: reduced ? 'reduce' : 'no-preference', locale: size.locale ?? 'en-GB' });
     await ctx.request.post(`${server.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     await ctx.request.put(`${server.base}/api/account/preferences`, { data: { locale: size.locale ?? 'en-GB' } }).catch(() => {});
     await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s.scheme)); localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: true, ...s.look })); if (s.on && localStorage.getItem('noevia.v2.movingBackground') === null) localStorage.setItem('noevia.v2.movingBackground', 'true'); } catch { /* none */ } Document.prototype.hasFocus = () => false; }, { scheme, on, look });
-    await ctx.addInitScript(COUNT);
+    await ctx.addInitScript(COUNT); if (same) await ctx.addInitScript(INPAGE);
     await unlock(ctx, server); await before(ctx);
     const page = await ctx.newPage(), wrong = [], fetched = []; page.on('pageerror', (e) => wrong.push(String(e))); page.on('request', (r) => fetched.push(new URL(r.url()).pathname));
     await page.goto(`${server.base}/ui-v2.html#/agents`); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20_000 });
@@ -109,7 +113,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     try {
       const good = async (what, picture) => {
         const l = await it.look();
-        check(l?.picture === picture && l.drawn && l.bright > 100, `${at}: ${what}: the ${picture}`, l); check(l.over <= 0 && l.room === 0, `${at}: ${what}: it takes no room, and nothing sticks out`, l);
+        check(l?.picture === picture && l.drawn && l.bright > 100, `${at}: ${what}: the ${picture}`, l); check(l.over <= 0 && l.room === 0, `${at}: ${what}: it takes no room, and nothing sticks out`, l); check(l.gap >= -1 && l.gap <= 4, `${at}: ${what}: the talk begins right under the lines above it, ${l.gap} px`, l);
         check(l.lines > 1 && !l.strong.length, `${at}: ${what}: right behind ${l.lines} lines nothing is stronger than 12 %`, l.strong); return l;
       };
       check(await settled(page), `${at}: at rest it stops`); const rest = await good('nothing is running', 'rest'); check(!rest.works, `${at}: and it is still`); await it.shot('1-sun');
@@ -130,7 +134,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   };
 
   // Her question, with and without the dots: the same reach. Low screens, the keyboard, letters of 100 and 200 %.
-  const REACH = () => ['[data-novie-allow]', '[data-novie-deny]'].map((s) => { const b = document.querySelector(s); if (!b) return [s, 'gone']; const r = b.getBoundingClientRect(), v = window.visualViewport, x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; return [s, r.top >= v.offsetTop - 1 && r.bottom <= v.offsetTop + v.height + 1 && b.contains(document.elementFromPoint(x, y)) ? 'in reach' : 'not', Math.round(r.top)]; });
+  const REACH = () => ['[data-novie-allow]', '[data-novie-deny]'].map((s) => { const b = document.querySelector(s); if (!b) return [s, 'gone']; if (b.matches('[aria-disabled="true"], :disabled')) return [s, 'waits until it is read', Math.round(b.getBoundingClientRect().top)]; const r = b.getBoundingClientRect(), v = window.visualViewport, x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; return [s, r.top >= v.offsetTop - 1 && r.bottom <= v.offsetTop + v.height + 1 && b.contains(document.elementFromPoint(x, y)) ? 'in reach' : 'not', Math.round(r.top)]; });
   const question = (size, big, words) => async () => {
     const from = big ? await launch(['--blink-settings=defaultFontSize=32']) : browser, seen = {};
     try {
@@ -215,6 +219,20 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     } finally { await it.end(); }
   };
 
+  /** What stands in the fade at the top doesn't count as seen, neither the beginning of her question nor its end. */
+  const fades = (size) => async () => {
+    const it = await open(size), { page } = it, at = `fade/${size.name}`;
+    try {
+      await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200);
+      const put = (mark, y) => page.evaluate(([m, to]) => { const e = document.querySelector('.nt-scroll'), r = document.querySelector(m).getBoundingClientRect(); e.scrollTop += r.top - e.getBoundingClientRect().top - to; return Math.round(document.querySelector(m).getBoundingClientRect().top - e.getBoundingClientRect().top); }, [mark, y]);
+      const waits = () => page.locator('[data-novie-allow]').evaluate((b) => b.matches('[aria-disabled="true"], :disabled'));
+      // Its end first, whole. Then its beginning, in the fade: not yet. And below that: now.
+      await page.evaluate(() => document.querySelector('[data-novie-end]').scrollIntoView({ block: 'center' })); await wait(700); const start = '[data-novie-ask] [data-request-start]';
+      const y = await put(start, 12); await wait(900); const inFade = await waits(), says = await page.locator('[data-novie-more]').getAttribute('data-novie-more').catch(() => null); await it.shot('fade-start');
+      check(inFade, `${at}: its beginning ${y} px below the edge, in the fade: Allow still waits`, says); await put(start, 30); await wait(900); check(!(await waits()), `${at}: below the fade it counts, and Allow is there`);
+      check(!it.wrong.length, `${at}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
   // The most important one: at rest nothing is drawn, for a whole minute, in every state.
   const rest = (what, before, more) => async () => {
     const it = await open(PHONE, more), { page } = it;
@@ -271,7 +289,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       try {
         if (!on) { check(await it.page.locator('[data-moving-background], [data-dots]').count() === 0, 'off: nothing of it is on the page'); check(!it.fetched.some((f) => /NovieDots/.test(f)), 'off: nothing of it is fetched', it.fetched.filter((f) => /NovieDots/.test(f))); await it.shot('off'); }
         else check(it.fetched.some((f) => /NovieDots/.test(f)), 'off: and that is seen when it is on, or this check would say nothing');
-        shapes.push(await it.page.evaluate(() => { const c = document.querySelector('.nt').cloneNode(true); c.querySelector('[data-moving-background]')?.remove(); c.removeAttribute('data-dots-top'); return c.outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for|style)="[^"]*"/g, '').replace(/\d+:\d\d/g, ''); }));
+        shapes.push(await it.page.evaluate(() => { const c = document.querySelector('.nt').cloneNode(true); c.querySelector('[data-moving-background]')?.remove(); for (const a of ['data-dots-top', 'data-dots-on']) c.removeAttribute(a); return c.outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for|style)="[^"]*"/g, '').replace(/\d+:\d\d/g, ''); }));
       } finally { await it.end(); }
     }
     check(shapes[0] === shapes[1], 'off: the rest of the page is the same with and without it', shapes.map((s) => s.length));
@@ -344,7 +362,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const likeMain = (size, scheme) => async () => {
     const seen = [], at = `main/${size.name}/${scheme}`;
     for (const dist of [process.env.QA_DIST_MAIN, DIST]) {
-      const it = await open(size, { on: false, scheme, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/\d+:\d\d/g, '').replace(/\b[a-z]_[\w-]{16,}/g, 'id'));
+      const it = await open(size, { on: false, scheme, same: true, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/\d+:\d\d/g, ''));
       try {
         await page.addStyleTag({ content: '*{caret-color:transparent!important;animation:none!important;transition:none!important}' }).catch(() => {}); await wait(1200); const one = { quiet: await html(), points: await page.screenshot(), files: [...new Set(it.fetched.filter((f) => /v2-assets.*\.(js|css)$/.test(f)).map((f) => path.basename(f).replace(/-[\w-]{8}\.(js|css)$/, '.$1')))].sort() };
         fs.writeFileSync(path.join(OUT, `like-${size.name}-${scheme}-${seen.length ? 'off' : 'main'}.png`), one.points);
@@ -370,7 +388,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [long('dark'), long('light'), swipe, iphone, sharp, goes('a long talk'), goes('its top'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, ...BROKEN()]
+    ? [long('dark'), long('light'), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, ...BROKEN()]
     : [long('dark'), long('light'), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),

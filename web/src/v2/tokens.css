@@ -2363,6 +2363,13 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 [data-moving-background] > div, [data-dots] { position: absolute; top: 0; left: 0; pointer-events: none; }
 [data-dots] { z-index: -1; }
 [data-dots-top] > .nt-scroll > .nt-col { padding-top: var(--dots-top); }
+/* Over a picture an edge would show: the talk begins right under the lines of the header (nothing is kept free for a step that isn't there) and fades over one line. While her question
+   stands an empty strip lies over the fade, so that what stands in it doesn't count as seen (components/use-seen.ts: something is drawn over it). */
+[data-dots-on] > .nt-sky { min-height: 0; }
+[data-moving-background] > [data-dots-fade] { left: 0; right: 0; height: 24px; z-index: var(--z-raise); }
+[data-dots-on][data-asks] > [data-moving-background] > [data-dots-fade] { pointer-events: auto; }
+@media (min-height: 480.02px) { [data-dots-on] > .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 24px); } }
+@media (max-height: 480px) { [data-moving-background] > [data-dots-fade] { display: none; } }
 @media print { [data-moving-background] { display: none; } }
 @media (forced-colors: active) { [data-moving-background] { display: none; } }
 .run-foot { position: relative; z-index: var(--z-raise); flex: none; margin-block: calc(-1 * (var(--foot-h, 0px) + var(--bar-bottom, 0px))) var(--bar-bottom, 0px); }
