@@ -308,10 +308,13 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
 /// The longest a write to a task can be, with its ids.
 const WRITE: usize = 64 * 1024;
 
-/// A write to a task, and the places for such. Once it is with this server it is done, also when his app is
-/// shut in that moment: a request that is given up would otherwise end while this server is still asking who he is.
-/// Whoever sends it, and whether they may, is found out as ever. One that says it is too long takes the ordinary way,
-/// which ends with its sender.
+/// What he does with a task. Such a request is begun in a task of its own (`serve.rs`) and goes on when his app is shut.
+pub fn is_task_write<B>(req: &Request<B>) -> bool {
+    req.method() == Method::POST && req.uri().path().strip_prefix(PREFIX) == Some("/task")
+}
+
+/// The places for such writes. One that says it is too long takes the ordinary way, which reads no further than a page's
+/// request can be long and ends when its sender is gone.
 pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
     let settings = app.config.novie_tab.as_ref()?;
     settings.tasks.as_ref()?;
@@ -324,27 +327,24 @@ pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
             .is_some_and(|long| long <= WRITE),
         None => true,
     };
-    let is_write =
-        req.method() == Method::POST && req.uri().path().strip_prefix(PREFIX) == Some("/task");
-    (is_write && short).then(|| Arc::clone(&settings.going))
+    (is_task_write(req) && short).then(|| Arc::clone(&settings.going))
 }
 
-/// Everything about such a request happens in a task of its own from the very first moment, the reading too: hyper drops a
-/// request's future with its connection, also in the moment between the last byte and the next step. Only his is read
-/// here, and it must come within [`ARRIVES`]. Then it takes a place, so a sender who dawdles keeps nobody else's, and ends
-/// with its answer or after [`GOES_ON`]. A stranger gets the refusal and none of this.
+/// Nobody's leaving ends it, so it ends by itself. Only a request of his is read here, and it must come within
+/// [`ARRIVES`]. Then it takes a place, so a sender who dawdles keeps nobody else's, and ends with its answer or after
+/// [`GOES_ON`]. A stranger gets the refusal and none of this.
 pub async fn on_its_own<F, A>(
-    app: Arc<App>,
+    app: &Arc<App>,
     places: Arc<Semaphore>,
     req: Request<Body>,
     answer: F,
 ) -> Response<Body>
 where
-    F: FnOnce(Request<Body>) -> A + std::marker::Send + 'static,
-    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>>,
 {
-    let (creds, path) = (creds(req.method(), req.headers()), req.uri().path().to_owned());
-    let his = async move { who(&app, &creds, &path).await.is_some() };
+    let creds = creds(req.method(), req.headers());
+    let his = who(app, &creds, req.uri().path()).await.is_some();
     goes_on_for(ARRIVES, GOES_ON, places, his, req, answer).await
 }
 
@@ -352,35 +352,35 @@ async fn goes_on_for<F, A>(
     arrives: Duration,
     most: Duration,
     places: Arc<Semaphore>,
-    his: impl std::future::Future<Output = bool> + std::marker::Send + 'static,
+    his: bool,
     req: Request<Body>,
     answer: F,
 ) -> Response<Body>
 where
-    F: FnOnce(Request<Body>) -> A + std::marker::Send + 'static,
-    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>>,
 {
-    let whole = async move {
-        if !his.await {
-            return tokio::time::timeout(most, answer(req)).await;
-        }
+    let (_place, req) = if his {
         let (parts, body) = req.into_parts();
         let read = crate::account_routes::read_body(body, WRITE);
         let read = match tokio::time::timeout(arrives, read).await {
             Ok(Ok(read)) if !read.over => read,
-            Ok(Ok(_)) => return Ok(refuse(&Refusal::code(Code::TooLarge))),
-            _ => return Ok(refuse(&bad_request())),
+            Ok(Ok(_)) => return refuse(&Refusal::code(Code::TooLarge)),
+            _ => return refuse(&bad_request()),
         };
-        let _place = match place(&places).await {
-            Ok(place) => place,
-            Err(why) => return Ok(refuse(&why)),
-        };
-        let req = Request::from_parts(parts, Body::from(read.bytes));
-        tokio::time::timeout(most, answer(req)).await
+        match place(&places).await {
+            Ok(place) => (
+                Some(place),
+                Request::from_parts(parts, Body::from(read.bytes)),
+            ),
+            Err(why) => return refuse(&why),
+        }
+    } else {
+        (None, req)
     };
-    match tokio::spawn(whole).await {
-        Ok(Ok(answer)) => answer,
-        _ => refuse(&Refusal::Lost),
+    match tokio::time::timeout(most, answer(req)).await {
+        Ok(answer) => answer,
+        Err(_) => refuse(&Refusal::Lost),
     }
 }
 

@@ -6,7 +6,6 @@ use super::door::{ssh_arguments, Code, Event, Lines, Options, Purpose};
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 
@@ -1132,59 +1131,22 @@ async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
     let hangs = |_| std::future::pending::<Response<Body>>();
     let (soon, most) = (Duration::from_secs(5), Duration::from_millis(80));
     let all = || Arc::clone(&places);
-    let said = goes_on_for(soon, most, all(), his(), ask(), quick).await;
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
     assert_eq!(said.status(), StatusCode::OK);
     assert_eq!(places.available_permits(), 2);
-    // His app is shut at once, both times: the work goes on, and there is no third place meanwhile.
+    // Two that hang have both places.
     for _ in 0..2 {
-        let one = tokio::spawn(goes_on_for(soon, most, all(), his(), ask(), hangs));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        one.abort();
+        tokio::spawn(goes_on_for(soon, most, all(), true, ask(), hangs));
     }
+    tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(places.available_permits(), 0);
     // A third waits until one is free.
-    let said = goes_on_for(soon, most, all(), his(), ask(), quick).await;
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
     assert_eq!(said.status(), StatusCode::OK);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(places.available_permits(), 2, "nothing is left behind");
-    let said = goes_on_for(soon, most, all(), his(), ask(), hangs).await;
+    let said = goes_on_for(soon, most, all(), true, ask(), hangs).await;
     assert_eq!(said.status(), StatusCode::SERVICE_UNAVAILABLE);
-}
-
-async fn his() -> bool {
-    true
-}
-
-/// The connection goes in the moment in which the last byte is there: the future of the request is never asked again.
-/// Nothing of the work may hang on it, not even the reading.
-#[tokio::test]
-async fn a_request_whose_connection_goes_at_any_step_is_carried_out() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
-    let done = Arc::new(AtomicUsize::new(0));
-    for polls in 1..=6 {
-        let places = Arc::new(Semaphore::new(1));
-        let count = Arc::clone(&done);
-        let answer = move |_| async move {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            count.fetch_add(1, Ordering::SeqCst);
-            Response::new(Body::empty())
-        };
-        // In two pieces, each a little later.
-        let pieces = futures_util::stream::iter(["ab", "cd"]).then(|p| async move {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-            Ok::<_, std::io::Error>(Bytes::from(p))
-        });
-        let req = Request::new(Body::from_stream(pieces));
-        let mut one = Box::pin(goes_on_for(soon, most, places, his(), req, answer));
-        for _ in 0..polls {
-            let _ = futures_util::poll!(one.as_mut());
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        drop(one);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(done.load(Ordering::SeqCst), polls, "dropped after {polls} steps");
-    }
 }
 
 /// A stranger's request takes no place and is not read here.
@@ -1195,7 +1157,7 @@ async fn a_stranger_takes_no_place() {
     let req = Request::new(Body::from_stream(never));
     let quick = |_| async { Response::new(Body::empty()) };
     let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
-    let said = goes_on_for(soon, most, places, async { false }, req, quick);
+    let said = goes_on_for(soon, most, places, false, req, quick);
     let said = tokio::time::timeout(Duration::from_secs(1), said).await;
     assert_eq!(said.unwrap().status(), StatusCode::OK);
 }
@@ -1208,7 +1170,7 @@ async fn a_sender_who_dawdles_takes_nobodys_place() {
     let slow = Request::new(Body::from_stream(never));
     let quick = |_| async { Response::new(Body::empty()) };
     let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
-    let one = tokio::spawn(goes_on_for(soon, most, Arc::clone(&places), his(), slow, quick));
+    let one = tokio::spawn(goes_on_for(soon, most, Arc::clone(&places), true, slow, quick));
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(places.available_permits(), 1);
     assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);
@@ -1229,7 +1191,7 @@ async fn a_write_that_is_too_long_is_not_read() {
             Response::new(Body::empty())
         };
         let req = Request::new(Body::from(vec![b'x'; long]));
-        let answer = goes_on_for(soon, most, Arc::clone(&places), his(), req, said).await;
+        let answer = goes_on_for(soon, most, Arc::clone(&places), true, req, said).await;
         assert_eq!(answer.status(), status, "{long}");
     }
 }

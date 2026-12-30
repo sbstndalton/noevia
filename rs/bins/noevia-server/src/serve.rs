@@ -19,7 +19,7 @@
 use crate::App;
 use axum::body::Body;
 use axum::extract::connect_info::Connected;
-use axum::http::{Request, Response};
+use axum::http::{Request, Response, StatusCode};
 use axum::serve::IncomingStream;
 use axum::Router;
 use bytes::Bytes;
@@ -356,8 +356,24 @@ async fn serve_connection(
         let act = Arc::clone(&act);
         req.extensions_mut()
             .insert(axum::extract::ConnectInfo(conn));
+        // What this returns is dropped with the connection, and that can be before it was asked for the first time: when
+        // the end of the line comes with the request itself. What must not end then is begun here, and not in there.
+        let stays = crate::novie_tab::is_task_write(&req);
+        let work = router.oneshot(req.map(Body::new));
+        let work = if stays {
+            Ok(tokio::spawn(work))
+        } else {
+            Err(work)
+        };
         async move {
-            let res: Response<Body> = match router.oneshot(req.map(Body::new)).await {
+            let done = match work {
+                Err(work) => work.await,
+                Ok(begun) => begun.await.unwrap_or_else(|_| {
+                    let failed = StatusCode::INTERNAL_SERVER_ERROR;
+                    Ok(crate::reply::error(failed, "Internal error", true))
+                }),
+            };
+            let res: Response<Body> = match done {
                 Ok(r) => r,
                 Err(e) => match e {},
             };
