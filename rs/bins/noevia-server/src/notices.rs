@@ -127,7 +127,8 @@ impl Kind {
     pub fn ttl_secs(self) -> u32 {
         match self {
             Kind::Test => 60,
-            _ => 24 * 3600,
+            // How long the push service keeps it for a phone that is off. The same for all of these, so it tells nothing.
+            _ => 7 * 24 * 3600,
         }
     }
 

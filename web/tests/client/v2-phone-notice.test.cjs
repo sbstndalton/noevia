@@ -252,6 +252,7 @@ test('a tap leads the signed-in app to Novie; a signed-out tab at the same addre
   assert.deepEqual([foreign.got, device.got, foreign.focused, device.focused, out.focused], [[], [], 0, 0, 0]);
   assert.deepEqual(out.got, ['noevia:can-open'], 'asked, but it is nobody’s app');
   assert.deepEqual(await tap(win('https://app.example/')), ['https://app.example/#/agents'], 'only a signed-out tab: a new one opens');
+  for (const path of ['/next', '/next/', '/ui-next.html']) { const next = win(`https://app.example${path}#/agents/tasks`, { app: true }); assert.deepEqual(await tap(next), [], path); assert.equal(next.focused, 1); }
   const stuck = win('https://app.example/ui-v2.html#/chat', { app: true, focus: async () => { throw new Error('denied'); } });
   assert.deepEqual(await tap(stuck), ['https://app.example/#/agents']); assert.deepEqual(stuck.got, ['noevia:can-open']);
   assert.deepEqual(await tap(), ['https://app.example/#/agents']);

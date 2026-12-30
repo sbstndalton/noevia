@@ -75,7 +75,7 @@ changes, and on `404`/`410` from the push service.
 
 `notices::tell(account, Kind, at_ms)` returns immediately using a bounded queue. It suppresses
 notices for 60 s after `POST /api/notices/here` and sends no second notice until the page reports
-`here` or 10 minutes pass. Every notice but the test has `TTL: 86400` and a topic of its own, so a later
+`here` or 10 minutes pass. Every notice but the test has `TTL: 604800` (a phone that is off for longer than a week misses it) and a topic of its own, so a later
 one never replaces an undelivered one of another kind, and `Urgency: high`, the same for all. There are at
 most two tries per device before it is marked `failing`.
 

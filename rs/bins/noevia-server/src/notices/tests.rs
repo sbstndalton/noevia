@@ -729,7 +729,7 @@ async fn fake_push_delivers_encrypted_headers_handles_410_retry_and_no_redirect(
         );
         assert_eq!(
             reqs[0].headers.get("ttl").map(String::as_str),
-            Some("86400")
+            Some("604800")
         );
         assert_eq!(
             reqs[0].headers.get("topic").map(String::as_str),
