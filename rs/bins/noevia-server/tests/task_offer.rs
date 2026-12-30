@@ -60,8 +60,8 @@ async fn send_bytes(
     body: &[u8],
 ) -> Reply {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n")
-        .into_bytes();
+    let mut head =
+        format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n").into_bytes();
     for (name, val) in headers {
         head.extend_from_slice(name.as_bytes());
         head.extend_from_slice(b": ");
@@ -199,7 +199,11 @@ fn seed(dir: &Path) {
     std::fs::write(mark_dir.join(hex("chat-diary-marked")), b"").unwrap();
 
     // 5. Broken transcript.
-    std::fs::write(user_dir.join("history-chat-broken-transcript.json"), b"{not json").unwrap();
+    std::fs::write(
+        user_dir.join("history-chat-broken-transcript.json"),
+        b"{not json",
+    )
+    .unwrap();
 }
 
 fn snapshot_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -262,14 +266,7 @@ async fn off_switch_gates_signed_out_401_and_signed_in_404() {
     assert_eq!(r.status, 401, "{}", r.body);
 
     // Switch OFF: signed in -> 404 for both GET and POST even for try_new user.
-    let r = send(
-        addr,
-        "GET",
-        PATH,
-        &authed_headers(addr, COOKIE_TRY_NEW),
-        "",
-    )
-    .await;
+    let r = send(addr, "GET", PATH, &authed_headers(addr, COOKIE_TRY_NEW), "").await;
     assert_eq!(r.status, 404, "{}", r.body);
     let r = send(
         addr,
@@ -313,14 +310,7 @@ async fn auth_csrf_and_method_gates_hold() {
     let r = send(addr, "POST", PATH, &no_csrf, &body).await;
     assert_eq!(r.status, 403, "{}", r.body);
 
-    let r = send(
-        addr,
-        "GET",
-        PATH,
-        &authed_headers(addr, COOKIE_TRY_NEW),
-        "",
-    )
-    .await;
+    let r = send(addr, "GET", PATH, &authed_headers(addr, COOKIE_TRY_NEW), "").await;
     assert_eq!(r.status, 405, "{}", r.body);
 
     let _ = stop.send(());
@@ -500,15 +490,14 @@ async fn offers_match_shared_evaluator_and_leave_data_dir_unchanged() {
         features: rf,
         ..autorouter::types::RouteRequest::default()
     });
-    let direct_sig = autorouter::task_offer::evaluate_task_offer(
-        &autorouter::task_offer::TaskOfferInput {
+    let direct_sig =
+        autorouter::task_offer::evaluate_task_offer(&autorouter::task_offer::TaskOfferInput {
             message: refactor,
             is_diary: false,
             category: cat,
             features: &features,
             override_mode: autorouter::task_offer::TaskOfferOverride::Auto,
-        },
-    );
+        });
     assert_eq!(j["suggestTask"], direct_sig.suggest_task);
     assert_eq!(j["shouldPlan"], direct_sig.should_plan);
     assert_eq!(j["reasonCode"], direct_sig.reason_code.as_str());

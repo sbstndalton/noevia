@@ -543,7 +543,10 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
     }
 
     // 9. Focused single-file read/explain question.
-    if f.has_code_read_signal && !has_any_work_signal && effective_len <= 160 && f.question_count >= 1
+    if f.has_code_read_signal
+        && !has_any_work_signal
+        && effective_len <= 160
+        && f.question_count >= 1
     {
         return TaskOfferSignal {
             suggest_task: false,
@@ -638,7 +641,9 @@ pub const fn offer_outcome(helper: OfferHelperKind, should_plan: bool) -> &'stat
     if should_plan {
         match helper {
             OfferHelperKind::Code => "Drafts a read-only plan before any code changes start.",
-            OfferHelperKind::Research => "Outlines questions and sources to compare before running.",
+            OfferHelperKind::Research => {
+                "Outlines questions and sources to compare before running."
+            }
             OfferHelperKind::Novie | OfferHelperKind::General => {
                 "Turns this into a reviewed plan before starting work."
             }
@@ -690,7 +695,11 @@ fn count_distinct_file_mentions(text: &str) -> usize {
     ];
     let mut seen: Vec<String> = Vec::new();
     for raw_tok in text.split(|c: char| {
-        c.is_whitespace() || matches!(c, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"' | '\'' | '`'
+            )
     }) {
         let tok = raw_tok.trim_matches(['.', '?', '!']);
         let lower = tok.to_ascii_lowercase();
@@ -902,7 +911,8 @@ mod tests {
 
     #[test]
     fn non_diary_mention_of_diary_word_is_not_excluded_by_content_regex() {
-        let msg = "Refactor diary_helper.rs and diary_index.rs to reduce allocations and then add tests";
+        let msg =
+            "Refactor diary_helper.rs and diary_index.rs to reduce allocations and then add tests";
         let sig = eval_shared(msg, TaskOfferOverride::Auto);
         assert!(sig.suggest_task);
         assert!(sig.should_plan);
@@ -913,7 +923,12 @@ mod tests {
     #[test]
     fn all_four_override_modes_hold() {
         let refactor = "Refactor auth.rs and session.rs and then add integration tests";
-        let auto = eval(refactor, false, Category::CodeWrite, TaskOfferOverride::Auto);
+        let auto = eval(
+            refactor,
+            false,
+            Category::CodeWrite,
+            TaskOfferOverride::Auto,
+        );
         assert!(auto.suggest_task && auto.should_plan);
 
         let dismissed = eval(
@@ -937,7 +952,12 @@ mod tests {
         assert_eq!(direct.reason_code, OfferReasonCode::ThreadOverrideDirect);
         assert!(direct.read_only_plan_ceiling);
 
-        let plan = eval("Hi!", false, Category::Chitchat, TaskOfferOverride::ForcePlan);
+        let plan = eval(
+            "Hi!",
+            false,
+            Category::Chitchat,
+            TaskOfferOverride::ForcePlan,
+        );
         assert!(plan.suggest_task);
         assert!(plan.should_plan);
         assert_eq!(plan.reason_code, OfferReasonCode::ThreadOverridePlan);
@@ -946,7 +966,10 @@ mod tests {
 
     #[test]
     fn greetings_chitchat_creative_math_facts_and_personal_do_not_offer_tasks() {
-        let long_personal = format!("I had a lovely walk by the lake this morning and {}.", "watched the ducks swim".repeat(12));
+        let long_personal = format!(
+            "I had a lovely walk by the lake this morning and {}.",
+            "watched the ducks swim".repeat(12)
+        );
         for msg in [
             "Hi!",
             "Thanks for the help",
@@ -1085,11 +1108,19 @@ mod tests {
         let eszett = format!("ß{}", "x".repeat(79));
         let title_sz = summarize_offer_title(&eszett);
         assert!(title_sz.starts_with("SS"), "{title_sz}");
-        assert!(title_sz.chars().count() <= 80, "{}", title_sz.chars().count());
+        assert!(
+            title_sz.chars().count() <= 80,
+            "{}",
+            title_sz.chars().count()
+        );
 
         let emoji_comb = format!("{}e\u{0301}{}", "😀".repeat(78), "z".repeat(10));
         let title_ec = summarize_offer_title(&emoji_comb);
-        assert!(title_ec.chars().count() <= 80, "{}", title_ec.chars().count());
+        assert!(
+            title_ec.chars().count() <= 80,
+            "{}",
+            title_ec.chars().count()
+        );
         assert!(title_ec.ends_with('…'));
         assert!(!title_ec.chars().any(is_combining_mark));
 
@@ -1136,8 +1167,13 @@ mod tests {
             features: extract_features("Refactor diary_helper.rs and diary_index.rs"),
             ..RouteRequest::default()
         };
-        let mention_plan =
-            router.route(&non_diary_mention, &UnavailableSystemOne, &q, &tp, &mut metrics);
+        let mention_plan = router.route(
+            &non_diary_mention,
+            &UnavailableSystemOne,
+            &q,
+            &tp,
+            &mut metrics,
+        );
         assert_ne!(
             mention_plan.task_offer.reason_code,
             OfferReasonCode::DiaryExcluded

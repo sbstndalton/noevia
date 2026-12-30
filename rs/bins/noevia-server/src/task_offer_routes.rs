@@ -67,24 +67,30 @@ fn is_diary_marker(s: &str) -> bool {
 }
 
 fn referer_is_diary(headers: &HeaderMap) -> bool {
-    headers.get_all(axum::http::header::REFERER).iter().any(|v| {
-        match v.to_str() {
-            Ok(raw) => {
-                let lower = raw.to_ascii_lowercase();
-                lower.contains("#/diary") || lower.contains("/diary")
+    headers
+        .get_all(axum::http::header::REFERER)
+        .iter()
+        .any(|v| {
+            match v.to_str() {
+                Ok(raw) => {
+                    let lower = raw.to_ascii_lowercase();
+                    lower.contains("#/diary") || lower.contains("/diary")
+                }
+                // Fail closed on unreadable/non-ASCII header value.
+                Err(_) => true,
             }
-            // Fail closed on unreadable/non-ASCII header value.
-            Err(_) => true,
-        }
-    })
+        })
 }
 
 fn header_space_is_diary(headers: &HeaderMap) -> bool {
-    headers.get_all("x-noevia-space").iter().any(|v| match v.to_str() {
-        Ok(raw) => is_diary_marker(raw),
-        // Full-width / non-UTF-8 header value fails closed as Diary.
-        Err(_) => true,
-    })
+    headers
+        .get_all("x-noevia-space")
+        .iter()
+        .any(|v| match v.to_str() {
+            Ok(raw) => is_diary_marker(raw),
+            // Full-width / non-UTF-8 header value fails closed as Diary.
+            Err(_) => true,
+        })
 }
 
 fn jvalue_is_diary_marker(val: &JValue) -> bool {
@@ -213,11 +219,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         })
         .unwrap_or(false);
     if limited {
-        return reply::json_text(
-            StatusCode::TOO_MANY_REQUESTS,
-            RATE_LIMITED.to_owned(),
-            true,
-        );
+        return reply::json_text(StatusCode::TOO_MANY_REQUESTS, RATE_LIMITED.to_owned(), true);
     }
 
     let bytes = match tokio::time::timeout(
