@@ -29,6 +29,6 @@ function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {
   if (page === 'channels') return <NextChannelsPage rest={rest} />;
   if (page === 'earlier') return <NextEarlierPage />;
   const name = t(PAGE_NAME[page]);
-  if (page === 'opens') return <SurfaceLayout title={name}><OpensHer /></SurfaceLayout>;
+  if (page === 'opens') return <SurfaceLayout bare runs title={name}><OpensHer /></SurfaceLayout>;
   return <SurfaceLayout title={name}><div className="nx-page"><h1 className="nx-title">{name}</h1><p className="nx-not-yet">{t('next.notYet', { what: name })}</p></div></SurfaceLayout>;
 }
