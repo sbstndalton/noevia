@@ -132,6 +132,8 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     ("/", "Static SPA index from local dist/; zero outbound network I/O"),
     ("/index.html", "Static SPA index HTML from local dist/; zero outbound network I/O"),
     ("/ui-v2.html", "Static v2 SPA shell HTML from local dist/; zero outbound network I/O"),
+    // Reached only by the account next_page::place lets through; for everyone else the request is rewritten before this.
+    ("/ui-next.html", "Static HTML of the new page from local dist/; zero outbound network I/O"),
     ("/v2-boot.js", "Static v2 SPA boot script from local dist/; zero outbound network I/O"),
     ("/layout-mode.js", "Static layout-mode script from local dist/; zero outbound network I/O"),
     ("/version.json", "Static build version JSON from local dist/; zero outbound network I/O"),

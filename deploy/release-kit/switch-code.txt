@@ -51,3 +51,4 @@ NOEVIA_OLD_COOKIE_NAMES rs/bins/noevia-server/src/config.rs pub const OLD_COOKIE
 NOEVIA_OLD_COOKIE_NAMES core/server/auth.cjs process.env.NOEVIA_OLD_COOKIE_NAMES
 NOEVIA_NOVIE_DOOR rs/bins/noevia-server/src/novie_door.rs pub const ENABLE_ENV: &str = "NOEVIA_NOVIE_DOOR";
 NOEVIA_FORK_DOOR rs/bins/noevia-server/src/fork_door/settings.rs pub const ENABLE_ENV: &str = "NOEVIA_FORK_DOOR";
+NOEVIA_NEXT_PAGE_ACCOUNT rs/bins/noevia-server/src/next_page.rs pub const ACCOUNT_ENV: &str = "NOEVIA_NEXT_PAGE_ACCOUNT";
