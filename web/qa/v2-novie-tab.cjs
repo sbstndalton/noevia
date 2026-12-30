@@ -203,7 +203,7 @@ async function walk(browser, size, scheme) {
     check(/word12/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: Stop, and what she had said is there`);
     check(!(await page.locator('[data-novie-first]').count()), `${at}: no second sentence`);
 
-    await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
+    await door(base, { wakes: new Date().setHours(29, 0, 0, 0) /* five in the morning, and still to come */, novie: 'asleep' });
     await say('#asleep good night');
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     if (size.phone) check(await page.locator('.nt-bar small').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the bar says it whole`);
