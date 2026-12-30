@@ -1255,6 +1255,12 @@ class Mine(play.Hermes):
     def play(self): return self.does
     @play.setter
     def play(self, _): pass
+    # Every chat has lines of its own, as with the real one. Without an id of its own the made-up one would show those of his open talk.
+    def serve(self, http, method, url, body):
+        if method == "POST" and url.path == "/api/sessions" and not body.get("id"):
+            self.made = getattr(self, "made", 0) + 1
+            body = {**body, "id": "chat-own-%d" % self.made}
+        return super().serve(http, method, url, body)
     def row(self, chat, role, content, **more):
         more.pop("display_kind", None)
         if chat in self.talks:
