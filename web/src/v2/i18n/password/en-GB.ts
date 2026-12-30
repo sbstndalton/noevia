@@ -127,5 +127,17 @@ export const EN_GB_PASSWORD = {
   "password.fresh.not": "That didn’t work. Nothing was done.",
   "password.fresh.lost": "No answer came back. Look whether it was done before you type it again.",
   "password.fresh.busy": "Checking…",
+  "password.code.title": "Recovery code",
+  "password.code.none": "There is no recovery code yet. It opens Novie when you have forgotten the password and no passkey works.",
+  "password.code.is": "There is a recovery code. It opens Novie when you have forgotten the password and no passkey works.",
+  "password.code.make": "Make a recovery code",
+  "password.code.again": "Make a new one",
+  "password.code.ask": "Make a new one? The one you have stops working at once.",
+  "password.code.once": "Write this down on paper and keep it somewhere safe. It is shown only now. Whoever has it can open Novie.",
+  "password.code.written": "I have written it down",
+  "password.code.left": "The recovery code isn’t shown again. If you haven’t written it down, make a new one.",
+  "password.code.have": "I have it",
+  "password.code.lost": "No answer came back. A new code may have been made that nobody has seen, and then the old one no longer works. Make a new one.",
+  "password.code.failed": "That didn’t work. No new code was made.",
 };
 export type PasswordKey = keyof typeof EN_GB_PASSWORD;

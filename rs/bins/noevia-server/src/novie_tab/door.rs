@@ -386,6 +386,13 @@ pub struct HasPassword {
         skip_serializing_if = "Option::is_none"
     )]
     does: Option<Vec<Does>>,
+    /// Whether there is a recovery code.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    recovery: Option<bool>,
 }
 
 impl HasPassword {

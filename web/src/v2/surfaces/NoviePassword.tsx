@@ -14,6 +14,7 @@ import '../i18n/password';
 import { activeLocale, useT } from '../i18n';
 import { formatMonthDay, formatTime } from '../i18n/format';
 import { NewDevice, useKeys } from './NovieKeys';
+import { RecoveryCode, RecoveryLeft } from './RecoveryCode';
 import './novie-password.css';
 
 export const usePassword = (password: NoviePassword): PasswordState => useSyncExternalStore(password.subscribe, password.snapshot, password.snapshot);
@@ -165,6 +166,7 @@ export function Notices({ tab }: { tab: NovieTab }) {
       {how !== 'password' ? <NewDevice keys={tab.keys} /> : less && <div className="nt-new-key"><section className="nt-told" role="status"><NeedsPasskey tab={tab} what={less} /></section></div>}
       <NewSignIn tab={tab} />
       <Gone tab={tab} />
+      <RecoveryLeft tab={tab} />
     </>
   );
 }
@@ -308,7 +310,7 @@ export function HerPassword({ tab }: { tab: NovieTab }) {
     return () => window.clearInterval(timer);
   }, [password, known]);
   if (!known) return null; // an older door
-  return <><Setting tab={tab} state={state} /><Open password={password} state={state} /></>;
+  return <><Setting tab={tab} state={state} /><RecoveryCode tab={tab} /><Open password={password} state={state} /></>;
 }
 
 function Setting({ tab, state }: { tab: NovieTab; state: PasswordState }) {

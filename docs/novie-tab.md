@@ -161,6 +161,12 @@ shows `NeedsPasskey` with `diary`. When he changes over on the same page, the se
 A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),
 the page says that this version doesn't know it. Its place is the form in `UsePassword`. A notice on his phone isn't there yet either.
 
+**The recovery code.** Where `password` in `status` says `recovery`, a page that a passkey has opened can make one: `code_begin`, one touch under the label
+`noevia/agents-door/recovery/v1`, then `code`, whose answer is the only time it is ever said. The page shows it once and holds it in no store, no address and no
+state; closing the window, another page, a lock or the browser putting the page away ends it, and while the app is put aside it isn't drawn. In the browser
+stays only that he hasn't said "I have written it down" (`noevia.v2.novieTab.recoveryLeft.`); until he does, the page says that it isn't shown again and offers
+a new one. When the answer is lost, nobody claims that the old one still works.
+
 ## What she is doing elsewhere
 
 `doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without

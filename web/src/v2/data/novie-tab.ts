@@ -29,6 +29,7 @@ import { madeOf, NovieMadeStore, type Made } from './novie-made';
 import { saveBlob } from '../lib/download';
 import { NoviePassword } from './novie-password';
 import { Fresh } from './novie-fresh';
+import { Recovery } from './novie-recovery';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -308,6 +309,8 @@ export class NovieTab {
   readonly password: NoviePassword;
   /** Her password typed for one single thing. */
   readonly fresh: Fresh;
+  /** Her recovery code. */
+  readonly recovery: Recovery;
   readonly things: NovieThingsStore;
   readonly made: NovieMadeStore;
 
@@ -317,6 +320,7 @@ export class NovieTab {
       now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(), changed: () => this.tell(), begins: () => this.set({ unlockWhy: null }),
     });
     this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { if (!(await this.status()).unlocked) this.lock(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
+    this.recovery = new Recovery(userId, { ask: (path, body) => this.ask('POST', path, body), touch: (begin) => this.touch(begin), locked: () => this.lock() });
     this.fresh = new Fresh({ ends: () => this.password.snapshot().ends, pause: this.password.waits, now: deps.now, later: deps.later, look: async () => { if (!(await this.status()).unlocked) this.lock(); }, locked: () => this.lock() });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
@@ -402,7 +406,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.password.close(); this.fresh.close(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.keys.close(); this.password.close(); this.fresh.close(); this.recovery.close(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -513,6 +517,7 @@ export class NovieTab {
       if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       this.keys.told(status.keys);
       this.password.told(status);
+      this.recovery.told(status);
       const runs = status.runs ?? [], [run] = runs;
       this.adopt(status.waiting ?? []);
       this.files.drops = status.files === true;
@@ -740,6 +745,7 @@ export class NovieTab {
     this.keys.locked();
     this.password.locked();
     this.fresh.close();
+    this.recovery.locked();
     this.things.clear();
     this.made.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
@@ -918,7 +924,7 @@ export class NovieTab {
   /** One look beside the ordinary ones, also while she answers: who may do what, and whether somebody new has opened her. */
   private async status(): Promise<Status> {
     const s = await this.ask<Status>('GET', '/status');
-    if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); }
+    if (s.unlocked) { this.password.told(s); this.recovery.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); }
     return s;
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */

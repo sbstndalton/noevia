@@ -525,7 +525,7 @@ async fn what_the_door_takes_a_typed_password_for() {
     let state = him.get("/status").await.json();
     assert_eq!(
         state["password"],
-        json!({"set": true, "does": ["diary", "sessions"]})
+        json!({"set": true, "does": ["diary", "sessions"], "recovery": false})
     );
     // Asked with anything beside it, it reaches no door.
     let before = door.heard().len();
