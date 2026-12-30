@@ -19,6 +19,7 @@ export const PT_BR_NEXT: Record<NextKey, string> = {
   "next.menu.today": "O Noevia atual",
   "next.notYet": "Ainda não disponível: {what}",
   "next.unknown": "Não dá para saber agora",
+  "next.starting": "Iniciando…",
   "next.her.locked": "Bloqueada",
   "next.her.away": "Indisponível no momento",
   "next.her.asks": "Pergunta algo a você",

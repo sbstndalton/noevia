@@ -19,6 +19,7 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.menu.today": "Dagens Noevia",
   "next.notYet": "Finns inte än: {what}",
   "next.unknown": "Går inte att säga just nu",
+  "next.starting": "Startar …",
   "next.her.locked": "Låst",
   "next.her.away": "Går inte att nå just nu",
   "next.her.asks": "Frågar dig något",

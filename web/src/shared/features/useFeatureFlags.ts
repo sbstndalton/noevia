@@ -30,8 +30,8 @@ function cached(): FeatureFlags {
   } catch { return {}; }
 }
 
-/** Reads the flags now, again whenever `FEATURES_CHANGED` fires, and after a failure; `failed` says that `{}` is not the server's word. Returns the cleanup. Exported for tests. */
-export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void, now: () => number = Date.now): () => void {
+/** Reads the flags now, again whenever `FEATURES_CHANGED` fires, and after a failure; `failed` says that `{}` is not the server's word, and `starting` is called when the server says it has just started. Returns the cleanup. Exported for tests. */
+export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void, now: () => number = Date.now, starting?: () => void): () => void {
   const doc = typeof document !== 'undefined' ? document : undefined;
   const isHidden = () => doc?.visibilityState === 'hidden';
   let live = true;
@@ -74,7 +74,7 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
         // By the clock, not by counting: coming back to the tab asks at once, and must use nothing up.
         const elapsed = now() - unknownSince;
         const next = NOT_KNOWN_ASKS.find((at) => at > elapsed);
-        if (next === undefined) apply({}, true);
+        if (next === undefined) apply({}, true); else starting?.();
         schedule(next === undefined ? AGAIN_MAX_MS : Math.max(next - elapsed, 1000));
         return;
       }
@@ -100,21 +100,23 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
 }
 
 /** The flags plus whether the server has answered yet (#1839): until then `flags` is only the cached paint. `failed`: the last read got no answer, so everything is
- *  off without the server having said so. */
-export function useFeatureFlagState(): { flags: FeatureFlags; settled: boolean; failed: boolean } {
+ *  off without the server having said so. `starting`: the last answer was that the server has just started and doesn't know yet; it is asked again. */
+export function useFeatureFlagState(): { flags: FeatureFlags; settled: boolean; failed: boolean; starting: boolean } {
   const [flags, setFlags] = useState<FeatureFlags>(cached);
   const [settled, setSettled] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [starting, setStarting] = useState(false);
   useEffect(() => startFlagReads(fetchFeatureFlags, (next, noWord = false) => {
     setFlags(next);
     setSettled(true);
     setFailed(noWord);
+    setStarting(false);
     if (noWord) return;
     // #1643: not under a new account's name once another tab has replaced this tab's account.
     if (accountChangedElsewhere()) return;
     try { safeLocal.set(CACHE_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
-  }), []);
-  return { flags, settled, failed };
+  }, undefined, () => setStarting(true)), []);
+  return { flags, settled, failed, starting };
 }
 
 export function useFeatureFlags(): FeatureFlags { return useFeatureFlagState().flags; }

@@ -124,6 +124,16 @@ function NotLoaded() {
   );
 }
 
+/** The server has just started and says so: a quiet line instead of an empty page. It is asked again by itself. */
+function Starting() {
+  const t = useT();
+  return (
+    <SurfaceLayout calm title="Noevia">
+      <div role="status" data-starting="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center text-sm text-fg-muted">{t('next.starting')}</div>
+    </SurfaceLayout>
+  );
+}
+
 /** An address that is no page there: the talk stands in its place, also in the history. */
 function ToTalk() {
   useEffect(() => { window.location.replace('#/agents'); }, []);
@@ -140,6 +150,7 @@ function AgentsRoute() {
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
+  if (novie.starting && isNext()) return <Starting />;
   if (novie.on && isNext()) {
     const page = menuPageOf(parts);
     // A page her menu doesn't have (any more): the talk.
