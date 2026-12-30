@@ -1,0 +1,288 @@
+'use strict';
+// /next keeps its own appearance, theme mode, motion, transparency, glow and moving-background keys.
+// Nothing saved in today's app leaks into /next (except a prior nextGlass / movingBackgroundNext choice),
+// and nothing chosen inside /next changes today's app. No network.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+
+const read = (...p) => fs.readFileSync(path.join(__dirname, '../..', ...p), 'utf8');
+const OLD_THEME = 'light';
+const OLD_APPEARANCE = {
+  preset: 'cobalt',
+  custom: { bg: '#f5f0e8', surface: '#ffffff', text: '#222222', accent: '#114488' },
+  font: 'classic',
+  fontUi: 'system',
+  fontDisplay: 'sans',
+  fontMono: 'system',
+  ambient: 'vivid',
+  glass: 'off',
+  radius: 'sharp',
+  reduceMotion: true,
+  trueBlack: false,
+};
+
+function runBoot({ next = false, keys = {}, systemLight = false }) {
+  const { JSDOM } = require('jsdom');
+  const meta = next ? '<meta name="noevia-front" content="next">' : '';
+  const htmlAttr = next ? ' data-front="next"' : '';
+  const dom = new JSDOM(
+    `<!doctype html><html lang="en" data-theme="dark"${htmlAttr}><head>${meta}<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)"></head><body></body></html>`,
+    { runScripts: 'outside-only', url: next ? 'http://localhost/next' : 'http://localhost/ui-v2.html' },
+  );
+  const w = dom.window;
+  w.matchMedia = (q) => ({ matches: /light/.test(q) ? systemLight : false });
+  for (const [k, v] of Object.entries(keys)) w.localStorage.setItem(`noevia.v2.${k}`, JSON.stringify(v));
+  w.eval(read('public', 'v2-boot.js'));
+  const root = w.document.documentElement;
+  return { root, metas: [...w.document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute('content')) };
+}
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+async function withTheme(next, keys, fn, opts = {}) {
+  return withDom(server, {}, async (d) => {
+    const mod = await d.ssr('/src/v2/shell/theme.ts');
+    const mb = await d.ssr('/src/v2/lib/moving-background.ts');
+    const motion = await d.ssr('/src/v2/lib/motion.ts');
+    if (next) {
+      const m = d.w.document.createElement('meta');
+      m.setAttribute('name', 'noevia-front');
+      m.setAttribute('content', 'next');
+      d.w.document.head.append(m);
+    }
+    const realMatchMedia = d.w.matchMedia;
+    if (opts.deviceReduce) {
+      d.w.matchMedia = (q) => ({
+        matches: /prefers-reduced-motion:\s*reduce/.test(q) ? true : realMatchMedia?.(q)?.matches ?? false,
+        media: q,
+        addEventListener() {},
+        removeEventListener() {},
+      });
+    }
+    for (const [k, v] of Object.entries(keys)) d.w.localStorage.setItem(`noevia.v2.${k}`, JSON.stringify(v));
+    let state;
+    const Host = () => { state = mod.useTheme(); return null; };
+    await d.mount(d.React.createElement(Host));
+    const readKey = (k) => { const r = d.w.localStorage.getItem(`noevia.v2.${k}`); return r === null ? null : JSON.parse(r); };
+    await fn({
+      d,
+      mod,
+      mb,
+      motion,
+      state: () => state,
+      root: d.w.document.documentElement,
+      readKey,
+      setTheme: (t) => d.act(async () => state.setTheme(t)),
+      setAppearance: (part) => d.act(async () => state.setAppearance({ ...state.appearance, ...part })),
+      reset: () => d.act(async () => state.setAppearance(mod.DEFAULT_APPEARANCE)),
+    });
+  });
+}
+
+test('/next ignores every old saved preference and starts with Burgundy, dark, true black, dots on, reduce motion off, tinted, subtle glow', async () => {
+  await withTheme(true, {
+    theme: OLD_THEME,
+    appearance: OLD_APPEARANCE,
+    movingBackground: false,
+  }, async (x) => {
+    const a = x.state().appearance;
+    assert.equal(x.state().theme, 'dark');
+    assert.equal(x.root.dataset.theme, 'dark');
+    assert.equal(x.root.dataset.oled, 'on');
+    assert.equal(a.preset, 'burgundy');
+    assert.equal(x.root.dataset.preset, undefined, 'burgundy default has no data-preset');
+    assert.equal(a.custom, null);
+    assert.equal(x.root.dataset.custom, undefined);
+    assert.equal(a.trueBlack, true);
+    assert.equal(a.reduceMotion, false);
+    assert.equal(x.root.dataset.motion, undefined);
+    assert.equal(a.glass, 'tinted');
+    assert.equal(x.root.dataset.transparency, 'tinted');
+    assert.equal(a.ambient, 'subtle');
+    assert.equal(x.root.dataset.ambient, 'subtle');
+    assert.equal(x.mb.useMovingBackground ? x.d.w.localStorage.getItem('noevia.v2.movingBackgroundNext') : null, null);
+    // Check moving background hook value via mounted component.
+    let moving;
+    const Probe = () => { moving = x.mb.useMovingBackground(); return null; };
+    await x.d.mount(x.d.React.createElement(Probe));
+    assert.equal(moving, true, 'old movingBackground=false must not turn dots off in /next');
+  });
+});
+
+test('/next preserves prior nextGlass and movingBackgroundNext while still ignoring all other old keys', async () => {
+  await withTheme(true, {
+    theme: OLD_THEME,
+    appearance: { ...OLD_APPEARANCE, nextGlass: 'more' },
+    movingBackground: true,
+    movingBackgroundNext: false,
+  }, async (x) => {
+    const a = x.state().appearance;
+    assert.equal(x.state().theme, 'dark');
+    assert.equal(a.preset, 'burgundy');
+    assert.equal(a.custom, null);
+    assert.equal(a.trueBlack, true);
+    assert.equal(a.reduceMotion, false);
+    assert.equal(a.ambient, 'subtle');
+    assert.equal(a.glass, 'more', 'prior nextGlass is kept');
+    assert.equal(x.root.dataset.transparency, 'more');
+    let moving;
+    const Probe = () => { moving = x.mb.useMovingBackground(); return null; };
+    await x.d.mount(x.d.React.createElement(Probe));
+    assert.equal(moving, false, 'prior movingBackgroundNext=false is kept');
+  });
+});
+
+test('both directions: choices in /next leave today untouched, and choices in today leave /next untouched', async () => {
+  // /next -> today stays untouched.
+  await withTheme(true, {
+    theme: 'light',
+    appearance: { ...OLD_APPEARANCE, nextGlass: 'off' },
+    movingBackground: false,
+  }, async (x) => {
+    await x.setTheme('system');
+    await x.setAppearance({ preset: 'slate', custom: null, trueBlack: false, reduceMotion: true, glass: 'more', ambient: 'vivid' });
+    x.mb.setMovingBackground(true);
+
+    // Old keys must be byte-for-byte unchanged.
+    assert.equal(x.readKey('theme'), 'light');
+    assert.deepEqual(x.readKey('appearance'), { ...OLD_APPEARANCE, nextGlass: 'off' });
+    assert.equal(x.readKey('movingBackground'), false);
+
+    // /next keys hold the new choices.
+    assert.equal(x.readKey('themeNext'), 'system');
+    const savedNext = x.readKey('appearanceNext');
+    assert.equal(savedNext.preset, 'slate');
+    assert.equal(savedNext.custom, null);
+    assert.equal(savedNext.trueBlack, false);
+    assert.equal(savedNext.reduceMotion, true);
+    assert.equal(savedNext.glass, 'more');
+    assert.equal(savedNext.ambient, 'vivid');
+    assert.equal(savedNext.nextGlass, undefined);
+    assert.equal(x.readKey('movingBackgroundNext'), true);
+
+    // Resetting in /next resets /next to Burgundy/tinted without touching old keys or re-inheriting nextGlass.
+    await x.reset();
+    assert.equal(x.state().appearance.glass, 'tinted');
+    assert.equal(x.state().appearance.preset, 'burgundy');
+    assert.equal(x.readKey('appearanceNext').glass, 'tinted');
+    assert.deepEqual(x.readKey('appearance'), { ...OLD_APPEARANCE, nextGlass: 'off' });
+  });
+
+  // today -> /next stays untouched.
+  const NEXT_SAVED = {
+    ...OLD_APPEARANCE,
+    preset: 'pine',
+    custom: null,
+    trueBlack: true,
+    reduceMotion: false,
+    glass: 'tinted',
+    ambient: 'off',
+  };
+  await withTheme(false, {
+    themeNext: 'dark',
+    appearanceNext: NEXT_SAVED,
+    movingBackgroundNext: true,
+    theme: 'light',
+    appearance: OLD_APPEARANCE,
+    movingBackground: false,
+  }, async (x) => {
+    await x.setTheme('dark');
+    await x.setAppearance({ preset: 'rose', custom: null, trueBlack: false, reduceMotion: true, glass: 'little', ambient: 'subtle' });
+    x.mb.setMovingBackground(true);
+
+    // /next keys must be unchanged.
+    assert.equal(x.readKey('themeNext'), 'dark');
+    assert.deepEqual(x.readKey('appearanceNext'), NEXT_SAVED);
+    assert.equal(x.readKey('movingBackgroundNext'), true);
+
+    // Old keys hold today's choices.
+    assert.equal(x.readKey('theme'), 'dark');
+    assert.equal(x.readKey('appearance').preset, 'rose');
+    assert.equal(x.readKey('appearance').glass, 'little');
+    assert.equal(x.readKey('movingBackground'), true);
+  });
+});
+
+test('device prefers-reduced-motion is still respected in /next when reduceMotion pref is off', async () => {
+  await withTheme(true, {
+    appearance: { reduceMotion: true },
+  }, async (x) => {
+    assert.equal(x.state().appearance.reduceMotion, false);
+    assert.equal(x.root.dataset.motion, undefined);
+    assert.equal(x.motion.prefersReducedMotion(), true, 'OS reduced-motion still wins');
+  }, { deviceReduce: true });
+});
+
+test('resolveNextAppearance defaults missing or bogus glass to tinted and ignores old non-nextGlass fields', async () => {
+  await withDom(server, {}, async (d) => {
+    const { resolveNextAppearance } = await d.ssr('/src/v2/shell/theme.ts');
+    const fromLegacy = resolveNextAppearance(null, { ...OLD_APPEARANCE, nextGlass: 'little' });
+    assert.equal(fromLegacy.preset, 'burgundy');
+    assert.equal(fromLegacy.custom, null);
+    assert.equal(fromLegacy.trueBlack, true);
+    assert.equal(fromLegacy.reduceMotion, false);
+    assert.equal(fromLegacy.ambient, 'subtle');
+    assert.equal(fromLegacy.glass, 'little');
+
+    const badLegacy = resolveNextAppearance(undefined, { nextGlass: 'bogus' });
+    assert.equal(badLegacy.glass, 'tinted');
+
+    const missingGlass = resolveNextAppearance({ preset: 'slate' }, { nextGlass: 'off' });
+    assert.equal(missingGlass.preset, 'slate');
+    assert.equal(missingGlass.glass, 'tinted', 'existing appearanceNext never falls back to legacy nextGlass');
+  });
+});
+
+test('before paint (v2-boot.js): /next reads themeNext and appearanceNext only, never old theme or appearance', () => {
+  const nextClean = runBoot({
+    next: true,
+    systemLight: true,
+    keys: { theme: 'light', appearance: OLD_APPEARANCE },
+  });
+  assert.equal(nextClean.root.dataset.theme, 'dark');
+  assert.equal(nextClean.root.dataset.oled, 'on');
+  assert.equal(nextClean.root.dataset.preset, undefined);
+  assert.equal(nextClean.root.dataset.custom, undefined);
+  assert.equal(nextClean.root.dataset.motion, undefined);
+  assert.equal(nextClean.root.dataset.ambient, undefined);
+  assert.deepEqual(nextClean.metas, ['#000000']);
+
+  const nextOwn = runBoot({
+    next: true,
+    keys: {
+      theme: 'dark',
+      appearance: { preset: 'burgundy', trueBlack: true, reduceMotion: false },
+      themeNext: 'light',
+      appearanceNext: { preset: 'slate', reduceMotion: true, ambient: 'off' },
+    },
+  });
+  assert.equal(nextOwn.root.dataset.theme, 'light');
+  assert.equal(nextOwn.root.dataset.preset, 'slate');
+  assert.equal(nextOwn.root.dataset.motion, 'reduce');
+  assert.equal(nextOwn.root.dataset.ambient, 'off');
+
+  const today = runBoot({
+    next: false,
+    keys: {
+      theme: 'light',
+      appearance: { preset: 'cobalt', reduceMotion: true },
+      themeNext: 'dark',
+      appearanceNext: { preset: 'pine', reduceMotion: false },
+    },
+  });
+  assert.equal(today.root.dataset.theme, 'light');
+  assert.equal(today.root.dataset.preset, 'cobalt');
+  assert.equal(today.root.dataset.motion, 'reduce');
+});
+
+test('AppShell skips account theme import on /next and AppearancePage skips server theme save on /next', () => {
+  const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
+  assert.match(shell, /if \(sessionUser && !next\) void importAccountAppearance\(/);
+  const ap = read('src', 'v2', 'shell', 'AppearancePage.tsx');
+  assert.match(ap, /if \(!isNext\(\)\) void saveAccountTheme\(/);
+});

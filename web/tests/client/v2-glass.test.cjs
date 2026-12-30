@@ -175,13 +175,14 @@ test('in the next front end Tinted is the default until another is chosen there,
     let state; const Host = () => { state = useTheme(); return null; };
     await d.mount(d.React.createElement(Host));
     await fn({ d, now: () => [state.appearance.glass, d.w.document.documentElement.dataset.transparency], set: (part) => d.act(async () => state.setAppearance({ ...state.appearance, ...part })), reset: () => d.act(async () => state.setAppearance(DEFAULT_APPEARANCE)),
-      kept: () => { const a = JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')); return [a.glass, a.nextGlass]; } });
+      kept: () => { const a = JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance') || 'null'); return [a?.glass, a?.nextGlass]; },
+      keptNext: () => { const a = JSON.parse(d.w.localStorage.getItem('noevia.v2.appearanceNext') || 'null'); return a?.glass; } });
   });
   // Any saved look holds a glass, "off" too, whether it was ever chosen or not: so it says nothing about the new page.
   for (const saved of [null, {}, { glass: 'off' }, { glass: 'little' }, { glass: 'bogus' }]) await theme(true, saved, async (x) => { assert.deepEqual(x.now(), ['tinted', 'tinted'], JSON.stringify(saved)); });
   await theme(true, { glass: 'little' }, async (x) => {
-    await x.set({ glass: 'off' }); assert.deepEqual(x.now(), ['off', 'off'], 'Off chosen there stays off'); assert.deepEqual(x.kept(), ['little', 'off']);
-    await x.reset(); assert.deepEqual(x.now(), ['tinted', 'tinted']); assert.equal(x.kept()[0], 'little');
+    await x.set({ glass: 'off' }); assert.deepEqual(x.now(), ['off', 'off'], 'Off chosen there stays off'); assert.deepEqual(x.kept(), ['little', undefined]); assert.equal(x.keptNext(), 'off');
+    await x.reset(); assert.deepEqual(x.now(), ['tinted', 'tinted']); assert.equal(x.kept()[0], 'little'); assert.equal(x.keptNext(), 'tinted');
   });
   await theme(true, { glass: 'little', nextGlass: 'off' }, async (x) => { assert.deepEqual(x.now(), ['off', 'off']); });
   await theme(false, null, async (x) => { assert.deepEqual(x.now(), ['off', 'off']); });
