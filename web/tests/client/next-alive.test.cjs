@@ -47,11 +47,12 @@ async function loadTs(relPath, stubRoutes = false) {
   return mod.exports;
 }
 
-let motion, glide, keepPage;
+let motion, glide, keepPage, taskMorph;
 test.before(async () => {
   motion = await loadTs('next/alive/motion.ts');
   glide = await loadTs('next/alive/glide.ts');
   keepPage = await loadTs('next/alive/keep-page.ts', true);
+  taskMorph = await loadTs('next/alive/task-morph.ts');
 });
 
 test('diffTaskWashes: never fires on initial load or unchanged states', () => {
@@ -247,4 +248,82 @@ test('prefetchNextPages invokes all loaders safely without throwing on failures'
   assert.match(shell, /useNextPrefetch\(next\)/);
   assert.match(shell, /useSettledRoute\(\{[^}]*\},\s*next\s*&&\s*!overlaid\)/);
   assert.match(shell, /<Later fallback=\{next \? null : undefined\}>/);
+});
+
+test('task-morph: parses task hash, plays 340 ms task and 420 ms shot morphs, blocks stale/reduced/guarded/far', () => {
+  assert.equal(taskMorph.taskIdFromHash('#/agents/our-tasks/t-123'), 't-123');
+  assert.equal(taskMorph.taskIdFromHash('#/agents/our-tasks/hello%20world?x=1'), 'hello world');
+  assert.equal(taskMorph.taskIdFromHash('#/agents/our-tasks'), null);
+  assert.equal(taskMorph.taskIdFromHash('#/diary'), null);
+
+  const makeBox = ({ left, top, width, height, guarded = false }) => {
+    const calls = [];
+    const el = {
+      dataset: {},
+      getBoundingClientRect: () => ({ left, top, width, height }),
+      matches: () => guarded,
+      closest: () => (guarded ? {} : null),
+      querySelector: () => null,
+      animate(frames, opts) {
+        calls.push({ frames, opts });
+        return { onfinish: null, oncancel: null };
+      },
+    };
+    return { el, calls };
+  };
+
+  const row = makeBox({ left: 20, top: 300, width: 320, height: 24 });
+  const heading = makeBox({ left: 20, top: 180, width: 320, height: 34 });
+  const pending = taskMorph.captureMorph('t-1', row.el, 'task', 1000);
+  assert.ok(pending);
+
+  assert.equal(taskMorph.applyMorph(heading.el, pending, 1100, false), true);
+  assert.equal(heading.calls.length, 1);
+  assert.equal(heading.calls[0].opts.duration, 340);
+  assert.equal(heading.calls[0].opts.easing, 'cubic-bezier(0.16, 1, 0.3, 1)');
+  assert.match(heading.calls[0].frames[0].transform, /translate\(0px, 120px\) scale\(/);
+
+  // Reduced motion blocks morph.
+  const rmTarget = makeBox({ left: 20, top: 180, width: 320, height: 34 });
+  assert.equal(taskMorph.applyMorph(rmTarget.el, pending, 1100, true), false);
+  assert.equal(rmTarget.calls.length, 0);
+
+  // Stale pending (> 1200 ms) blocks morph.
+  const staleTarget = makeBox({ left: 20, top: 180, width: 320, height: 34 });
+  assert.equal(taskMorph.applyMorph(staleTarget.el, pending, 2500, false), false);
+  assert.equal(staleTarget.calls.length, 0);
+
+  // Approval guard blocks capture and apply.
+  const guardedEl = makeBox({ left: 20, top: 300, width: 320, height: 24, guarded: true });
+  assert.equal(taskMorph.captureMorph('t-1', guardedEl.el, 'task', 1000), null);
+  assert.equal(taskMorph.applyMorph(guardedEl.el, pending, 1100, false), false);
+
+  // Distance > 420 px skips task morph.
+  const farTarget = makeBox({ left: 20, top: 900, width: 320, height: 34 });
+  assert.equal(taskMorph.applyMorph(farTarget.el, pending, 1100, false), false);
+
+  // Made tile shot morph uses 420 ms and sets/clears data-nx-alive-shot.
+  const tile = makeBox({ left: 16, top: 200, width: 150, height: 120 });
+  const open = makeBox({ left: 12, top: 80, width: 360, height: 420 });
+  const shotPending = taskMorph.captureMorph('made', tile.el, 'shot', 1000);
+  assert.equal(taskMorph.applyMorph(open.el, shotPending, 1150, false), true);
+  assert.equal(open.calls[0].opts.duration, 420);
+  assert.equal(open.el.dataset.nxAliveShot, '1');
+});
+
+test('glide keys Search result rows and alive.css covers Settings panels and row press under reduced motion', () => {
+  const searchEl = {
+    getAttribute: (name) => (name === 'data-next-search-hit' ? 'chat:c1' : null),
+    className: 'nx-row',
+    textContent: 'Backup notes',
+  };
+  assert.equal(glide.keyOf(searchEl), 'search:chat:c1');
+  const cssCode = read('next/alive/alive.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(cssCode, /\.ap-panel:not\(\[hidden\]\)/);
+  assert.match(cssCode, /\[data-settings-page\] \.sbody > \[data-settings-section\]/);
+  assert.match(cssCode, /\.nxt-row:active:not\(:disabled, \[data-armed\], \[data-approval\], \[data-novie-ask\]\)/);
+  assert.match(cssCode, /\[data-motion="reduce"\][\s\S]*\.ap-panel:not\(\[hidden\]\)/);
+  assert.doesNotMatch(cssCode, /!important|backdrop-filter|filter:\s*blur|z-index|transition:\s*all/);
+  const phoneMenu = read('shell/use-phone-menu.ts');
+  assert.match(phoneMenu, /page\.current\.style\.opacity = between && !prefersReducedMotion\(\) \? String\(1 - p\) : ''/);
 });
