@@ -115,11 +115,18 @@ test('while only a helper is at it the page says that, and neither that his talk
   await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); assert.ok(d.q('[data-task-chat-waits]')); m.hers.is(TITLE, 'working', { why: 'helpers', can: { reply: false, stop: false, retry: false, done: false } }); await look(d, tab); assert.match(d.q('[data-task-line]').textContent, /a helper is still at it/); assert.ok(!d.q('[data-task-chat-waits]')); assert.ok(!d.q('[data-task-stop]')); tab.close(); });
 });
 
-test('C: more than three choices: three are buttons, the others stand below as text, and he can write one of them', async () => {
+test('C: up to three choices are buttons, letter for letter; with a fourth none is, her words stand there as she wrote them, and what he writes is sent as his words', async () => {
   await withDom(server, {}, async (d) => {
-    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter', 'None']); const tab = await show(d, m, 'NovieTask', { id });
-    assert.deepEqual(d.qa('[data-task-choice]').map((b) => b.textContent), ['Spring', 'Summer', 'Fall']); assert.deepEqual([...d.q('[data-task-more-choices]').children].map((x) => x.textContent), ['Winter', 'None']); assert.equal(d.qa('[data-task-more-choices] button, [data-task-more-choices] a').length, 0);
-    await send(d, 'Winter'); assert.deepEqual([m.writes('answer')[0].text, m.writes('answer')[0].choice], ['Winter', undefined]); tab.close();
+    const m = madeUp(), { task: id } = m.its.add(TITLE), three = ['Spring, early', '“Summer”', 'Fall']; m.hers.asks(TITLE, 'Which season?', three); const tab = await show(d, m, 'NovieTask', { id });
+    assert.deepEqual(d.qa('[data-task-choice]').map((b) => b.textContent), three); assert.ok(box(d), 'his own words are possible, too');
+    m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter'], 'It is a long trip.'); await look(d, tab);
+    assert.equal(d.q('[data-task-question]').querySelectorAll('button').length, 0); assert.equal([...d.q('.nk-record').children].at(-1).querySelector('.nk-words').textContent, 'It is a long trip.\n\nTASK-QUESTION: Which season?\n- Spring\n- Summer\n- Fall\n- Winter');
+    await send(d, 'Winter'); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice]), [['Winter', undefined]]); assert.ok(!d.q('[data-task-question]'), 'answered: it is gone'); tab.close();
+  });
+  // Her talk can't be read just now: the question and every choice stand here all the same, and none is a button.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.its.reads = false; m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter']); const tab = await show(d, m, 'NovieTask', { id }), q = d.q('[data-task-question]');
+    assert.equal(q.querySelector('.nk-words').textContent, 'Which season?\n- Spring\n- Summer\n- Fall\n- Winter'); assert.equal(q.querySelectorAll('button').length, 0); assert.ok(box(d)); tab.close();
   });
 });
 

@@ -6,7 +6,7 @@ import { ArrowUp, Check, ChevronRight, CircleCheck, Square } from 'lucide-react'
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
-import { asksNow, BUTTONS, findTasks, FOLDED, groupOf, groupTasks, useTasksOf, type NovieTasksStore, type Task, type TaskLine, type TaskRow, type TasksState, type TaskState } from '../data/novie-tasks';
+import { asksNow, asText, findTasks, FOLDED, groupOf, groupTasks, useTasksOf, type NovieTasksStore, type Task, type TaskLine, type TaskRow, type TasksState, type TaskState } from '../data/novie-tasks';
 import { useNovieTab, type NovieState, type NovieTab } from '../data/novie-tab';
 import { goPath } from '../shell/routes';
 import { TASKS_SUB } from '../shell/nav-tasks';
@@ -211,8 +211,8 @@ const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUE
 function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
   if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(task.result)}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
-  // Her question stands below, with its buttons: here only what she said before it.
-  const last = talk.at(-1), asked = asksNow(task) && task.question ? last : null;
+  // Her question stands below, with its buttons: here only what she said before it. With more choices than buttons it stands here, whole, as she wrote it.
+  const last = talk.at(-1), asked = asksNow(task) && task.question && !asText(task) ? last : null;
   // His first words are the name of the task, above.
   const lines = talk.filter((l, i) => !(i === 0 && !task.older && l.who === 'him' && l.text === task.title));
   return (
@@ -247,13 +247,14 @@ function Along({ lines }: { lines: TaskLine[] }) {
 
 /** Her question about a task, as text and nothing else. A press is an answer, and never an "Allow": that is another card, with its own rules (ApprovalCard), and shares nothing with this one. */
 function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
-  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId();
+  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId(), text = asText(task);
+  // Where her talk can't be read just now, the question and all its choices stand here instead.
+  const says = !task.question || (text && task.talk) ? null : text ? [task.question, ...task.choices.map((c) => `- ${c}`)].join('\n') : task.question;
   return (
     <section className="nk-question" data-task-question={task.round} aria-labelledby={head}>
-      <p id={head} className="nk-words" dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</p>
-      {task.choices.length > 0 && <div className="nk-acts">{task.choices.slice(0, BUTTONS).map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
-      {task.choices.length > BUTTONS && <ul data-task-more-choices="">{task.choices.slice(BUTTONS).map((c, i) => <li key={i} className="nk-words" dir="auto">{plain(c)}</li>)}</ul>}
-      <p className="nk-whose">{t('novie.task.own')}</p>
+      <p id={head} className="nk-words" dir="auto">{says ? plain(says) : t('novie.task.asksInTalk')}</p>
+      {!text && task.choices.length > 0 && <div className="nk-acts">{task.choices.map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
+      {!text && <p className="nk-whose">{t('novie.task.own')}</p>}
     </section>
   );
 }

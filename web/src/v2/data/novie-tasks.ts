@@ -32,8 +32,9 @@ export const groupOf = (state: TaskState): TaskGroup => (Object.hasOwn(IN, state
 export function groupTasks(rows: readonly TaskRow[]): { group: TaskGroup; rows: TaskRow[] }[] {
   return GROUPS.map((group) => ({ group, rows: rows.filter((r) => groupOf(r.state) === group) })).filter((g) => g.rows.length > 0);
 }
-/** So many of her choices are buttons (`BUTTONS` in tasks.rs). The others stand below as text, so nothing of hers is hidden. */
+/** At most so many choices become buttons (`BUTTONS` in tasks.rs). With one more none does: then her words stand there as she wrote them, never the first three as if they were all. */
 export const BUTTONS = 3;
+export const asText = (r: TaskRow): boolean => r.choices.length > BUTTONS;
 /** She waits for his answer to a question of hers. A command she wants to run is something else, with a card of its own. */
 export const asksNow = (r: TaskRow): boolean => r.state === 'needs_you' && r.why !== 'approval';
 export const asksToRun = (r: TaskRow): boolean => r.state === 'needs_you' && r.why === 'approval';

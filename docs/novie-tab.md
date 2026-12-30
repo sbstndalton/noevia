@@ -293,7 +293,7 @@ those switches them on for a device in Settings. Without both the routes answer 
   only when it is his, must arrive within 10 seconds, takes one of 16 places, 64 KB and 50 seconds at most.
 - **Her question.** She gets his words with the task's number and one note (`framed` in `novie_tab/tasks.rs`; he can open it on the page of the task, letter for
   letter). An answer that ends with exactly this block is a question, anything else is her answer (`read`): a line `TASK-QUESTION: <question>`, then up to
-  eight lines that begin with `- `. Three of them are buttons, the others text. Not in a quote or in code, and not when that line stands in his own words.
+  eight lines that begin with `- `. Up to three are buttons. With more none is, and her words stand on the page as she wrote them. Not in a quote or in code, and not when that line stands in his own words.
   **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
 - **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
   (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
