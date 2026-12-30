@@ -670,5 +670,8 @@ test('behind one of his tasks stands the step she is at; behind the list, and wh
   for (const step of [null, 'shortening', 'diary', '__proto__']) assert.deepEqual(behindTask(row(step), true), { picture: 'planet', works: true, between: true }, `${step}: none, and the last one goes on for a moment`);
   // The list, a task that waits for him or is ready, and one whose own work has ended: whether the planet turns is a matter of the others.
   for (const one of [null, row('reading', { state: 'needs_you' }), row('reading', { state: 'ready' }), row('reading', { why: 'helpers' })]) for (const works of [true, false]) assert.deepEqual(behindTask(one, works), { picture: 'planet', works });
-  const page = read('next/tasks/NextTasks.tsx'); assert.match(page, /useShown\(behindTask\(id \? state\.list\?\.rows\.find\(\(r\) => r\.task === id\) \?\? it : null, sky\.works\)\)/); assert.match(page, /<Sky picture=\{now\.picture\} works=\{now\.works\} tasks=\{sky\.tasks\}/);
+  const page = read('next/tasks/NextTasks.tsx'), behind = read('next/SkyBehind.tsx');
+  assert.match(page, /task=\{id \? state\.list\?\.rows\.find\(\(r\) => r\.task === id\) \?\? it : null\}/);
+  assert.match(behind, /useShown\(behindTask\(task \?\? null, rawWorks\)\)/);
+  assert.match(behind, /picture=\{shownPic\}[\s\S]*?works=\{shownWorks\}[\s\S]*?tasks=\{shownTasks\}/);
 });
