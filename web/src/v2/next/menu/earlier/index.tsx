@@ -45,7 +45,7 @@ import { clearGeneratedTitle } from '../../../data/chat-streams';
 import { useFeature } from '../../../data/features';
 import { shortAge, useWorkspace, type ChatRow } from '../../../data/workspace';
 import type { Project } from '../../../../shared/types';
-import { ARCHIVED_EVENT, takeArchivedRequest } from '../../../lib/entry-routes';
+import { ARCHIVED_EVENT, takeArchivedRequest, takeTagRequest } from '../../../lib/entry-routes';
 import { plainError } from '../../../lib/errors';
 import { currentRoute, go } from '../../../shell/routes';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
@@ -203,7 +203,8 @@ export function NextEarlierPage() {
 
   const [activeOnly, setActiveOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(() => takeArchivedRequest());
-  const [query, setQuery] = useState('');
+  // A tag pressed in a chat led here, before this page was there to hear it.
+  const [query, setQuery] = useState(() => { const tag = takeTagRequest(); return tag ? `#${tag}` : ''; });
   const [textAnswer, setTextAnswer] = useState<{ query: string; hits: ReadonlySet<string>; truncated: boolean; failed: boolean } | null>(null);
   const [restLimit, setRestLimit] = useState(MORE_STEP);
   const [exportError, setExportError] = useState<string | null>(null);

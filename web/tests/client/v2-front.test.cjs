@@ -179,7 +179,8 @@ test('there, the archive and a tag open the page of earlier talks, which is told
     });
     await app({ phone, hash: '#/chat' }, async (d) => {
       tag(d, { tag: '' }); tag(d, {}); await d.settle(50); assert.equal(d.w.location.hash, '#/chat', 'no tag, nowhere to go');
-      tag(d, { tag: 'garden' }); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/earlier'); takeTagRequest();
+      tag(d, { tag: 'garden' }); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/earlier');
+      assert.equal((await d.waitFor(() => d.q('main input[type="search"]'), { what: 'the search of Earlier' })).value, '#garden', 'and the page shows the chats that have it'); assert.equal(takeTagRequest(), '', 'once');
     });
     await app({ next: false, phone, hash: '#/chat' }, async (d) => {
       tag(d, { tag: 'garden' }); await d.settle(100); assert.equal(d.w.location.hash, '#/chat'); assert.equal(takeTagRequest(), '');
