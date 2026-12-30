@@ -11,6 +11,12 @@ import { measure, Words } from '../lib/dots/words';
 const SHOWN_MS = 1200;
 /** Room comes back only after so much quiet, never under his finger. */
 const QUIET_MS = 2000;
+/** The talk fades over so many px at its top (tokens.css). */
+const FADE = 24;
+/** Where his finger moves no dots: whatever can be pressed or has a ground of its own. */
+const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre, [role="button"], [data-approval], .msg-u, .nt-told, .nt-new-key, .nt-made, .nt-thing-card, .nt-picture, .nt-foot-run, .nt-bar';
+/** A touch this short that goes no further than this is a tap. */
+const TAP = { ms: 300, px: 8 };
 /** The room her page keeps for what she is doing (.nt-sky). */
 const STEP = 40;
 
@@ -33,16 +39,16 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
   /** Where her question was last, and the room above it (tokens.css). */
-  const stood = useRef<{ y: number; room: number } | null>(null);
+  const stood = useRef<{ y: number; room: number; scrolled: number } | null>(null);
   const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   stands.current = !!state.card;
   const look = useRef(() => {
-    const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll'), box = g?.el.querySelector('.nt-box');
+    const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll'), box = [...(g?.el.querySelectorAll('.nt-box, .nt-foot-run') ?? [])].reverse().find((e) => e.getClientRects().length);
     if (!g || !scroll) return;
     talk.current = scroll; g.el.toggleAttribute('data-dots-on', true);
     const { innerWidth: width, innerHeight: height } = window, edge = scroll.getBoundingClientRect().top - g.y, sky = g.el.querySelector('.nt-sky')?.getBoundingClientRect(),
       // Below the place of a step, whether one stands there or not: the picture doesn't move when that comes and goes.
-      top = sky?.width ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box?.getClientRects().length ? box.getBoundingClientRect().top - g.y : g.height, free = floor - top;
+      top = sky?.width ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box ? Math.min(g.height, box.getBoundingClientRect().top - g.y) : g.height, free = floor - top;
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
     const put = (h: number) => { had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0); g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
@@ -53,12 +59,12 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
     it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
   });
-  const standing = (): { y: number; room: number } | null => {
+  const standing = (): { y: number; room: number; scrolled: number } | null => {
     const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
-    return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
+    return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0, scrolled: talk.current!.scrollTop } : null;
   };
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
-  useLayoutEffect(() => { look.current(); }, [state.card?.request]);
+  useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
   useEffect(() => {
     const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll');
     if (!g || !scroll || typeof ResizeObserver === 'undefined') return undefined;
@@ -71,7 +77,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     // page holds the question where it was: it goes the same way, once the page has done that. The page's own observer comes first, because this one is made a frame later.
     const follows = () => {
       const was = stood.current, now = standing();
-      if (was && now && was.room !== now.room && !atEnd.current && Math.abs(now.y - was.y) < 1) scroll.scrollTop += was.room - now.room;
+      if (was && now && was.room !== now.room && !atEnd.current && Math.abs(now.y - was.y) < 1 && Math.abs(now.scrolled - was.scrolled - (now.room - was.room)) < 1) scroll.scrollTop += was.room - now.room;
       stood.current = standing();
     };
     let sizes: ResizeObserver | null = null;
@@ -82,6 +88,27 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
     const scrolls = () => { it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
+    // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
+    const writes = () => document.documentElement.hasAttribute('data-short-viewport') && !!document.activeElement?.matches('input, textarea, [contenteditable="true"]');
+    const ground = (x: number, y: number): boolean => { if (stands.current || writes() || y < scroll.getBoundingClientRect().top + FADE) return false; const on = document.elementFromPoint(x, y); return !!on && el.contains(on) && !on.closest(NOT_THE_GROUND); };
+    let began: { x: number; y: number; at: number } | null = null;
+    const moves = (x: number, y: number) => it.current?.finger(ground(x, y) ? { x, y } : null);
+    const ups = (x: number, y: number, at: number) => { const f = began; began = null; it.current?.finger(null); if (f && at - f.at < TAP.ms && Math.hypot(x - f.x, y - f.y) < TAP.px && ground(x, y)) it.current?.finger({ x, y, tap: true }); };
+    const touched = (e: TouchEvent) => {
+      const one = e.touches.length === 1 ? e.touches[0] : null, last = e.changedTouches[0];
+      if (e.type === 'touchend' && !e.touches.length && last) { ups(last.clientX, last.clientY, e.timeStamp); return; }
+      if (!one || e.type === 'touchcancel') { began = null; it.current?.finger(null); return; } // two fingers zoom
+      if (e.type === 'touchstart') began = { x: one.clientX, y: one.clientY, at: e.timeStamp };
+      moves(one.clientX, one.clientY);
+    };
+    const mouse = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      if (e.type === 'pointerdown') began = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+      if (e.type === 'pointerup') ups(e.clientX, e.clientY, e.timeStamp); else if (e.type === 'pointerleave') it.current?.finger(null); else moves(e.clientX, e.clientY);
+    };
+    const TOUCH = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const, MOUSE = ['pointerdown', 'pointermove', 'pointerup', 'pointerleave'] as const;
+    for (const n of TOUCH) el.addEventListener(n, touched, { passive: true }); for (const n of MOUSE) el.addEventListener(n, mouse, { passive: true });
     const down = () => { touches.current = true; }, up = () => { touches.current = false; };
     scroll.addEventListener('scroll', scrolls, { passive: true });
     window.addEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.addEventListener(e, up, true);
@@ -89,6 +116,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     again();
     return () => {
       cancelAnimationFrame(first); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      for (const n of TOUCH) el.removeEventListener(n, touched); for (const n of MOUSE) el.removeEventListener(n, mouse);
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
