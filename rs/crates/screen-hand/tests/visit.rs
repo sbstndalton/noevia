@@ -5,8 +5,10 @@ mod phone;
 
 use phone::{Phone, Says, CHALLENGE, ORIGIN, RIGHT, RP};
 use screen_hand::keyring::{Entry, Keyring};
+use ed25519_dalek::{Signer, SigningKey};
 use screen_hand::visit::{Do, Times, Visit};
-use screen_hand::wire::{Over, ToHand};
+use screen_hand::voucher::Vouchers;
+use screen_hand::wire::{to_sign, Over, ToHand, Voucher};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -279,6 +281,62 @@ fn settings_make_times_shorter_and_never_longer() {
     assert_eq!(short.warn, secs(1));
     assert_eq!(short.longest, secs(9));
     assert_eq!(short.answer, t.answer);
+}
+
+/// A voucher as Novie's door makes it, for this challenge, good until `expires`.
+fn voucher(challenge: &[u8; 32], id: u8, expires: u64) -> ToHand {
+    let mut says = expires.to_be_bytes().to_vec();
+    says.extend_from_slice(&[id; 16]);
+    let label = b"noevia/agents-door/computer/v1\0";
+    let signed = [&label[..], &to_sign(challenge)[..], &says[..]].concat();
+    says.extend_from_slice(&SigningKey::from_bytes(&[5; 32]).sign(&signed).to_bytes());
+    ToHand::Voucher(Voucher(says.try_into().unwrap()))
+}
+
+fn door() -> Vouchers {
+    let key = SigningKey::from_bytes(&[5; 32]).verifying_key();
+    Vouchers::new(&passkey::b64::from_buffer(key.as_bytes()), || 1000).unwrap()
+}
+
+#[test]
+fn a_voucher_of_the_door_opens_it_as_the_passkey_does() {
+    let (phone, door, now) = (Phone::new(1), door(), Instant::now());
+    let ring = ring(&[phone.entry(0)]);
+    let new = || Visit::new(&ring, Times::default(), CHALLENGE, now).with_vouchers(Some(&door));
+    let mut v = new();
+    assert!(v.offer().vouchers);
+    assert_eq!(v.hear(voucher(&CHALLENGE, 1, 1100), now), Do::Begin);
+    assert!(matches!(v.hear(TOUCH, now), Do::Pointer { .. }));
+    // One more is out of turn, however good it is.
+    assert_eq!(v.hear(voucher(&CHALLENGE, 2, 1100), now), Do::End(Over::Bad));
+    // Used already, too old, or for another challenge.
+    for (id, challenge, expires) in [(1, CHALLENGE, 1100), (3, CHALLENGE, 1000), (4, [1; 32], 1100)] {
+        let end = new().hear(voucher(&challenge, id, expires), now);
+        assert_eq!(end, Do::End(Over::Refused), "{id}");
+    }
+    // The passkey goes on as before.
+    let answer = ToHand::Answer(phone.answer(&RIGHT));
+    assert_eq!(new().hear(answer, now), Do::Begin);
+}
+
+#[test]
+fn a_wrong_voucher_uses_the_challenge_up() {
+    let (phone, door, now) = (Phone::new(1), door(), Instant::now());
+    let ring = ring(&[phone.entry(0)]);
+    let mut v = Visit::new(&ring, Times::default(), CHALLENGE, now).with_vouchers(Some(&door));
+    assert_eq!(v.hear(voucher(&[1; 32], 1, 1100), now), Do::End(Over::Refused));
+    let answer = ToHand::Answer(phone.answer(&RIGHT));
+    assert_eq!(v.hear(answer, now), Do::End(Over::Bad), "not even the passkey now");
+}
+
+#[test]
+fn without_the_doors_key_no_voucher_opens_anything() {
+    let phone = Phone::new(1);
+    let ring = ring(&[phone.entry(0)]);
+    let now = Instant::now();
+    let mut v = Visit::new(&ring, Times::default(), CHALLENGE, now);
+    assert!(!v.offer().vouchers);
+    assert_eq!(v.hear(voucher(&CHALLENGE, 1, 1100), now), Do::End(Over::Bad));
 }
 
 #[test]

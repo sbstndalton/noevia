@@ -11,10 +11,17 @@ pub const TEXT_MAX: usize = 4096;
 const ANSWER_MAX: usize = 16 * 1024;
 const OFFER_MAX: usize = 16 * 1024;
 const HEAD: usize = 3;
+/// Stands among the ids of an offer when vouchers are taken. An app from before this gives it to the browser as one more
+/// passkey that nobody has, so nothing else changes for it; a kind of message of its own would end the talk there.
+const TAKES_VOUCHERS: &str = "vouchers";
 
 /// Not a message of ours: wrong kind, wrong length, wrong content. There is no way to go on after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bad;
+
+/// What Novie's door has signed: until when (8 bytes), its id (16) and the signature (64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Voucher(pub [u8; 88]);
 
 /// What the person's side may say.
 #[derive(Clone, PartialEq, Eq)]
@@ -37,6 +44,8 @@ pub enum ToHand {
     /// The page is alive. Says nothing about the person.
     StillHere,
     GiveBack,
+    /// Instead of the passkey's answer. Only for a hand that takes them ([`Offer::vouchers`]).
+    Voucher(Voucher),
 }
 
 /// Only the kind: what somebody types must not get into a log through a `{:?}`.
@@ -49,6 +58,7 @@ impl std::fmt::Debug for ToHand {
             ToHand::Text(_) => "Text(..)",
             ToHand::StillHere => "StillHere",
             ToHand::GiveBack => "GiveBack",
+            ToHand::Voucher(_) => "Voucher(..)",
         })
     }
 }
@@ -71,6 +81,8 @@ pub struct Offer {
     pub rp_id: String,
     /// Ids (base64url) of the passkeys it knows.
     pub passkeys: Vec<String>,
+    /// Whether a voucher of Novie's door does it too.
+    pub vouchers: bool,
 }
 
 /// What the hand says.
@@ -176,6 +188,7 @@ impl Wire for ToHand {
             2 | 3 => (5, 5),
             4 => (1, TEXT_MAX),
             5 | 6 => (0, 0),
+            7 => (88, 88),
             _ => return None,
         })
     }
@@ -195,6 +208,7 @@ impl Wire for ToHand {
             (4, b) => ToHand::Text(Zeroizing::new(std::str::from_utf8(b).ok()?.to_owned())),
             (5, []) => ToHand::StillHere,
             (6, []) => ToHand::GiveBack,
+            (7, b) => ToHand::Voucher(Voucher(b.try_into().ok()?)),
             _ => return None,
         })
     }
@@ -214,6 +228,7 @@ impl Wire for ToHand {
             ToHand::Text(text) => (4, text.as_bytes().to_vec()),
             ToHand::StillHere => (5, Vec::new()),
             ToHand::GiveBack => (6, Vec::new()),
+            ToHand::Voucher(v) => (7, v.0.to_vec()),
         }
     }
 }
@@ -242,9 +257,12 @@ impl Wire for FromHand {
                     return None;
                 }
                 let rp_id = words.remove(0);
+                let all = words.len();
+                words.retain(|w| w != TAKES_VOUCHERS);
                 FromHand::Offer(Offer {
                     challenge: *challenge,
                     rp_id,
+                    vouchers: words.len() < all,
                     passkeys: words,
                 })
             }
@@ -261,7 +279,9 @@ impl Wire for FromHand {
         match self {
             FromHand::Offer(o) => {
                 let mut body = o.challenge.to_vec();
-                for word in std::iter::once(&o.rp_id).chain(&o.passkeys) {
+                let takes = o.vouchers.then_some(TAKES_VOUCHERS);
+                let words = std::iter::once(&o.rp_id).chain(&o.passkeys);
+                for word in words.map(String::as_str).chain(takes) {
                     let len = u16::try_from(word.len()).unwrap_or(u16::MAX);
                     body.extend_from_slice(&len.to_be_bytes());
                     body.extend_from_slice(word.as_bytes());
@@ -349,6 +369,7 @@ mod tests {
             text("grün, 日本"),
             ToHand::StillHere,
             ToHand::GiveBack,
+            ToHand::Voucher(Voucher([9; 88])),
         ]
     }
 
@@ -371,6 +392,13 @@ mod tests {
                 challenge: [7; 32],
                 rp_id: "app.example.test".into(),
                 passkeys: vec!["AAAA".into(), "BBBB".into()],
+                vouchers: false,
+            }),
+            FromHand::Offer(Offer {
+                challenge: [7; 32],
+                rp_id: "app.example.test".into(),
+                passkeys: vec!["AAAA".into()],
+                vouchers: true,
             }),
             FromHand::Yours { idle: 300 },
             FromHand::Soon(30),
@@ -403,6 +431,8 @@ mod tests {
         assert_eq!(text("ab").bytes(), [4, 0, 2, b'a', b'b']);
         assert_eq!(ToHand::StillHere.bytes(), [5, 0, 0]);
         assert_eq!(ToHand::GiveBack.bytes(), [6, 0, 0]);
+        let voucher = ToHand::Voucher(Voucher([9; 88])).bytes();
+        assert_eq!(voucher.split_at(3), (&[7, 0, 88][..], &[9; 88][..]));
     }
 
     #[test]

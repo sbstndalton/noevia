@@ -4,9 +4,10 @@
 //! [`visit`] and moves the mouse. The **web server** in between only carries messages ([`wire`]).
 //!
 //! The hand trusts nobody in between. It makes the challenge, checks the person's passkey against its own list
-//! ([`keyring`]), counts the time and ends the hold. A web server that was broken into can ask, and gets nowhere
-//! without the person's touch.
+//! ([`keyring`]) or a voucher of Novie's door ([`voucher`]), counts the time and ends the hold. A web server that was broken into can ask, and gets nowhere
+//! without the person's touch, or their password at the door.
 
 pub mod keyring;
 pub mod visit;
+pub mod voucher;
 pub mod wire;

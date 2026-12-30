@@ -2,6 +2,7 @@
 //! in with every call, and what to do comes out.
 
 use crate::keyring::Keyring;
+use crate::voucher::Vouchers;
 use crate::wire::{Offer, Over, ToHand};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -82,6 +83,8 @@ struct Hold {
 
 pub struct Visit<'a> {
     keyring: &'a Keyring,
+    /// None: this hand takes only passkeys.
+    vouchers: Option<&'a Vouchers>,
     times: Times,
     since: Instant,
     /// Gone as soon as an answer comes, right or wrong.
@@ -94,6 +97,7 @@ impl<'a> Visit<'a> {
     pub fn new(keyring: &'a Keyring, times: Times, challenge: [u8; 32], now: Instant) -> Self {
         Visit {
             keyring,
+            vouchers: None,
             times,
             since: now,
             challenge: Some(challenge),
@@ -101,11 +105,17 @@ impl<'a> Visit<'a> {
         }
     }
 
+    /// Takes the door's vouchers too, where its key is known.
+    pub fn with_vouchers(self, vouchers: Option<&'a Vouchers>) -> Self {
+        Visit { vouchers, ..self }
+    }
+
     pub fn offer(&self) -> Offer {
         Offer {
             challenge: self.challenge.unwrap_or_default(),
             rp_id: self.keyring.rp_id().to_owned(),
             passkeys: self.keyring.ids(),
+            vouchers: self.vouchers.is_some(),
         }
     }
 
@@ -116,10 +126,17 @@ impl<'a> Visit<'a> {
             return Do::End(why);
         }
         let Some(hold) = self.hold.as_mut() else {
-            let (ToHand::Answer(answer), Some(challenge)) = (message, self.challenge.take()) else {
-                return Do::End(Over::Bad);
+            // The challenge is used up by the first answer, whatever it is.
+            let good = match (message, self.challenge.take(), self.vouchers) {
+                (ToHand::Answer(answer), Some(challenge), _) => {
+                    self.keyring.check(&challenge, &answer).is_ok()
+                }
+                (ToHand::Voucher(voucher), Some(challenge), Some(vouchers)) => {
+                    vouchers.check(&challenge, &voucher).is_ok()
+                }
+                _ => return Do::End(Over::Bad),
             };
-            if self.keyring.check(&challenge, &answer).is_err() {
+            if !good {
                 return Do::End(Over::Refused);
             }
             self.hold = Some(Hold {
@@ -134,7 +151,7 @@ impl<'a> Visit<'a> {
         let act = match message {
             ToHand::StillHere => return Do::Nothing,
             ToHand::GiveBack => return Do::End(Over::GaveBack),
-            ToHand::Answer(_) => return Do::End(Over::Bad),
+            ToHand::Answer(_) | ToHand::Voucher(_) => return Do::End(Over::Bad),
             ToHand::Pointer { x, y, buttons } => Do::Pointer { x, y, buttons },
             ToHand::Key { sym, down } => Do::Key { sym, down },
             ToHand::Text(text) => Do::Type(text),

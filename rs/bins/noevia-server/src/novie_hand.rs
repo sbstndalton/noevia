@@ -1,7 +1,7 @@
 //! Taking over Novie's computer from the app (`GET /api/novie-screen/hand`, a WebSocket), for the person who may
 //! watch it. This server carries messages and decides nothing: a small program on that computer (`bins/novie-hand`)
-//! asks for the passkey, checks it, counts the time and ends it. There is no password for it here, and nothing that
-//! could stand in for the person's touch.
+//! asks for the passkey or a voucher of Novie's door, checks it, counts the time and ends it. No password for it comes
+//! through here, and nothing here could stand in for either.
 //!
 //! - The door is the one of `novie_screen.rs`: same account, same checks, asked again while it is open. For
 //!   everybody else the address does not exist.
@@ -122,6 +122,7 @@ async fn both_ways(line: Inside, page: &mut Page) -> &'static str {
                             "challenge": passkey::b64::from_buffer(&to_sign(&offer.challenge)),
                             "rpId": offer.rp_id,
                             "passkeys": offer.passkeys,
+                            "vouchers": offer.vouchers,
                         }}),
                         FromHand::Yours { idle } => serde_json::json!({ "yours": idle }),
                         FromHand::Soon(left) => serde_json::json!({ "soon": left }),

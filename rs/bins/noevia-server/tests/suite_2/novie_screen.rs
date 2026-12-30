@@ -514,6 +514,7 @@ async fn made_up_hand(key: &'static [u8]) -> MadeUpHand {
                     challenge,
                     rp_id: "app.example.test".into(),
                     passkeys: vec!["AAAA".into()],
+                    vouchers: true,
                 });
                 let _ = io.write_all(&offer.bytes()).await;
                 let _ = io.flush().await;
@@ -627,7 +628,7 @@ async fn he_takes_over_and_what_he_does_arrives_and_is_kept_nowhere() {
         told(&mut page).await,
         Some(serde_json::json!({"offer": {
             "challenge": "q2yzOAeCGssGTyx7W1hjaTEe3XHg1u0ZiJFYvjPLG1s",
-            "rpId": "app.example.test", "passkeys": ["AAAA"],
+            "rpId": "app.example.test", "passkeys": ["AAAA"], "vouchers": true,
         }}))
     );
     let acts = [

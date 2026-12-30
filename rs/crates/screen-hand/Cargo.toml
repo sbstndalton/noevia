@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 js-json = { path = "../js-json" }
 passkey = { path = "../passkey" }
 serde = { version = "1", features = ["derive"] }

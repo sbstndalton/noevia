@@ -2,7 +2,7 @@
 //! screen for a while, and takes them back.
 //!
 //! It listens for the web server of the app, TLS from the first byte. Each caller gets a fresh challenge and one try
-//! to answer it with a passkey from the settings file. Only then do that caller's touches reach the screen, until one
+//! to answer it with a passkey from the settings file, or with a voucher of Novie's door for exactly this challenge. Only then do that caller's touches reach the screen, until one
 //! of the ends in `screen_hand::visit`. The rules are there and the messages in `screen_hand::wire`; here are the
 //! network, the clock and the order of things. The screen itself is `desk.rs`.
 //!
@@ -198,7 +198,8 @@ fn talk<'a>(hand: &'a Hand, line: &mut Line, hold: &mut Option<Hold<'a>>) -> Opt
         return Some(Over::Bad);
     }
     let times = hand.settings.times;
-    let mut visit = Visit::new(&hand.settings.keyring, times, challenge, Instant::now());
+    let mut visit = Visit::new(&hand.settings.keyring, times, challenge, Instant::now())
+        .with_vouchers(hand.settings.vouchers.as_ref());
     line.say(&FromHand::Offer(visit.offer())).ok()?;
     let mut waiting: VecDeque<Act> = VecDeque::new();
     loop {

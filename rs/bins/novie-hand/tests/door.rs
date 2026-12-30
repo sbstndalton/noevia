@@ -5,11 +5,12 @@ mod common;
 
 use common::phone::{Phone, Says, RIGHT};
 use common::{Caller, Hand};
-use screen_hand::wire::{FromHand, Over, ToHand};
+use ed25519_dalek::{Signer, SigningKey};
+use screen_hand::wire::{to_sign, FromHand, Over, ToHand, Voucher};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 fn hand() -> Hand {
@@ -169,6 +170,7 @@ fn settings_that_are_not_right_are_named_and_nothing_starts() {
         ("origins", json!([]), "origins"),
         ("passkeys", json!([]), "passkeys"),
         ("passkey", json!([]), "settings"), // misspelt
+        ("vouchKey", json!("AAAA"), "vouchKey"),
     ];
     for (name, value, word) in cases {
         let mut s = good.clone();
@@ -182,6 +184,38 @@ fn settings_that_are_not_right_are_named_and_nothing_starts() {
             "{name}: {why}"
         );
     }
+}
+
+#[test]
+fn a_voucher_of_novies_door_lets_in_where_its_key_is_known() {
+    let door = SigningKey::from_bytes(&[5; 32]);
+    let key = passkey::b64::from_buffer(door.verifying_key().as_bytes());
+    let voucher = |challenge: &[u8; 32]| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let mut says = (now.as_secs() + 120).to_be_bytes().to_vec();
+        says.extend_from_slice(&[1; 16]);
+        let label = b"noevia/agents-door/computer/v1\0";
+        let signed = [&label[..], &to_sign(challenge)[..], &says[..]].concat();
+        says.extend_from_slice(&door.sign(&signed).to_bytes());
+        ToHand::Voucher(Voucher(says.try_into().unwrap()))
+    };
+    let h = Hand::start(json!({"vouchKey": key}), None);
+    let (mut c, offer) = h.call();
+    assert!(offer.vouchers);
+    c.say(&voucher(&offer.challenge));
+    c.ends(Over::NoScreen); // let in, and there is no screen in this test
+    // The same id once more, for a new challenge.
+    let (mut c, offer) = h.call();
+    c.say(&voucher(&offer.challenge));
+    c.ends(Over::Refused);
+    let out = h.once("check");
+    assert!(String::from_utf8(out.stdout).unwrap().contains("door taken"));
+    // A hand that nobody has given the key.
+    let h = hand();
+    let (mut c, offer) = h.call();
+    assert!(!offer.vouchers);
+    c.say(&voucher(&offer.challenge));
+    c.ends(Over::Bad);
 }
 
 #[test]
