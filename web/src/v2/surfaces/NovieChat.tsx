@@ -14,6 +14,7 @@ import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
 import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
+import { useTallBox } from '../lib/tall-box';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
@@ -847,7 +848,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const ready = files.every((f) => f.id !== null);
   const something = !!draft.trim() || files.length > 0;
   // On a computer the box is ready to write in; on a phone that would push the keyboard into view.
-  const box = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null), form = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches && (!document.activeElement || document.activeElement === document.body)) box.current?.focus({ preventScroll: true });
   }, []);
@@ -868,6 +869,8 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   // From the first moment there is a line that says so, and a way out beside it.
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');
   const speak = mayHear && !answering && (listening || !something);
+  // What stands beside his words takes width from them.
+  useTallBox(form, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
     <div className="nt-box" data-novie-hears={at}>
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
@@ -893,6 +896,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
       )}
       {tooMany && <p role="alert" className="nt-note">{t('novie.file.tooMany', { count: MOST_FILES })}</p>}
       <form
+        ref={form}
         className="composer forced-outline"
         data-novie-composer={waits ? 'waits' : undefined}
         data-novie-dropping={dropping ? '' : undefined}
@@ -912,7 +916,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
-          className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
+          className="overflow-y-auto px-0.5"
           onChange={(e) => tab.type(e.target.value)}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData?.files ?? []); if (state.takesFiles && pasted.length) { e.preventDefault(); add(pasted); } }}
           onKeyDown={(e) => {
