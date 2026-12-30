@@ -1170,7 +1170,14 @@ async fn a_sender_who_dawdles_takes_nobodys_place() {
     let slow = Request::new(Body::from_stream(never));
     let quick = |_| async { Response::new(Body::empty()) };
     let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
-    let one = tokio::spawn(goes_on_for(soon, most, Arc::clone(&places), true, slow, quick));
+    let one = tokio::spawn(goes_on_for(
+        soon,
+        most,
+        Arc::clone(&places),
+        true,
+        slow,
+        quick,
+    ));
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(places.available_permits(), 1);
     assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);

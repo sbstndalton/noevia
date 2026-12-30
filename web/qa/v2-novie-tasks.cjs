@@ -59,7 +59,7 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
     const history = Array.from({ length: 130 }, (_, i) => ({ message: `m_${i}`, at: new Date(Date.now() - (200 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `${i}. ${how.locale === 'de-DE' ? 'Ein Satz über den Balkon.' : 'A line about the balcony.'}`, cut: false, pictures: 0 }));
     await door({ history, withTasks, tasks: !withTasks ? [] : [
       ['add', say.radio], ['is', say.radio, 'stopped'], ['add', say.books], ['is', say.books, 'failed', { why: 'model' }], ['add', say.photos], ['ends', say.photos, say.ready], ['add', say.boats], ['is', say.boats, 'unclear'],
-      ['add', say.folders], ['add', say.frost], ['asks', say.frost, say.ask, [say.one, say.two, say.three, say.four], say.before],
+      ['add', say.folders], ['add', say.frost], ['asks', say.frost, say.ask, [say.one, say.two, say.three], say.before],
     ] });
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('WebAuthn.enable');
@@ -107,7 +107,7 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
   await fits('list'); await shot('2-list');
   // By the keyboard into a task and back to its row.
   const frost = await id(say.frost); await page.locator(`[data-task="${frost}"]`).focus(); await page.keyboard.press('Enter'); await page.locator(TASK).waitFor({ timeout: 8000 }); await wait(300);
-  check(await page.evaluate(() => document.activeElement?.tagName) === 'H1', `${name}: the focus is on the name of the task`); check(await page.locator('[data-task-choice]').count() === 3 && await page.locator('[data-task-more-choices] li').count() === 1, `${name}: three buttons, and the fourth choice as text`);
+  check(await page.evaluate(() => document.activeElement?.tagName) === 'H1', `${name}: the focus is on the name of the task`); check(await page.locator('[data-task-choice]').count() === 3, `${name}: three choices, three buttons`);
   await fits('a question'); await shot('3-question');
   const along = page.locator('[data-task-along] button'); await along.click(); await wait(200); check((await page.locator('[data-task-along] li').first().textContent()).startsWith(`[Noevia task ${frost}]`), `${name}: what was sent along, word for word`); await along.scrollIntoViewIfNeeded(); await fits('what went along'); await shot('4-along'); await along.click();
   await page.locator('.back-btn').first().click(); await page.locator(LIST).waitFor({ timeout: 8000 }); await wait(200); check(await page.evaluate((x) => document.activeElement?.dataset.task === x, frost), `${name}: back on its row`);
@@ -123,6 +123,13 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
   await page.locator(`[data-task="${frost}"]`).click(); const stop = page.locator('[data-task-stop]'); await stop.waitFor({ timeout: 8000 }); check(await stop.isEnabled(), `${name}: out of reach Stop can be pressed`); await stop.click(); await page.locator('[data-task-why]:not(:empty)').waitFor({ timeout: 25000 }); check(await stop.isEnabled(), `${name}: and it says that it didn't get through`); await shot('9-stop');
 }));
 
+// More choices than buttons: none is one, and her words stand there as she wrote them.
+for (const name of ['320-de-black', '1280-black']) CASES.push((b) => one(b, `${name}-four`, SIZES[name], async ({ page, door, go, shot, id, say, fits }) => {
+  const four = [say.one, say.two, say.three, say.four]; await door({ tasks: [['ends', say.folders, say.ready], ['asks', say.frost, say.ask, four, say.before]] }); await go(`#/agents/our-tasks/${await id(say.frost)}`); await page.locator('[data-task-question]').waitFor({ timeout: 8000 }); await wait(300);
+  check(await page.locator('[data-task-choice]').count() === 0 && (await page.locator('.nk-record .nk-words').last().textContent()).endsWith(`${say.ask}\n- ${four.join('\n- ')}`), `${name}: four choices, no button, and her words whole`); await fits('four choices'); await shot('four');
+  await page.locator('[data-task-box] textarea').fill(say.four); await page.locator('[data-task-send]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 }); check(true, `${name}: he answers in his words`);
+}));
+
 // F: a command she wants to run inside a task. The same card as in Our talk with the same guard, on the page of that task and nowhere else.
 for (const name of ['320-de-black', '393-light', '768-black', '1280-black', '1280-at-200-de']) CASES.push((b) => one(b, `${name}-command`, SIZES[name], async ({ page, door, go, shot, id, say, fits }) => {
   await door({ tasks: [['ends', say.folders, say.ready]] }); await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('#long Tidy up'); await page.locator('[data-task-send]').click();
@@ -134,12 +141,14 @@ for (const name of ['320-de-black', '393-light', '768-black', '1280-black', '128
   check(await page.locator(ALLOW).isDisabled() && !(await page.evaluate(() => window.__allow)).includes('on'), `${name}: F: unread, it can't be allowed`); check(await line.count() === 0, `${name}: F: and here it is said once`);
   check(await page.locator('[data-task-choice], [data-task-box]').count() === 0, `${name}: F: nothing here could answer it but the card`); await fits('a command'); await shot('1-asks');
   const read = async () => { for (let i = 0; i < 8 && await page.locator(ALLOW).isDisabled(); i += 1) { await page.locator('[data-novie-more]').evaluate((x) => x.click(), null, { timeout: 1500 }).catch(() => {}); await wait(700); } };
+  // Something lies over it: led to its end he still hasn't had it before him, however long he waits.
+  const lid = (on) => page.evaluate((x) => { document.getElementById('qa-lid')?.remove(); if (!x) return; const e = document.createElement('div'); e.id = 'qa-lid'; e.style.cssText = 'position:fixed;inset:0;background:#000;z-index:2147483647'; document.body.append(e); }, on);
+  await lid(true); await read(); check(await page.locator(ALLOW).isDisabled() && !(await page.evaluate(() => window.__allow)).includes('on'), `${name}: F: with something over it, it waits`); await lid(false);
   await read(); check(await page.locator(ALLOW).isEnabled(), `${name}: F: read to its end, it can be`); await shot('2-read');
-  // Something over its end: it waits again.
-  await page.evaluate(() => { const lid = document.createElement('div'); lid.id = 'qa-lid'; lid.style.cssText = 'position:fixed;inset:0;background:#000;z-index:2147483647'; document.body.append(lid); }); await wait(700); check(await page.locator(ALLOW).isDisabled(), `${name}: F: with something over it, it waits`); await page.evaluate(() => document.getElementById('qa-lid').remove()); await wait(700); await read();
   // Away and back: off, and to be read anew.
   await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await page.evaluate(() => { window.__allow.length = 0; }); await go(`#/agents/our-tasks/${mine}`); await card.waitFor({ timeout: 8000 }); await wait(1200); check((await page.evaluate(() => window.__allow))[0] === 'off', `${name}: F: after coming back it is off`);
-  await read(); const { touches } = await door(); await page.locator(ALLOW).click(); await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); const after = await door(), asked = after.heard.filter((h) => h.do === 'approval');
+  // Like a person: a press on a button that has only just moved there counts for nothing.
+  await read(); await page.locator(ALLOW).scrollIntoViewIfNeeded(); await wait(900); const { touches } = await door(); await page.locator(ALLOW).click(); await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); const after = await door(), asked = after.heard.filter((h) => h.do === 'approval');
   check(after.touches === touches + 1 && asked.length === 2 && asked.every((h) => h.own?.endsWith(mine) && h.choice === 'once'), `${name}: F: allowed once, with a touch, in that task's talk`, JSON.stringify(asked.map((h) => [h.own, h.choice]))); await shot('3-done');
 }));
 

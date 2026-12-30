@@ -293,11 +293,11 @@ those switches them on for a device in Settings. Without both the routes answer 
   only when it is his, must arrive within 10 seconds, takes one of 16 places, 64 KB and 50 seconds at most.
 - **Her question.** She gets his words with the task's number and one note (`framed` in `novie_tab/tasks.rs`; he can open it on the page of the task, letter for
   letter). An answer that ends with exactly this block is a question, anything else is her answer (`read`): a line `TASK-QUESTION: <question>`, then up to
-  eight lines that begin with `- `. Three of them are buttons, the others text. Not in a quote or in code, and not when that line stands in his own words.
+  eight lines that begin with `- `. Up to three are buttons. With more none is, and her words stand on the page as she wrote them. Not in a quote or in code, and not when that line stands in his own words.
   **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
 - **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
   (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
-- **The state is the server's.** `working`, `needs_you` (`question` or `approval`), `ready`, `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
+- **The state is the server's.** `waiting` (she has it and hasn't begun, with why where her door says it), `working` (from her first sign on), `needs_you` (`question` or `approval`), `ready`, `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
   `done`. One task is with her at a time; a second is refused (`one_at_a_time`) and stays in the box.
 - **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
   That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is

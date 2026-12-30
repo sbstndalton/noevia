@@ -598,6 +598,12 @@ pub struct Waits {
     files: Option<Vec<Kept>>,
 }
 
+impl Waits {
+    pub fn is(&self, message_id: &str) -> bool {
+        self.message_id.0 == message_id
+    }
+}
+
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -857,6 +863,9 @@ pub enum Event {
         steps: Option<u32>,
         #[serde(default, deserialize_with = "if_good")]
         seconds: Option<u32>,
+        /// Helpers she has sent out are still at it, though her answer is over.
+        #[serde(default, deserialize_with = "if_good")]
+        helpers: Option<u32>,
         /// Whether the Diary has been touched in this talk so far. Only a clear `false` says that it hasn't.
         #[serde(default, deserialize_with = "if_good")]
         diary: Option<bool>,
@@ -870,6 +879,8 @@ pub enum Event {
         why: Option<NotYet>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
+        #[serde(default, deserialize_with = "if_good")]
+        helpers: Option<u32>,
         /// Her answer, by its name in the history. Null when her door can't find it there just now.
         #[serde(default, deserialize_with = "if_good")]
         message: Option<Id>,
@@ -1087,6 +1098,7 @@ impl Event {
                 code,
                 steps,
                 seconds,
+                helpers: _,
                 diary: _,
             } => {
                 let failed = matches!(result, Ending::Failed);

@@ -152,6 +152,13 @@ test('never for a permission: none of these buttons stands at an Allow, whether 
   assert.equal(q.ask(), null, 'the permission comes first and alone'); assert.equal(d.q('[data-next-his], [data-next-choice]'), null); assert.equal(d.q('[data-novie-ask]').hasAttribute('data-sky-glass') || !!d.q('[data-novie-ask]').closest('[data-sky-glass]'), false, 'and nothing of the picture is drawn as seen through it');
 }));
 
+test('on a computer her tasks stand beside the talk, once; on a phone, on today’s page and while a list of hers is open they don’t', async () => {
+  for (const [wide, next, there] of [[true, true, true], [false, true, false], [true, false, false]]) await withDom(server, {}, async (d) => {
+    const was = d.w.matchMedia; d.w.matchMedia = (q) => ({ matches: q === '(min-width: 900px)' ? wide : false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    try { await withRows(d, [asksRow({ state: 'working' })], { next }); if (there) await d.waitFor(() => d.q('.nxc-side [data-next-beside]'), { what: 'the tasks' }); else await d.settle(200); assert.equal(d.qa('[data-next-beside]').length, there ? 1 : 0); } finally { d.w.matchMedia = was; }
+  });
+});
+
 test('every rule of its stylesheet stands under the mark of the new front end', () => {
   const css = [...['chat/chat', 'chat/box', 'chat/question', 'his-answer']].map((f) => fs.readFileSync(path.join(__dirname, `../../src/v2/next/${f}.css`), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
   for (const rule of css.replace(/@(?:media|supports)[^{]*\{/g, '').split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\](\[data-short-viewport\])?(:root)? /, one);

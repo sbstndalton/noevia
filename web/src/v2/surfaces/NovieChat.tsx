@@ -32,6 +32,7 @@ import { ChatWaiting } from '../next/chat/ChatWaiting';
 import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
 import { OpensHerWanted } from '../next/chat/OpensHerWanted';
+import { Beside } from '../next/chat/Beside';
 import { TaskAsk, useTaskAsk } from '../next/chat/TaskAsk';
 import { questionAbove } from '../next/chat/place';
 import '../next/chat/box.css';
@@ -138,7 +139,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
-  const covered = useNovieThings(tab.things).openId !== null && !side;
+  const openThing = useNovieThings(tab.things).openId !== null, covered = openThing && !side;
   const behind = useWhoAsks(state, tab);
   const moving = useMovingBackground();
   // Locked, the page says it itself.
@@ -163,6 +164,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
             : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
+        {framed && at === 'open' && !openThing && <Beside tab={tab} />}
         {at === 'open' && <NovieThingHost store={tab.things} side={side} top={covered && <div className="nt-over-list">{state.card ? <Ask key={state.card.request} card={state.card} state={state} tab={tab} /> : <Notices tab={tab} />}</div>} />}
       </div>
       </BehindContext.Provider>

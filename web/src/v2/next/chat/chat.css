@@ -77,3 +77,6 @@ html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { d
 html[data-front="next"] .nt-jump button { border: 0; background: var(--nx-card); box-shadow: var(--nx-edge) }
 /* The locked page fills what is left under the header (Locked.tsx). */
 html[data-front="next"] .nt > .nx-lock { min-height: 0 }
+/* #side: the tasks beside the talk, 340 px, only while there is something in it. */
+html[data-front="next"] .nxc-side { display: flex; flex: none; flex-direction: column; width: 340px; min-height: 0 }
+html[data-front="next"] .nxc-side:not(:has([data-next-beside])) { display: none }
