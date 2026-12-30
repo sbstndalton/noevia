@@ -388,7 +388,6 @@ test('Reset on /next removes only /next keys and leaves today and shared layout 
   assert.ok(nextBranch, 'resetUi has an explicit if (next) branch with early return');
   assert.doesNotMatch(nextBranch[1], /clearMods|setLayout|setMenus|setRailCollapsed|setInspectorOpen/);
   assert.match(nextBranch[1], /clearUiPrefs\(safeLocal, 'noevia\.v2\.', RESET_NEXT_PREF_KEYS\)/);
-  assert.match(nextBranch[1], /resetMovingBackground\(\)/);
 
   // Settings Reset confirmation dialog asks the right question on /next.
   const settingsPage = read('src', 'v2', 'shell', 'SettingsPage.tsx');

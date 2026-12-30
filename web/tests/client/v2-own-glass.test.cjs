@@ -117,7 +117,7 @@ test('Transparency says what is so: it works with own colours that allow it, and
   });
   await withDom(server, world(), async (d) => {
     const mark = d.w.document.createElement('meta'); mark.setAttribute('name', 'noevia-front'); mark.setAttribute('content', 'next'); d.w.document.head.append(mark);
-    const p = await open(d, { custom: GOOD, trueBlack: false, glass: 'little' });
+    const p = await open(d, { custom: GOOD, trueBlack: false });
     assert.equal(p.value('transparency'), 'Tinted'); assert.equal(p.root.dataset.transparency, 'tinted'); assert.equal(p.root.dataset.ownGlass, 'on');
     await d.click(d.q('[data-transparency-choice="more"]')); assert.equal(p.value('transparency'), 'More'); await d.click(d.q('[data-transparency-choice="tinted"]')); assert.equal(p.value('transparency'), 'Tinted');
   });
