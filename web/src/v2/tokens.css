@@ -3087,25 +3087,26 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
-    /* Living translucent frost for side bar & whole-screen phone sheet: dims bright dots softly so >= 7:1 contrast holds with much lighter glass tint. */
-    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(26px) saturate(2) brightness(0.45)); backdrop-filter: var(--nx-side-blur, blur(26px) saturate(2) brightness(0.45)); }
+    /* Living translucent frost for side bar & whole-screen phone sheet: dims bright dots softly so the living planet glows through while >= 7:1 contrast holds. */
+    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(24px) saturate(2.2) brightness(0.62)); backdrop-filter: var(--nx-side-blur, blur(24px) saturate(2.2) brightness(0.62)); }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
 }
 /* Settings as a page beside the 236 px side bar on desktop (no dimmed modal window, no duplicate inner sidebar). */
 @media (min-width: 768px) {
-  html[data-front="next"] [data-slot="dialog-overlay"]:has(+ [data-settings-modal]) { display: none; }
+  html[data-front="next"] [data-slot="dialog-overlay"]:has(+ [data-settings-modal]) { display: none !important; }
   html[data-front="next"] [data-settings-modal] {
-    inset: 0 0 0 246px;
-    transform: none;
-    width: auto;
-    height: 100%;
-    max-width: none;
-    max-height: none;
-    border-radius: 0;
-    border: 0;
-    background: transparent;
-    box-shadow: none;
+    inset: 0 0 0 246px !important;
+    translate: none !important;
+    transform: none !important;
+    width: auto !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    border: 0 !important;
+    background: var(--bg) !important;
+    box-shadow: none !important;
   }
 }
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */

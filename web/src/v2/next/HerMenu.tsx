@@ -9,6 +9,7 @@ import type { Surface } from '../shell/routes';
 import type { Workspace, WorkspaceId } from '../data/workspaces';
 import type { PhoneMenuState } from '../shell/use-phone-menu';
 import { sidePlaceOf } from './side/model';
+import { NextLogo } from './NextLogo';
 import { NextSideBar, placeHeading } from './side/NextSideBar';
 import './frame.css';
 
@@ -53,7 +54,7 @@ export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLines
         aria-modal={menu.open || undefined}
         aria-label={label}
       >
-        {menu.mounted && <NextSideBar {...lines} phone onClose={() => menu.show(false)} />}
+        {menu.mounted ? <NextSideBar {...lines} phone onClose={() => menu.show(false)} /> : <div className="nx-brand nx-side-brand" aria-hidden="true"><NextLogo size={32} /></div>}
       </div>
     </div>
   );

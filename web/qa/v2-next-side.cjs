@@ -249,13 +249,13 @@ async function runDesktop(browser) {
       for (const preset of PRESETS) {
         for (const mode of ['dark', 'light']) {
           const info = await measureSideContrast(page, mode, preset, trans);
-          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 68 : 74)) / 100;
+          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 62 : 68)) / 100;
           const surface = parseRgb(info.surface);
           const text = parseRgb(info.text);
           const note = parseRgb(info.note);
-          const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.38) : { r: 255, g: 255, b: 255 };
-          // Backdrop dimming from side.css: brightness(0.45) dark, contrast(0.5) brightness(1.333) light.
-          const brightestDot = mode === 'dark' ? { r: 115, g: 115, b: 115 } : { r: 85, g: 85, b: 85 };
+          const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.30) : { r: 255, g: 255, b: 255 };
+          // Backdrop dimming from side.css: brightness(0.62) dark, contrast(0.55) brightness(1.25) light.
+          const brightestDot = mode === 'dark' ? { r: 158, g: 158, b: 158 } : { r: 72, g: 72, b: 72 };
           const effBg = blend(base, brightestDot, alpha);
           const bodyR = ratio(text, effBg);
           const noteR = ratio(note, effBg);
@@ -334,11 +334,17 @@ async function runPhone(browser) {
     check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'Escape closes phone sheet');
 
     const openPhoneMenu = async () => {
-      await page.evaluate(() => {
-        const btn = [...document.querySelectorAll('[data-menu-button]')].find((e) => e.getClientRects().length > 0 && !e.closest('[hidden],[inert],[aria-hidden="true"]'));
-        if (!btn) throw new Error('no visible menu button');
-        btn.click();
-      });
+      for (let i = 0; i < 20; i += 1) {
+        const opened = await page.evaluate(() => {
+          const btn = [...document.querySelectorAll('[data-menu-button]')].find((e) => e.getClientRects().length > 0 && !e.closest('[hidden],[inert],[aria-hidden="true"]'));
+          if (!btn) return false;
+          btn.click();
+          return true;
+        });
+        if (opened) return;
+        await page.waitForTimeout(150);
+      }
+      throw new Error('no visible menu button');
     };
 
     // Unlock and screenshot every place sheet
@@ -362,17 +368,19 @@ async function runPhone(browser) {
     }
 
     // Bright planet behind the translucent frosted sheet (Tasks page has Saturn centered in the sky).
+    await page.waitForTimeout(400);
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
       document.documentElement.dataset.preset = 'burgundy';
       location.hash = '#/agents/our-tasks';
     });
-    await page.waitForTimeout(700);
+    await page.locator('[data-next-tasks], [data-sky-stage]').first().waitFor({ timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(900);
     await openPhoneMenu();
-    await page.waitForTimeout(450);
+    await page.waitForTimeout(500);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-dark.png') });
     await page.locator('[data-menu-close]').click();
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(300);
 
     // Light phone sheet sample over bright planet
     await page.evaluate(() => {
@@ -380,9 +388,9 @@ async function runPhone(browser) {
       document.documentElement.dataset.preset = 'burgundy';
       location.hash = '#/agents/our-tasks';
     });
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(600);
     await openPhoneMenu();
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(450);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-light.png') });
     await page.locator('[data-menu-close]').click();
 

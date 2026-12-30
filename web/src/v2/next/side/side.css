@@ -7,46 +7,38 @@
  * Solid under less see-through / reduced transparency / forced colors. */
 
 html[data-front="next"] {
-  --nx-side-alpha: 68%;
-  --nx-side-dot-dim: 0.45;
-  --nx-side-blur: blur(26px) saturate(2) brightness(0.45);
+  --nx-side-alpha: 62%;
+  --nx-side-dot-dim: 0.62;
+  --nx-side-blur: blur(24px) saturate(2.2) brightness(0.62);
   --nx-side-bg: linear-gradient(
-      180deg,
-      color-mix(in srgb, color-mix(in srgb, var(--bubble) 42%, var(--elevated)) 36%, transparent),
-      color-mix(in srgb, var(--surface) 24%, transparent)
-    ),
-    linear-gradient(
-      color-mix(in srgb, color-mix(in srgb, var(--surface) 38%, #000000) var(--nx-side-alpha), transparent),
-      color-mix(in srgb, color-mix(in srgb, var(--surface) 38%, #000000) var(--nx-side-alpha), transparent)
-    );
-  --nx-side-note: color-mix(in oklab, var(--text) 82%, var(--text-muted));
+    180deg,
+    color-mix(in srgb, color-mix(in srgb, var(--bubble) 42%, var(--surface)) var(--nx-side-alpha), transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 30%, #000000) var(--nx-side-alpha), transparent)
+  );
+  --nx-side-note: color-mix(in oklab, var(--text) 85%, var(--text-muted));
   --nx-side-dur-in: 300ms;
   --nx-side-dur-out: 180ms;
   --nx-side-ease-in: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 html[data-front="next"][data-theme="light"] {
-  --nx-side-alpha: 74%;
+  --nx-side-alpha: 68%;
   --nx-side-dot-dim: 0.4;
-  --nx-side-blur: blur(22px) saturate(1.8) contrast(0.5) brightness(1.333);
+  --nx-side-blur: blur(20px) saturate(1.8) contrast(0.55) brightness(1.25);
   --nx-side-bg: linear-gradient(
-      180deg,
-      color-mix(in srgb, #ffffff 68%, transparent),
-      color-mix(in srgb, var(--surface) 44%, transparent)
-    ),
-    linear-gradient(
-      color-mix(in srgb, #ffffff var(--nx-side-alpha), transparent),
-      color-mix(in srgb, #ffffff var(--nx-side-alpha), transparent)
-    );
-  --nx-side-note: color-mix(in oklab, var(--text) 88%, var(--text-muted));
+    180deg,
+    color-mix(in srgb, #ffffff var(--nx-side-alpha), transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 36%, #ffffff) var(--nx-side-alpha), transparent)
+  );
+  --nx-side-note: color-mix(in oklab, var(--text) 90%, var(--text-muted));
 }
 
 /* Transparency "More": still keeps the measured translucent floor so every line stays >= 7:1 over the brightest dot. */
 html[data-front="next"][data-transparency="more"] {
-  --nx-side-alpha: 68%;
+  --nx-side-alpha: 62%;
 }
 html[data-front="next"][data-theme="light"][data-transparency="more"] {
-  --nx-side-alpha: 74%;
+  --nx-side-alpha: 68%;
 }
 
 /* Computer: 236 px beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
@@ -276,18 +268,18 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   color: var(--text);
   font-size: 0.9375rem;
 }
-.nx-side-lead {
+.nx-side-shell .nx-line > span.nx-side-lead {
   display: grid;
-  flex: none;
+  flex: 0 0 20px;
   place-items: center;
   width: 20px;
   min-height: 20px;
 }
-.nx-side-lead > .nx-icon {
+.nx-side-shell .nx-line > span.nx-side-lead > .nx-icon {
   width: 18px;
   height: 18px;
 }
-.nx-side-shell .nx-line > .nx-side-label {
+.nx-side-shell .nx-line > span.nx-side-label {
   flex: 1 1 0;
   min-width: 0;
   white-space: normal;

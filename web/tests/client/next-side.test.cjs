@@ -168,24 +168,24 @@ test('WCAG contrast math validates >= 7:1 body and >= 4.5:1 notes over brightest
   };
   const white = [255, 255, 255];
   const black = [0, 0, 0];
-  // Matches side.css: brightness(0.45) dims white dot to 115,115,115 under 68% translucent dark tint.
-  const dimmedWhiteDot = [115, 115, 115];
-  // Matches side.css: contrast(0.5) brightness(1.333) lifts black dot to 85,85,85 under 74% translucent light tint.
-  const liftedDarkDot = [85, 85, 85];
+  // Matches side.css: brightness(0.62) dims white dot to 158,158,158 under 62% translucent dark tint.
+  const dimmedWhiteDot = [158, 158, 158];
+  // Matches side.css: contrast(0.55) brightness(1.25) lifts black dot to 72,72,72 under 68% translucent light tint.
+  const liftedDarkDot = [72, 72, 72];
   for (const preset of presets) {
     const dark = grab('dark', preset);
-    const darkBase = model.blendRgb(model.parseHexRgb(dark.surface), black, 0.38);
-    const overWhiteDot = model.blendRgb(darkBase, dimmedWhiteDot, 0.68);
+    const darkBase = model.blendRgb(model.parseHexRgb(dark.surface), black, 0.30);
+    const overWhiteDot = model.blendRgb(darkBase, dimmedWhiteDot, 0.62);
     const bodyRatio = model.contrastRatio(model.parseHexRgb(dark.text), overWhiteDot);
-    const noteRgb = model.blendRgb(model.parseHexRgb(dark.text), model.parseHexRgb(dark.muted), 0.82);
+    const noteRgb = model.blendRgb(model.parseHexRgb(dark.text), model.parseHexRgb(dark.muted), 0.85);
     const noteRatio = model.contrastRatio(noteRgb, overWhiteDot);
     assert.ok(bodyRatio >= 7, `dark/${preset} body ${bodyRatio.toFixed(2)} < 7`);
     assert.ok(noteRatio >= 4.5, `dark/${preset} note ${noteRatio.toFixed(2)} < 4.5`);
 
     const light = grab('light', preset);
-    const overDarkDot = model.blendRgb(white, liftedDarkDot, 0.74);
+    const overDarkDot = model.blendRgb(white, liftedDarkDot, 0.68);
     const lBody = model.contrastRatio(model.parseHexRgb(light.text), overDarkDot);
-    const lNoteRgb = model.blendRgb(model.parseHexRgb(light.text), model.parseHexRgb(light.muted), 0.88);
+    const lNoteRgb = model.blendRgb(model.parseHexRgb(light.text), model.parseHexRgb(light.muted), 0.90);
     const lNote = model.contrastRatio(lNoteRgb, overDarkDot);
     assert.ok(lBody >= 7, `light/${preset} body ${lBody.toFixed(2)} < 7`);
     assert.ok(lNote >= 4.5, `light/${preset} note ${lNote.toFixed(2)} < 4.5`);
