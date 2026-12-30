@@ -345,4 +345,6 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.one.tasks": "Attività",
   "shell.one.screen": "Schermo",
   "rail.hers.tasks": "Le nostre attività",
+  "shell.waiting.hers": "Novie ti chiede qualcosa",
+  "rail.hers.asks": "ti chiede qualcosa",
 };

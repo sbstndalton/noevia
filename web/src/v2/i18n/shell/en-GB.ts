@@ -344,5 +344,7 @@ export const EN_GB_SHELL = {
   "shell.one.tasks": "Tasks",
   "shell.one.screen": "Screen",
   "rail.hers.tasks": "Our tasks",
+  "shell.waiting.hers": "Novie asks you something",
+  "rail.hers.asks": "asks you something",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

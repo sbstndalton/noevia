@@ -1,0 +1,139 @@
+'use strict';
+// A question of Novie's is seen from every page (data/novie-asks.ts, data/novie-mood.ts, components/WaitingLine.tsx): that she asks and never what, nothing while she is locked, gone when its
+// time is over, and one press leads to her talk. The whole app in jsdom, made-up servers, no network.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const iso = (ms) => new Date(Date.now() + ms).toISOString();
+const SECRET = 'made-up-command-that-belongs-on-the-card';
+const card = (ms = 240_000) => ({ run: 'r_1', request: 'q_1', generation: 1, command: SECRET, reason: SECRET, choices: ['once', 'deny'], expires: iso(ms) });
+const HERS = { agents: true, novieTab: true };
+
+/** `door.status`: what her door says, read anew each time. */
+async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = [], role = 'admin' }, fn) {
+  const handler = (p) => {
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/features') return { flags, features: [] };
+    if (p.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null } };
+    if (p.startsWith('/api/agents/runs')) return { runs: [] };
+    if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
+    if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
+    if (p === '/api/channels') return { channels: [] };
+    if (p.startsWith('/api/code/active')) return { tasks: code, total: code.length };
+    if (p === '/api/novie-tab/status') { door.asked = (door.asked ?? 0) + 1; return typeof door.status === 'function' ? door.status() : door.status; }
+    if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: iso(-60_000), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
+    return undefined;
+  };
+  await withDom(server, { role, hash, handler }, async (d) => {
+    d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name], E = d.React.createElement;
+    const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
+    await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
+    await d.settle(500);
+    const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; }); await d.settle(300); };
+    /** He looks at the app again. */
+    const look = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(250); };
+    try { await fn({ ...d, goTo, look }); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); (await d.ssr('/src/v2/data/novie-mood.ts')).tellHer(null); }
+  });
+}
+const open = (approval = null, more = {}) => ({ unlocked: true, until: iso(3_600_000), novie: 'awake', wakes: null, runs: [], approval, ...more });
+const line = (d) => d.q('main [data-waiting-line]');
+const waits = (id) => ({ id, projectId: 'p1', projectName: 'Kitchen', title: `Task ${id}`, status: 'waiting_approval', stage: null, updatedAt: Date.now() - 1000, approvalAction: 'execute_command' });
+
+test('on the Diary, Chat, Code, Projects, Settings and the list of what waits: she asks, never what; one press leads to her question', async () => {
+  for (const phone of [true, false]) for (const hash of ['#/diary', '#/chat', '#/code', '#/projects', '#/make', '#/settings', '#/waiting', '#/agents/tasks']) {
+    await app({ phone, hash, door: { status: open(card()) }, flags: { ...HERS, codeHarness: true } }, async (d) => {
+      const at = `${hash} ${phone ? 'phone' : 'wide'}`, says = await d.waitFor(() => line(d), { what: `the line on ${at}` });
+      assert.deepEqual([says.textContent, says.getAttribute('href'), says.dataset.waitingLine], ['Novie asks you something', '#/agents', 'hers'], at);
+      assert.ok(!d.w.document.documentElement.outerHTML.includes(SECRET), `${at}: nothing of the question`);
+      assert.ok(!JSON.stringify({ ...d.w.localStorage, ...d.w.sessionStorage }).includes(SECRET));
+      if (hash !== '#/chat') return;
+      await d.click(says); await d.settle(500);
+      assert.equal(d.w.location.hash, '#/agents');
+      await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
+      assert.equal(line(d), null, 'on her talk the question itself stands there');
+    });
+  }
+});
+
+test('locked, no answer, another account: nothing is said, and nobody else\'s door is asked', async () => {
+  for (const status of [{ unlocked: false }, { unlocked: false, approval: card() }, open(null), () => new Response('{}', { status: 502 }), { unlocked: true, approval: { expires: 'soon' } }, open(card(-1000))]) {
+    await app({ door: { status } }, async (d) => assert.equal(line(d), null, JSON.stringify(status)));
+  }
+  const door = { status: open(card()) };
+  await app({ door, flags: { agents: true } }, async (d) => { assert.equal(line(d), null); assert.equal(door.asked ?? 0, 0, 'without her nothing is asked'); });
+});
+
+test('answered elsewhere it goes with the next look; when nobody answers it goes with its time; no answer takes nothing back', async () => {
+  const door = { status: open(card()) };
+  await app({ door }, async (d) => {
+    assert.ok(line(d));
+    door.status = () => new Response('{}', { status: 502 }); await d.look();
+    assert.ok(line(d), 'her door is out of reach for a moment: the question still waits');
+    door.status = open(null); await d.look();
+    assert.equal(line(d), null);
+    door.status = open(card(1500)); await d.look();
+    assert.ok(line(d), 'a new one');
+    door.status = () => new Response('{}', { status: 502 });
+    await d.settle(1800);
+    assert.equal(line(d), null, 'its time is over');
+  });
+});
+
+test('her page was open: he goes to another page, and what her talk knows is said there', async () => {
+  const door = { status: open(null) };
+  await app({ door, hash: '#/agents' }, async (d) => {
+    await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
+    await d.goTo('#/diary');
+    assert.equal(line(d), null);
+    door.status = open(card()); await d.look();
+    await d.waitFor(() => line(d), { what: 'the line' });
+    assert.equal(line(d).textContent, 'Novie asks you something');
+    assert.ok(d.q('[data-novie-asks]'), 'and her sign in the bar has its dot');
+    assert.match(d.q('[data-phone-tab="agent"]').textContent, /asks you something/);
+    door.status = { unlocked: false }; await d.look();
+    await d.waitFor(() => !line(d), { what: 'locked again: nothing is said' });
+  });
+});
+
+test('something waits in Code as well: hers first, the others beside it, and alone again once she is answered', async () => {
+  const door = { status: open(card()) };
+  await app({ door, code: [waits('t1'), waits('t2')], flags: { ...HERS, codeHarness: true } }, async (d) => {
+    await d.waitFor(() => /2 more/.test(line(d)?.textContent ?? ''), { what: 'both' });
+    assert.deepEqual([line(d).textContent, line(d).dataset.short, line(d).getAttribute('href')], ['Novie asks you something · 2 more things wait for you', '3', '#/agents']);
+    await d.goTo('#/waiting');
+    assert.equal(line(d).textContent, 'Novie asks you something', 'the list has the others itself');
+    door.status = open(null); await d.look();
+    assert.equal(line(d), null);
+    await d.goTo('#/chat');
+    assert.deepEqual([line(d).textContent, line(d).getAttribute('href')], ['2 things wait for you', '#/waiting']);
+  });
+});
+
+test('Settings on a computer is a dialog over the line: it has one of its own, for her alone', async () => {
+  await app({ phone: false, hash: '#/settings', door: { status: open(card()) }, code: [waits('t1')], flags: { ...HERS, codeHarness: true } }, async (d) => {
+    const own = await d.waitFor(() => d.w.document.querySelector('[data-settings-modal] [data-waiting-line]'), { what: 'the line in the dialog' });
+    assert.equal(own.textContent, 'Novie asks you something');
+    await d.click(own); await d.settle(400);
+    assert.equal(d.w.location.hash, '#/agents');
+    assert.equal(d.w.document.querySelector('[data-settings-modal]'), null, 'and the dialog is gone');
+  });
+});
+
+test('until when: this device\'s clock may be wrong, and never more than five minutes', async () => {
+  await withDom(server, {}, async (d) => {
+    const { asksUntil } = await d.ssr('/src/v2/data/novie-asks.ts'), now = Date.parse('2026-12-29T12:00:00Z');
+    const at = (s) => new Date(now + s * 1000).toUTCString(), said = (s) => ({ unlocked: true, approval: { expires: new Date(now + s * 1000).toISOString() } });
+    assert.equal(asksUntil(said(120), at(0), now), now + 120_000);
+    assert.equal(asksUntil(said(720), at(600), now), now + 120_000, 'the server is ten minutes ahead');
+    assert.equal(asksUntil(said(720), null, now), now + 300_000);
+    assert.equal(asksUntil(said(60), at(600), now), 0);
+    for (const none of [null, {}, { unlocked: 'yes', approval: { expires: new Date(now + 9e4).toISOString() } }, { unlocked: true, approval: {} }]) assert.equal(asksUntil(none, null, now), 0);
+  });
+});

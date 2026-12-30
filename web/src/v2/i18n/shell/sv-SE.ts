@@ -345,4 +345,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.one.tasks": "Uppgifter",
   "shell.one.screen": "Skärm",
   "rail.hers.tasks": "Våra uppgifter",
+  "shell.waiting.hers": "Novie frågar dig något",
+  "rail.hers.asks": "frågar dig något",
 };
