@@ -54,6 +54,8 @@ const AGAIN: Duration = Duration::from_secs(5);
 const LATER_MS: i64 = 10 * 60_000;
 /// So long her door surely knows a number it once got. After that "not found" says nothing.
 const KNOWN_MS: i64 = 40 * 3_600_000;
+/// And so long one may still be on its way to it: before that "never came" is believed of nothing.
+const COMES_MS: i64 = 60_000;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
@@ -278,6 +280,10 @@ impl Task {
     fn with_her(&self) -> bool {
         matches!(self.state.as_str(), "waiting" | "working" | "checking")
             || (self.state == "needs_you" && self.why.as_deref() == Some("approval"))
+    }
+    /// Her own work at it is over, and only a helper goes on: there is nothing to stop, and it is in no other's way.
+    fn only_helpers(&self) -> bool {
+        self.state == "working" && self.why.as_deref() == Some("helpers")
     }
     fn asks(&self) -> bool {
         self.state == "needs_you" && !self.with_her()
@@ -526,7 +532,7 @@ impl Tasks {
     ) -> Result<Option<String>, Refusal> {
         let gone = || Refusal::code(Code::NotFound);
         let (user, run) = (user.to_owned(), String::from(run.clone()));
-        let whose: Option<(String, String)> = self
+        let whose: Result<Option<(String, String)>, Unkept> = self
             .with(move |c| {
                 c.query_row(
                     "SELECT t.id,t.own FROM turns u JOIN tasks t ON t.id=u.task_id WHERE t.user_id=?1 AND u.run=?2",
@@ -535,8 +541,13 @@ impl Tasks {
                 )
                 .optional()
             })
-            .await
-            .map_err(|_| Refusal::Lost)?;
+            .await;
+        // Our talk goes on when the tasks can't be read: her door checks for itself that the run is one of that talk.
+        let whose = match whose {
+            Ok(whose) => whose,
+            Err(_) if named.is_none() => return Ok(None),
+            Err(_) => return Err(Refusal::Lost),
+        };
         match (named, whose) {
             (None, None) => Ok(None),
             (Some(named), Some((id, own))) if named == id => Ok(Some(own)),
@@ -795,7 +806,7 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
     json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
         "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her(), "since": t.since, "updated": t.updated_at,
-        "can": {"reply": over, "stop": t.with_her() || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
+        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
 
 /// A page of the task's own talk: his words without what was sent along, and beside them exactly that.
@@ -977,7 +988,8 @@ async fn begin(
 ) -> Result<(), Not> {
     let others = "t.state IN ('waiting','working','checking','needs_you')";
     let busy = tasks.all(&settings.account, others).await?;
-    if busy.iter().any(|t| t.with_her() && t.id != id) {
+    let holds = |t: &Task| t.with_her() && !t.only_helpers() && t.id != id;
+    if busy.iter().any(holds) {
         return Err(Not::OneAtATime);
     }
     let place = Arc::clone(&settings.talks);
@@ -987,12 +999,6 @@ async fn begin(
     // His first words are the task. A later answer of his stays out of the file once the Diary was touched.
     let kept = was.filter(|t| !t.touched).map(|_| words.clone());
     let begun = Followed::new(tasks, id);
-    tasks.live(id, |l| {
-        (l.said, l.card) = (None, None);
-        if n > 1 {
-            l.words.insert(n, words.clone());
-        }
-    });
     let row = (
         id.to_owned(),
         settings.account.clone(),
@@ -1013,6 +1019,13 @@ async fn begin(
             tx.commit()
         })
         .await?;
+    // Only now: when it couldn't be saved, her question is still there.
+    tasks.live(id, |l| {
+        (l.said, l.card) = (None, None);
+        if n > 1 {
+            l.words.insert(n, words.clone());
+        }
+    });
     tasks.changed();
     let fields =
         json!({"pass": pass.secret(), "own": own, "message_id": write, "text": framed(id, &words)});
@@ -1044,14 +1057,22 @@ async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) ->
         tasks.put(&t.id, t.n, bare("stopped", None)).await?;
         return Ok(marked.await?);
     }
-    if !t.with_her() {
+    if !t.with_her() || t.only_helpers() {
         return Err(Not::MovedOn);
     }
     let followed = tasks.live(&t.id, |l| l.followed);
     match t.run.clone().and_then(|r| Id::try_from(r).ok()) {
         Some(run) => stop_run(settings, tasks, &t.id, &t.own, &run).await?,
         // She hasn't said yet that she has it. Whoever reads her answer stops it with her first word.
-        None if followed => tasks.stops(&t.id, 1).await?,
+        None if followed => {
+            tasks.stops(&t.id, 1).await?;
+            // Or she has said it in this very moment, and whoever reads had looked just before.
+            let now = tasks.one(&settings.account, id).await?;
+            let run = now.filter(|now| now.n == t.n && now.with_her()).and_then(|now| now.run);
+            if let Some(run) = run.and_then(|r| Id::try_from(r).ok()) {
+                stop_run(settings, tasks, &t.id, &t.own, &run).await?;
+            }
+        }
         None => return Err(Refusal::Lost.into()),
     }
     Ok(marked.await?)
@@ -1322,6 +1343,11 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
     });
 }
 
+/// Sent so lately that her door may not have taken it in yet. "She didn't get it" would let him send it a second time.
+fn on_its_way(t: &Task) -> bool {
+    t.run.is_none() && identity::now_ms() - t.sent_at < COMES_MS
+}
+
 /// What became of the last message of a task, from her door's own word about that message.
 async fn settle(
     settings: &Settings,
@@ -1350,6 +1376,9 @@ async fn settle(
             code: Code::NotFound,
             ..
         }) => {
+            if on_its_way(t) {
+                return Ok(());
+            }
             let never = identity::now_ms() - t.sent_at < KNOWN_MS && t.run.is_none();
             let now = if never {
                 bare("failed", Some("not_sent"))
@@ -1416,6 +1445,7 @@ async fn settle(
         }
         Became::Failed => ended(&Ending::Failed, code, Said::default(), false, touched),
         Became::Stopped | Became::TakenBack => bare("stopped", None),
+        Became::NeverCame if on_its_way(t) => return Ok(()),
         Became::NeverCame => bare("failed", Some("not_sent")),
         Became::Answered | Became::Unknown => bare("unclear", None),
     };

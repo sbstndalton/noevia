@@ -314,7 +314,7 @@ pub fn is_task_write<B>(req: &Request<B>) -> bool {
 }
 
 /// The places for such writes. One that says it is too long takes the ordinary way, which reads no further than a page's
-/// request can be long and ends when its sender is gone.
+/// request can be long. It has been begun by itself too, and ends with its answer or when nothing more of it comes.
 pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
     let settings = app.config.novie_tab.as_ref()?;
     settings.tasks.as_ref()?;

@@ -205,6 +205,8 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
   );
 }
 
+/** What she says before her question, whole. The question itself stands below, with its buttons. */
+const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUESTION:'); return (at < 0 ? text : text.slice(0, at)).trim(); };
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
 export function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
@@ -216,7 +218,7 @@ export function Talk({ task, store, tab, older }: { task: Task; store: NovieTask
   return (
     <section aria-label={t('novie.task.said')} className="nk-record">
       {task.older && <HerButton kind="text" data-task-lines="" disabled={older} onClick={() => void store.readOlder(task.task)}>{t('novie.task.olderLines')}</HerButton>}
-      {lines.map((l) => (l === asked && !task.result && !l.made.length ? null : <Line key={l.id} line={l} words={l === asked ? task.result ?? '' : l.text} tab={tab} />))}
+      {lines.map((l) => (l === asked && !before(l.text) && !l.made.length ? null : <Line key={l.id} line={l} words={l === asked ? before(l.text) : l.text} tab={tab} />))}
     </section>
   );
 }

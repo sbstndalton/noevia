@@ -387,6 +387,43 @@ async fn the_same_press_twice_is_one_task_said_once() {
     assert_eq!(sent(&door, "send").len(), 3);
 }
 
+/// A file that can't be read takes nothing from Our talk: what she asks there can be allowed and denied as ever.
+#[tokio::test]
+async fn a_broken_file_leaves_his_open_talk_alone() {
+    let (data, door, _app, him) = begin().await;
+    std::fs::write(data.path().join(FILE), "no database at all, and longer than a header is".repeat(9)).unwrap();
+    let (card, rest) = him.say_until("#command", "approval").await;
+    let mut other = question(&card, "deny");
+    other["task"] = json!(uuid());
+    assert!(him.post("/approval", other).await.status >= 400);
+    assert!(sent(&door, "approval").is_empty());
+    assert_eq!(him.post("/approval", question(&card, "deny")).await.status, 200);
+    drop(rest);
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let said = allow(&him, &door, &card, None).await;
+    assert_eq!((said.status, said.json()), (200, json!({"choice": "once"})));
+    assert!(sent(&door, "approval").iter().all(|a| a.get("own").is_none()));
+}
+
+/// Her question is in memory only, and his answer can't be saved: she still asks the same.
+#[tokio::test]
+async fn an_answer_that_cant_be_saved_leaves_her_question_there() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"diary": "missing", "says": [{"text": ASKS}]}));
+    let task = him.add("Plan the shelf").await;
+    let asks = him.until(&task, "needs_you").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute_batch("CREATE TRIGGER no BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'full'); END")
+        .unwrap();
+    let said = him.answer(&asks, json!({"choice": 0})).await;
+    assert_eq!(code(&said), (503, "not_kept".into()));
+    let still = him.task(&task).await;
+    assert_eq!((&still["question"], &still["choices"]), (&asks["question"], &asks["choices"]));
+    c.execute_batch("DROP TRIGGER no").unwrap();
+    assert_eq!(him.answer(&asks, json!({"choice": 0})).await.status, 200);
+    assert_eq!(sent(&door, "send").len(), 2);
+}
+
 #[tokio::test]
 async fn what_cant_be_saved_isnt_sent() {
     let (data, door, _app, him) = begin().await;
@@ -562,7 +599,11 @@ async fn while_a_helper_is_at_it_nothing_is_ready() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(him.task(&task).await["state"], "working");
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["can"]["stop"]), (&json!("working"), &json!(false)));
+    // It is in no other's way.
+    let other = him.add("Plan the roof").await;
+    him.until(&other, "working").await;
     door.set(json!({"helpers": 0}));
     him.until(&task, "ready").await;
 }
@@ -709,10 +750,13 @@ async fn a_stop_counts_when_her_door_says_so_and_not_before() {
     assert_eq!(him.press("stop", &task).await.status, 200);
     him.until(&task, "stopped").await;
 
-    // In the very moment in which he adds it, before she has said that she has it.
-    let task = him.add("#tillstop Run it once more").await;
-    assert_eq!(him.press("stop", &task).await.status, 200);
-    him.until(&task, "stopped").await;
+    // In the very moment in which he adds it, before she has said that she has it, and in every moment around that.
+    for ms in [0, 0, 5, 15, 25, 35, 45, 60, 80] {
+        let task = him.add("#tillstop Run it once more").await;
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        assert_eq!(him.press("stop", &task).await.status, 200);
+        him.until(&task, "stopped").await;
+    }
 
     // Locked, he can still stop, and hears nothing of the task.
     let task = him.add(&format!("#tillstop {MARKER}")).await;

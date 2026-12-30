@@ -17,7 +17,7 @@ function madeUpTasks({ now = () => Date.now() } = {}) {
   const find = (which) => { const t = all.get(which) ?? [...all.values()].find((x) => x.title === which); if (!t) throw new Error(`no such task: ${which}`); return t; };
   /** What Novie does, by the name of the task. */
   const hers = {
-    asks: (which, question, choices = [], before = null) => { const t = find(which); t.talk.push(line('novie', `${before ? `${before}\n\n` : ''}TASK-QUESTION: ${question}${choices.map((c) => `\n- ${c}`).join('')}`)); return to(t, 'needs_you', { why: 'question', question, choices, result: before }); },
+    asks: (which, question, choices = [], before = null) => { const t = find(which); t.talk.push(line('novie', `${before ? `${before}\n\n` : ''}TASK-QUESTION: ${question}${choices.map((c) => `\n- ${c}`).join('')}`)); return to(t, 'needs_you', { why: 'question', question, choices, result: before?.slice(0, 500) ?? null, cut: (before?.length ?? 0) > 500 }); },
     ends: (which, text, more = {}) => { const t = find(which); t.talk.push(line('novie', text, more.made ? { made: more.made } : {})); const { made: _, ...rest } = more; return to(t, 'ready', { result: text.slice(0, 500), cut: text.length > 500, ...rest }); },
     is: (which, state, more = {}) => to(find(which), state, more),
     wantsToRun: (which) => to(find(which), 'needs_you', { why: 'approval' }),

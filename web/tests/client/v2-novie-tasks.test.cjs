@@ -77,6 +77,10 @@ test('C: her question is text and nothing else, and a press on a choice is an an
   });
 });
 
+test('what she says before her question stands there whole, however long it is', async () => {
+  await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.asks(TITLE, 'Which one?', ['Lemon'], `${'It is a long reason. '.repeat(45)}And this is why.`); const tab = await show(d, m, 'NovieTask', { id }); assert.match(d.q('.nk-record').textContent, /And this is why\./); assert.doesNotMatch(d.q('.nk-record').textContent, /TASK-QUESTION|Which one/); tab.close(); });
+});
+
 test('C: more than three choices: three are buttons, the others stand below as text, and he can write one of them', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter', 'None']); const tab = await show(d, m, 'NovieTask', { id });
