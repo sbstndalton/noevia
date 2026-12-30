@@ -57,10 +57,13 @@ function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom
   if (root.matches(SOLID)) add(root.getBoundingClientRect());
   return out;
 }
-/** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. */
-export function measure(words: Words, page: Element, talk: Element, x: number, y: number): boolean {
+/** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. When `root` differs from `page`, its other children (header, menu, side tasks) count as still words too. */
+export function measure(words: Words, page: Element, talk: Element, x: number, y: number, root?: Element): boolean {
   const v = talk.getBoundingClientRect(), near = (top: number, bottom: number) => bottom > v.top - v.height && top < v.bottom + v.height, still: Box[] = [], moves: Box[] = [];
   for (const e of page.children) if (e !== talk && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
+  if (root && root !== page) {
+    for (const e of root.children) if (e !== page && !e.contains(page) && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
+  }
   for (const e of talk.firstElementChild?.children ?? []) { const r = e.getBoundingClientRect(); if (r.height && near(r.top, r.bottom)) moves.push(...boxesIn(e, x, y - talk.scrollTop, near)); }
   return words.set(still, moves, { top: Math.round(v.top - y), bottom: Math.round(v.bottom - y) });
 }

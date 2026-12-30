@@ -87,7 +87,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       ...(nextFace ? { x: sr.left - g.x, width: sr.width } : {}),
       top,
       height: nextFace ? (low || letter > 20 ? 0 : skyHeight(width, height)) : pictureHeight(width, height, free),
-      floor: nextFace && g.el.hasAttribute('data-sky-ground') ? g.height : floor,
+      floor: nextFace && g.whole ? g.height : floor,
       edge,
     });
   });
@@ -99,7 +99,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const { el } = g;
     let asked = 0, from = 0;
     // Once for each frame at most, and only what stands elsewhere than before is drawn again.
-    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (nextFace) it.current?.through(collectGlass(el, at.x, at.y, at.y, at.y + at.height)); if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
+    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (nextFace) it.current?.through(collectGlass(at.root, at.x, at.y, at.y, at.y + at.height)); if (measure(words, el, scroll, at.x, at.y, at.root)) it.current?.over(); }); };
     const both = () => { look.current(); again(); };
     // The free top has gone or come: the same words at the same height again, as far as there is room above them. After the page's own way to hold his place, which can't know of it.
     const holds = () => { const r = reads.current; if (r?.due && Math.abs(scroll.scrollTop - r.at) >= 1) scroll.scrollTop = r.at; };

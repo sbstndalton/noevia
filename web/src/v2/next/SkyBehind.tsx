@@ -176,8 +176,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const sx = col ? col.left - g.x : 0;
     const sw = col ? col.width : g.width;
     const edge = scroll ? scroll.getBoundingClientRect().top - g.y : 0;
-    const isWhole = g.el.hasAttribute('data-sky-ground');
-    const floor = isWhole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
+    const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
     if (stageEl) {
       const sr = stageEl.getBoundingClientRect();
@@ -199,11 +198,11 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const { el } = g;
     const unwatch = watchSky(el, {
       words,
-      measureWords: measure,
+      measureWords: (w, page, sc, ox, oy) => measure(w, page, sc, ox, oy, g.root),
       ground: () => it.current?.ground() ?? null,
       place: () => look.current(),
       over: () => it.current?.over(),
-      onGlass: (root, ox, oy, h) => it.current?.through(collectGlass(root, ox, oy, oy, oy + h)),
+      onGlass: (_root, ox, oy, h) => it.current?.through(collectGlass(g.root, ox, oy, oy, oy + h)),
       onScrollAt: (t) => { scrolledAt.current = t; },
       onScroller: (sc) => { talk.current = sc; },
     });
@@ -218,7 +217,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
       if (!at) return;
       const sc = el.querySelector<HTMLElement>('[data-sky-scroll]');
       talk.current = sc;
-      if (measure(words, el, sc ?? el, at.x, at.y)) it.current?.over();
+      if (measure(words, el, sc ?? el, at.x, at.y, at.root)) it.current?.over();
     });
     return () => {
       unwatch();
