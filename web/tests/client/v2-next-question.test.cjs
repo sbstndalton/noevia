@@ -107,13 +107,16 @@ test('nothing that is sent from the box answers her question, whichever way it i
     'an accepted word and then Enter': (d, box) => { box.dispatchEvent(new d.w.Event('compositionend', { bubbles: true })); box.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); },
     'a paste and then Enter': (d, box) => { box.dispatchEvent(new d.w.Event('paste', { bubbles: true, cancelable: true })); box.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); },
   };
-  for (const [how, press] of Object.entries(ways)) for (const words of ['Allow once', 'yes']) await withDom(server, {}, async (d) => {
-    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
+  for (const [how, press] of Object.entries(ways)) for (const words of ['Allow once', 'yes']) for (const now of [false, true]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], steer: true, approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
     const ask = d.q('[data-novie-ask]'), box = d.q('[data-novie-box]');
     assert.equal(ask.closest('form'), null); assert.equal(ask.contains(box), false); assert.equal(box.form.querySelector('[data-novie-allow], [data-novie-deny]'), null); assert.ok(ask.compareDocumentPosition(box) & 4, 'above the box');
+    const answers = []; for (const name of ['allow', 'deny']) tab[name] = async () => { answers.push(name); };
+    if (now) { await d.click(d.q('[data-novie-when="now"]')); assert.equal(d.q('[data-novie-when="now"]').getAttribute('aria-pressed'), 'true'); }
     await d.act(async () => { tab.type(words); await tick(); }); await d.act(async () => { press(d, box); await tick(20); });
+    assert.deepEqual(answers, [], `${how}, ${now ? 'told now' : 'after this'}: neither allowed nor denied`); if (now) assert.deepEqual(sent(m).map((b) => [b.text, b.while]), [[words, 'steer']], `${how}: her door gets words, as a hint`);
     assert.deepEqual(m.asked.filter((a) => a.p === '/approval'), [], how); assert.ok(d.q('[data-novie-ask]'), `${how}: she still asks`);
-    assert.ok(sent(m).some((b) => b.text === words) || tab.snapshot().waiting.some((w) => w.text === words) || him(tab).includes(words), `${how}: it is a message`);
+    assert.ok(sent(m).some((b) => b.text === words) || tab.snapshot().waiting.some((w) => w.text === words) || him(tab).includes(words) || now, `${how}: it is a message`);
   });
 });
 
