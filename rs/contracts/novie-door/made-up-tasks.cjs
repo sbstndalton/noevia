@@ -66,7 +66,7 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
     return {
       event: 'task', task: t.id, title: t.title, whose: t.whose, origin: t.origin, state, ...(state === 'needs_you' && open(t)[0].fixed ? { fixed: open(t)[0].fixed } : {}), since: stamp(state === 'working' ? t.running : t.since), updated: stamp(t.updated), line: t.line,
       closing: state === 'done' ? t.closing : null, question: state === 'needs_you' ? open(t)[0].text : null, reason: ['failed', 'declined', 'resting'].includes(state) ? t.reason : null,
-      again: t.again, stopping: t.stopping, made: t.files.length, picture: t.files.find((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml') ?? null, outcome: t.outcome, opened: t.opened, can: can(t), from: t.from, ...door.falsely?.task,
+      again: t.again && state === 'waiting', stopping: t.stopping, made: t.files.length, picture: t.files.find((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml') ?? null, outcome: t.outcome, opened: t.opened, can: can(t), from: t.from, ...door.falsely?.task,
     };
   };
   const whole = (t, { before, ...more } = {}) => {

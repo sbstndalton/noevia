@@ -45,6 +45,8 @@ function useClock(clock: () => number): number {
   useEffect(() => { const every = window.setInterval(() => setNow(clock()), 10_000); return () => window.clearInterval(every); }, [clock]);
   return now;
 }
+/** Only while it waits for its next round: a question whether to do it again is no "it starts again". */
+const startsAgain = (r: TaskRow): boolean => r.again && r.state === 'waiting';
 /** How it stands, in words. Out of reach there is no clock: nobody knows how long it goes on. */
 function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits | null): string {
   if (r.stopping) return t('novie.task.stopping');
@@ -138,7 +140,7 @@ export function Unreached({ again }: { again: () => Promise<unknown> }) {
 function Row({ row, now, waits, onOpen }: { row: TaskRow; now: number | null; waits: Waits | null; onOpen: (task: string) => void }) {
   const t = useT(), next = row.state === 'needs_you' && row.question ? asked(t, row.fixed, row.question) : nextOf(row), whose = row.whose !== 'unknown' && t(`novie.task.w.${row.whose}`), runs = row.state === 'working';
   // In a group of its own name the state would only be said twice; a screen reader hears it with the row.
-  const more = [whose, row.again && t('novie.task.again'), (runs || row.state === 'waiting' || groupOf(row.state) !== row.state) && standing(row, now, t, waits)].filter((x): x is string => !!x);
+  const more = [whose, startsAgain(row) && t('novie.task.again'), (runs || row.state === 'waiting' || groupOf(row.state) !== row.state) && standing(row, now, t, waits)].filter((x): x is string => !!x);
   return (
     <button type="button" data-row="" className="nk-row" data-task={row.task} data-state={row.state} onClick={() => onOpen(row.task)}>
       <Sign state={row.state} still={now === null} />
@@ -185,7 +187,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           <p role="status" className="sr-only">{it.state === 'waiting' ? standing(it, at, t, waits) : standing(it, null, t)}</p>
           <Known state={state} />
           {!state.lost && one!.how === 'lost' && <p role="status" className="nk-says" data-task-stale="">{t('novie.task.stale')}</p>}
-          {it.again && <p className="nk-says">{t('novie.task.again')}</p>}
+          {startsAgain(it) && <p className="nk-says">{t('novie.task.again')}</p>}
           {it.promise && <p className="nk-promise" dir="auto">{plain(it.promise)}</p>}
           {fresh ? <Opened id={`${it.task} ${it.outcome}`} tell={() => store.opened(it.task, it.outcome)}>{line ?? <p className="nk-event">{t('novie.task.s.failed')}</p>}</Opened> : line}
           <Steps steps={it.steps} runs={it.state === 'working' && at !== null} />

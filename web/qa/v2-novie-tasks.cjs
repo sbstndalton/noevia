@@ -123,6 +123,8 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
   const svg = (await files.evaluateAll((all) => all.map((x) => x.textContent))).findIndex((x) => x.includes('.svg'));
   await open(svg); const src = await page.locator('[data-novie-made-open] img').first().getAttribute('src', { timeout: 8000 }).catch(() => ''); check(String(src).startsWith('data:image/png;base64,'), `${name}: S3: her drawing is a photograph of it`, String(src).slice(0, 40)); await shot('6-drawing'); await shut();
   await open(1 - svg); check(await page.locator('[data-novie-made-open] img, [data-novie-made-open] iframe').count() === 0, `${name}: S3: a drawing that calls itself a PNG is not drawn`); await shut();
+  // One that works, looked at now, so that it is still here below.
+  await go(`#/agents/our-tasks/${await id(say.folders)}`); await page.locator('[data-task-stop]').waitFor({ timeout: 8000 });
   // Out of reach: what was known, without a clock and without a number.
   await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await door({ gone: true }); await page.evaluate(() => window.dispatchEvent(new Event('online'))); await page.locator('[data-task-lost]').waitFor({ timeout: 15000 }); await wait(300);
   check(await page.locator('.nk-age').count() === 0 && await page.locator('[data-task]').count() > 0 && await page.locator('[data-turns]').count() === 0, `${name}: out of reach the rows stay, nothing turns and no clock runs`); await shot('7-out-of-reach');
