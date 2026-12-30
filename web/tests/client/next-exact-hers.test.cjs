@@ -57,3 +57,26 @@ test('her place: uses useMenuSky(null) instead of inheriting previous page pictu
   });
   assert.equal(widePadding, 'max(24px, calc((100% - 720px) / 2))');
 });
+
+test('her screen: matches concept column padding, 14px button radius, left alignment, hides round status dot, and keeps warning before buttons', () => {
+  const css = parse('src/v2/next/menu/hers.css');
+  const go = declsFor(css, 'html[data-front="next"] .her-screen-act .her-screen-go');
+  assert.equal(go['border-radius'], 'var(--nx-radius-chip)');
+  assert.equal(go['min-width'], '0');
+  assert.equal(go.padding, '0 14px');
+  assert.equal(declsFor(css, 'html[data-front="next"] .her-screen[data-framed] .her-screen-line > .contents').display, 'none');
+  assert.equal(declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"])')['padding-inline'], 'max(16px, calc((100% - 680px) / 2))');
+  assert.equal(declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-act')['justify-content'], 'flex-start');
+  assert.equal(declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) :is(.her-screen-before, .her-screen-note)')['text-align'], 'start');
+  assert.equal(declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) :is(.her-screen-act, .her-screen-note)').order, '1');
+  let wideScreenPadding = null;
+  css.walkAtRules('media', (at) => {
+    if (!/min-width:\s*900px/.test(at.params)) return;
+    at.walkRules((r) => {
+      if (r.selector === 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"])') {
+        r.walkDecls('padding-inline', (d) => { wideScreenPadding = d.value.replace(/\s+/g, ' ').trim(); });
+      }
+    });
+  });
+  assert.equal(wideScreenPadding, 'max(24px, calc((100% - 860px) / 2))');
+});
