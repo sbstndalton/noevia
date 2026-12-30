@@ -440,7 +440,7 @@ function Shell() {
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
     themeState.setTheme(DEFAULT_THEME);
-    themeState.setAppearance(DEFAULT_APPEARANCE, true);
+    themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
     modsState.clearMods();
     setMenus({});
