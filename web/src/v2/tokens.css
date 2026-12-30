@@ -2807,6 +2807,7 @@ html[data-front="next"] {
   --nx-dur-page: 200ms;
   --nx-dur-veil: 260ms;
   --nx-dur-slide: 380ms;
+  --nx-dur-bar: 340ms;
   --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
   --nx-radius-card: 20px;
   --nx-radius-code: 16px;

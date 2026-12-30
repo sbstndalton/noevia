@@ -56,4 +56,6 @@ export const ES_ES_NEXT: Record<NextKey, string> = {
   "next.menu.down": "Parado",
   "next.menu.devices.one": "1 acceso",
   "next.menu.devices.other": "{count} accesos",
+  "next.bar.made": "Hecho",
+  "next.bar.back": "Volver a Noevia",
 };

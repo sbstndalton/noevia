@@ -43,6 +43,20 @@ html[data-front="next"] .nx-bar[data-next-bar] { display: grid; flex: none; grid
 html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 56px }
 .nx-bar[data-next-bar=""]::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n, 4)); border-radius: var(--nx-radius-bar-item); background: var(--nx-on2-pane); box-shadow: var(--nx-edge); transform: translateX(calc(var(--at, 0) * 100%)); transition: transform var(--nx-dur-slide) var(--nx-ease-slide), opacity var(--nx-dur-page) }
 .nx-bar[data-away]::before { opacity: 0 }
+/* Two bars. Novie's own has the way back at its start, narrow and behind a fine line, and the mark slides over the places beside it. */
+html[data-front="next"] .nx-bar[data-next-bar][data-hers] { grid-template-columns: 50px repeat(var(--n, 4), minmax(0, 1fr)) }
+.nx-bar[data-hers]::before { left: 54px; width: calc((100% - 58px) / var(--n, 4)) }
+.nx-back { color: var(--text) }
+.nx-back::after { content: ""; position: absolute; top: 13px; right: 0; bottom: 13px; width: 1px; background: var(--nx-on2-pane) }
+.nx-place-logo { display: block; height: 23px }
+.nx-place-logo > * { width: 27px; height: 27px; margin-top: -2px }
+html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
+@keyframes nx-bar-in { from { opacity: 0; transform: translateX(22px) } }
+@keyframes nx-bar-out { from { opacity: 0; transform: translateX(-22px) } }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .nx-bar[data-swap="in"] > .nx-place { animation: nx-bar-in var(--nx-dur-bar) var(--nx-ease-slide) both }
+  html:not([data-motion="reduce"]) .nx-bar[data-swap="out"] > .nx-place { animation: nx-bar-out var(--nx-dur-bar) var(--nx-ease-slide) both }
+}
 .nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: 0.8125rem }
 .nx-place > span:not(.sr-only) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .nx-place > .nx-icon { width: 22px; height: 22px }
@@ -83,6 +97,7 @@ html[data-front="next"] .nx-bar.nx-side { display: flex; flex: none; flex-direct
 .nx-side > .nx-place { grid-template-columns: 22px minmax(0, 1fr) auto; flex: none; gap: 12px; place-content: center stretch; justify-items: start; align-items: center; width: 100%; min-height: 38px; padding: 0 12px; border-radius: var(--nx-radius-chip); font-size: 0.9375rem; text-align: left }
 .nx-side > .nx-place[aria-current] { background: var(--nx-on2-pane); box-shadow: var(--nx-edge) }
 .nx-side > .nx-place > em { position: static; grid-column: 3 }
+.nx-side > .nx-cat { padding-top: 12px }
 .nx-side .nx-lines { gap: 1px }
 .nx-side .nx-line { min-height: 36px; font-size: 0.9375rem }
 @media (pointer: coarse) { .nx-side :is(.nx-line, .nx-place) { min-height: 44px } }

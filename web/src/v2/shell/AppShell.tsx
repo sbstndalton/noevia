@@ -49,6 +49,7 @@ import { isNext } from '../front';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
+import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useTrying } from '../data/try-new';
@@ -92,6 +93,8 @@ import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { openSettingsPage, closeSettingsPage } from './settings-nav';
 
+/** Her places in the next front end. */
+const NEXT_HREF: Partial<Record<NavPlace['id'], string>> = { agent: '#/agents', tasks: `#/agents/${TASKS_SUB}`, made: `#/agents/${MORE_SUB}/made`, screen: workspaceHash('novie-computer') };
 /** The next front end's page of earlier talks. */
 const EARLIER = `#/agents/${MORE_SUB}/earlier`;
 
@@ -327,6 +330,9 @@ function Shell() {
     locked: herAt !== 'open' && herAt !== 'unreachable', closed: herClosed,
   });
   const { home, order } = nav;
+  // Where the way out of Novie's bar leads somebody who came straight to her.
+  const dayHash = surfaceVisible('diary', facts) ? '#/diary' : '#/chat';
+  useEffect(() => (next ? watchSteps(dayHash) : undefined), [next, dayHash]);
   useEffect(() => { if (home) keepHome(userId, home); }, [home, userId]);
   const phoneMenuOn = isMobile && nav.menu.on;
   // Her menu, or while she is locked only its frame.
@@ -550,7 +556,12 @@ function Shell() {
   // The one navigation: a press on any of its places, in the bar or a menu.
   const pickPlace = (place: NavPlace) => {
     const { id } = place;
-    if (id === 'settings') openSettingsPage();
+    // The next front end's two bars (next/steps.ts).
+    if (next && place.lit && (id === 'agent' || id === 'tasks' || id === 'made' || id === 'screen')) { if (id === 'agent' && withHer) pickTab(id, true); else if (id === 'agent' || (id === 'tasks' && hashParts[1])) toHers(NEXT_HREF[id]!); }
+    else if (next && id === 'back') backToDay(dayHash);
+    else if (next && id === 'novie') window.location.hash = '#/agents';
+    else if (next && NEXT_HREF[id]) toHers(NEXT_HREF[id]!);
+    else if (id === 'settings') openSettingsPage();
     else if (id === 'tasks') goPath('agents', TASKS_SUB);
     else if (id === 'screen') pickWorkspace('novie-computer');
     else if (id === 'make') go('make');

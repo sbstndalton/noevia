@@ -56,4 +56,6 @@ export const DE_DE_NEXT: Record<NextKey, string> = {
   "next.menu.down": "Läuft nicht",
   "next.menu.devices.one": "1 Zugang",
   "next.menu.devices.other": "{count} Zugänge",
+  "next.bar.made": "Gemacht",
+  "next.bar.back": "Zurück zu Noevia",
 };
