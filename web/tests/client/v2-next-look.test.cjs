@@ -1,6 +1,6 @@
 'use strict';
 // The look of the next front end (src/v2/next/look.css, and its tokens in tokens.css): it exists only under html[data-front="next"], so today's app can't change by it;
-// blur, stacking and fixed places live in tokens.css; its layers are the ones whose contrast v2-see-through.test.cjs measures for Tinted; and "ready" never looks like "needs you".
+// blur, stacking and fixed places live in tokens.css; its layers are the concept's own (version 61, data-g=d), mixed in srgb as there, and words on them are measured here; and "ready" never looks like "needs you".
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -34,20 +34,44 @@ test('look.css has no blur, no stacking, no fixed place and no colour of its own
 });
 
 /** The value of `prop` in the rule with exactly this selector. */
-const value = (sel, prop) => { let v = null; tokens.walkRules((r) => { if (r.selector === sel && r.parent.type === 'root') r.each((d) => { if (d.type === 'decl' && d.prop === prop) v = d.value; }); }); return v?.replace(/\s+/g, ' ') ?? null; };
-test('its layers are Tinted\'s own, dark and light, so what is measured there holds here', () => {
-  for (const theme of ['', '[data-theme="light"]']) for (const layer of ['base', 'card', 'pane', 'top', 'me', 'on', 'on2', 'on-pane', 'on2-pane', 'go', ...(theme ? [] : ['btn-main'])]) {
-    const tinted = value(`:root[data-transparency="tinted"]${theme}`, `--tint-${layer}`), next = value(`html[data-front="next"]${theme}`, `--nx-${layer}`);
-    assert.ok(tinted && next, `${theme} ${layer}`); assert.equal(next, tinted.replaceAll('--tint-', '--nx-'), `${theme} ${layer}`);
+const value = (sel, prop) => { let v = null; tokens.walkRules((r) => { if (r.selector.replace(/\s+/g, ' ') === sel && r.parent.type === 'root') r.each((d) => { if (d.type === 'decl' && d.prop === prop) v = d.value; }); }); return v?.replace(/\s+/g, ' ') ?? null; };
+/** What holds on the root of the next front end for one theme and preset: today's colours, and over them its own rules in their order. */
+const nextVars = (mode, preset) => {
+  const vars = require('./css-color-eval.cjs').rootVars({ mode, oled: mode === 'dark', preset }), at = 'html[data-front="next"]', add = (sel) => tokens.walkRules((r) => { if (r.parent.type === 'root' && r.selector === sel) r.each((d) => { if (d.type === 'decl' && d.prop.startsWith('--')) vars[d.prop] = d.value.replace(/\s+/g, ' '); }); });
+  add(at); if (mode === 'dark' && preset === 'slate') add(`${at}[data-theme="dark"]:is([data-preset="slate"], [data-custom])`); if (mode === 'light') add(`${at}[data-theme="light"]`);
+  return vars;
+};
+const presetIds = () => { const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8'), from = src.indexOf('export const PRESETS'), ids = [...src.slice(from, src.indexOf('] as const;', from)).matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]); assert.ok(ids.length >= 10); return ids; };
+
+test('its layers are the concept\'s, value by value, and nothing of it is mixed in another colour space', () => {
+  const { resolve } = require('./css-color-eval.cjs'), vars = nextVars('dark', 'burgundy'), is = (name) => { const c = resolve(`var(--nx-${name})`, vars); return [...c.rgb.map(Math.round), Math.round(c.alpha * 1000) / 1000]; };
+  // Worked out by hand from noevia-look.css: --surface #290c13, --accent #df7b90, on the pure black page.
+  assert.deepEqual({ base: is('base'), go: is('go'), c1: is('c1')[3], c2: is('c2')[3], c3: is('c3')[3], on: is('on')[3], on2: is('on2')[3], pane: is('on-pane')[3], pane2: is('on2-pane')[3], hi: is('hi')[3], rim: is('rim')[3] },
+    { base: [19, 6, 9, 1], go: [165, 91, 107, 1], c1: 0.48, c2: 0.68, c3: 0.82, on: 0.12, on2: 0.2, pane: 0.045, pane2: 0.13, hi: 0.3, rim: 0.13 });
+  for (const { r, sels } of rules(tokens)) if (sels.every((s) => NEXT.test(s))) r.walkDecls((d) => { if (d.prop.startsWith('--nx-')) assert.doesNotMatch(d.value, /in oklab/, `${r.selector}: ${d.prop}`); });
+});
+
+test('words on every layer are 4.5 to 1 over the page, on every preset, dark and light', () => {
+  const { resolve, over, contrastOf } = require('./css-color-eval.cjs'), low = [];
+  const top = (v) => { let depth = 0, cur = ''; const out = []; for (const ch of v) { if (ch === '(') depth += 1; if (ch === ')') depth -= 1; if (ch === ',' && !depth) { out.push(cur.trim()); cur = ''; } else cur += ch; } return [...out, cur.trim()]; };
+  /** A background over a ground: at its first and at its last colour stop, bottom layer first. */
+  const painted = (value, vars, ground) => [0, 1].map((end) => top(value).reverse().reduce((g, layer) => { const m = /^linear-gradient\((.*)\)$/s.exec(layer), stops = m ? top(m[1]).filter((x) => !/deg$/.test(x)) : [layer]; return over(resolve(stops[end ? stops.length - 1 : 0], vars), g); }, ground));
+  for (const mode of ['dark', 'light']) for (const preset of presetIds()) {
+    const vars = nextVars(mode, preset), page = resolve('var(--bg)', vars), on = (layer, ground) => painted(vars[`--nx-${layer}`], vars, ground);
+    const look = (what, grounds, words) => { for (const w of words) for (const g of grounds) { const ink = resolve(`var(--${w})`, vars), n = contrastOf(over(ink, g), g); if (n < 4.5) low.push(`${mode}/${preset}: ${w} on ${what} ${n.toFixed(2)}`); } };
+    const card = on('card', page), pane = on('pane', page), menu = on('top', page);
+    look('the page', [page], ['text', 'text-muted']); look('a card', card, ['text', 'nx-group-meta']); look('the box or bar', pane, ['text', 'nx-placeholder', 'nx-ask-muted']); look('the menu', menu, ['text', 'nx-menu-muted']);
+    look('his bubble', on('me', page), ['text']); look('the main button in the box', pane.flatMap((g) => on('btn-main', g)), ['text']); look('the main button on a card', card.flatMap((g) => on('btn-main', g)), ['text']);
+    look('a chip', [page, ...card].map((g) => over(resolve('var(--nx-on)', vars), g)), ['text']); look('the open place', pane.map((g) => over(resolve('var(--nx-on2-pane)', vars), g)), ['text']);
   }
-  for (const c of ['c1', 'c2', 'c3']) assert.equal(value('html[data-front="next"]', `--nx-${c}`), `color-mix(in oklab, var(--nx-base) ${value(':root[data-transparency="tinted"]', `--tint-${c}-pct`)}, transparent)`);
+  assert.deepEqual([...new Set(low)], []);
 });
 
 test('"ready" has a light of its own, worked out on the layer, and it lies under the words', () => {
   assert.equal(value('html[data-front="next"]', '--nx-state-wash'), null, 'on the root it would keep the root\'s yellow');
-  const both = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)';
-  assert.match(value(`${both}::before`, '--nx-state-wash'), /var\(--nx-state-colour\)/); assert.equal(value(`${both}::before`, 'z-index'), '-1'); assert.equal(value(both, 'isolation'), 'isolate');
-  assert.equal(value('html[data-front="next"] .nx-card-ready::before', '--nx-state-colour'), 'var(--success)');
+  const both = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)', pool = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before, html[data-front="next"] .nx-wash::after';
+  assert.match(value(pool, '--nx-state-wash'), /var\(--nx-state-colour\)/); assert.equal(value(pool, 'z-index'), '-1'); assert.equal(value(both.replace('.nx-box-asks)', '.nx-box-asks, .nx-wash)'), 'isolation'), 'isolate');
+  assert.equal(value('html[data-front="next"] :is(.nx-card-ready::before, .nx-wash-ready::after)', '--nx-state-colour'), 'var(--success)');
 });
 
 test('the row chosen with the arrow keys has the ground of the active place in the menu, and a ring that is 3 to 1 on every preset, dark and light', () => {
@@ -56,7 +80,7 @@ test('the row chosen with the arrow keys has the ground of the active place in t
   assert.equal(menu, 'var(--nx-on2)'); assert.equal(value(row, 'background'), menu); assert.equal(value(row, 'outline'), null, 'under the mouse the ground only');
   assert.equal(value('html[data-front="next"] .nx-row[aria-selected="true"]:not(:hover)::before', 'outline'), '2px solid var(--accent)');
   let forced = null; tokens.walkAtRules('media', (m) => { if (/forced-colors: active/.test(m.params)) m.walkRules((r) => { if (r.selector === row) r.walkDecls('outline', (d) => { forced = d.value; }); }); }); assert.equal(forced, '2px solid Highlight', 'in high contrast always');
-  const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8'), from = src.indexOf('export const PRESETS'), presets = [...src.slice(from, src.indexOf('] as const;', from)).matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]); assert.ok(presets.length >= 10);
+  const presets = presetIds();
   for (const preset of presets) for (const [mode, oled] of [['dark', true], ['dark', false], ['light', false]]) {
     const vars = rootVars({ mode, oled, preset }), page = resolve('var(--bg)', vars), chosen = over(resolve(value(`html[data-front="next"]${mode === 'light' ? '[data-theme="light"]' : ''}`, '--nx-on2'), vars), page);
     for (const [on, ground] of [['the page', page], ['a card', resolve('var(--surface)', vars)], ['its own ground', chosen]]) { const is = contrastOf(resolve('var(--accent)', vars), ground); assert.ok(is >= 3, `${mode}${oled ? ' black' : ''}/${preset}: ring on ${on} ${is.toFixed(2)}`); }
