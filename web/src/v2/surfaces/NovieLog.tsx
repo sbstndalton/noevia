@@ -152,11 +152,11 @@ export function NovieLogPane({ log, state, side, clock, top }: { log: LogStore; 
     return () => { for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up); };
   }, [look]);
   const scrolled = () => { remember(); look(); };
-  /** To the first of them: the top, or where it stands. */
+  /** To the first of them: the top, or where it stands. The others still count. */
   const toNew = () => {
     const el = scroller.current, at = fresh.to && fresh.to !== rows[0]?.entry ? place(fresh.to) : null;
     if (el) { const view = el.getBoundingClientRect(); el.scrollTop = at ? el.scrollTop + at.top - view.top - view.height / 3 : 0; }
-    title.current?.focus({ preventScroll: true }); known.current = null; look(); remember();
+    title.current?.focus({ preventScroll: true }); look(); remember();
   };
 
   /** As many signs as the longest time of day in his language: "22:58", "10:58 PM". */

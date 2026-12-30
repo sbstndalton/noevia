@@ -128,7 +128,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.log.title": "O que ela está fazendo",
   "novie.log.button": "{title}, {running}",
   "novie.log.answerFirst": "Responda primeiro à pergunta dela",
-  "novie.log.once": "O que ela faz aparece aqui quando termina.",
+  "novie.log.once": "O que terminou aparece aqui.",
   "novie.log.kind.heartbeat": "Batimento",
   "novie.log.kind.chat": "Chat",
   "novie.log.kind.helper": "Ajudante",

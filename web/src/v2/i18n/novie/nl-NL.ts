@@ -128,7 +128,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.log.title": "Wat ze doet",
   "novie.log.button": "{title}, {running}",
   "novie.log.answerFirst": "Beantwoord eerst haar vraag",
-  "novie.log.once": "Wat ze doet, staat hier zodra het klaar is.",
+  "novie.log.once": "Wat klaar is, staat hier.",
   "novie.log.kind.heartbeat": "Hartslag",
   "novie.log.kind.chat": "Chat",
   "novie.log.kind.helper": "Helper",

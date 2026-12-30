@@ -153,8 +153,9 @@ export class NovieLog {
         // As far as the last line that was held, or past where it stood.
         const done = page.older === null || last === undefined || read.length >= most || read.some((e) => e.entry === last.entry) || Date.parse(read[read.length - 1]?.at ?? '') < Date.parse(last.at);
         if (done) {
-          // No further down than he had it: of the last page only what was held, or every new line would bring another hundred. The way on begins at the mark this page was asked with.
-          const end = last === undefined || mark === null ? read.length : read.map((e) => e.entry === last.entry || Date.parse(e.at) > Date.parse(last.at)).lastIndexOf(true) + 1;
+          // No further down than he had it: of the last page only what was held, or every new line would bring another hundred. The way on begins at the mark this page was asked with, so nothing before
+          // that mark is cut off (several lines can begin in the same second).
+          const end = last === undefined || mark === null ? read.length : Math.max(ids.size, read.map((e) => e.entry === last.entry || Date.parse(e.at) > Date.parse(last.at)).lastIndexOf(true) + 1);
           this.hold(read.slice(0, end), end < read.length ? mark : page.older);
           break;
         }

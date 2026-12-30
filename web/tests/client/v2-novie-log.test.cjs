@@ -15,7 +15,7 @@ const id = (n) => `e_${String(n).padStart(10, '0')}`;
 const e = (n, kind, min, more = {}) => ({ entry: id(n), kind, at: ago(min), ...more });
 const over = (_, end = 'done', line) => ({ end, ...(line ? { line } : {}) });
 /** No talk with him runs. */
-const NONE = 0, ONCE = 'What she does appears here once it’s finished.';
+const NONE = 0, ONCE = 'What’s finished appears here.';
 const refuse = (code, status) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
 const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
 
@@ -139,6 +139,16 @@ test('one change is read once more at most, however often she is asked meanwhile
   asked = 0; meanwhile = () => { log.told(3); }; log.told(2); await tick(120); assert.deepEqual([asked, log.snapshot().rows.length], [6, 300]);
   asked = 0; meanwhile = () => {}; same = true; log.told(4); await tick(120); assert.deepEqual([asked < 5, log.snapshot().lost], [true, true]);
   same = false; log.told(4); await tick(60); assert.deepEqual([log.snapshot().lost, log.snapshot().rows.length], [false, 300]);
+});
+
+test('the last line held is taken back and those before it began in the same second: none of them is lost', async () => {
+  const { NovieLog } = await server.ssrLoadModule('/src/v2/data/novie-log.ts'), same = ago(500);
+  let all = [...Array.from({ length: 196 }, (_, i) => e(i + 1, 'job', i + 1, over())), ...Array.from({ length: 60 }, (_, i) => ({ ...e(i + 300, 'job', 500, over()), at: same }))];
+  const log = new NovieLog({ page: async (before) => { const from = before ? all.findIndex((r) => r.entry === before) + 1 : 0; return { running: NONE, entries: all.slice(from, from + 100), older: from + 100 < all.length ? all[from + 99].entry : null }; }, status: async () => ({ unlocked: true, log: 1 }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false });
+  const ids = () => log.snapshot().rows.map((x) => x.entry), hers = () => all.slice(0, ids().length).map((x) => x.entry);
+  log.told(1); await tick(); log.show(); await log.loadOlder(); assert.equal(ids().length, 200);
+  all = [e(900, 'chat', 0, over()), ...all.filter((x) => x.entry !== ids().at(-1))]; log.told(2); await tick(40); assert.deepEqual(ids(), hers());
+  await log.loadOlder(); await log.loadOlder(); assert.deepEqual(ids(), all.map((x) => x.entry));
 });
 
 test('an empty answer to a mark means that the line it names is gone, not that nothing is older: read again from the top', () => withDom(server, {}, async (d) => {
@@ -382,7 +392,8 @@ test('"1 new" for a line that turns up further down, at the top too; what he has
     m.change([...rows.slice(0, 150), set(7, rows[149].at), ...rows.slice(150)]); await p.five(); assert.equal(fresh(), '1 new', 'at the top, untouched');
     await d.click(d.q('[data-novie-log-new]')); assert.equal(fresh(), undefined); assert.ok(top > 2800 && top < 3010, String(top));
     m.change([set(8, ago(0)), ...m.she.rows.slice(0, 180), set(9, m.she.rows[179].at), ...m.she.rows.slice(180)]); await p.five(); assert.equal(fresh(), '2 new', 'one at the top, one below');
-    await goes(181 * 20); assert.equal(fresh(), '1 new', 'one has been in view'); await goes(0); assert.equal(fresh(), undefined);
+    await d.click(d.q('[data-novie-log-new]')); assert.deepEqual([top, fresh()], [0, '1 new'], 'the press led to the first, and the other still counts');
+    await d.click(d.q('[data-novie-log-new]')); assert.ok(top > 3400 && top < 3630, String(top)); assert.equal(fresh(), undefined);
   } finally { d.w.Element.prototype.getBoundingClientRect = real; }
 }));
 
