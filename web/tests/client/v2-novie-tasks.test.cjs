@@ -336,7 +336,9 @@ test('A6 A7: "keeps no tasks" only when her door has said it, and "can\'t be fou
 test('B1: a question that was laid into the talk twice is seen with the one that is drawn, and nothing after it stays new', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); m.door.begin('Bertha has a bud.'); const tab = await hersTab(d, m), { onceEach } = await d.ssr('/src/v2/data/novie-tasks.ts'); tab.saw(tab.snapshot().lines.at(-1).id); await tick(40); assert.deepEqual(tab.snapshot().unread, [], 'how far he has seen is known');
-    m.hers({ do: 'start', title: TITLE, whose: 'both', chat: m.door.chat }, { do: 'asks', task: TITLE, question: 'Which one?', choices: ['a', 'b'] }); const { back } = m.door.history.at(-1); m.door.begin('Which one?', { back }); m.door.begin('And the lime has two.'); await tab.open(); await tick(40); assert.equal(tab.snapshot().unread.length, 3);
+    // Her door's times are whole seconds: what comes in the same one counts as one moment.
+    const second = () => new Promise((r) => { setTimeout(r, 1100); }); await second();
+    m.hers({ do: 'start', title: TITLE, whose: 'both', chat: m.door.chat }, { do: 'asks', task: TITLE, question: 'Which one?', choices: ['a', 'b'] }); const { back } = m.door.history.at(-1); await second(); m.door.begin('Which one?', { back }); await second(); m.door.begin('And the lime has two.'); await tab.open(); await tick(40); assert.equal(tab.snapshot().unread.length, 3);
     for (const l of onceEach(tab.snapshot().lines, (x) => x.back)) tab.saw(l.id); await tick(60); assert.deepEqual(tab.snapshot().unread, []); tab.close();
   });
 });
