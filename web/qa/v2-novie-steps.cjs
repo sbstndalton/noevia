@@ -119,6 +119,13 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
       return { above: Math.round(all.top - t.top), below: Math.round(t.bottom - (parseFloat(getComputedStyle(talk).paddingBottom) || 0) - all.bottom), box: Math.round(document.querySelector('[data-novie-box]').getBoundingClientRect().top - all.bottom) };
     });
     check(view.above >= 0 && (view.below >= -1 || view.above <= 25), `${name}: what he opened is in view, and so is the line he tapped`, JSON.stringify({ was, stood, ...view }));
+    // How many lines of it lie under the two arrows. What is longer than the view may: then the line he tapped comes first, right below the top.
+    const under = (what) => page.evaluate((q) => {
+      const all = [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length), ways = document.querySelector('[data-novie-ways][data-up]')?.getBoundingClientRect();
+      if (!ways || all[0].getBoundingClientRect().top - document.querySelector('.nt-scroll').getBoundingClientRect().top <= 25) return 0;
+      return all.filter((e) => { const g = document.createRange(); g.selectNodeContents(e); return [...g.getClientRects()].some((r) => r.width && r.right > ways.left && r.left < ways.right && r.bottom > ways.top && r.top < ways.bottom); }).length;
+    }, what);
+    check(await under('.nt-steps-line, .nt-step-line') === 0, `${name}: the two arrows lie on nothing he has opened`);
     await page.waitForTimeout(1300);
     check(Math.abs(await at() - stood) <= 1, `${name}: and then it stays where it is`, `${stood} to ${await at()}`);
     check(await rows.nth(3).locator('.nt-step-failed').innerText() === (de ? 'hat nicht geklappt' : 'didn’t work') && await page.locator('.nt-step-failed').count() === 1, `${name}: the one that failed says so in words`);
@@ -130,6 +137,8 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
 
     await rows.nth(1).locator('button').click();
     check(await rows.nth(1).locator('pre').isVisible() && (await rows.nth(1).locator('.nt-step-out p').innerText()).length > 10, `${name}: the piece opens, and it says that there was more`);
+    await page.waitForTimeout(200);
+    check(await under('.nt-step:nth-child(2) :is(.nt-step-line, pre, p)') === 0, `${name}: nor on the piece he opened, and what it says below`);
     await shot('3-piece');
     await rows.nth(4).locator('button').click();
     await rows.nth(4).locator('pre').scrollIntoViewIfNeeded();

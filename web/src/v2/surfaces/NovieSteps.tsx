@@ -25,7 +25,9 @@ const wordOf = ({ kind, title }: Step) => (Object.hasOwn(WORDS, kind) ? WORDS[ki
 function showWhole(all: HTMLElement | null) {
   const talk = all?.closest<HTMLElement>('.nt-scroll');
   if (!all || !talk) return;
-  const view = talk.getBoundingClientRect(), box = all.getBoundingClientRect(), edge = view.bottom - (parseFloat(getComputedStyle(talk).paddingBottom) || 0);
+  const view = talk.getBoundingClientRect(), box = all.getBoundingClientRect(), end = view.bottom - (parseFloat(getComputedStyle(talk).paddingBottom) || 0);
+  // The two arrows stand over the talk at its right, above the box: on a narrow phone they would lie on the last line of it.
+  const ways = talk.parentElement?.querySelector('[data-novie-ways]')?.getBoundingClientRect(), under = ways && ways.height > 0 && box.right > ways.left ? ways.top - 4 : end, edge = Math.min(end, under);
   const by = Math.min(box.bottom - edge, box.top - view.top - 24);
   if (by > 0) talk.scrollTop += by;
 }
@@ -75,7 +77,8 @@ export function NovieSteps({ line, did, tab, reading }: { line: string; /** How 
 function One({ step }: { step: Step }) {
   const t = useT();
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false), whole = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => { if (open) showWhole(whole.current); }, [open]);
   const word = wordOf(step);
   const line = (
     <span className="nt-step-line">
@@ -87,7 +90,7 @@ function One({ step }: { step: Step }) {
   // Nothing is shown of it, so there is nothing to open.
   if (step.output === null) return <li className="nt-step" data-novie-step={step.kind}><span className="nt-step-row">{line}</span></li>;
   return (
-    <li className="nt-step" data-novie-step={step.kind}>
+    <li ref={whole} className="nt-step" data-novie-step={step.kind}>
       <button type="button" className="nt-step-row" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}><ChevronRight aria-hidden className="size-4" />{line}</button>
       <div id={id} hidden={!open} className="nt-step-out">
         <pre dir="auto">{showDirectionControls(step.output)}</pre>
