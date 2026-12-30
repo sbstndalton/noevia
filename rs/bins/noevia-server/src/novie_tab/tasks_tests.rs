@@ -253,6 +253,27 @@ fn put_off_ending_and_helpers_rules() {
     assert_eq!((still.state, still.why), ("working", Some("helpers")));
 }
 
+#[test]
+fn an_open_approval_keeps_not_now_words_in_the_plain_answer() {
+    let with_body = "Checked it.\n\nTASK-NOT-NOW: Later.";
+    let plain = reply_said(with_body, false, &[], true);
+    assert_eq!(plain.put_off, None);
+    assert_eq!(plain.question, None);
+    assert_eq!(plain.text, with_body);
+    let now = ended(&Ending::Completed, None, plain, false, true);
+    assert_eq!((now.state, now.why), ("ready", None));
+    assert_eq!(now.said.as_ref().map(|s| s.text.as_str()), Some(with_body));
+
+    let line_only = "TASK-NOT-NOW: Later.";
+    let plain_only = reply_said(line_only, false, &[], true);
+    assert_eq!(plain_only.put_off, None);
+    assert_eq!(plain_only.text, line_only);
+
+    let closed = reply_said(with_body, false, &[], false);
+    assert_eq!(closed.put_off.as_deref(), Some("Later."));
+    assert_eq!(closed.text, "Checked it.");
+}
+
 /// An older v1 database (without `'put_off'` in CHECK) opens, keeps its turns and writes, keeps user_version 1, and accepts `put_off`.
 #[tokio::test]
 async fn an_older_v1_file_migrates_in_place_without_bumping_schema_or_losing_rows() {

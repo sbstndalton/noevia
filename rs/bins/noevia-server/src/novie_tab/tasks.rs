@@ -1330,6 +1330,21 @@ impl Drop for Followed {
     }
 }
 
+/// Like [`read`], except an unresolved Allow card open when her reply arrives keeps a `TASK-NOT-NOW:` line intact
+/// as part of her plain answer instead of hiding it or dropping her words.
+fn reply_said(text: &str, cut: bool, his: &[String], open_card: bool) -> Said {
+    let said = read(text, cut, his);
+    if open_card && said.put_off.is_some() {
+        Said {
+            text: text.trim().to_owned(),
+            question: None,
+            put_off: None,
+        }
+    } else {
+        said
+    }
+}
+
 /// Reads her answer to its end and writes down how the task stands. A state that can't be written stays as it was;
 /// nobody follows it then, so it is asked about.
 async fn follow(
@@ -1428,11 +1443,7 @@ async fn follow(
             } => {
                 let open_card = tasks.live(id, |l| l.card.take().is_some());
                 diary |= said != Some(false);
-                let mut said = read(&text, cut, &tasks.his(id).await);
-                // An unresolved Allow in the same answer cannot be hidden behind "not now".
-                if open_card {
-                    said.put_off = None;
-                }
+                let said = reply_said(&text, cut, &tasks.his(id).await, open_card);
                 let now = helped(helpers, ended(&result, code, said, cut, diary));
                 if now.state == "stopped" && now.why.is_some() {
                     tasks.live(id, |l| l.helps = Some(Instant::now()));
