@@ -757,12 +757,14 @@ pub async fn act(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
 /// after the door has done it, so that is "stopping", too: a Stop that worked is never called a failure.
 async fn stop(settings: &Settings, pass: Option<Pass>, write: &Write, task: &TaskId) -> Reply {
     let _place = place(&settings.urgent).await?;
-    let mut fields = json!({"write": write.0, "task": task});
+    let mut fields = Map::new();
+    fields.insert("write".into(), json!(write.0));
+    fields.insert("task".into(), json!(task));
     if let Some(pass) = &pass {
-        fields["pass"] = json!(pass.secret());
+        fields.insert("pass".into(), json!(pass.secret()));
     }
     // An unlock that is over is no refusal here: her door takes the Stop and says only that it is stopping.
-    match door::once(settings, Ask::new("task-stop", fields)).await {
+    match door::once(settings, Ask::new("task-stop", Value::Object(fields))).await {
         Ok(events) if pass.is_some() && matches!(events.first(), Some(Event::Task(_))) => {
             whole(events, Some(task)).or_else(unread)
         }

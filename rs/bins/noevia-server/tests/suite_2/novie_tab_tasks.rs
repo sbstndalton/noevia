@@ -473,7 +473,10 @@ async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
 /// The request as it stands on the line.
 fn as_sent(headers: &[(&str, &str)], body: &Value) -> String {
     let body = body.to_string();
-    let head: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    let head: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     let long = body.len();
     format!("POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\n{head}content-length: {long}\r\n\r\n{body}")
 }
@@ -485,7 +488,10 @@ async fn many_strangers_who_leave_at_once_leave_nothing_behind() {
     let (_data, door, him) = with_tasks().await;
     let strange = [
         vec![],
-        vec![("cookie", "cowork_session=nobody; cowork_csrf=csrf"), ("origin", OURS)],
+        vec![
+            ("cookie", "cowork_session=nobody; cowork_csrf=csrf"),
+            ("origin", OURS),
+        ],
     ];
     for n in 0..80 {
         let raw = as_sent(&strange[n % 2], &act("add", json!({"text": MARKER})));
@@ -498,7 +504,11 @@ async fn many_strangers_who_leave_at_once_leave_nothing_behind() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let list = him.get("/tasks").await;
     assert_eq!(list.json()["tasks"].as_array().unwrap().len(), 1);
-    let adds = door.heard().iter().filter(|h| h["do"] == "task-add").count();
+    let adds = door
+        .heard()
+        .iter()
+        .filter(|h| h["do"] == "task-add")
+        .count();
     assert_eq!(adds, 1, "only his own");
     assert!(!door.heard().iter().any(|h| h.to_string().contains(MARKER)));
 }
