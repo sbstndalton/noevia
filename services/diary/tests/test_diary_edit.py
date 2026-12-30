@@ -466,6 +466,8 @@ MADE_UP = {
     "right under another entry": f"### 09:15\n\n{ABOVE}\n{LEFT}",
     "with lines of his own between": f"### 09:15\n\n{ABOVE}\na line by hand\n\n{LEFT}",
     "its mark written with other spaces": f"### 09:15\n\n{ABOVE.replace('<!-- xid:', '<!--  xid:')}\n{LEFT}",
+    "its mark on the line of its beginning": f"### 09:15\n\n**Me:** the words of the entry above <!-- xid:{B} -->\n\n{LEFT}",
+    "under one that never had a mark": f"### 09:15\n\n**Me:** the words of the entry above\n\n**Assistant:** its note\n\n{LEFT}",
     "under a day's own title": f"**Me:** of the day before\n\n# Thursday, September 3, 2026\n\n{LEFT}",
     "under a title that is only the date": f"**Me:** of the day before\n\n# 2026-09-03\n\n{LEFT}",
 }

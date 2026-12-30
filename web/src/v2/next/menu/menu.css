@@ -24,6 +24,7 @@ html[data-front="next"] .nxm-find-input {
   color: var(--text);
   font: inherit;
 }
+html[data-front="next"] .nxm-find-input:focus-visible { box-shadow: var(--nx-focus-ring); }
 html[data-front="next"] .nxm-find-input::placeholder { color: var(--nx-placeholder); opacity: 1; }
 html[data-front="next"] .nxm-row-wrap {
   display: flex;

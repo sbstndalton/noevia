@@ -12,7 +12,7 @@ import type { MenuPage } from './pages';
 import { OpensHer } from './opens/OpensHer';
 import './menu.css';
 
-export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', dreams: 'next.menu.dreams', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
+export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
 
 /** `rest`: what stands after the page's name in the address. */
 export function NextMenuPage({ page, rest }: { page: MenuPage; rest: readonly string[] }) {

@@ -15,6 +15,7 @@ import { HeldHash } from './routes';
 import { useShell } from './shell-context';
 import { isNext } from '../front';
 import { NextName } from '../next/Frame';
+import { WaitingChip } from '../next/WaitingChip';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
@@ -165,6 +166,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       )}
       {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer its light is on Settings in the slim menu. */}
       {isMobile && !calm && !one && <QuickToggles />}
+      {next && <WaitingChip />}
       <HeaderEnd />
     </header>
   );

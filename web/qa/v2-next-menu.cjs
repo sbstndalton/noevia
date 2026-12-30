@@ -27,6 +27,8 @@ async function walk(browser, at, phone) {
     for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
     ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, isMobile: phone, hasTouch: phone, deviceScaleFactor: phone ? 2 : 1, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
     await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    // Two results of the old agents, so that the page has something to show.
+    await ctx.route(/\/api\/agents\/outputs/, (r) => r.fulfill({ json: { outputs: [{ id: 'o1', runId: 'r1', kind: 'briefing', title: 'Morning brief', points: ['The seed calendar is ready', 'Two packets are still missing'], createdAt: Date.now() - 3600000 }, { id: 'o2', runId: 'r2', kind: 'update', title: 'A longer look at the beds by the fence', body: 'The soil by the fence is dry. Beans would do well there, tomatoes would not. Water it on two evenings before anything is planted.', points: [], createdAt: Date.now() - 86400000 }] } }));
     const page = await ctx.newPage(); page.on('pageerror', (e) => check(false, `${at}: page error ${String(e).slice(0, 160)}`));
     const { key } = await (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json(), cdp = await ctx.newCDPSession(page);
     await cdp.send('WebAuthn.enable');
@@ -52,6 +54,7 @@ async function walk(browser, at, phone) {
     await page.evaluate(() => { location.hash = '#/agents/more/search'; }); const field = page.locator('[data-next-search-input]'); await field.waitFor(); await field.fill('grocery'); await page.locator('[data-next-search-hit]').first().waitFor({ timeout: 5000 });
     check(await page.evaluate(() => { const r = [...document.querySelectorAll('[data-next-search-hit]')], bg = (e) => getComputedStyle(e).backgroundColor, on = r.find((e) => e.getAttribute('aria-selected') === 'true'); return !!on && (r.length < 2 || bg(on) !== bg(r.find((e) => e !== on))); }), `${at}: search: the chosen row can be seen`);
     await page.screenshot({ path: path.join(OUT, `search-found-${at}.png`) });
+    check(await field.evaluate((e) => { const on = getComputedStyle(e).boxShadow; e.blur(); return on !== getComputedStyle(e).boxShadow; }), `${at}: search: it shows that the keyboard is in the field`);
     await page.evaluate(() => { location.hash = '#/diary'; }); await page.waitForTimeout(500); await page.evaluate(() => { location.hash = '#/agents/more/channels/ops'; }); await page.waitForTimeout(700);
     check(await page.evaluate(() => location.hash) === '#/agents/channels/ops', `${at}: an address of a channel under her menu leads to it`); await page.goBack(); await page.waitForTimeout(500);
     check(await page.evaluate(() => location.hash) === '#/diary', `${at}: and Back leads where he came from`, await page.evaluate(() => location.hash));

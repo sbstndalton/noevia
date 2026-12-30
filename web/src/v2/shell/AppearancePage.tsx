@@ -12,6 +12,7 @@ import { useColorSource } from './color-source';
 import type { ThemeModTokens, useMods } from './mods';
 import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
+import { isNext } from '../front';
 import { TryNew } from './TryNew';
 import {
   contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
@@ -219,7 +220,8 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
       <>
         {solid && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(cannotBlur ? 'settings.glass.browserNote' : lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
         <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
-          {TRANSPARENCIES.map((k) => (
+          {/* Tinted belongs to the next front end; here only where it was chosen. */}
+          {TRANSPARENCIES.filter((k) => k !== 'tinted' || isNext() || glass === k).map((k) => (
             <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => set({ glass: k, ambient: 'subtle' })}>
               <i className="glass-mini" data-t={solid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
               <span>{k === 'off' ? t('common.off') : t(`settings.glass.${k}`)}</span>
