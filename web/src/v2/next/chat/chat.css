@@ -26,10 +26,12 @@ html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { d
 /* The dots lie behind everything on this ground (lib/dots). */
 html[data-front="next"] .nt { position: relative; isolation: isolate; background: none }
 /* One panel for his words, his files and the row under them (.nx-box, next/look.css), and it stands free: no band behind it, and no second ground inside. */
-html[data-front="next"]:root:root:root:root:root:root .nt .nt-foot-run { background: none; -webkit-backdrop-filter: none; backdrop-filter: none }
-html[data-front="next"]:root:root:root:root:root:root .nt .nt-box .composer { border-color: transparent; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none }
 html[data-front="next"] .nt-foot-run > .nt-box.nx-box { width: calc(100% - 20px); max-width: 700px; margin: 0 auto; padding: 7px }
 @media (min-width: 900px) { html[data-front="next"] .nt-foot-run > .nt-box.nx-box { margin-bottom: 14px } }
 html[data-front="next"] .nt-docked + .nt-box.nx-box { border-start-start-radius: 0; border-start-end-radius: 0 }
 /* The locked page fills what is left under the header (Locked.tsx). */
 html[data-front="next"] .nt > .nx-lock { min-height: 0 }
+/* Nothing covers the talk at the foot (tokens.css): it ends above the box and the way to what is new, and does not run on beneath them. */
+html[data-front="next"] .nt > .nt-foot-run { margin-top: 0 }
+html[data-front="next"] .nt > * { --foot-h: 0px }
+html[data-front="next"] .nt > .nt-scroll { --bar-bottom: 0px }
