@@ -19,7 +19,7 @@ const textOf = (m) => new TextDecoder().decode(Uint8Array.from(m).subarray(3));
 function madeUp(d) {
   const lines = [], asked = [], views = [];
   let answer = async () => ({ id: 'AAAA', made: 'up' });
-  let locked = false;
+  let locked = false, able = true;
   class Line extends d.w.EventTarget {
     constructor() { super(); this.sent = []; this.readyState = 1; lines.push(this); }
     send(x) { this.sent.push(x); }
@@ -35,18 +35,19 @@ function madeUp(d) {
   class Picture extends d.w.EventTarget { constructor() { super(); this.sent = []; } send(x) { this.sent.push(x); } }
   return {
     lines, asked, views,
-    set answer(f) { answer = f; }, set locked(v) { locked = v; },
-    handTools: { open: () => new Line(), passkey: (o) => { asked.push(o); return answer(); }, diaryLocked: async () => locked },
+    set answer(f) { answer = f; }, set locked(v) { locked = v; }, set able(v) { able = v; },
+    handTools: { able: () => able, open: () => new Line(), passkey: (o) => { asked.push(o); return answer(); }, diaryLocked: async () => locked },
     tools: { load: async () => Viewer, open: () => new Picture() },
   };
 }
 const quiet = () => new Promise((r) => setTimeout(r, 20));
 
-async function page(d, on = true) {
+async function page(d, on = true, able = true) {
   // The switches are remembered across pages; each test starts by asking.
   (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
   const { NovieComputer } = await d.ssr('/src/v2/surfaces/NovieComputer.tsx');
   const m = madeUp(d);
+  m.able = able;
   await d.mount(d.React.createElement(NovieComputer, { tools: m.tools, handTools: m.handTools }));
   await d.waitFor(() => m.views.length === 1, { what: 'the view' });
   await d.act(() => { for (let i = 0; i < 2; i += 1) m.views[0].line.dispatchEvent(new d.w.Event('message')); });
@@ -154,8 +155,12 @@ test('no passkey, the Diary lock, a broken line: she keeps it, and he reads why'
     p.answer = named('NotAllowedError');
     assert.equal(await attempt((l) => l.say(OFFER)), '', 'he closed the prompt');
     assert.equal(p.lines.at(-1).sent.length, 0);
-    p.answer = named('SecurityError');
-    assert.equal(await attempt((l) => l.say(OFFER)), "Her computer didn't accept that passkey.");
+    // This device had none to give: her computer never saw one, so nothing is said of her computer.
+    for (const name of ['SecurityError', 'Error']) {
+      p.answer = named(name);
+      assert.equal(await attempt((l) => l.say(OFFER)), "This device couldn't use your passkey.", name);
+      assert.equal(p.lines.at(-1).sent.length, 0);
+    }
     p.answer = async () => ({});
     assert.equal(await attempt((l) => l.say({ over: 'refused' })), "Her computer didn't accept that passkey.");
     assert.equal(await attempt((l) => l.say({ over: 'unreachable' })), "Taking over isn't possible right now. Watching still works.");
@@ -237,6 +242,22 @@ test('Shift+Esc leads out of the picture to the button; other keys stay in it', 
     assert.ok(d.w.document.activeElement !== p.go());
     assert.equal(press({ key: 'Escape', shiftKey: true }), true);
     assert.ok(d.w.document.activeElement === p.go());
+  });
+});
+
+test('a browser without passkeys has no button that could come to nothing, and says why', async () => {
+  await withDom(server, { handler: flags(true) }, async (d) => {
+    const p = await page(d, false, false);
+    await d.waitFor(() => d.q('.her-screen-before'), { what: 'the sentence' });
+    assert.equal(!!p.go(), false);
+    assert.match(d.q('.her-screen-before').textContent, /Passkeys don't work in this browser or app, so you can only watch here/);
+    assert.equal(p.lines.length, 0, 'her computer isn’t asked');
+  });
+  // Without the switch there is nothing to say about it either.
+  await withDom(server, { handler: flags(false) }, async (d) => {
+    await page(d, false, false);
+    await d.act(quiet);
+    assert.equal(!!d.q('.her-screen-before'), false);
   });
 });
 

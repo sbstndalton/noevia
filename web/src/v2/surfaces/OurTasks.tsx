@@ -27,8 +27,8 @@ export function OurTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
     <SurfaceLayout bare runs calm title={id && !none && !unreached ? '' : t('novie.task.list')} back={id && !none && !unreached ? { label: t('novie.task.list'), onClick: openTasks } : { label: 'Novie', onClick: () => goPath('agents') }}
       actions={back && <HerButton kind="round" icon={<MessageCircle />} label={t('novie.task.back')} data-task-from="" onClick={back} />}>
       <BehindContext.Provider value={asks}>
-        {/* Said here, answered only in the talk: this page has no "Allow". */}
-        <div role="status" className="nk-asks" data-asks={asks ? '' : undefined}>{asks && <HerButton kind="go" data-novie-behind={asks} onClick={() => goPath('agents')}>{t(asks === 'question' ? 'novie.newQuestion' : 'novie.new.title')}</HerButton>}</div>
+        {/* A new device that wants to open her: said here, answered only in the talk. Her own question is said by the line above every page (WaitingLine). This page has no "Allow". */}
+        <div role="status" className="nk-asks" data-asks={asks === 'device' ? '' : undefined}>{asks === 'device' && <HerButton kind="go" data-novie-behind={asks} onClick={() => goPath('agents')}>{t('novie.new.title')}</HerButton>}</div>
         {unreached ? <section className="nk"><Unreached unloaded={her.at === 'open' && state.unloaded} again={() => tab.open()} /></section> : none ? <p className="nk-off" data-task-off="">{t('novie.task.off')}</p> : soon ? <p role="status" className="nk-off" data-task-soon="">{t('common.loading')}</p> : id ? <NovieTask key={id} id={id} tab={given} /> : <NovieTasks tab={given} />}
       </BehindContext.Provider>
     </SurfaceLayout>

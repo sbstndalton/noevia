@@ -87,7 +87,7 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
     check(!errors.length, `${name}: no page error`, errors.join(' | ')); check(!asked.some((u) => u.includes('qa-escaped')) && (page.isClosed() || await page.evaluate(() => window.__bad) === undefined), `${name}: S3: nothing of her drawing has run`);
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
 }
-const LIST = '[data-novie-tasks]', TASK = '[data-novie-task="here"]', TALK = '[data-novie-tab="open"]', ALLOW = '[data-novie-allow]', LINE = '[data-novie-behind]';
+const LIST = '[data-novie-tasks]', TASK = '[data-novie-task="here"]', TALK = '[data-novie-tab="open"]', ALLOW = '[data-novie-allow]', LINE = '[data-waiting-line="hers"]'; // her question, said above every page (WaitingLine.tsx)
 const seen = async (door) => (await door()).heard.filter((h) => h.do === 'seen' && h.mark !== '0000000000001').length;
 const CASES = [];
 
@@ -145,7 +145,7 @@ for (const name of ['320-de-black', '393-light', '1280-black']) for (const where
   const read = async () => { for (let i = 0; i < 6 && await page.locator(ALLOW).isDisabled(); i += 1) { await page.locator('[data-novie-more]').evaluate((x) => x.click(), null, { timeout: 1500 }).catch(() => {}); await wait(700); } };
   await read(); check(await page.locator(ALLOW).isEnabled(), `${at}: S2: read to its end, it can be allowed`);
   const { touches } = await door(); await go(place); await page.locator(LINE).waitFor({ timeout: 8000 }); await wait(400);
-  check(await page.locator(`${ALLOW}, [data-novie-ask]`).count() === 0, `${at}: S4: no "Allow" there, only the line that she asks`); await shot('1-asks');
+  check(await page.locator(`${ALLOW}, [data-novie-ask]`).count() === 0, `${at}: S4: no "Allow" there, only the line that she asks`); check(await page.locator('[data-novie-behind]').count() === 0, `${at}: and it is said once`); await shot('1-asks');
   await page.evaluate(() => { window.__allow.length = 0; }); await page.locator(LINE).click(); await page.locator(ALLOW).waitFor({ timeout: 8000 }); await wait(1500);
   const states = await page.evaluate(() => window.__allow); check(states[0] === 'off', `${at}: S2: after coming back it is off`, states.join()); check(await page.locator(ALLOW).isDisabled(), `${at}: S2: and stays off until it is read anew`, states.join()); await shot('2-back');
   await read(); check(await page.locator(ALLOW).isEnabled(), `${at}: S2: read again, it can be allowed`); check((await door()).touches === touches, `${at}: nothing was allowed by going there and back`);

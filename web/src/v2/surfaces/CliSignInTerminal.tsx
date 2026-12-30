@@ -38,7 +38,7 @@ export function CliSignInTerminal({ label, onReady, onData, onResize }: {
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: css.getPropertyValue('--mono-font').trim() || 'monospace',
-      fontSize: 13,
+      fontSize: 13, // design-lint: allow type-scale — the terminal draws its own letters and takes a number in px only
       scrollback: 2000,
       theme: tokenTheme(el),
       // Program output can carry its own links (OSC 8). xterm opens any http(s) one by default, so they go through the same four-host check

@@ -235,23 +235,20 @@ test('for who doesn\'t try them nothing in the talk speaks of tasks: her questio
   });
 });
 
-test('C2 S4: while she asks for permission his tasks only say so: no "Allow" there, one press leads to the talk', async () => {
+test('C2 S4: no "Allow" on his tasks: a new device is said here and leads to the talk, and her own question is left to the line above every page', async () => {
   await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
-    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }); const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx'), id = m.tasks()[0].task;
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }); const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx'), id = m.tasks()[0].task, look = async () => { await d.act(async () => { await tab.open(); await tick(40); }); };
+    const soon = new Date(Date.now() + 200_000).toISOString().replace(/\.\d+/, ''), asking = { keys: { most: 8, asking: { ask: 'k_3Fq9sT2vXa7LmC4pRw8JdN', name: 'Windows', since: new Date().toISOString(), until: soon }, list: [{ ask: null, name: null, at: null, noted: true }] } };
     for (const which of [undefined, id]) {
       await d.mount(d.React.createElement(OurTasks, { key: which ?? 'all', tab, id: which })); await settle(d); assert.equal(d.q('[data-novie-behind]'), null, 'nobody asks');
       const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: null, choices: ['once', 'deny'], expires: new Date(Date.now() + 60_000).toISOString() };
-      await d.act(async () => { tab.set({ card, cardEnds: Date.now() + 60_000 }); }); assert.equal(d.q('[data-novie-behind]').dataset.novieBehind, 'question'); assert.equal(d.qa('[data-novie-allow], [data-novie-ask]').length, 0);
-      await press(d, d.q('[data-novie-behind]')); assert.equal(d.w.location.hash, '#/agents');
-      await d.act(async () => { tab.set({ card: null, cardEnds: 0 }); }); d.w.location.hash = '#/agents/our-tasks';
+      await d.act(async () => { tab.set({ card, cardEnds: Date.now() + 60_000 }); }); assert.equal(d.q('[data-novie-behind]'), null, 'not said twice'); assert.equal(d.qa('[data-novie-allow], [data-novie-ask]').length, 0);
+      await d.act(async () => { tab.set({ card: null, cardEnds: 0 }); }); m.door.set({ falsely: { state: asking } }); await look(); assert.equal(d.q('[data-novie-behind]').dataset.novieBehind, 'device'); assert.equal(d.qa('[data-novie-allow], [data-novie-ask]').length, 0);
+      await press(d, d.q('[data-novie-behind]')); assert.equal(d.w.location.hash, '#/agents'); m.door.set({ falsely: null }); await look(); d.w.location.hash = '#/agents/our-tasks';
     }
     assert.equal(m.posts.some((x) => x.p === '/approval'), false); tab.close();
   });
 });
-
-/** One write that has arrived, and nobody here heard it. */
-async function halfSent(d, m, tab, words) { m.line.cut = 'after'; await d.act(async () => { tab.tasks.add(words, null); await tick(30); }); m.line.cut = null; assert.equal(m.tasks().length, 1); }
-const ids = (m, act) => new Set(m.writes(act).map((b) => b.write));
 
 test('A1: it arrived, its answer was lost, and the next try is refused as busy or locked before her door looks: the words don\'t come back under a new id, and it counts once', async () => {
   for (const no of [{ code: 'too_many', retry_after: 5 }, { code: 'busy', retry_after: 2 }, 'locked']) await withDom(server, {}, async (d) => {
