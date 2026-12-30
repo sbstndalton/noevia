@@ -282,6 +282,9 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
     <SurfaceLayout title={t('nextMenu.search.title')} ownHeading>
       <div className="nx-page" data-next-page="search">
         <h1 className="nx-title">{t('nextMenu.search.title')}</h1>
+        <p className="nx-subtitle" data-next-search-never-diary="">
+          {t(hasTasks ? 'nextMenu.search.subtitleWithTasks' : 'nextMenu.search.subtitle')} {t('nextMenu.search.neverDiary')}
+        </p>
 
         <div className="nxm-find">
           <input
@@ -306,7 +309,6 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
             }}
           />
         </div>
-        <p className="nx-row-meta" data-next-search-never-diary="">{t('nextMenu.search.neverDiary')}</p>
 
         {failures.length > 0 && (
           <div className="nx-unknown" role="alert" data-next-search-error="">
@@ -323,7 +325,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
         {pending && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
 
         {!pending && q && flat.length === 0 && failures.length === 0 && (
-          <p className="nx-empty" role="status" data-next-search-empty="">
+          <p className="nx-reply" role="status" data-next-search-empty="">
             {truncated
               ? t('rail.noMatchPart', { query: shortQuery })
               : cut
@@ -340,7 +342,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
           <div id="next-search-results" ref={listRef} role="listbox" aria-label={t('nextMenu.search.title')} data-moved={moved ? '' : undefined}>
           {groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.label}>
-              <div className="nx-menu-cat">{g.label}</div>
+              <div className="nx-heading">{g.label}</div>
               <div className="nx-group">
                 {g.items.map((item) => {
                   cursor += 1;

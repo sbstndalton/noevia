@@ -49,9 +49,6 @@ html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { 
 .nx-waits-two > span { position: relative; white-space: nowrap }
 .nx-waits-two i { position: absolute; inset-inline-start: -14px; width: 14px; font-style: normal; text-align: center }
 
-/* A large title that says what the header says already (one-title.ts). */
-[data-nav="next"] h1[data-said] { display: none }
-
 /* A page comes in. */
 @keyframes nx-in { from { opacity: 0; transform: translateY(6px) } }
 html[data-front="next"] [data-nav="next"] .nv-route-in { animation: nx-in var(--nx-dur-page) var(--ease-standard) }

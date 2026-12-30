@@ -50,6 +50,8 @@ test('made page: old agents results shown separately; two Spaces picks chosen on
   await withDom(server, { role: 'admin', hash: '#/agents/more/made', handler }, async (d) => {
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made-output="o1"]'), { what: 'agent result card' });
+    assert.equal(d.q('h1.nx-title')?.textContent, 'What she made');
+    assert.equal(d.q('p.nx-subtitle')?.textContent, 'Files she has given you, all in one place.');
     assert.equal(d.q('[data-next-made-hers]'), null, 'without Novie there is no list of hers');
     assert.match(d.q('[data-next-made-old-agents]').textContent, /From the old agents, not Novie’s/);
     assert.equal(d.q('[data-next-made-inspect="o1"]').getAttribute('href'), '#/agents/tasks/r1');
@@ -205,6 +207,7 @@ test('all she made: the newest first, a page at a time, each opens and is saved 
 test('all she made says only what is so: nothing yet, not all of it, not known, an older door, a place in the list that is gone', async () => {
   const says = async (answers, look) => withDom(server, {}, async (d) => look(d, await hers(d, answers)));
   await says([page([])], (d) => { assert.match(d.q('[data-next-made-nothing]').textContent, /hasn’t given you a file yet/); assert.ok(!d.q('[data-next-made-older]')); });
+  assert.match(read('src/v2/next/menu/menu.css'), /\[data-next-page="made"\]\s+\[data-next-made-nothing\][\s\S]*?background:\s*none;\s*box-shadow:\s*none;/);
   await says([page([], null, false)], (d) => { assert.ok(!d.q('[data-next-made-nothing]'), 'never "nothing" when some are not listed'); assert.equal(d.q('[data-next-made-older]').textContent, 'Older ones are in the talks where she gave them.'); });
   await says([page([file(1), { made: 'a_2', name: 'x' }])], (d, p) => { assert.deepEqual(p.names(), ['plan 1.md']); assert.ok(d.q('[data-next-made-older]'), 'one that can’t be read is not hushed up'); });
   await says([jsonRes({ code: 'away' }, 503), page([file(1)])], async (d, p) => { assert.match(d.q('[data-next-made-lost]').textContent, /Can’t tell right now/); assert.ok(!d.q('[data-next-made-nothing]')); await p.press('[data-next-made-again]'); assert.deepEqual(p.names(), ['plan 1.md']); });

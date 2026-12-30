@@ -19,7 +19,7 @@ html[data-front="next"] .nx-under { flex: none; max-height: 34dvh; overflow: aut
 html[data-front="next"] .nxm-find {
   display: flex;
   gap: var(--sp-2);
-  margin: var(--sp-2) 0;
+  margin: 0 0 8px;
 }
 html[data-front="next"] .nxm-find-input {
   flex: 1;
@@ -56,6 +56,16 @@ html[data-front="next"] .nxm-pic {
   text-align: start;
 }
 html[data-front="next"] .nxm-pic .nx-actions { margin: auto 0 0; padding-top: var(--sp-1); }
+/* Empty "What she made" stands plainly on the page, matching the concept's .her instead of a card. */
+html[data-front="next"] [data-next-page="made"] [data-next-made-nothing] {
+  margin: 0 0 14px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  font-size: 1rem;
+  text-shadow: var(--nx-text-glow);
+}
 /* Everything she gave him: the cards of the talk, on the glass of this page. */
 html[data-front="next"] .nxm-made { max-width: none; margin: 0 0 14px; outline: none; }
 html[data-front="next"] .nxm-made > li { border: 0; border-radius: var(--nx-radius-code); background: var(--nx-card); box-shadow: var(--nx-edge); }

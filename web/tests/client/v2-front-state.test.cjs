@@ -18,11 +18,17 @@ test('what she is doing stands under her own pages, and "Locked" under each that
   for (const hash of [...HERS, '#/workspace/novie-computer']) assert.deepEqual(await said(hash, false), ['next.her.locked'], `${hash}, locked`);
 });
 
-test('nowhere else does it read as if she were there: not in Settings, in a channel, or under any other address', async () => {
-  // Every surface the app knows, so a new one is asked about too, and what stands below her address without being hers.
+test('what she is doing stands under every page when known, never on Diary ("Private") or Code', async () => {
   const { SURFACES } = await server.ssrLoadModule('/src/v2/shell/routes.ts'), { MENU_PAGES } = await server.ssrLoadModule('/src/v2/next/menu/pages.ts');
-  const OTHERS = [...SURFACES.filter((x) => x !== 'agents').map((x) => `#/${x}`), '#/settings/general', '#/agents/channels/ops', '#/agents/channels', '#/agents/tasks', '#/agents/tasks/r1', ...MENU_PAGES.filter((x) => x !== 'made').map((x) => `#/agents/more/${x}`), '#/agents/more/code'];
-  for (const hash of OTHERS) assert.deepEqual(await said(hash), [], hash);
+  for (const hash of ['#/' + 'agents/more/search', '#/agents/more/earlier', '#/agents/more/channels', '#/agents/more/opens', '#/projects', '#/spaces', '#/assistants']) {
+    assert.equal((await said(hash)).length, 1, hash);
+  }
+  assert.deepEqual(await said('#/diary'), [], 'diary keeps Private instead of her state');
+  assert.deepEqual(await said('#/code'), [], 'code keeps its own status line');
+  assert.deepEqual(await said('#/agents/more/code'), [], 'menu code keeps its own status line');
+  // Every other surface and menu page shows her real state (locked -> next.her.locked).
+  const OTHERS = [...SURFACES.filter((x) => !['agents', 'diary', 'code'].includes(x)).map((x) => `#/${x}`), '#/settings/general', '#/agents/channels/ops', ...MENU_PAGES.filter((x) => x !== 'code').map((x) => `#/agents/more/${x}`)];
+  for (const hash of OTHERS) assert.deepEqual(await said(hash, false), ['next.her.locked'], `${hash}, locked`);
 });
 
 test('right after a server start the page says so and comes by itself; today\'s page stands empty as before', async () => {

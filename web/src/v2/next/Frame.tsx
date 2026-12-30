@@ -8,7 +8,7 @@ import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
 import '../i18n/next';
 import '../i18n/shell';
-import { isHers, TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
+import { TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
 import { useTaskLights, type TaskLightsSnapshot } from '../lib/dots/task-lights';
 import { useHash, useHashParts, useSurface } from '../shell/routes';
@@ -131,14 +131,12 @@ export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'st
     : her.step && STEPS.has(her.step) ? `next.step.${her.step}` as V2Key
     : her.working ? 'next.her.working' : her.mood === 'awake' && lights?.tasks.some((k) => k.state === 'working') ? (lights.known ? 'next.her.onTask' : 'next.unknown') : her.mood === 'awake' ? 'next.her.awake' : her.mood === 'asleep' ? 'next.her.asleep' : 'next.unknown';
 
-/** The Diary says that it is private, Code what runs there, and her own places what she is doing. Under any other name (Settings, a channel, Earlier) "Here" would read as if she were there: nothing stands there. */
+/** The Diary says that it is private, Code what runs there, and every other page shows what she is doing when known. */
 function useSays(): { id: string; text: string } | null {
   const t: Translate = useT(), surface = useSurface(), her = herState(useHer(), useTaskLights()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
-  // Her screen and her place are apps: the address alone says so, and `surface` is then the page before.
-  const app = workspaceFromHash(useHash()), hers = on && (app ? isHers(null, [], app) : surface === 'agents' && parts[0] !== 'channels' && isHers(surface, parts, null));
-  if (app) return hers && her ? { id: her, text: t(her) } : null;
-  if (surface === 'diary') return { id: 'private', text: t('next.her.private') };
-  if (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code')) {
+  const app = workspaceFromHash(useHash());
+  if (!app && surface === 'diary') return { id: 'private', text: t('next.her.private') };
+  if (!app && (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code'))) {
     if (!code) return null;
     const { tasks, needsYou, error, loaded } = code;
     if (error) return { id: 'unknown', text: t('next.unknown') };
@@ -146,7 +144,7 @@ function useSays(): { id: string; text: string } | null {
     const runs = tasks.filter((x) => x.status === 'running').length;
     return { id: 'code', text: [runs > 0 && t.plural('next.code.working', runs), needsYou > 0 && t.plural('next.code.needs', needsYou)].filter(Boolean).join(', ') || t('next.code.none') };
   }
-  return hers && her ? { id: her, text: t(her) } : null;
+  return on && her && her !== 'next.unknown' ? { id: her, text: t(her) } : null;
 }
 
 /** `heading`: it is the page's heading for a screen reader too (one-title.ts). */

@@ -66,14 +66,14 @@ test('her screen has its place also where there is none to show, and says so the
   });
 });
 
-test('the header names the page: a large title with the same words is not drawn, another stays; one heading of the first level either way', async () => {
+test('a large title is drawn again alongside the header name; one heading of the first level either way', async () => {
   await withDom(server, {}, async (d) => {
     markIt(d.w);
     const E = d.React.createElement, load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name], Tasks = await load('data/active-tasks.tsx', 'ActiveTasksProvider'), Shell = await load('shell/shell-context.tsx', 'ShellContext'), Layout = await load('shell/SurfaceLayout.tsx', 'SurfaceLayout');
     const shell = { isMobile: true, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openSettings() {}, layout: {}, setLayout() {}, one: { end: null, back: 'agent', onEnd() {} } };
     const draw = async (title, ...inside) => { await d.mount(E(Tasks, null, E(Shell.Provider, { value: shell }, E(Layout, { title }, ...inside)))); await quiet(d); };
-    const firsts = () => [...d.qa('h1:not([data-said])'), ...d.qa('[role="heading"][aria-level="1"]')].map((x) => x.textContent);
-    await draw('What she made', E('h1', { key: 1 }, 'What  she made'), E('p', { key: 2 }, 'x')); assert.equal(d.qa('h1[data-said]').length, 1); assert.deepEqual(firsts(), ['What she made']);
+    const firsts = () => [...d.qa('h1'), ...d.qa('[role="heading"][aria-level="1"]')].map((x) => x.textContent.replace(/\s+/g, ' ').trim());
+    await draw('What she made', E('h1', { key: 1 }, 'What  she made'), E('p', { key: 2 }, 'x')); assert.equal(d.qa('h1[data-said]').length, 0); assert.deepEqual(firsts(), ['What she made']);
     await draw('Tasks', E('h1', { key: 1 }, '2 need you')); assert.equal(d.qa('h1[data-said]').length, 0); assert.deepEqual(firsts(), ['2 need you']);
     await draw('Tasks', E('h1', { key: 1 }, 'Tasks')); assert.deepEqual(firsts(), ['Tasks']);
     await draw('Tasks', E('p', { key: 1 }, 'x')); assert.deepEqual(firsts(), ['Tasks']);
