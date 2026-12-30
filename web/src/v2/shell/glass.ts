@@ -30,7 +30,7 @@ export function useGlass(): void {
   useEffect(() => {
     if (decided || typeof requestAnimationFrame !== 'function') return undefined;
     const root = document.documentElement;
-    const on = () => ['little', 'more'].includes(root.dataset.transparency ?? '');
+    const on = () => ['little', 'more', 'tinted'].includes(root.dataset.transparency ?? '');
     let frame = 0;
     const look = () => {
       cancelAnimationFrame(frame);
