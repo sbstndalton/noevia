@@ -960,4 +960,8 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Guardar cambio",
   "settings.routingAllowed.errOff": "Los modos de enrutamiento están desactivados en este servidor.",
   "settings.routingAllowed.errInvalid": "Elige entre los modos local, híbrido y nube.",
+  "settings.tryNew.title": "Probar lo nuevo",
+  "settings.tryNew.note": "Solo en este dispositivo. Al desactivarlo, todo queda como antes.",
+  "settings.tryNew.tasks": "Nuestras tareas con Novie",
+  "settings.tryNew.nav": "Nueva navegación",
 };

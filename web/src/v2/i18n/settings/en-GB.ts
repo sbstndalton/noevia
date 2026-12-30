@@ -959,5 +959,9 @@ export const EN_GB_SETTINGS = {
   "settings.routingAllowed.confirmAction": "Save change",
   "settings.routingAllowed.errOff": "Routing modes are turned off on this server.",
   "settings.routingAllowed.errInvalid": "Choose from local, hybrid, and cloud routing modes.",
+  "settings.tryNew.title": "Try what is new",
+  "settings.tryNew.note": "Only on this device. Switched off, everything is as before.",
+  "settings.tryNew.tasks": "Our tasks with Novie",
+  "settings.tryNew.nav": "New navigation",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

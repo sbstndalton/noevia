@@ -208,7 +208,7 @@ export function RemoteDesktop() {
         </div>
       ) : (
         <div data-remote-browser-frame="" className="flex flex-col gap-2 overflow-hidden rounded-md bg-bg">
-          <div className="flex h-8 shrink-0 items-center gap-1.5 bg-surface px-2 text-xs text-fg-subtle">
+          <div className="flex h-line-8 shrink-0 items-center gap-1.5 bg-surface px-2 text-xs text-fg-subtle">
             <StatusDot state="running" />
             <Globe className="size-3 shrink-0" />
             <span className="min-w-0 flex-1 truncate font-mono">{active.url}</span>
@@ -369,7 +369,7 @@ function Segmented<T extends string>({ label, options, value, onChange }: { labe
           aria-checked={value === o.id}
           tabIndex={value === o.id ? 0 : -1}
           onClick={() => onChange(o.id)}
-          className={cn('h-7 rounded-sm px-3 text-fg-muted transition-colors duration-instant hover:text-fg', value === o.id && 'bg-selected font-medium text-fg')}
+          className={cn('h-line-7 rounded-sm px-3 text-fg-muted transition-colors duration-instant hover:text-fg', value === o.id && 'bg-selected font-medium text-fg')}
         >
           {o.label}
         </button>

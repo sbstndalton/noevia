@@ -293,7 +293,8 @@ async function looks(browser) {
   const jobs = [];
   const look = (tag, opts, { hashes = ['#/chat/c0'], shots = true } = {}) => {
     for (const hash of hashes) jobs.push(async () => {
-      const { ctx, p, errors } = await open(browser, hash, opts);
+      const { from = browser, ...how } = opts, { ctx, p, errors } = await open(from, hash, how);
+      if (from !== browser) { const px = await p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('main')).fontSize)); check(px >= 28, `${tag}-${hash.split('/')[1]}: the letters really are twice as large (${px} px)`); }
       const name = `${tag}-${hash.split('/')[1]}`;
       if (shots) await shot(p, `${name}-page`);
       if (await button(p).count()) { await openMenu(p); if (shots) await shot(p, `${name}-menu`); }
@@ -307,9 +308,12 @@ async function looks(browser) {
   look('390-softdark', { prefs: { theme: 'dark', appearance: { trueBlack: false } } }, { hashes: ['#/chat/c0', '#/settings'] });
   for (const w of [320, 360, 430]) look(String(w), { w, h: w === 320 ? 568 : 800 }, { hashes: all });
   look('side-568', { w: 568, h: 320 }, { hashes: all });
-  look('text-200', { script: () => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }) }, { hashes: ['#/chat/c0', '#/agents', '#/settings'] });
+  // Twice as large letters, by the browser's own setting: a browser of its own. More pages of it are in v2-large-text.cjs.
+  const large = await chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args: ['--blink-settings=defaultFontSize=32'] });
+  look('text-200', { from: large }, { hashes: ['#/chat/c0', '#/agents', '#/settings'] });
   for (const l of langs) look(`lang-${l}`, { w: 320, h: 640, locale: l }, { hashes: ['#/agents', '#/chat/c0', '#/settings'], shots: l === 'de-DE' || l === 'fr-FR' });
   await Promise.all(Array.from({ length: 4 }, async () => { for (let job = jobs.shift(); job; job = jobs.shift()) { try { await job(); } catch (e) { check(false, `looks: ${String(e.message).slice(0, 300)}`); } } }));
+  await large.close();
   // Right to left: the menu is on the right and comes in with a swipe to the left.
   const rtl = await open(browser, '#/chat/c0', { rtl: true });
   await finger(rtl.cdp, line(330, 420, 130, 420, 20));

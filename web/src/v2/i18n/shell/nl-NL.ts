@@ -344,4 +344,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-mail",
   "rail.hers.keys": "Wat haar opent",
   "rail.hers.newKey": "Nieuwe sleutel",
+  "rail.hers.tasks": "Onze taken",
+  "shell.waiting.hers": "Novie vraagt je iets",
+  "rail.hers.asks": "vraagt je iets",
 };
