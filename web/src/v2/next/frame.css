@@ -43,6 +43,7 @@ html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { 
 /* It never takes the room of the page's name: where the two are too wide, on a narrow phone or with large letters, they stand one above the other, and the dot between them is cut away at the line's beginning. */
 .nx-waits > .nx-chip:has(> .nx-waits-two) { flex: 0 1 auto; max-width: 45% }
 .nx-waits-two { display: flex; flex-wrap: wrap; gap: 0 14px; overflow: hidden; line-height: 1.2; text-align: start }
+@media (max-width: 359px) { .nx-waits-two { width: min-content } }
 .nx-waits-two > span { position: relative; white-space: nowrap }
 .nx-waits-two i { position: absolute; inset-inline-start: -14px; width: 14px; font-style: normal; text-align: center }
 
