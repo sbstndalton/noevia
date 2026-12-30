@@ -385,6 +385,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.task.left.arrived": "Det siste du gjorde, har kommet frem.",
   "novie.task.left.not": "Det siste du gjorde, kom ikke frem. Gjør det en gang til.",
   "novie.task.left.unknown": "Akkurat nå kan ingen si om det siste du gjorde, kom frem.",
+  "novie.task.why.stop": "Fikk ikke kontakt med Novie. Hun jobber kanskje fortsatt med dette.",
   "novie.task.why.settled": "Dette spørsmålet er allerede besvart.",
   "novie.task.why.lost": "Det er uklart om det kom fram.",
   "novie.task.why.moved_on": "Det går ikke lenger. Slik står det nå.",

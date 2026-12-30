@@ -385,6 +385,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.task.left.arrived": "L’ultima cosa che hai fatto è arrivata.",
   "novie.task.left.not": "L’ultima cosa che hai fatto non è arrivata. Falla di nuovo, per favore.",
   "novie.task.left.unknown": "In questo momento nessuno può dire se l’ultima cosa che hai fatto è arrivata.",
+  "novie.task.why.stop": "Non è stato possibile raggiungere Novie. Forse ci sta ancora lavorando.",
   "novie.task.why.settled": "Questa domanda ha già una risposta.",
   "novie.task.why.lost": "Non è chiaro se sia arrivato.",
   "novie.task.why.moved_on": "Non è più possibile. Ora sta così.",

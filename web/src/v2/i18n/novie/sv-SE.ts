@@ -385,6 +385,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.left.arrived": "Det senaste du gjorde har kommit fram.",
   "novie.task.left.not": "Det senaste du gjorde kom inte fram. Gör det en gång till.",
   "novie.task.left.unknown": "Just nu kan ingen säga om det senaste du gjorde kom fram.",
+  "novie.task.why.stop": "Det gick inte att nå Novie. Hon kanske fortfarande arbetar med det här.",
   "novie.task.why.settled": "Den här frågan är redan besvarad.",
   "novie.task.why.lost": "Det är oklart om det kom fram.",
   "novie.task.why.moved_on": "Det går inte längre. Så här står det nu.",

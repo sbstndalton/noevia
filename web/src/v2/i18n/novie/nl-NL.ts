@@ -385,6 +385,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.left.arrived": "Het laatste wat je deed is aangekomen.",
   "novie.task.left.not": "Het laatste wat je deed is niet aangekomen. Doe het nog een keer.",
   "novie.task.left.unknown": "Nu kan niemand zeggen of het laatste wat je deed is aangekomen.",
+  "novie.task.why.stop": "Novie was niet bereikbaar. Misschien werkt ze hier nog aan.",
   "novie.task.why.settled": "Deze vraag is al beantwoord.",
   "novie.task.why.lost": "Het is niet duidelijk of dat is aangekomen.",
   "novie.task.why.moved_on": "Dat kan niet meer. Zo staat het er nu voor.",

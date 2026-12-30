@@ -93,7 +93,7 @@ export function onceEach<T>(lines: readonly T[], backIn: (line: T) => TaskBack |
 }
 
 /** Why something didn't work. `lost`: nobody knows whether it arrived. */
-export type TaskWhy = 'lost' | 'settled' | 'moved_on' | 'gone' | 'too_large' | 'too_many' | 'wrong' | 'locked';
+export type TaskWhy = 'lost' | 'stop' | 'settled' | 'moved_on' | 'gone' | 'too_large' | 'too_many' | 'wrong' | 'locked';
 export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop' | 'opened';
 /** One write that is under way. It keeps its id until the door has said what became of it. */
 export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost'; /** Once nobody could say whether it had arrived. From then on a refusal that comes before her door looks at the id says nothing about it. */ unsure?: boolean }
@@ -132,7 +132,7 @@ export interface TasksDeps {
 
 const LOOK_MS = 4000;
 /** So long a request may take. After it nobody knows, and the same one goes out again. */
-const ANSWER_MS = 45_000;
+const ANSWER_MS = 45_000, STOP_MS = 20_000;
 /** A request of the page before may still be on its way for as long as our server waits for her door (35 s). Before that is over "not there" is no answer. */
 const LEFT_MS = 45_000;
 const ACTS = new Set<unknown>(['add', 'reply', 'answer', 'retry', 'done', 'stop'] satisfies TaskAct[]);
@@ -398,9 +398,9 @@ export class NovieTasksStore {
   private swap(it: TaskTry): void { this.set({ tries: this.state.tries.map((x) => (x.write === it.write ? it : x)) }); this.keep(); }
 
   /** An answer, or nothing for too long. */
-  private asked(body: unknown): Promise<RawTask | { stopping: true }> {
+  private asked(body: unknown, ms = ANSWER_MS): Promise<RawTask | { stopping: true }> {
     return new Promise((done, no) => {
-      const stop = this.deps.later(() => no({ code: 'lost' }), ANSWER_MS);
+      const stop = this.deps.later(() => no({ code: 'lost' }), ms);
       this.deps.ask<RawTask | { stopping: true }>('POST', '/task', body).then((v) => { stop(); done(v); }, (e: unknown) => { stop(); no(e); });
     });
   }
@@ -417,7 +417,7 @@ export class NovieTasksStore {
       return;
     }
     try {
-      const said = await this.asked({ act, write, ...body });
+      const said = await this.asked({ act, write, ...body }, act === 'stop' ? STOP_MS : ANSWER_MS);
       if (!there()) return;
       // Somebody was faster: what he said didn't count, and he hears that.
       if (act === 'answer' && 'task' in said && said.settled) refused('settled'); else this.drop(write);
@@ -426,6 +426,8 @@ export class NovieTasksStore {
     } catch (e) {
       if (!there()) return;
       const code = codeOf(e), unknown = UNKNOWN.has(code);
+      // He hears at once that a Stop didn't get through, and presses again if he still wants it. It never goes out by itself, at a moment he has long forgotten it.
+      if (act === 'stop' && (unknown || busyNow(e))) { refused('stop'); void this.load(); if (task) void this.read(task); return; }
       if (unknown) this.swap({ ...now()!, unsure: true });
       // Her door has answered, and nobody can read it: most likely it is done. How it stands is asked before anything is said of it.
       if (code === 'door_failed' && !tried) { void this.load(); if (task) void this.read(task); }

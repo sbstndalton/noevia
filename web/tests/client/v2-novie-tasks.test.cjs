@@ -411,6 +411,21 @@ test('after a reload: arrived, not arrived, or nobody can say; "not arrived" onl
   });
 });
 
+test('Stop out of reach: it can be pressed, says that it didn\'t get through, never goes out by itself, and says "stopped" only when her door has', async () => {
+  for (const back of [false, true]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'runs', task: TITLE }); m.door.set({ slowStop: true }); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTask', { id }), stop = () => d.q('[data-task-stop]'), page = () => d.q('.nk').textContent;
+    m.line.cut = 'before'; await d.act(async () => { await tab.open(); await tick(30); }); await settle(d); assert.equal(tab.tasks.snapshot().lost, true); assert.equal(stop().disabled, false);
+    if (back) m.line.cut = null; // the last look failed, and this press gets through
+    await press(d, stop()); await settle(d);
+    if (!back) {
+      assert.match(d.q('[data-task-why]').textContent, /Couldn’t reach Novie\. She may still be working on this\./); assert.doesNotMatch(page(), /Stopped|Stopping/); assert.equal(m.writes('stop').length, 1); assert.equal(stop().disabled, false, 'once more, if he wants');
+      m.line.cut = null; await d.act(async () => { await m.later(); await tab.open(); await tick(40); await m.later(); }); assert.equal(m.writes('stop').length, 1, 'never by itself'); assert.equal(m.tasks()[0].state, 'working'); await press(d, stop());
+    }
+    assert.equal(m.tasks()[0].state, 'working', 'her round goes on for a moment'); assert.match(d.q('[data-task-stands]').textContent, /Stopping/); assert.doesNotMatch(d.q('[data-task-stands]').textContent, /Stopped/);
+    m.hers({ do: 'stopped', task: TITLE }); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('[data-task-stands]').textContent, /Stopped/); tab.close();
+  });
+});
+
 test('four sentences, each true, and the way from one to the other: out of reach, locked, a side without tasks, really none', async () => {
   await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
     const m = madeUp(); await m.open(); m.line.cut = 'before'; const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx');
@@ -425,7 +440,7 @@ test('four sentences, each true, and the way from one to the other: out of reach
     m.line.cut = 'before'; await look(); only(REACH, 'what was loaded stands'); assert.match(d.q('[data-task]').textContent, /Cold or warm/); assert.equal(d.q('.nk-age, [data-turns]'), null, 'no clock');
     await d.setValue(d.q('[data-task-box] textarea'), 'kept'); assert.equal(d.q('[data-task-send]').disabled, true); assert.equal(tab.tasks.snapshot().drafts[''], 'kept', 'his words stay his');
     await d.mount(d.React.createElement(OurTasks, { key: 'one', tab, id })); await settle(d); only(REACH, 'one task'); await d.setValue(d.q('[data-task-box] textarea'), 'x');
-    for (const b of d.qa('[data-task-stop], [data-task-done], [data-task-choice], [data-task-send]')) assert.equal(b.disabled, true, b.outerHTML); assert.ok(d.qa('[data-task-choice]').length === 2);
+    for (const b of d.qa('[data-task-done], [data-task-choice], [data-task-send]')) assert.equal(b.disabled, true, b.outerHTML); assert.equal(d.q('[data-task-stop]').disabled, false, 'Stop alone'); assert.ok(d.qa('[data-task-choice]').length === 2);
     m.line.cut = null; m.door.set({ withTasks: false }); await look(); only(OFF, 'a side without tasks');
     m.door.set({ withTasks: true }); m.forget(); await look(); assert.ok(d.q('[data-novie-tab=locked]'), 'locked: her lock'); only(null, 'locked');
     tab.close();

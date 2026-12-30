@@ -384,6 +384,7 @@ export const EN_GB_NOVIE = {
   "novie.task.left.arrived": "What you did last has arrived.",
   "novie.task.left.not": "What you did last didn’t arrive. Please do it once more.",
   "novie.task.left.unknown": "Nobody can say right now whether what you did last arrived.",
+  "novie.task.why.stop": "Couldn’t reach Novie. She may still be working on this.",
   "novie.task.why.settled": "This question has been answered already.",
   "novie.task.why.lost": "It isn’t clear whether that arrived.",
   "novie.task.why.moved_on": "That isn’t possible any more. This is how it stands now.",

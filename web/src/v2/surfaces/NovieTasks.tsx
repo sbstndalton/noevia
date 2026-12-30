@@ -187,7 +187,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           {(it.can.stop || it.can.retry || it.can.done) && (
             <div className="nk-acts">
               {it.can.retry && <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
-              {it.can.stop && <HerButton kind="pill" icon={<Square className="fill-current" />} data-task-stop="" disabled={state.lost || going('stop')} onClick={() => store.stop(id)}>{t(going('stop') ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
+              {it.can.stop && <HerButton kind="pill" icon={<Square className="fill-current" />} data-task-stop="" disabled={going('stop')} onClick={() => store.stop(id)}>{t(going('stop') ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
               {it.can.done && <HerButton kind="pill" icon={<CircleCheck />} data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</HerButton>}
             </div>
           )}
@@ -195,6 +195,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </div>
       {/* While she asks, his words here answer that. Otherwise they go to the task. */}
       {(asks || it.can.reply) && <TaskBox store={store} state={state} name={id} placeholder={t(asks ? 'novie.task.answer' : 'novie.task.reply')} asks={asks?.entry ?? null} busy={store.busy(asks ? 'answer' : 'reply', id)} send={(text) => { if (asks) store.answer(id, asks.entry, { text }); else store.reply(id, text); }} />}
+      {!asks && !it.can.reply && <div className="nk-box"><Way task={id} store={store} why={state.why[id]} /></div>}
     </section>
   );
 }
