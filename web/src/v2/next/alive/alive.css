@@ -41,7 +41,7 @@ html[data-front="next"] :is([data-novie-ask], [data-approval], [data-action-end]
 
 /* Newly arrived chat message (only appended after initial load, <= 200 ms, <= 6 px). */
 html[data-front="next"] .nx-alive-msg-in {
-  animation: nx-alive-msg-in 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: nx-alive-msg-in var(--nx-dur-in, 200ms) cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 @keyframes nx-alive-msg-in {
   from {
@@ -63,7 +63,7 @@ html[data-front="next"] .nx-alive-page-in {
 
 /* Status line under her name: quiet 200 ms cross-rise on real state change. */
 html[data-front="next"] .nx-alive-status-in {
-  animation: nx-alive-status-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: nx-alive-status-in var(--nx-dur-in, 200ms) cubic-bezier(0.16, 1, 0.3, 1);
 }
 @keyframes nx-alive-status-in {
   from {

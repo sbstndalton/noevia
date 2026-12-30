@@ -212,9 +212,10 @@ test('NextLogo passes ready light, alive.css respects reduced motion and guards'
   assert.match(logoSrc, /ready && 'ready'/);
 
   const css = read('next/alive/alive.css');
-  assert.match(css, /prefers-reduced-motion:\s*reduce/);
-  assert.match(css, /data-motion="reduce"/);
-  assert.match(css, /\[data-novie-ask\]/);
-  assert.match(css, /\[data-armed\]/);
-  assert.doesNotMatch(css, /!important|backdrop-filter|filter:\s*blur|z-index|transition:\s*all/);
+  const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(cssCode, /prefers-reduced-motion:\s*reduce/);
+  assert.match(cssCode, /data-motion="reduce"/);
+  assert.match(cssCode, /\[data-novie-ask\]/);
+  assert.match(cssCode, /\[data-armed\]/);
+  assert.doesNotMatch(cssCode, /!important|backdrop-filter|filter:\s*blur|z-index|transition:\s*all/);
 });
