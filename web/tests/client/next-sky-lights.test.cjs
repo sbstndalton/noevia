@@ -97,6 +97,8 @@ test('what is worked at goes on, and when that ends the others have their minute
   e.tasks(HIS); it.run(40_000, 10); assert.ok(!it.asleep()); it.run(30_000, 10); assert.ok(it.asleep());
   e.show(parts.PICTURES.planet); e.working = true; e.go(); it.run(130_000, 10); assert.ok(!it.asleep(), 'nor the planet while she works');
   e.working = false; e.go(); it.run(40_000, 10); assert.ok(!it.asleep()); it.run(30_000, 10); assert.ok(it.asleep());
+  // The minute is a whole one, also when most of it had gone by before she began, and nothing but her work has changed.
+  e.touch(200, 400); e.lift(); it.run(50_000, 10); e.working = true; e.go(); it.run(5000, 10); e.working = false; e.go(); it.run(40_000, 10); assert.ok(!it.asleep(), 'a whole minute after her work'); it.run(30_000, 10); assert.ok(it.asleep());
 });
 test('asleep they still get out of the way of words, on their way and not at once; a hidden page doesn\'t use up their minute', () => {
   const it = sky([HIS[0]]), { e } = it; it.run(70_000); assert.ok(it.asleep()); const b = e.taskList[0].crew[0], x = e.x[b], y = e.y[b];
