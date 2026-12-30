@@ -110,8 +110,8 @@ function useSaid(words: string): string {
   return said;
 }
 
-/** `clock`: the server's time. */
-export function NovieLogPane({ log, state, side, asleep, clock }: { log: LogStore; state: NovieLogState; side: boolean; asleep: boolean; clock: () => number }) {
+/** `clock`: the server's time. `top`: what must not wait behind the log, where that lies over the talk. */
+export function NovieLogPane({ log, state, side, asleep, clock, top }: { log: LogStore; state: NovieLogState; side: boolean; asleep: boolean; clock: () => number; top?: ReactNode }) {
   const t = useT(), titleId = useId();
   const title = useRef<HTMLHeadingElement>(null), pane = useRef<HTMLElement>(null), list = useRef<HTMLDivElement>(null);
   useEffect(() => { title.current?.focus({ preventScroll: true }); }, []);
@@ -138,11 +138,11 @@ export function NovieLogPane({ log, state, side, asleep, clock }: { log: LogStor
   // The head grows by "2 new", or by a longer line: what he reads doesn't go down with the list.
   const edge = useRef<number | null>(null);
   useLayoutEffect(() => {
-    const el = scroller.current, own = el === list.current, top = own && el ? el.getBoundingClientRect().top : null, was = edge.current;
-    edge.current = top;
+    const el = scroller.current, own = el === list.current, begins = own && el ? el.getBoundingClientRect().top : null, was = edge.current;
+    edge.current = begins;
     if (!reads()) { remember(); return; }
     keep();
-    if (el && top !== null && was !== null && top !== was) { el.scrollTop += top - was; remember(); }
+    if (el && begins !== null && was !== null && begins !== was) { el.scrollTop += begins - was; remember(); }
   });
   useLayoutEffect(look, [look]);
   useEffect(() => {
@@ -160,6 +160,7 @@ export function NovieLogPane({ log, state, side, asleep, clock }: { log: LogStor
   const older = async () => { await log.loadOlder(); if (!document.activeElement || document.activeElement === document.body) list.current?.focus({ preventScroll: true }); };
   return (
     <section ref={pane} className="nt-log" style={{ '--nt-time': `${signs}ch` } as CSSProperties} data-novie-log={side ? 'side' : 'over'} aria-labelledby={titleId} onScroll={(e) => { if (e.target === pane.current) scrolled(); }} onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); log.shut(); } }}>
+      {top}
       <header className="nt-log-head">
         <div>
           <h2 ref={title} id={titleId} tabIndex={-1}>{t('novie.log.title')}</h2>

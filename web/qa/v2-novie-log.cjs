@@ -84,6 +84,8 @@ const again = (page) => page.evaluate(() => window.dispatchEvent(new Event('onli
 /** The part that scrolls: the list, or on a low view all of it. */
 const inPane = (page, f, x) => page.evaluate(([src, y]) => { const list = document.querySelector('.nt-log-list'), el = getComputedStyle(list).overflowY === 'visible' ? list.parentElement : list; return new Function('el', 'x', `return (${src})(el, x)`)(el, y); }, [String(f), x]);
 
+const cutIn = (page) => page.evaluate(() => [...document.querySelectorAll('[data-novie-log] :is(li, li p, h2, h3, p:not(.sr-only), a)')].filter((x) => { const r = x.getBoundingClientRect(), p = document.querySelector('[data-novie-log]').getBoundingClientRect(); return x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline' || r.right > p.right + 1 || r.left < p.left - 1; }).map((x) => x.textContent.slice(0, 40)));
+
 const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how, async ({ page, door, shot, engine }) => {
   const side = how.w >= 1200, close = side ? '[data-novie-log-close]' : BUTTON, press = (sel) => (how.phone ? page.locator(sel).tap() : page.locator(sel).click());
   await page.locator(BUTTON).waitFor(); await page.locator('[data-novie-log-count]').waitFor(); await quiet(page); await shot('closed');
@@ -106,7 +108,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   };
   await covers('open');
   check(await page.locator('[data-novie-log-now] li').count() === 2 && /2/.test(await page.locator('[data-novie-log-line]').innerText()), `${name}: two run, and the line says so`);
-  const cut = await page.evaluate(() => [...document.querySelectorAll('[data-novie-log] :is(li, li p, h2, h3, p:not(.sr-only), a)')].filter((x) => { const r = x.getBoundingClientRect(), p = document.querySelector('[data-novie-log]').getBoundingClientRect(); return x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline' || r.right > p.right + 1 || r.left < p.left - 1; }).map((x) => x.textContent.slice(0, 40)));
+  const cut = await cutIn(page);
   check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
   const broken = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row small')].filter((x) => x.getBoundingClientRect().height > 24).map((x) => x.textContent)); check(!broken.length, `${name}: a length stays in one piece`, broken.join(' | '));
   const off = await page.evaluate(() => [...document.querySelectorAll('.nt-log-row')].filter((r) => { const p = r.querySelector('p').getBoundingClientRect(), x = r.querySelector('small')?.getBoundingClientRect(); return x?.width && x.left < p.left + 40 && Math.abs(x.left - p.left) > 1; }).length); check(!off, `${name}: a length on a line of its own begins where the words do`, String(off));
@@ -156,9 +158,26 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   check(gone, `${name}: an older door, and there is neither button nor log`);
 }));
 
+/** The browser's own text size at 200 %: her log grows with it, nothing of it is cut or lies on something else, and all of it can be reached. */
+const TWICE = ['320-de', '393-light', 840, 1280].map((size) => (b, large) => one(large, `${size}-twice`, SIZES[size], async ({ page, shot, engine }) => {
+  const name = `${size}-twice`, how = SIZES[size], side = how.w >= 1200, px = (sel) => page.evaluate((s) => parseFloat(getComputedStyle(document.querySelector(s)).fontSize), sel);
+  await page.locator('[data-novie-log-count]').waitFor(); await quiet(page);
+  const button = await rect(page, BUTTON), count = await rect(page, '[data-novie-log-count]'); check(!(await inReach(page, BUTTON)) && count.top >= button.top && count.right <= button.right + 1 && count.h <= 24, `${name}: the number stays on its button`, JSON.stringify({ button, count }));
+  engine(ENGINE(18.4 * GB)); await (how.phone ? page.locator(BUTTON).tap() : page.locator(BUTTON).click()); await page.locator(`${PANE} li`).first().waitFor(); await page.locator('[data-novie-log-memory="known"]').waitFor({ timeout: 8000 }); await quiet(page); await shot('open');
+  const sizes = [await px('.nt-log-head h2'), await px('.nt-log-row'), await px('.nt-log-row time'), await px('.nt-log-engine h3')]; check(sizes.join() === '34,30,26,26', `${name}: its letters are twice as large`, sizes.join());
+  const pane = await rect(page, PANE), box = await rect(page, BOX), bar = await rect(page, how.phone ? '.top[data-mobile]' : 'header.nt-bar');
+  if (!side) check(pane.top >= bar.bottom - 1 && pane.top - bar.bottom < 48 && pane.bottom <= box.top + 1, `${name}: from the bar down to the message box`, JSON.stringify({ pane, box, bar }));
+  const reach = await inReach(page, '[data-novie-box]'); check(!reach, `${name}: the message box is free`, reach);
+  const cut = await cutIn(page); check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
+  const over = await page.evaluate(() => { const r = [...document.querySelectorAll('.nt-log-row')].slice(0, 12).map((x) => [x.querySelector('time').getBoundingClientRect(), x.querySelector('p').getBoundingClientRect()]); return r.filter(([a, b], i) => a.right > b.left || (r[i + 1] && Math.max(a.bottom, b.bottom) > Math.min(r[i + 1][0].top, r[i + 1][1].top) + 1)).length; }); check(over === 0, `${name}: no line lies on another`, String(over));
+  for (const what of ['.nt-log-older, .nt-log-day:last-of-type li:last-child', '.nt-log-engine a']) { await page.locator(what).last().scrollIntoViewIfNeeded(); await quiet(page); const at = await rect(page, PANE), r = await page.locator(what).last().boundingBox(); check(!!r && r.y >= at.top - 1 && r.y + r.height <= at.bottom + 1, `${name}: ${what.split(' ')[0]} can be reached`, JSON.stringify({ r, at })); }
+  await shot('end');
+}));
+
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error(`no build at ${DIST}`); process.exit(1); }
   const browser = await pw.chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-  try { const todo = [...CASES]; await Promise.all(Array.from({ length: 5 }, async () => { while (todo.length) await todo.shift()(browser); })); } finally { await browser.close(); }
+  const large = await pw.chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args: ['--blink-settings=defaultFontSize=32'] });
+  try { const todo = [...CASES, ...TWICE]; await Promise.all(Array.from({ length: 5 }, async () => { while (todo.length) await todo.shift()(browser, large); })); } finally { await browser.close(); await large.close(); }
   console.log(`SUMMARY: ${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();

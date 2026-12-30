@@ -139,8 +139,8 @@ test('the recovery key is fetched only when asked for, shown with a handling war
     await d.click(d.byText('button', 'Hide it'));
     assert.equal(d.q('textarea'), null);
     assert.doesNotMatch(d.text(), new RegExp(KEY));
-    // The file download link is classic's own.
-    assert.equal(d.q('a[download]').getAttribute('href'), '/api/admin/offsite-backup/recovery-key');
+    // As a file it is fetched by the page, never by a link (v2-save-links.test.cjs).
+    assert.deepEqual([d.qa('a[download]').length, d.q('[data-save-key]').tagName], [0, 'BUTTON']);
   });
 });
 

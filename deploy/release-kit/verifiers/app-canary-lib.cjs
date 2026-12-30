@@ -58,7 +58,7 @@ const session = (baseUrl) => {
   };
   const turn = async (body, ms = 180000) => {
     const t0 = Date.now();
-    const out = { types: {}, text: {}, samples: {}, toolResults: [], ms: 0 };
+    const out = { types: {}, text: {}, samples: {}, toolResults: [], toolEvents: [], ms: 0 };
     const r = await fetch(B + "/api/chat", {
       method: "POST",
       headers: hd(),
@@ -89,6 +89,8 @@ const session = (baseUrl) => {
           out.types[ty] = (out.types[ty] || 0) + 1;
           if (!out.samples[ty]) out.samples[ty] = JSON.stringify(ev).slice(0, 300);
           if (ty === "meta" && ev.chatId) out.chatId = ev.chatId;
+          // Which tool each tool event names; "" when it gives no name.
+          if (ty === "tool" || ty === "tool_call" || ty === "tool_result") out.toolEvents.push({ type: ty, name: typeof ev.name === "string" ? ev.name : "" });
           if (ty === "tool_result") out.toolResults.push({ name: String(ev.name || ""), text: String(ev.text || "").slice(0, 400) });
           for (const f of ["text", "delta", "content", "token"]) {
             if (typeof ev[f] === "string") out.text[ty] = (out.text[ty] || "") + ev[f];

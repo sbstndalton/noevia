@@ -20,7 +20,7 @@ const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
 
 /** Her side: `she.rows` newest first, one with `open` runs; `she.log` is the number (null: an older door). */
 function madeUp(rows = [], log = 1) {
-  const she = { rows, log, down: false, unlocked: true, approval: null, runs: [], messages: [], keys: undefined, novie: 'awake', special: null }, asked = [], waits = [];
+  const she = { rows, log, down: false, unlocked: true, approval: null, runs: [], messages: [], keys: undefined, with: null, list: [], novie: 'awake', special: null }, asked = [], waits = [];
   let clock = 0;
   const page = (before) => {
     const from = before ? she.rows.findIndex((r) => r.entry === before) + 1 || she.rows.length : 0, shown = she.rows.slice(from, from + 100), running = { ...NONE };
@@ -32,9 +32,10 @@ function madeUp(rows = [], log = 1) {
       const p = url.replace('/api/novie-tab', ''); asked.push(p);
       if (she.down) throw new TypeError('Failed to fetch');
       if (she.special) { const s = await she.special(p); if (s) return s; }
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: ago(-300), novie: she.novie, wakes: null, runs: she.runs, waiting: [], approval: she.approval, ...(she.keys ? { keys: she.keys } : {}), ...(she.log === null ? {} : { log: she.log }) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: ago(-300), novie: she.novie, wakes: null, runs: she.runs, waiting: [], approval: she.approval, ...(she.keys ? { keys: she.keys } : {}), ...(she.log === null ? {} : { log: she.log }), ...(she.with ? { password: { set: true }, with: she.with, session: 's_me', signins: she.list.filter((x) => x.new).length } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: she.messages, older: null });
       if (p === '/log' || p.startsWith('/log?before=')) return she.log === null ? refuse('bad_request', 400) : ok(page(new URLSearchParams(p.split('?')[1]).get('before')));
+      if (p === '/sessions') return ok({ list: she.list });
       if (p === '/send') return new Response(new ReadableStream({ start() {} }), { status: 200 });
       if (p === '/seen') return ok({ mark: JSON.parse(init.body).mark });
       return refuse('not_found', 409);
@@ -315,6 +316,34 @@ test('on a computer her question and the log stand beside each other; on a phone
     assert.deepEqual([!!p.pane(), !!d.q('[data-novie-new-device]'), p.button().getAttribute('aria-disabled')], [false, true, 'true']);
   });
 });
+
+const SIGNED = (id, more = {}) => ({ session: id, with: 'password', here: false, opened: ago(2), last: ago(0), until: ago(-200), name: 'Firefox, Windows', from: 'internet', new: false, ...more });
+const ASKS = () => ({ most: 8, asking: { ask: 'k_1', name: 'Edge', since: ago(0), until: ago(-5) }, list: [{ ask: null, name: null, at: null, noted: true }] });
+
+test('opened with the password: her door gives the same log, every line of it, and the page claims nothing else', () => withDom(server, {}, async (d) => {
+  const rows = [e(3, 'chat', 1, { open: true, line: 'planning' }), e(2, 'private', 5, { seconds: 60 }), e(1, 'job', 9, over(30, 'failed', 'Weather'))], seen = [];
+  for (const how of ['passkey', 'password']) {
+    const m = madeUp(rows); m.she.with = how; m.she.list = [SIGNED('s_me', { with: how, here: true })];
+    const p = await page(d, m); await p.open(); seen.push([p.rows(), p.pane().textContent]); assert.equal(p.rows().length, 3); p.tab.close(); await d.mount(null);
+  }
+  assert.deepEqual(seen[1], seen[0]);
+}));
+
+test('on a phone what else is told of her door stands on the open log, not behind it, and goes back to the talk with it', () => withDom(server, {}, async (d) => {
+  const m = madeUp([e(1, 'job', 1, over())]); m.she.with = 'passkey'; m.she.list = [SIGNED('s_me', { with: 'passkey', here: true })];
+  const p = await page(d, m, { wide: false }); await p.open(); assert.ok(p.pane()); const told = () => d.qa('[data-novie-new-sign-in]').map((x) => !!x.closest('[data-novie-log]'));
+  assert.deepEqual(told(), []);
+  m.she.list = [SIGNED('s_x', { new: true }), ...m.she.list]; await p.look(); await d.waitFor(() => told().length, { what: 'the notice' });
+  assert.deepEqual([told(), !!p.pane()], [[true], true]);
+  await d.click(p.button()); assert.deepEqual([told(), !!p.pane()], [[false], false]);
+}));
+
+test('on a phone opened with the password a device that asks can’t be answered: the log doesn’t wait for it, and it is said there', () => withDom(server, {}, async (d) => {
+  const m = madeUp([e(1, 'job', 1, over())]); m.she.with = 'password'; m.she.list = [SIGNED('s_me', { here: true })]; m.she.keys = ASKS();
+  const p = await page(d, m, { wide: false }); assert.equal(p.button().hasAttribute('aria-disabled'), false);
+  await p.open(); assert.deepEqual([!!p.pane(), d.qa('[data-novie-needs="device"]').map((x) => !!x.closest('[data-novie-log]'))], [true, [true]]);
+  m.she.runs = ['r_1']; m.she.approval = CARD(); await p.look(); assert.deepEqual([!!p.pane(), !!d.q('[data-novie-ask]')], [false, true], 'her question still comes first');
+}));
 
 test('what she wrote first does not count as seen under the log; sending closes it', () => withDom(server, {}, async (d) => {
   const m = madeUp([e(1, 'job', 1, over())]), p = await page(d, m, { wide: false }); await p.open();

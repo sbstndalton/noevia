@@ -195,6 +195,7 @@ async fn whole(settings: &Settings, ask: Ask) -> Result<Vec<u8>, Refusal> {
                 retry_after,
                 run,
                 left,
+                ..
             } => {
                 return Err(Refusal::Door {
                     code,

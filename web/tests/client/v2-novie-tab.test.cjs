@@ -1744,6 +1744,45 @@ test('his answer was on its way and no word came back, and she asks the next thi
   });
 });
 
+test('her card, for who hears it: a second press says it again, the way on takes the focus without a pointer, and once all was seen it says that he can allow', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card({ command: `ls${'\n'.repeat(90)}rm` }) });
+    const { ends } = await page(d, m), line = d.q('[data-novie-ask] .nt-why'), heard = () => d.q('[data-novie-ask] [data-can-allow]').textContent;
+    await d.act(async () => ends()[0].fn([{ isIntersecting: false }]));
+    await d.click(d.q('[data-allow-around]')); const first = line.firstElementChild;
+    assert.equal(line.textContent, 'Read it to the end first');
+    await d.click(d.q('[data-allow-around]'));
+    assert.equal(line.textContent, 'Read it to the end first');
+    assert.ok(line.firstElementChild !== first);
+    const box = d.q('[data-novie-box]'), way = () => d.q('[data-novie-more]'), press = (detail) => d.act(async () => { way().dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, cancelable: true, detail })); });
+    box.focus(); await press(1); assert.ok(d.w.document.activeElement === box, 'a finger');
+    await press(0); assert.ok(d.w.document.activeElement === d.q('[data-novie-ask]'), 'a screen reader');
+    assert.equal(heard(), '');
+    await d.act(async () => ends()[0].fn([{ isIntersecting: true }])); await comesOn(d);
+    assert.equal(heard(), 'You can allow it now.');
+  });
+});
+
+test('"That press didn’t count" is said for a press, and not once more when "Allow once" goes off and comes on again without one', async () => {
+  await withDom(server, {}, async (d) => {
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'), was = ARM.ms;
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    const { ends } = await page(d, m), line = d.q('[data-novie-ask] .nt-why'), end = () => ends().at(-1), allow = () => d.q('[data-novie-allow]');
+    await d.act(async () => end().fn([{ isIntersecting: true }])); await comesOn(d);
+    ARM.ms = 60000; // whatever he presses now comes too early
+    try { await d.click(allow()); } finally { ARM.ms = was; }
+    const said = line.firstElementChild;
+    assert.match(line.textContent, /^That press didn’t count/);
+    // Its words run another way for a moment: off, and on again once they were in view.
+    await d.act(async () => end().fn([{ isIntersecting: false }]));
+    d.w.innerWidth += 200; await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize')));
+    await d.waitFor(() => allow().disabled, { what: '"Allow once" going off' });
+    await d.act(async () => end().fn([{ isIntersecting: true }])); await comesOn(d);
+    assert.ok(line.firstElementChild === said, 'the same element: nothing new was said');
+    assert.match(line.textContent, /^That press didn’t count/, 'and it still stands there');
+  });
+});
+
 test('what an earlier press said does not hide why "Deny" came to nothing', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() });
@@ -3234,7 +3273,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3475,8 +3514,16 @@ test('pictures: small in the talk, large at a press, to save under a plain name;
     assert.match(d.text(), /1 picture can’t be shown here/, 'the third of hers is told');
     assert.deepEqual(d.qa('button[data-novie-picture]').map((b) => b.getAttribute('aria-label')), ['Open large: Your picture', 'Open large: A picture from Novie, 1 of 2', 'Open large: A picture from Novie, 2 of 2', 'Open large: A picture from Novie']);
     await d.click(d.qa('button[data-novie-picture]')[2]);
-    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('a[download]');
-    assert.deepEqual([large.querySelector('img').getAttribute('src'), save.getAttribute('download'), save.getAttribute('href')], ['/api/novie-tab/picture?picture=p_3', 'novie-2026-12-24-2.webp', '/api/novie-tab/picture?picture=p_3']);
+    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('button[data-novie-picture-save]');
+    assert.deepEqual([large.querySelector('img').getAttribute('src'), large.querySelector('a[download]')], ['/api/novie-tab/picture?picture=p_3', null]);
+    const was = [URL.createObjectURL, URL.revokeObjectURL, global.fetch], given = [], got = []; let there = false;
+    URL.createObjectURL = (b) => `blob:${b.type}`; URL.revokeObjectURL = () => {}; d.w.HTMLAnchorElement.prototype.click = function () { given.push([this.download, this.href]); };
+    global.fetch = async (url) => { got.push(String(url)); return there ? new Response('x', { status: 200, headers: { 'content-type': 'image/webp' } }) : new Response('{"code":"lost"}', { status: 502 }); };
+    try {
+      await d.click(save); await d.waitFor(() => d.q('[data-novie-large] [data-save-again]'), { what: 'that it did not arrive' });
+      there = true; await d.click(d.q('[data-novie-large] [data-save-again]')); await d.waitFor(() => given.length === 1, { what: 'the picture to be saved' });
+    } finally { [URL.createObjectURL, URL.revokeObjectURL, global.fetch] = was; }
+    assert.deepEqual([given, got], [[['novie-2026-12-24-2.webp', 'blob:image/webp']], Array(2).fill('/api/novie-tab/picture?picture=p_3')]);
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-large]'));
     // Gone: the history is read again once, the picture asked for once more, and then it is said. Nothing goes on asking.
     const reads = () => m.asked.filter((x) => /^\/history/.test(x.p)).length, before = reads(), broken = async () => { const i = d.qa('[data-novie-picture] img').at(-1); await d.act(async () => { i.dispatchEvent(new d.w.Event('error')); await tick(20); }); };

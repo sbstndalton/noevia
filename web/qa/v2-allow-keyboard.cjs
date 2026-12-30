@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
-// He is writing to Novie, the keyboard is open, and she asks. A press on an answer must leave the focus in his box: or the keyboard goes, the page moves, and the button isn't where his
-// finger is (use-armed.ts). What he was writing stays; the keyboard's own way, a screen reader's click and a finger that scrolls from the button on work as before. The phone's keyboard is
-// imitated: it takes room as long as his box has the focus. What a real one does, and when, only a real phone shows. Chromium, or QA_ENGINE=webkit. The made-up door only.
+// He is writing to Novie, the keyboard is open, and she asks. A press on a button of her card must leave the focus in his box, or the keyboard goes (use-armed.ts). What he was writing stays; the
+// keyboard's own way, a screen reader's click and a finger that scrolls from the button on work as before. The phone's keyboard is imitated: the visible part is smaller while his box has the focus,
+// and 250 ms after it has lost it the page is told, through its own public/viewport.js. (Told in the same moment, the page moved under the finger and presses were lost that no phone would lose.)
+// What a real keyboard does, and when, only a real phone shows. Chromium, or QA_ENGINE=webkit. The made-up door only.
 //   npm run build && node qa/v2-allow-keyboard.cjs
 const path = require('node:path'), crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -14,6 +15,9 @@ const check = (ok, label, seen) => { if (!ok) failed += 1; console.log(`${ok ? '
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const DRAFT = 'Half a thought';
 
+/** For who hears the page: the empty line for a press is there and out of sight, it makes nothing scroll, and once all was seen the page says that he can allow. */
+const HEARD = (card) => { const line = card.querySelector('[role="alert"]'), r = line.getBoundingClientRect(), root = document.documentElement; return { display: getComputedStyle(line).display, empty: !line.textContent, size: [Math.round(r.width), Math.round(r.height)], over: [root.scrollWidth - root.clientWidth, root.scrollHeight - root.clientHeight], says: card.querySelector('[data-can-allow]')?.textContent ?? null }; };
+const hears = (h, says) => h.display !== 'none' && h.empty && h.size[0] <= 1 && h.size[1] <= 1 && h.over[0] <= 0 && h.over[1] <= 0 && (says ? /can allow it now/.test(h.says) : h.says === '');
 async function one(browser, touch) {
   const at = touch ? 'a finger' : 'the mouse', port = takePort(), base = `http://localhost:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
@@ -42,11 +46,12 @@ async function one(browser, touch) {
       window.PublicKeyCredential ??= function PublicKeyCredential() {};
       const get = async (o) => { const [said, data, sig] = await window.qaSign(text(o.publicKey.challenge)); return { id, rawId: bytes(id), type: 'public-key', authenticatorAttachment: 'platform', getClientExtensionResults: () => ({}), response: { clientDataJSON: bytes(said), authenticatorData: bytes(data), signature: bytes(sig), userHandle: null } }; };
       Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get } });
-      // The keyboard: there while the box has the focus.
-      const real = window.visualViewport; let left = 0;
-      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (left ? new Proxy(real, { get: (v, k) => (k === 'height' ? left : typeof v[k] === 'function' ? v[k].bind(v) : v[k]) }) : real) });
-      const keys = (px) => { left = px; document.documentElement.toggleAttribute('data-short-viewport', (px || innerHeight) <= 550); real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport')); };
-      document.addEventListener('focusin', (e) => { if (e.target.matches('[data-novie-box]')) keys(520); }); document.addEventListener('focusout', (e) => { if (e.target.matches('[data-novie-box]')) keys(0); });
+      // The keyboard: there while the box has the focus, and gone a quarter of a second after.
+      const real = window.visualViewport; let left = 0, going = 0;
+      const seen = new Proxy(real, { get: (v, k) => (k === 'height' && left ? left : typeof v[k] === 'function' ? v[k].bind(v) : v[k]) });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => seen });
+      const keys = (px) => { left = px; real.dispatchEvent(new Event('resize')); };
+      document.addEventListener('focusin', (e) => { if (e.target.matches('[data-novie-box]')) { clearTimeout(going); keys(520); } }); document.addEventListener('focusout', (e) => { if (e.target.matches('[data-novie-box]')) going = setTimeout(() => keys(0), 250); });
       // Where the button stood when the finger came down, and when the click came.
       window.qaPress = []; for (const type of ['pointerdown', 'click']) document.addEventListener(type, (e) => { const b = e.target.closest?.('button'); window.qaPress.push([type, b && Math.round(b.getBoundingClientRect().y), document.activeElement?.matches('[data-novie-box]') ?? false]); }, true);
       // The passkey window stands open for as long as the test says.
@@ -58,12 +63,15 @@ async function one(browser, touch) {
     const box = page.locator('[data-novie-box]'), allow = page.locator('[data-novie-allow]'), deny = page.locator('[data-novie-deny]'), card = page.locator('[data-novie-ask]');
     const answers = async (from) => (await door()).heard.slice(from).filter((x) => x.do === 'approval' && x.step === 'answer').map((x) => x.choice).join();
     const gone = () => card.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
-    const show = async (mark) => { await page.locator(mark).evaluate((e) => e.scrollIntoView({ block: 'center' })); await wait(450); };
+    /** Read by the page's own way, the line that leads on, as with a finger: with the keyboard open the card is higher than what is left. */
+    const readAll = async () => { for (let i = 0; i < 8 && await allow.isDisabled(); i += 1) { await page.evaluate(() => document.querySelector('[data-novie-more]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))); await wait(500); } if (await allow.isDisabled()) throw new Error('read to both ends by the line that leads on, and "Allow once" stays off'); };
     const asks = async (word, writing = true) => {
       await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
-      await box.fill(word); await page.locator('[data-novie-send]').click(); await card.waitFor({ timeout: 15000 });
+      await box.fill(word); await page.evaluate(() => { window.qaPress.length = 0; }); await page.locator('[data-novie-send]').click();
+      // Was it lost, and where did the press go?
+      await card.waitFor({ timeout: 15000 }).catch(async () => { throw new Error(`"${word}" was sent and no card came: ${JSON.stringify(await page.evaluate(() => ({ press: window.qaPress, box: document.querySelector('[data-novie-box]')?.value, his: [...document.querySelectorAll('[data-novie-him]')].map((e) => e.textContent).slice(-2), send: document.querySelector('[data-novie-send]')?.getBoundingClientRect().toJSON(), at: document.querySelector('[data-novie-tab]')?.dataset.novieTab })))}`); });
       if (writing) { await box.focus(); await box.fill(DRAFT); await wait(400); }
-      if (word === '#command') { await show('[data-request-start]'); await show('[data-novie-end]'); await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 8000 }); await wait(800); }
+      if (word === '#command') { await readAll(); await wait(800); }
       return (await door()).heard.length;
     };
     const press = async (button) => {
@@ -84,14 +92,16 @@ async function one(browser, touch) {
     }
     // The way to a working "Allow" while he writes: by the line that leads on, again and again, and then Allow.
     {
-      const from = await asks('#long'), more = page.locator('[data-novie-more]'), lost = []; let times = 0;
+      const from = await asks('#long'), more = page.locator('[data-novie-more]'), lost = []; let times = 0, h = await card.evaluate(HEARD);
+      check(hears(h, false), `${at}: her card, for who hears it: the empty line is there, out of sight, and nothing is said yet`, h);
       for (; times < 8 && await allow.isDisabled(); times += 1) {
         if (!(await more.count())) { await wait(300); continue; }
         const did = await press(more), [down, click] = [did.find((d) => d[0] === 'pointerdown'), did.find((d) => d[0] === 'click')]; await wait(450);
         if (!down || !click || down[1] === null || down[1] !== click[1] || !(await his()).focus) lost.push({ did, his: await his() });
       }
       check(times > 0 && !lost.length, `${at}: each press on the line that leads on lands there, and the keyboard stays`, { times, lost });
-      check(await allow.isEnabled(), `${at}: and it leads to where he can allow, while he writes`, { times });
+      check(await allow.isEnabled(), `${at}: and it leads to where he can allow, while he writes`, { times }); h = await card.evaluate(HEARD);
+      check(hears(h, true), `${at}: and that he can allow now is said`, h);
       if (await allow.isEnabled()) { await wait(800); await press(allow); }
       const away = await gone(); check(away && await answers(from) === 'once' && (await his()).focus && (await his()).draft === DRAFT, `${at}: then one press allows it, once, and he goes on writing`, { away, got: await answers(from), his: await his() });
       if (!away) { await wait(800); await deny.click(); await gone(); }
@@ -154,6 +164,7 @@ async function chat(browser, touch) {
     const lost = []; let times = 0;
     for (; times < 8 && await allow.isDisabled(); times += 1) { if (!(await more.count())) { await wait(300); continue; } await more.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); await wait(200); did = await press(more); now = await his(); if (!now.focus) lost.push({ did, now }); }
     check(!lost.length && await allow.isEnabled(), `${at}: the line that leads on brings him to where he can allow, and he goes on writing`, { times, lost });
+    const h = await card.evaluate(HEARD); check(hears(h, true), `${at}: for who hears it: the empty line is there, out of sight, and it says that he can allow now`, h);
     if (await allow.isEnabled()) { await allow.scrollIntoViewIfNeeded(); await wait(800); did = await press(allow); now = await his(); }
     check(answers.join() === 'approve' && now.focus && now.draft === DRAFT, `${at}: and one press is one answer`, { answers, did, now });
   } catch (e) { check(false, `${at}: ${String(e.message).split('\n')[0]}`); } finally { await ctx?.close().catch(() => {}); child.kill(); }
