@@ -1226,9 +1226,13 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
     let mut both = [one.status, two.status];
     both.sort_unstable();
     assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
-    assert_eq!(
-        code(&him.post("/approval", once).await),
-        (409, "approval_over".into())
+    // On a slow machine her whole answer is over by then, and its run is gone too.
+    let late = code(&him.post("/approval", once).await);
+    assert_eq!(late.0, 409);
+    assert!(
+        ["approval_over", "not_found"].contains(&late.1.as_str()),
+        "{}",
+        late.1
     );
     // And his yes was for that question alone.
     let (next, _rest) = him.say_until("#command", "approval").await;
@@ -2002,12 +2006,12 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
 /// The step of the answer she writes for him, for a page that doesn't read its line: the kind alone, `thinking` between two steps, none while she waits for him, and none with an older door.
 #[tokio::test]
 async fn her_status_says_the_step_of_the_answer_she_writes_for_him() {
-    async fn at(him: &Him, want: Value) {
+    async fn at(him: &Him, want: Value, began: bool) {
         let mut doing = Value::Null;
         for _ in 0..200 {
             doing = him.get("/status").await.json()["doing"].take();
             if doing["kind"] == "here" && doing["step"] == want {
-                assert!(doing["since"].is_u64(), "{doing}");
+                assert_eq!(doing["since"].is_u64(), began, "{doing}");
                 for none in ["words", "done", "of", "where", "thread"] {
                     assert_eq!(doing[none], Value::Null, "{none}");
                 }
@@ -2017,19 +2021,29 @@ async fn her_status_says_the_step_of_the_answer_she_writes_for_him() {
         }
         panic!("never at {want}, last {doing}");
     }
-    for (words, first, step) in [
-        ("#thinks", "accepted", json!("thinking")),
-        ("#tillstop", "step", json!("terminal")),
-        ("#command", "approval", Value::Null),
+    // The time is her first sign in this answer, and the first after a sleep: none before that.
+    for (words, first, step, began) in [
+        ("#thinks", "accepted", json!("thinking"), false),
+        ("#tillstop", "step", json!("terminal"), true),
+        ("#command", "approval", Value::Null, true),
+        ("#dozes", "asleep", json!("thinking"), false),
     ] {
         let (_data, _door, him) = tab().await;
         let _line = him.say_until(words, first).await;
-        at(&him, step).await;
+        at(&him, step, began).await;
     }
     let (_data, door, him) = tab().await;
     door.set(json!({"noStep": true}));
     let _line = him.say_until("#tillstop", "step").await;
-    at(&him, Value::Null).await;
+    at(&him, Value::Null, true).await;
+    // Asleep and away she isn't at his answer, though it is still open.
+    door.set(json!({"novie": "asleep"}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "night", "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null})
+    );
+    door.set(json!({"novie": "awake", "away": true}));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
 }
 
 /// She writes first: his page hears which one is the newest and whether he has seen it, on all his devices; the words are in the history only.

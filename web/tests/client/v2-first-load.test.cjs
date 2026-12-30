@@ -95,8 +95,8 @@ test('the language gate opens too when the settings come between its first drawi
   });
 });
 
-test('main.tsx: the code comes ahead only where somebody was signed in, and not on /device', () => {
-  assert.match(read('src', 'v2', 'main.tsx'), /if \(!devicePage\) requestAnimationFrame\(\(\) => window\.setTimeout\(fetchAppAhead\)\);/);
+test('main.tsx: the code comes ahead only where somebody was signed in, and not on /device or #/continue', () => {
+  assert.match(read('src', 'v2', 'main.tsx'), /const ownPage = devicePage \|\| continuePage;\nif \(!ownPage\) requestAnimationFrame\(\(\) => window\.setTimeout\(fetchAppAhead\)\);/);
   assert.match(read('src', 'v2', 'data', 'first-load.ts'), /if \(!last\) return;\n  quiet\(import\('\.\.\/shell\/SignedIn'\)\);/);
 });
 

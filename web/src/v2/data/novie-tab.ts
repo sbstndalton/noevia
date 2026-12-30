@@ -63,8 +63,8 @@ export const tooLongForNow = (text: string): boolean => text.length > HINT_BYTES
 const LOOK_MS = 120_000;
 /** And while he looks at her page: what she does elsewhere is never older than that. So many looks go by when she isn't at anything. */
 const GLANCE_MS = 5_000, AWAKE_MS = 20_000;
-/** And while he looks at another page: the dot at her name says that she has written to him first. */
-const PASSING_MS = 60_000;
+/** And while he looks at another page: a question of hers waits five minutes at most, and the line at the top of every page says that she asks. */
+const PASSING_MS = 20_000;
 /** What she does elsewhere is not shown any more when the last look that got an answer is older than this, and how she is when nothing was heard for that long. */
 const DOING_MS = 9_000, KNOWN_MS = 180_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
@@ -97,7 +97,9 @@ export type Line =
   | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** Those of them that can be fetched, by the ids her door gave them. */ shown?: Shown[]; /** Live things attached to her message (at most 4). */ things?: ThingRef[]; /** Files she made and gave him. */ made?: Made[]; /** The names of what went with it, pictures left out. */ files?: string[]; /** His own pictures, small, until the history has them. */ previews?: string[]; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
-export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
+/** One thing she does, from her line. `kind` is her door's word for it, `since` its start by the door's clock. */
+export interface Step { id: string; kind: string; since: number }
+export interface Live { run: string | null; text: string; aside: string; /** What she is at now, the newest last. Empty between two steps and with an older door. */ steps: Step[]; /** When his message left this page, by the server's clock. null: it hasn't. */ left: number | null; /** Until she has begun: since when she has his message. Then since when she answers: her first sign, or what her door says, and never the hour she slept. null: nobody has said. */ since: number | null; /** When she went on after a sleep in this answer. */ woke: number | null; /** When the last sign of her came: words, or a step that ended. */ quiet: number; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
 /** A message of his that she hasn't begun on. `run` is there once she has it; from then on it can be taken back. */
 export interface Waiting { id: string; text: string; run: string | null; taking: boolean; files: string[]; previews: string[]; /** Her door gave only its beginning, so it can't come back into the box whole. */ cut: boolean }
@@ -209,7 +211,7 @@ interface Owed { mine: Said; line: Said; since: number; looks: number; kept: boo
 
 /** One message of his and the line her answer comes on. */
 interface Talk {
-  id: string; text: string; cut: boolean; line: Said; since: number; files: Held[]; /** Which one it was on this page: two can be written in the same moment. */ nth: number;
+  id: string; text: string; cut: boolean; line: Said; since: number; /** When it left this page. */ left?: number; files: Held[]; /** Which one it was on this page: two can be written in the same moment. */ nth: number;
   run: string | null;
   /** The mark of the last one she had begun when he wrote this. */ after?: string;
   /** It has left this page, whether or not it arrived. */ posted: boolean;
@@ -235,7 +237,7 @@ const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
-const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
+const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', steps: [], left: null, since: null, woke: null, quiet: 0, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
 
 /** The events of a stream as the ordinary chat's are framed: `data: {...}` and an empty line. */
 export function* framesOf(buffer: { text: string }): Generator<Record<string, unknown>> {
@@ -386,7 +388,7 @@ export class NovieTab {
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
     const { keys } = this.keys.snapshot();
-    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, asksUntil: at === 'open' && card ? this.state.cardEnds : 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -543,7 +545,10 @@ export class NovieTab {
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
       const same = live?.run === run ? live : null;
       const began = status.waiting ? !status.waiting.some((w) => w.run === run) : same?.began || same?.asleepUntil ? same.began : null;
-      this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, tool: null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
+      // Not begun: since when she has it. Begun: what her door says (FORMAT, 7: her first sign, anew after a sleep), or what this page has counted itself, unless she slept since.
+      const waits = status.waiting?.find((w) => w.run === run), woke = same?.asleepUntil && mood !== 'asleep' ? this.clock() : same?.woke ?? null;
+      const since = waits ? waits.since : status.doing?.kind === 'here' ? status.doing.since : same?.since != null && same.since >= (woke ?? 0) ? same.since : null;
+      this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, steps: [], since, woke, asleepUntil: mood === 'asleep' ? wakes : null } : null });
       // Her last words can take a moment to reach the history.
       const end = this.state.lines.filter((l) => l.kind !== 'said' || !l.began).at(-1), missing = followed && end?.kind === 'said' && end.who === 'him' && !end.next;
       if (missing) this.gap = true;
@@ -1105,7 +1110,7 @@ export class NovieTab {
   private begin(talk: Talk): void {
     this.now = talk;
     this.had = [];
-    this.set({ live: newLive({ run: talk.run }), card: null, lines: [...this.state.lines, talk.line], ...(talk.run ? { mood: 'answering' as const } : {}) });
+    this.set({ live: newLive({ run: talk.run, left: talk.left ?? null, since: talk.run ? talk.left ?? talk.since : null, quiet: this.clock() }), card: null, lines: [...this.state.lines, talk.line], ...(talk.run ? { mood: 'answering' as const } : {}) });
   }
 
   /** Takes one message to her and reads its line to the end. */
@@ -1119,6 +1124,8 @@ export class NovieTab {
     const ahead = this.talks.slice(0, Math.max(0, this.talks.indexOf(talk)));
     if (this.closed || !this.going().includes(talk) || (talk !== this.now && (this.unknown || (this.now && !this.now.run) || ahead.some((t) => !t.run)))) { talk.busy = false; arrived(); return; }
     talk.posted = true;
+    talk.left = this.clock();
+    if (talk === this.now && this.state.live) this.set({ live: { ...this.state.live, left: talk.left } });
     const stream = talk.stream = new AbortController();
     let failure: Refused | null = null, ended = false;
     try {
@@ -1323,16 +1330,30 @@ export class NovieTab {
     } finally { quiet(); }
   }
 
+  /** She has shown herself. With the first sign, and with the first after a sleep, the time of her answer begins. */
+  private sign(live: Live): Pick<Live, 'began' | 'since' | 'woke'> {
+    const now = this.clock();
+    return { began: true, woke: live.asleepUntil ? now : live.woke, since: live.began && !live.asleepUntil ? live.since ?? now : now };
+  }
   private hear(e: Record<string, unknown>): void {
     const live = this.state.live ?? newLive();
-    if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || (e.event === 'tool' && e.state === 'started')) this.goesOn();
+    if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || ((e.event === 'tool' || e.event === 'step') && e.state === 'started')) this.goesOn();
     switch (e.event) {
-      case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
-      case 'asleep': this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, asleepUntil: validIso(e.until) } }); return;
-      case 'text': this.set({ mood: 'answering', live: { ...live, began: true, text: live.text + String(e.add), tool: null, asleepUntil: null } }); return;
-      case 'aside': this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), asleepUntil: null } }); return;
-      case 'tool': this.set({ mood: 'answering', live: { ...live, began: true, tool: e.state === 'started' ? String(e.name) : null, asleepUntil: null } }); return;
-      case 'approval': this.set({ live: { ...live, began: true } }); this.show(e as unknown as Card); return;
+      case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run), since: live.since ?? this.clock(), quiet: this.clock() } }); return;
+      case 'asleep': this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, steps: [], asleepUntil: validIso(e.until) } }); return;
+      case 'text': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), text: live.text + String(e.add), quiet: this.clock(), asleepUntil: null } }); return;
+      case 'aside': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), aside: String(e.text), quiet: this.clock(), asleepUntil: null } }); return;
+      // The older form of `step`. A tool's own name can tell what is private, so it is not shown.
+      case 'tool': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), asleepUntil: null } }); return;
+      case 'step': {
+        const { step: id, kind, since, state } = e;
+        if (typeof id !== 'string' || typeof kind !== 'string') return;
+        const goes = state === 'started' || state === 'update', step: Step = { id, kind, since: typeof since === 'number' ? since : this.clock() }, there = live.steps.some((s) => s.id === id);
+        const steps = !goes ? live.steps.filter((s) => s.id !== id) : there ? live.steps.map((s) => (s.id === id ? step : s)) : [...live.steps, step];
+        this.set({ mood: 'answering', live: { ...live, ...this.sign(live), steps, quiet: this.clock(), asleepUntil: null } });
+        return;
+      }
+      case 'approval': this.set({ live: { ...live, ...this.sign(live) } }); this.show(e as unknown as Card); return;
       case 'approval_over': if (this.state.card?.request === e.request) this.decided(this.state.card!, e.result as Outcome); return; // only of the one he sees
       case 'reply': {
         const line = replyOf(e, this.deps.now());

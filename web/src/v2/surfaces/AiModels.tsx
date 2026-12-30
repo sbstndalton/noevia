@@ -20,7 +20,7 @@ import { ModelLibrary } from './ModelLibrary';
 // lists them) and "Available" (the shared one-bar search of EngineGet.tsx: paste a link or search the hub). Administrators only for Available; members see the
 // installed list.
 
-const TAB = 'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const TAB = 'inline-flex h-line-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export function AiModels({ admin, catalogOn, machine }: { admin: boolean; catalogOn: boolean; machine: string | null }) {
   const t = useT();
