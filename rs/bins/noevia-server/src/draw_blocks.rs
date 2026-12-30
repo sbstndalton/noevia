@@ -18,7 +18,9 @@
 
 use crate::model_kind;
 use crate::model_library::{self, Location};
-use policy_leaves::diary_scope::{is_diary_chat_id, is_diary_space, normalise};
+use policy_leaves::diary_scope::{
+    is_diary_chat_id, is_diary_or_journal_marker, is_diary_space, normalise,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -123,7 +125,9 @@ impl FailReason {
 #[derive(Debug, Clone, Default)]
 pub struct Provenance<'a> {
     pub is_diary: bool,
+    pub diary_journal: bool,
     pub space_id: Option<&'a str>,
+    pub project_id: Option<&'a str>,
     pub header_space: Option<&'a str>,
     pub referer: Option<&'a str>,
     pub chat_id: Option<&'a str>,
@@ -136,6 +140,12 @@ pub struct Provenance<'a> {
 /// full-width ASCII, and dotted-I folding all fail closed.
 pub fn is_diary_or_exact_journal_space(raw: &str) -> bool {
     is_diary_space(raw) || normalise(raw) == "journal"
+}
+
+/// Returns true if a project identifier denotes a Diary or journal project
+/// (`diary*`, `journal*`, `cowork-diary*`).
+pub fn is_diary_project_id(raw: &str) -> bool {
+    is_diary_or_journal_marker(raw) || normalise(raw).starts_with("cowork-diary")
 }
 
 /// Returns true if a `Referer` header points at a Diary route (`#/diary` or `/diary`).
@@ -175,29 +185,36 @@ fn json_object_is_diary_scoped(obj: &js_json::JValue) -> bool {
     false
 }
 
-/// Inspects the user's workspace chat lists (`free-chats.json`, `projects.json`) and sticky
-/// Diary mark (`tool_runner::diary_marked`) for `chat_id`. Returns `true` only when there is
-/// positive evidence that `chat_id` is Diary-scoped.
+/// Inspects the user's workspace chat lists (`free-chats.json`, `projects.json` as
+/// `{"projects":[...]}`), sticky Diary mark, and transcript/archive Diary tool history via
+/// [`crate::chat_graph::used_diary`]. Fails closed (returns `true`) on corrupt or unreadable
+/// chat/project files.
 pub fn chat_metadata_is_diary(data_dir: &Path, user_id: &str, chat_id: &str) -> bool {
     if is_diary_chat_id(chat_id) || is_diary_space(chat_id) {
         return true;
     }
     let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
-        return false;
+        return true;
     };
-    if crate::tool_runner::diary_marked(&user_dir, chat_id) {
+    // Catches sticky Diary marks AND Diary tool calls in stored transcripts/archives;
+    // fails closed on unreadable or non-intact transcripts.
+    if crate::chat_graph::used_diary(data_dir, user_id, chat_id) {
         return true;
     }
-    if let Ok(Some(free_chats)) = server_projects::store::read_json(&user_dir.join("free-chats.json"))
-    {
-        let items = match &free_chats {
-            js_json::JValue::Arr(list) => Some(list.as_slice()),
-            other => match other.get("chats") {
+    match server_projects::store::read_json(&user_dir.join("free-chats.json")) {
+        Ok(None) => {}
+        Err(_) => return true,
+        Ok(Some(free_chats)) => {
+            let items = match &free_chats {
                 js_json::JValue::Arr(list) => Some(list.as_slice()),
-                _ => None,
-            },
-        };
-        if let Some(list) = items {
+                other => match other.get("chats") {
+                    js_json::JValue::Arr(list) => Some(list.as_slice()),
+                    _ => None,
+                },
+            };
+            let Some(list) = items else {
+                return true;
+            };
             for entry in list {
                 if entry.get("id").as_str() == Some(chat_id) && json_object_is_diary_scoped(entry) {
                     return true;
@@ -205,13 +222,18 @@ pub fn chat_metadata_is_diary(data_dir: &Path, user_id: &str, chat_id: &str) -> 
             }
         }
     }
-    if let Ok(Some(projects)) = server_projects::store::read_json(&user_dir.join("projects.json")) {
-        if let js_json::JValue::Arr(list) = projects.get("projects") {
+    match server_projects::store::read_json(&user_dir.join("projects.json")) {
+        Ok(None) => {}
+        Err(_) => return true,
+        Ok(Some(projects)) => {
+            let js_json::JValue::Arr(list) = projects.get("projects") else {
+                return true;
+            };
             for proj in list {
                 let proj_is_diary = proj
                     .get("id")
                     .as_str()
-                    .is_some_and(is_diary_or_exact_journal_space)
+                    .is_some_and(is_diary_project_id)
                     || json_object_is_diary_scoped(proj);
                 if let js_json::JValue::Arr(chats) = proj.get("chats") {
                     for chat in chats {
@@ -231,13 +253,16 @@ pub fn chat_metadata_is_diary(data_dir: &Path, user_id: &str, chat_id: &str) -> 
 /// Returns `true` when the request originates from the Diary and must be refused with ZERO model
 /// call and ZERO cache access. Never inspects `words`.
 pub fn is_diary_provenance(prov: &Provenance<'_>) -> bool {
-    if prov.is_diary {
+    if prov.is_diary || prov.diary_journal {
         return true;
     }
     if prov
         .space_id
         .is_some_and(is_diary_or_exact_journal_space)
     {
+        return true;
+    }
+    if prov.project_id.is_some_and(is_diary_project_id) {
         return true;
     }
     if prov
@@ -253,10 +278,11 @@ pub fn is_diary_provenance(prov: &Provenance<'_>) -> bool {
         if is_diary_chat_id(chat_id) || is_diary_space(chat_id) {
             return true;
         }
-        if let Some(data_dir) = prov.data_dir {
-            if chat_metadata_is_diary(data_dir, prov.user_id, chat_id) {
-                return true;
-            }
+        let Some(data_dir) = prov.data_dir else {
+            return true;
+        };
+        if chat_metadata_is_diary(data_dir, prov.user_id, chat_id) {
+            return true;
         }
     }
     false
@@ -1481,6 +1507,28 @@ mod tests {
         assert!(!is_diary_provenance(&clean));
         assert!(is_diary_provenance(&Provenance {
             is_diary: true,
+            ..clean.clone()
+        }));
+        assert!(is_diary_provenance(&Provenance {
+            diary_journal: true,
+            ..clean.clone()
+        }));
+        for pid in ["diary", "diary-main", "journal", "cowork-diary-extras", "cowork-diary-1"] {
+            assert!(
+                is_diary_provenance(&Provenance {
+                    project_id: Some(pid),
+                    ..clean.clone()
+                }),
+                "project {pid:?}"
+            );
+        }
+        assert!(!is_diary_provenance(&Provenance {
+            project_id: Some("normal-project"),
+            ..clean.clone()
+        }));
+        // chatId without data_dir fails closed.
+        assert!(is_diary_provenance(&Provenance {
+            chat_id: Some("c-1"),
             ..clean.clone()
         }));
         for sp in [

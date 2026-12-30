@@ -381,6 +381,9 @@ async fn diary_provenance_refuses_with_zero_upstream_calls_and_zero_cache_writes
         (vec![], r#"{"words":"a flower","spaceId":"diary"}"#),
         (vec![], r#"{"words":"a flower","spaceId":"diary-2026-12-30"}"#),
         (vec![], r#"{"words":"a flower","isDiary":true}"#),
+        (vec![], r#"{"words":"a flower","diaryJournal":true}"#),
+        (vec![], r#"{"words":"a flower","projectId":"cowork-diary-1"}"#),
+        (vec![], r#"{"words":"a flower","projectId":"diary-project"}"#),
         (vec![("x-noevia-space", "diary")], r#"{"words":"a flower"}"#),
         (
             vec![("referer", "http://127.0.0.1:18021/#/diary")],

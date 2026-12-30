@@ -50,8 +50,10 @@ struct ParsedRequest {
     words: String,
     mode: DrawMode,
     space_id: Option<String>,
+    project_id: Option<String>,
     chat_id: Option<String>,
     is_diary: bool,
+    diary_journal: bool,
 }
 
 fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
@@ -73,6 +75,11 @@ fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
         Some(Value::String(s)) => Some(s.clone()),
         _ => return Err("invalid spaceId"),
     };
+    let project_id = match obj.get("projectId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return Err("invalid projectId"),
+    };
     let chat_id = match obj.get("chatId") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
@@ -83,12 +90,19 @@ fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
         Some(Value::Bool(b)) => *b,
         _ => return Err("invalid isDiary"),
     };
+    let diary_journal = match obj.get("diaryJournal") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("invalid diaryJournal"),
+    };
     Ok(ParsedRequest {
         words,
         mode,
         space_id,
+        project_id,
         chat_id,
         is_diary,
+        diary_journal,
     })
 }
 
@@ -180,15 +194,19 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let diary_hit = {
         let user_c = user.clone();
         let space_c = parsed.space_id.clone();
+        let project_c = parsed.project_id.clone();
         let chat_c = parsed.chat_id.clone();
         let h_space_c = header_space.clone();
         let ref_c = referer.clone();
         let dir_c = data_dir.clone();
         let is_diary = parsed.is_diary;
+        let diary_journal = parsed.diary_journal;
         tokio::task::spawn_blocking(move || {
             let prov = Provenance {
                 is_diary,
+                diary_journal,
                 space_id: space_c.as_deref(),
+                project_id: project_c.as_deref(),
                 header_space: h_space_c.as_deref(),
                 referer: ref_c.as_deref(),
                 chat_id: chat_c.as_deref(),
