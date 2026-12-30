@@ -42,13 +42,13 @@ function Places({ places, onPick }: { places: readonly NavPlace[]; onPick: OnPic
 
 /** Where a place stands, from the left, on an account that has Novie: the same in both bars, so what one bar has stays where it was when the other comes. */
 const SLOT: Partial<Record<PlaceId, number>> = { diary: 0, back: 0, classic: 1, made: 1, novie: 2, agent: 2, tasks: 3, code: 4, screen: 4 };
-/** How long a place takes to turn into the other bar's (frame.css). A press in that time was meant for what stood there before. */
+/** How long a place takes to turn into the other bar's (frame.css). It can be pressed all the while, and does what it shows. */
 const TURNS_MS = 320;
 
 /** The phone's bar: his everyday one, or at one of her places Novie's own. The bar, its places and Tasks stay; a place whose meaning changes turns from the old sign into the new one. The page runs
  *  on behind it (`--nx-bar`, frame.css). Its place is kept, empty, until the server has said whose app it is. */
 export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; inert: boolean }) {
-  const t = useT(), bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false), turned = useRef(-Infinity);
+  const t = useT(), bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false);
   const there = !!nav.bar, hers = !!nav.hers, places = nav.bar ?? [], five = places.some((p) => p.id === 'novie' || p.id === 'back');
   const slotOf = (p: NavPlace, i: number) => (five ? SLOT[p.id] ?? i : i);
   // What stood there before the last change, for as long as it takes to go. None at the first look.
@@ -58,7 +58,6 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   const { old } = was;
   useEffect(() => {
     if (!old.length) return undefined;
-    turned.current = performance.now();
     const gone = window.setTimeout(() => setWas((x) => (x.old === old ? { ...x, old: [] } : x)), TURNS_MS);
     return () => window.clearTimeout(gone);
   }, [old]);
@@ -91,7 +90,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
         const slot = slotOf(place, i), before = old.find((p, k) => slotOf(p, k) === slot && p.id !== place.id);
         return (
           <button key={slot} type="button" className={cn('nx-place', place.id === 'back' && 'nx-back')} style={{ gridColumn: slot + 1 }} data-next-place={place.id} aria-current={place.lit ? 'page' : undefined} aria-label={place.id === 'back' ? t('next.bar.back') : undefined}
-            onClick={() => { if (!before || performance.now() - turned.current >= TURNS_MS) onPick(place); }}>
+            onClick={() => onPick(place)}>
             <span key={place.id} className="nx-face" data-turns={before ? 'in' : undefined}><Face place={place} /></span>
             {before && <span className="nx-face" data-turns="out" aria-hidden="true"><Face place={before} /></span>}
           </button>

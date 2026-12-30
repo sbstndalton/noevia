@@ -298,15 +298,16 @@ test('Back leads to the everyday page he came from, and so does the phone\'s own
   });
 });
 
-test('the bar turns in its place: Tasks and every button stay, what changes meaning shows both signs for a moment and takes no press in it; the focus is where he is', async () => {
+test('the bar turns in its place: Tasks and every button stay, what changes meaning shows both signs for a moment and can be pressed all the while; the focus is where he is', async () => {
   await app({ hash: '#/code' }, async (d) => {
     const bar = () => d.q('[data-next-bar]'), focus = () => d.w.document.activeElement?.dataset?.nextPlace ?? null, slots = () => d.qa('[data-next-bar] > button'), out = () => d.qa('[data-turns="out"]').length;
     const go = async (id, after = 400) => { const b = d.q(`[data-next-place="${id}"]`); await d.act(async () => b.focus()); await d.click(b); await d.settle(after); };
     assert.equal(out(), 0, 'nothing moves at the first look'); const same = bar(), all = slots(), col = () => slots().map((b) => b.style.gridColumn);
     assert.deepEqual(col(), ['1', '2', '3', '4', '5']); assert.equal(bar().style.getPropertyValue('--n'), '5');
     await go('novie', 40); assert.deepEqual([out(), slots()[3].querySelector('[data-turns]')], [4, null], 'all but Tasks'); assert.ok(d.qa('[data-turns="out"]').every((x) => x.getAttribute('aria-hidden') === 'true'));
-    // A second tap that was meant for what stood there: nothing.
-    const before = d.w.location.hash; await d.click(d.q('[data-next-place="back"]')); await d.settle(40); assert.equal(d.w.location.hash, before);
+    // Drawn again in the middle of it, it goes on; and a press half way does what is shown.
+    const turning = d.qa('[data-turns]'); d.w.document.documentElement.dispatchEvent(new d.w.Event('noevia:features-changed', { bubbles: true })); await d.settle(40); assert.ok(d.qa('[data-turns]').every((x, i) => x === turning[i]), 'the same signs');
+    await d.click(d.q('[data-next-place="made"]')); await d.settle(20); assert.equal(d.w.location.hash, '#/agents/more/made'); await d.click(d.q('[data-next-place="agent"]'));
     await d.settle(400); assert.equal(out(), 0); assert.ok(bar() === same && slots().every((b, i) => b === all[i]), 'the same buttons'); assert.deepEqual([bar().getAttribute('aria-label'), focus(), bar().style.getPropertyValue('--at')], ['Novie', 'agent', '2'], 'her Chat stands where her sign was');
     await go('made'); assert.deepEqual([out(), focus(), bar().style.getPropertyValue('--at')], [0, 'made', '1']);
     await go('back'); assert.deepEqual([d.w.location.hash, bar().getAttribute('aria-label'), focus()], ['#/code', 'Noevia', 'code'], 'not on the Diary, which stands where Back was');
