@@ -40,9 +40,11 @@ html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { 
 [data-nav="next"] :is(.app-head, [data-novies-place-caption]) { padding-inline-start: 16px }
 .nx-waits { display: contents }
 .nx-waits > .nx-chip { flex: none; text-decoration: none }
-.nx-waits i { font-style: normal; white-space: pre }
-/* On the narrowest phones the two stand one above the other, so the page's name keeps its room. */
-@media (max-width: 359px) { .nx-waits > .nx-chip:has(> span + span) { display: grid; align-content: center; justify-items: start; font-size: 0.8125rem; line-height: 1.2 } .nx-waits i { display: none } }
+/* It never takes the room of the page's name: where the two are too wide, on a narrow phone or with large letters, they stand one above the other, and the dot between them is cut away at the line's beginning. */
+.nx-waits > .nx-chip:has(> .nx-waits-two) { flex: 0 1 auto; max-width: 45% }
+.nx-waits-two { display: flex; flex-wrap: wrap; gap: 0 14px; overflow: hidden; line-height: 1.2; text-align: start }
+.nx-waits-two > span { position: relative; white-space: nowrap }
+.nx-waits-two i { position: absolute; inset-inline-start: -14px; width: 14px; font-style: normal; text-align: center }
 
 /* A large title that says what the header says already (one-title.ts). */
 [data-nav="next"] h1[data-said] { display: none }
