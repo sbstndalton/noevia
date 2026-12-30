@@ -2416,10 +2416,9 @@ async fn all_she_made_is_one_list_for_him_alone() {
         (&made[3]["made"], &made[3]["type"], &made[3]["size"])
     );
     assert_eq!((&one["gone"], &one["task"]), (&json!(false), &json!(null)));
-    assert_eq!(one["chat"], him.get("/status").await.json()["chat"]);
     assert!(one["at"].is_string());
-    // Only what the page uses: not what her door says of his Diary, which the page has no use for.
-    assert_eq!(one.as_object().unwrap().len(), 8, "{one}");
+    // Only what the page uses: neither which chat it was, nor whether his Diary was in that.
+    assert_eq!(one.as_object().unwrap().len(), 7, "{one}");
     let older = first["older"].as_str().unwrap();
     let rest = him
         .get(&format!("/made-all?limit=50&before={older}"))
@@ -2484,9 +2483,9 @@ async fn a_list_of_what_she_made_says_when_it_is_not_all() {
     assert_eq!(
         all.json(),
         json!({"complete": true, "older": null, "list": [
-            {"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "chat": "t_1", "task": null},
-            {"made": "a_2", "name": "old.png", "type": "application/octet-stream", "size": 0, "at": at, "gone": true, "chat": "t_2", "task": null},
-            {"made": "a_3", "name": "odd.html", "type": "application/octet-stream", "size": 3, "at": at, "gone": false, "chat": null, "task": null}
+            {"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "task": null},
+            {"made": "a_2", "name": "old.png", "type": "application/octet-stream", "size": 0, "at": at, "gone": true, "task": null},
+            {"made": "a_3", "name": "odd.html", "type": "application/octet-stream", "size": 3, "at": at, "gone": false, "task": null}
         ]})
     );
     assert!(!all.text.contains("MadeUpKey"), "a key stays here");

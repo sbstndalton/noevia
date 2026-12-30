@@ -1924,7 +1924,7 @@ async fn a_file_from_a_task_is_named_by_the_task_and_never_by_its_key() {
     let list = all.json()["list"].as_array().unwrap().clone();
     assert_eq!(list.len(), 5, "{}", all.text);
     for one in &list {
-        assert_eq!((&one["task"], &one["chat"]), (&task["task"], &json!(null)));
+        assert_eq!(one["task"], task["task"]);
     }
     assert!(!all.text.contains(own.as_str().unwrap()));
 }

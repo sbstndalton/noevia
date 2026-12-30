@@ -54,6 +54,20 @@ function base64(bytes: Uint8Array): string {
   return btoa(all);
 }
 
+/** One in the list of everything she gave him. `gone`: only its name is left. `task`: it was given in that task of his. */
+export interface Given extends Made { at: string; gone: boolean; task: string | null }
+/** A page of that list, the newest first. `complete` is false when there are more that nobody listed. */
+export interface GivenPage { list: Given[]; older: string | null; complete: boolean }
+export function givenPage(raw: unknown): GivenPage | null {
+  const { list, older, complete } = (raw ?? {}) as { list?: unknown; older?: unknown; complete?: unknown };
+  if (!Array.isArray(list)) return null;
+  const all = (list as Partial<Given>[]).flatMap((x) => {
+    const it = madeOf([x], 1).made?.[0];
+    return it && typeof x.at === 'string' && !Number.isNaN(Date.parse(x.at)) ? [{ ...it, at: x.at, gone: x.gone === true, task: typeof x.task === 'string' ? x.task : null }] : [];
+  });
+  return { list: all, older: typeof older === 'string' ? older : null, complete: complete === true && all.length === list.length };
+}
+
 export interface MadeDeps {
   fetch: (path: string, init?: RequestInit) => Promise<Response>;
   /** Her door wants a touch first. */
@@ -112,6 +126,18 @@ export class NovieMadeStore {
     } catch (e) {
       if (!mine.signal.aborted) this.card(it, e instanceof NotThere ? e.why : 'lost');
     } finally { if (this.saving.get(it.made) === mine) this.saving.delete(it.made); }
+  }
+
+  /** One page of everything she gave him; `before` is the `older` of the page before. It is read anew each time and kept only by the page that asks. `none`: her side has no such list. `gone`: that
+   *  place in the list is no more. */
+  async all(before: string | null, signal: AbortSignal): Promise<GivenPage | 'none' | 'gone' | 'lost'> {
+    try {
+      const res = await this.deps.fetch(`/api/novie-tab/made-all?limit=30${before ? `&before=${encodeURIComponent(before)}` : ''}`, { cache: 'no-store', signal }), said: unknown = await res.json();
+      if (res.ok) return givenPage(said) ?? 'lost';
+      const { code } = (said ?? {}) as { code?: unknown };
+      if (code === 'locked' && !signal.aborted) this.deps.locked();
+      return code === 'bad_request' ? 'none' : code === 'not_found' && before ? 'gone' : 'lost';
+    } catch { return 'lost'; }
   }
 
   /** A lock, a sign-out: nothing of a file stays, and what is on its way is dropped. */

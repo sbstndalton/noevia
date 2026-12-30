@@ -845,7 +845,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (what.attach) door.attach.push(...what.attach);
     if (what.forgetMade) mades.clear();
     // Under a message that is there already, for a page that is opened afterwards.
-    if (what.attached) for (const { message, files: some } of what.attached) { const m = door.history.find((x) => x.message === message); m.made = some.map(attach); }
+    if (what.attached) for (const { message, files: some } of what.attached) { const m = door.history.find((x) => x.message === message); m.made = some.map(attach); for (const it of m.made) madeAll.unshift({ ...it, at: m.at, diary: false, chat: door.chat }); }
     if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture;
     if (what.openThing) createThing(what.openThing);
     if (what.herThingEdit) updateThing(what.herThingEdit.thing, { ...what.herThingEdit, by: 'her' });

@@ -301,7 +301,7 @@ pub(super) fn is_invisible(c: char) -> bool {
 }
 
 /// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
-fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub(super) fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,

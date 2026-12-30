@@ -15,7 +15,7 @@ let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); return ok; };
 const PAGES = [
   ['code', 'agents/more/code', '[data-next-page="code"]', /Open your coding app[\s\S]*Code as today/], ['search', 'agents/more/search', '[data-next-page="search"]', /Never the Diary\./],
-  ['made', 'agents/more/made', '[data-next-page="made"]', /Not there yet: a list of everything Novie made\.[\s\S]*From the old agents, not Novie/], ['earlier', 'agents/more/earlier', '[data-next-page="earlier"]', /Not there yet: older talks with Novie\.[\s\S]*a model/],
+  ['made', 'agents/more/made', '[data-next-page="made"]', /hasn’t given you a file yet\.[\s\S]*From the old agents, not Novie/], ['earlier', 'agents/more/earlier', '[data-next-page="earlier"]', /Not there yet: older talks with Novie\.[\s\S]*a model/],
   ['channels', 'agents/more/channels', '[data-next-page="channels"]', /The old agents answer here, not Novie\./], ['channel', 'agents/channels/ops', '[data-next-channel-note]', /The old agents answer here, not Novie\./],
   ['screen', 'workspace/novie-computer', '[data-novie-computer]', /./], ['place', 'workspace/novies-place', '[data-workspace-sandbox]', /./], ['projects', 'projects', 'main', /QA HomeLab/], ['settings', 'settings', '[data-settings-group-btn], [role="dialog"]', /Appearance/], ['code-today', 'code', '[data-code-page], .code-note', /./],
 ];

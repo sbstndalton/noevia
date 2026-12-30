@@ -265,10 +265,8 @@ struct Given {
     at: Time,
     #[serde(default)]
     gone: bool,
-    /// The talk it was given in, by her name for it or by ours.
-    #[serde(default)]
-    chat: Option<Id>,
-    #[serde(default)]
+    /// The key of the talk it was given in, when that is a task's.
+    #[serde(default, deserialize_with = "door::if_good")]
     own: Option<Id>,
 }
 
@@ -278,7 +276,7 @@ impl Given {
         let kind = serde_json::from_value(self.kind).unwrap_or(Kind::Other);
         let task = self.own.and_then(|own| tasks.get(&String::from(own)));
         json!({"made": self.made, "name": self.name, "type": kind, "size": self.size.as_u64().unwrap_or(0), "at": self.at,
-            "gone": self.gone, "chat": self.chat, "task": task})
+            "gone": self.gone, "task": task})
     }
 }
 

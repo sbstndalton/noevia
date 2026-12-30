@@ -1,7 +1,7 @@
 // Files Novie made and gave him, under her message: one small card each, with its name, what it is and how large. A press fetches it, never before. Words are shown as
 // words, a picture large, a web page or a drawing only behind the wall (lib/wall.ts), without scripts; everything can be saved.
 import { isNext } from '../front';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Dialog } from '../components/ui/dialog';
@@ -30,12 +30,18 @@ export function NovieMadeCards({ made, store }: { made: Made[]; store: NovieMade
   return <ul className="nt-made" data-novie-made="" data-sky-glass={isNext() ? '' : undefined} aria-label={t('novie.made.list')}>{made.map((it) => <Card key={it.made} it={it} how={cards[it.made]} store={store} />)}</ul>;
 }
 
-function Card({ it, how, store }: { it: Made; how: MadeState['cards'][string] | undefined; store: NovieMadeStore }) {
+/** The same card in the list of all of them (next/menu/made). `gone`: her door has said so already, and then nobody knows what it was. */
+export function NovieMadeOne({ it, gone, store, children }: { it: Made; gone: boolean; store: NovieMadeStore; children: ReactNode }) {
+  const { cards } = useMade(store);
+  return <Card it={it} how={gone ? 'gone' : cards[it.made]} nameless={gone} store={store}>{children}</Card>;
+}
+
+function Card({ it, how, store, nameless = false, children }: { it: Made; how: MadeState['cards'][string] | undefined; store: NovieMadeStore; /** What it was and how large isn't known any more. */ nameless?: boolean; children?: ReactNode }) {
   const t = useT(), about = useAbout()(it), name = showDirectionControls(it.name), Icon = KIND[it.type].icon, gone = how === 'gone';
   const what = (
     <>
       <Icon aria-hidden className="size-5 shrink-0" />
-      <span className="nt-made-what"><bdi>{short(name)}</bdi><small>{about}</small></span>
+      <span className="nt-made-what"><bdi>{short(name)}</bdi>{!nameless && <small>{about}</small>}</span>
     </>
   );
   // Gone, the buttons stay where they are and do nothing: the focus is on one of them.
@@ -43,11 +49,12 @@ function Card({ it, how, store }: { it: Made; how: MadeState['cards'][string] | 
   return (
     <li data-novie-made-file={it.type} data-how={how}>
       {LOOKS[it.type]
-        ? <button type="button" className="nt-made-look" aria-label={`${t('novie.made.open', { name })}, ${about}`} {...press(() => void store.look(it))}>{what}</button>
+        ? <button type="button" className="nt-made-look" aria-label={nameless ? name : `${t('novie.made.open', { name })}, ${about}`} {...press(() => void store.look(it))}>{what}</button>
         : <div className="nt-made-look">{what}</div>}
       <button type="button" className="nt-made-save" data-novie-made-save="" aria-label={t('novie.made.save', { name })} title={t('novie.picture.save')} {...press(() => void store.save(it))}><Download aria-hidden className="size-5" /></button>
       {it.type === 'application/pdf' && !how && <p className="nt-made-says">{t('novie.made.onlySave')}</p>}
       <p role="status" className="nt-made-says">{how === 'fetching' ? t('novie.made.fetching') : how ? t(how === 'gone' ? 'novie.made.gone' : 'novie.made.lost') : ''}</p>
+      {children}
     </li>
   );
 }
