@@ -47,13 +47,15 @@ export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLines
       <div
         ref={menu.panel}
         className="nx-menu-panel"
-        data-sky-glass="thick"
+        data-sky-glass={menu.open ? 'thick' : undefined}
         tabIndex={-1}
         inert={!menu.open}
         role={menu.open ? 'dialog' : undefined}
         aria-modal={menu.open || undefined}
         aria-label={label}
       >
+        {/* Mount/unmount trigger so SkyBehind's childList observer re-collects glass rects as the sheet opens/closes. */}
+        {menu.open && <span className="sr-only" data-side-glass-tick="" aria-hidden="true" />}
         {menu.mounted ? <NextSideBar {...lines} phone onClose={() => menu.show(false)} /> : <div className="nx-brand nx-side-brand" aria-hidden="true"><NextLogo size={32} /></div>}
       </div>
     </div>

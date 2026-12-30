@@ -17,7 +17,7 @@ const PAGES = [
   ['code', 'agents/more/code', '[data-next-page="code"]', /Open your coding app[\s\S]*Code as today/], ['search', 'agents/more/search', '[data-next-page="search"]', /Never the Diary\./],
   ['made', 'agents/more/made', '[data-next-page="made"]', /hasn’t given you a file yet\.[\s\S]*From the old agents, not Novie/], ['earlier', 'agents/more/earlier', '[data-next-page="earlier"]', /Earlier[\s\S]*a model/],
   ['channels', 'agents/more/channels', '[data-next-page="channels"]', /New channel[\s\S]*ops/], ['channel', 'agents/channels/ops', '[data-next-channel-note]', /The old agents answer here, not Novie\./],
-  ['screen', 'workspace/novie-computer', '[data-novie-computer]', /./], ['place', 'workspace/novies-place', '[data-workspace-sandbox]', /./], ['projects', 'projects', 'main', /QA HomeLab/], ['settings', 'settings', '[data-settings-group-btn], [role="dialog"]', /Appearance/], ['code-today', 'code', '[data-code-page], .code-note', /./],
+  ['screen', 'workspace/novie-computer', '[data-novie-computer]', /./], ['place', 'workspace/novies-place', '[data-workspace-sandbox]', /./], ['projects', 'projects', 'main', /QA HomeLab/], ['settings', 'settings', '[data-side-body="settings"], [data-settings-group-btn], [role="dialog"]', /Appearance/], ['code-today', 'code', '[data-code-page], .code-note', /./],
 ];
 
 async function walk(browser, at, phone) {
@@ -42,7 +42,7 @@ async function walk(browser, at, phone) {
       if (!check(await page.locator(there).first().waitFor({ timeout: 8000 }).then(() => true, () => false), `${at}: ${name}: its page stands`, await page.evaluate(() => location.hash))) { await page.screenshot({ path: path.join(OUT, `${name}-${at}.png`) }); continue; }
       await page.waitForTimeout(700); await page.screenshot({ path: path.join(OUT, `${name}-${at}.png`) });
       const l = await page.evaluate(() => {
-        const box = document.querySelector('[role="dialog"]') ?? document.querySelector('main'), seen = (e) => e.getClientRects().length > 0 && !e.closest('[inert],[aria-hidden="true"]');
+        const box = document.querySelector('[data-side-body="settings"]') ?? document.querySelector('[role="dialog"]') ?? document.querySelector('main'), seen = (e) => e.getClientRects().length > 0 && !e.closest('[inert],[aria-hidden="true"]');
         const own = [...document.querySelectorAll('.nx-page a, .nx-page button, .nx-page input, .nx-page select, .nx-under a, .nx-under summary')].filter(seen);
         return { text: box.innerText, over: document.documentElement.scrollWidth - innerWidth, small: own.filter((e) => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.width < 43.5; }).map((e) => `${(e.getAttribute('aria-label') || e.innerText || e.tagName).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`),
           out: own.filter((e) => e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.innerText.slice(0, 24)), marks: [...document.querySelectorAll('.nx-page .nx-mark[data-state]')].map((e) => e.dataset.state) };

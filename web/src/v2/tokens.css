@@ -3087,14 +3087,19 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
-    /* Living translucent frost for side bar & whole-screen phone sheet: dims bright dots softly so the living planet glows through while >= 7:1 contrast holds. */
-    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(24px) saturate(2.2) brightness(0.62)); backdrop-filter: var(--nx-side-blur, blur(24px) saturate(2.2) brightness(0.62)); }
+    /* Living translucent frost for side bar & whole-screen phone sheet: light CSS blur preserves the engine's 20 px soft double-light frost stamps while dimming bright dots for >= 7:1 contrast. */
+    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
 }
-/* Settings as a page beside the 236 px side bar on desktop (no dimmed modal window, no duplicate inner sidebar). */
+/* Settings as a page beside the 236 px side bar on desktop: living sky dots show behind it, no modal veil, no X close (Back does it), no Loading... flash. */
 @media (min-width: 768px) {
   html[data-front="next"] [data-slot="dialog-overlay"]:has(+ [data-settings-modal]) { display: none !important; }
+  html[data-front="next"]:has([data-settings-modal]) [data-shell="desktop"] main {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
   html[data-front="next"]:has([data-settings-modal]) [data-next-side] {
     pointer-events: auto !important;
     position: relative;
@@ -3112,9 +3117,14 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     max-height: none !important;
     border-radius: 0 !important;
     border: 0 !important;
-    background: var(--bg) !important;
+    background: transparent !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
     box-shadow: none !important;
   }
+  html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] { display: none !important; }
+  html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }
+  html[data-front="next"] [data-settings-modal] [data-lazy-loading] { display: none !important; }
 }
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */
 html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) {

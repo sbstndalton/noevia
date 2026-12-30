@@ -349,7 +349,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
         <Row id="channels" to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.newChannel')}</Row>
       )}
 
-      <h2 className="nx-cat">{t('shell.mode.novie')}</h2>
+      <div className="nx-side-sep" aria-hidden="true" />
       {keep(t('next.menu.made')) && (
         <Row id="made" icon="made" to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Row>
       )}
@@ -417,7 +417,7 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
           {r.label}
         </Row>
       ))}
-      <h2 className="nx-cat">{t('next.bar.tasks')}</h2>
+      {extra.length > 0 && <div className="nx-side-sep" aria-hidden="true" />}
       {extra.map((r) => <Row key={r.id} id={r.id} to={r.to} onGo={onGo}>{r.label}</Row>)}
     </>
   );

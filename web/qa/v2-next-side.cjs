@@ -201,13 +201,34 @@ async function runDesktop(browser) {
         check(!text.includes(DIARY_SENTINEL), `desktop ${name} side bar never leaks diary words`);
       }
 
+      if (name === 'novie') {
+        const heads = await page.locator('[data-side-body="novie"] .nx-cat').allInnerTexts();
+        check(!heads.some((h) => h.trim().toLowerCase() === 'novie'), 'desktop novie side bar omits redundant Novie heading', heads);
+      }
+
       if (name === 'tasks') {
         check(await page.locator('[data-task-count-for]').count() === 0, 'desktop tasks shows NO 0 badges when empty');
+        const heads = await page.locator('[data-side-body="tasks"] .nx-cat').allInnerTexts();
+        check(!heads.some((h) => h.trim().toLowerCase() === 'tasks'), 'desktop tasks side bar omits redundant Tasks heading', heads);
       }
 
       if (name === 'settings') {
         check(await page.locator('[data-next-line="settings-back"]').count() === 1, 'desktop settings shows Back on top');
         check(await page.locator('[data-next-line="today"]').count() === 1, 'desktop settings holds Today\'s Noevia');
+        await page.waitForTimeout(500);
+        const sCheck = await page.evaluate(() => {
+          const dlg = document.querySelector('[data-slot="dialog-content"][data-settings-modal]');
+          const closeBtn = dlg?.querySelector(':scope > [data-slot="dialog-close"]');
+          const lazy = [...(dlg?.querySelectorAll('[data-lazy-loading]') ?? [])].filter((e) => e.getClientRects().length > 0);
+          return {
+            bg: dlg ? getComputedStyle(dlg).backgroundColor : null,
+            closeDisplay: closeBtn ? getComputedStyle(closeBtn).display : 'none',
+            lazyCount: lazy.length,
+          };
+        });
+        check(sCheck.bg === 'rgba(0, 0, 0, 0)', 'desktop settings sits directly over sky glass (transparent bg)', sCheck);
+        check(sCheck.closeDisplay === 'none', 'desktop settings hides X close button (Back does it)', sCheck);
+        check(sCheck.lazyCount === 0, 'desktop settings shows no Loading... flash', sCheck);
       }
 
       await page.screenshot({ path: path.join(OUT, `desktop-${name}-dark.png`) });
@@ -249,13 +270,13 @@ async function runDesktop(browser) {
       for (const preset of PRESETS) {
         for (const mode of ['dark', 'light']) {
           const info = await measureSideContrast(page, mode, preset, trans);
-          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 62 : 68)) / 100;
+          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 46 : 56)) / 100;
           const surface = parseRgb(info.surface);
           const text = parseRgb(info.text);
           const note = parseRgb(info.note);
           const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.30) : { r: 255, g: 255, b: 255 };
-          // Backdrop dimming from side.css: brightness(0.62) dark, contrast(0.55) brightness(1.25) light.
-          const brightestDot = mode === 'dark' ? { r: 158, g: 158, b: 158 } : { r: 72, g: 72, b: 72 };
+          // Backdrop dimming from side.css: brightness(0.42) dark, contrast(0.55) brightness(1.25) light.
+          const brightestDot = mode === 'dark' ? { r: 107, g: 107, b: 107 } : { r: 72, g: 72, b: 72 };
           const effBg = blend(base, brightestDot, alpha);
           const bodyR = ratio(text, effBg);
           const noteR = ratio(note, effBg);
@@ -310,6 +331,18 @@ async function runPhone(browser) {
     });
     check(lockedRect.left === 0 && lockedRect.right === lockedRect.innerWidth && lockedRect.width === lockedRect.innerWidth, 'phone sheet covers WHOLE screen (no strip at side)', lockedRect);
     check(lockedRect.role === 'dialog' && !!lockedRect.label, 'phone sheet announces role dialog and place name', lockedRect);
+    check(await lockedPanel.getAttribute('data-sky-glass') === 'thick', 'open phone sheet marks itself data-sky-glass="thick"');
+    const pageFade = await page.evaluate(() => {
+      const pp = document.querySelector('.phone-page');
+      const head = document.querySelector('.nx-side-head');
+      const body = document.querySelector('.nx-side-body');
+      return {
+        opacity: pp ? getComputedStyle(pp).opacity : '1',
+        gap: head && body ? Math.round(body.getBoundingClientRect().top - head.getBoundingClientRect().bottom) : 999,
+      };
+    });
+    check(pageFade.opacity === '0', 'phone page and bottom bar fade completely out while sheet is open', pageFade);
+    check(pageFade.gap <= 24, 'phone sheet list begins right under the search field', pageFade);
     check(await lockedPanel.locator('.nx-side-places').count() === 0, 'phone sheet omits 5-icon place switcher (bar below already chooses)');
     const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-next-menu-foot], [data-task-count-for]').count();
     check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, task counts, or mood footer', lockedCount);
@@ -364,13 +397,6 @@ async function runPhone(browser) {
         check(dateRows.length >= 2 && dateRows.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'phone diary sheet rows are strictly ISO dates', dateRows);
       }
       await page.screenshot({ path: path.join(OUT, `phone-sheet-${name}-dark.png`) });
-      if (name === 'tasks') {
-        await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-dark.png') });
-        await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.preset = 'burgundy'; });
-        await page.waitForTimeout(300);
-        await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-light.png') });
-        await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.preset = 'burgundy'; });
-      }
       await page.locator('[data-menu-close]').click();
       await page.waitForTimeout(250);
     }
@@ -419,11 +445,49 @@ async function run320German200(browser) {
   }
 }
 
+async function runPlanetMotion(browser) {
+  const { base, child } = startStub({ QA_RUNNING_AGENTS: '1' });
+  let ctx;
+  try {
+    await waitUp(base);
+    ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'no-preference', locale: 'en-GB' });
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => check(false, `planet pageerror: ${e.message}`));
+    await page.goto(`${base}/next#/agents/our-tasks`);
+    await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
+    await unlockWithPasskey(ctx, page, base);
+    await page.waitForTimeout(1000);
+    await page.locator('[data-menu-button]').click();
+    await page.waitForTimeout(450);
+    const hasGlass = await page.locator('.nx-menu-panel').getAttribute('data-sky-glass');
+    check(hasGlass === 'thick', 'planet sheet has data-sky-glass="thick"', hasGlass);
+    const pageOpacity = await page.evaluate(() => {
+      const pp = document.querySelector('.phone-page');
+      return pp ? getComputedStyle(pp).opacity : '1';
+    });
+    check(pageOpacity === '0', 'planet sheet fades out page and bottom bar completely', pageOpacity);
+    const t0Path = path.join(OUT, 'phone-sheet-planet-t0.png');
+    const t1Path = path.join(OUT, 'phone-sheet-planet-t1.png');
+    const t0 = await page.screenshot({ path: t0Path });
+    fs.writeFileSync(path.join(OUT, 'phone-sheet-planet-dark.png'), t0);
+    await page.waitForTimeout(1050);
+    const t1 = await page.screenshot({ path: t1Path });
+    check(Buffer.compare(t0, t1) !== 0, 'living frost moves visibly behind sheet (t0 != t1, 1 s apart)');
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.preset = 'burgundy'; });
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: path.join(OUT, 'phone-sheet-planet-light.png') });
+  } finally {
+    child.kill();
+    await ctx?.close().catch(() => {});
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
-    await Promise.all([runDesktop(browser), runPhone(browser), run320German200(browser)]);
+    await Promise.all([runDesktop(browser), runPhone(browser), runPlanetMotion(browser), run320German200(browser)]);
   } finally {
     await browser.close();
   }

@@ -1,15 +1,15 @@
 /* Per-place side bar and whole-screen phone sheet (html[data-front="next"]).
  * Strictly scoped under html[data-front="next"] so today's app never changes.
- * Living translucent frost: backdrop-filter (in tokens.css) blurs & softens bright dots
- * (brightness 0.45 dark / 1.18 contrast 0.55 light), so the tinted glass body only needs
- * 68% opacity dark (74% light) to guarantee >= 7:1 body and >= 4.5:1 notes over the brightest
- * planet dot in all 10 presets (dark & light) and transparency "More", while dots & glow visibly shimmer behind it.
+ * Living translucent frost: the sky engine draws dots behind [data-sky-glass="thick"]
+ * large and soft (20 px at double light). We keep CSS blur very light (2 px) so those
+ * moving soft lights and the planet's shape remain clearly visible through the tinted glass,
+ * dimmed only as far as >= 7:1 body and >= 4.5:1 notes require across all 10 presets (dark & light).
  * Solid under less see-through / reduced transparency / forced colors. */
 
 html[data-front="next"] {
-  --nx-side-alpha: 62%;
-  --nx-side-dot-dim: 0.62;
-  --nx-side-blur: blur(24px) saturate(2.2) brightness(0.62);
+  --nx-side-alpha: 46%;
+  --nx-side-dot-dim: 0.42;
+  --nx-side-blur: blur(2px) saturate(1.4) brightness(0.42);
   --nx-side-bg: linear-gradient(
     180deg,
     color-mix(in srgb, color-mix(in srgb, var(--bubble) 42%, var(--surface)) var(--nx-side-alpha), transparent),
@@ -22,9 +22,9 @@ html[data-front="next"] {
 }
 
 html[data-front="next"][data-theme="light"] {
-  --nx-side-alpha: 68%;
+  --nx-side-alpha: 56%;
   --nx-side-dot-dim: 0.4;
-  --nx-side-blur: blur(20px) saturate(1.8) contrast(0.55) brightness(1.25);
+  --nx-side-blur: blur(2px) saturate(1.2) contrast(0.55) brightness(1.25);
   --nx-side-bg: linear-gradient(
     180deg,
     color-mix(in srgb, #ffffff var(--nx-side-alpha), transparent),
@@ -35,11 +35,24 @@ html[data-front="next"][data-theme="light"] {
 
 /* Transparency "More": still keeps the measured translucent floor so every line stays >= 7:1 over the brightest dot. */
 html[data-front="next"][data-transparency="more"] {
-  --nx-side-alpha: 62%;
+  --nx-side-alpha: 46%;
 }
 html[data-front="next"][data-theme="light"][data-transparency="more"] {
-  --nx-side-alpha: 68%;
+  --nx-side-alpha: 56%;
 }
+
+/* When the phone sheet is open, page words and bottom bar fade out (180 ms) so ONLY the living sky stays behind the frost. */
+html[data-front="next"] [data-shell="phone"] > .phone-page {
+  transition: opacity var(--nx-side-dur-out) ease;
+}
+html[data-front="next"] [data-shell="phone"]:has(.nx-menu[data-next-menu][data-open="true"]) > .phone-page {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] [data-shell="phone"] > .phone-page { transition: none; }
+}
+html[data-front="next"][data-motion="reduce"] [data-shell="phone"] > .phone-page { transition: none; }
 
 /* Computer: 236 px beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
 html[data-front="next"] .nx-bar.nx-side[data-next-side] {
@@ -239,12 +252,16 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   padding-bottom: 6px;
 }
 
-/* Phone: short list begins low so one hand reaches the first lines; >= 48 px touch targets. */
-[data-shell="phone"] .nx-side-body {
-  margin-top: auto;
-}
+/* Phone: list begins right under the search field; >= 48 px touch targets. */
 [data-shell="phone"] :is(.nx-side-line, .nx-line, .nx-side-foot-btn, .nx-side-search, .nx-side-back, .nx-side-brand) {
   min-height: 48px;
+}
+
+/* Quiet divider where a redundant place-name heading was removed. */
+.nx-side-sep {
+  margin: 8px 10px 6px;
+  border-top: 1px solid var(--nx-line);
+  opacity: 0.5;
 }
 [data-shell="phone"] .nx-side-search > input {
   min-height: 48px;
