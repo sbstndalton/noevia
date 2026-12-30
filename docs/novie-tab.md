@@ -14,6 +14,12 @@ was loaded, in view and with the focus, when her door said "not unlocked" and no
 After a No nothing asks by itself for an hour (a note in the browser). Otherwise there is the button.
 `UNLOCK_ASKS` in `web/src/v2/data/novie-tab.ts` turns it off (`press`). "Allow once" always needs a press.
 
+## A question of hers, seen from every page
+
+While she asks and he is on another page (the Diary, Chat, Code, Settings), the line at the top says "Novie asks you something", never what. One press leads to her talk.
+Where that comes from is one place, `web/src/v2/data/novie-mood.ts`: the open talk tells it, and until her talk was open in this window `data/novie-asks.ts` asks `/status` for it (every
+20 seconds, every two minutes while she is locked, and when he comes back to the app). Locked, nothing is said. It ends when she is answered, or with the question's own time.
+
 # The tab as a chat with her
 
 For one account, the Agents tab is a plain chat with Novie. Off by default. With the switch off the
@@ -150,8 +156,9 @@ the page says that this version doesn't know it. Its place is the form in `UsePa
 
 `doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
 her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
-place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
-nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
+place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` the time and
+the step, for `night` nothing. The time for `here` is her first sign in this answer, anew after her sleep, and
+nothing while she hasn't begun. An older door leaves fields out; then the page says less. It draws all of it as plain text.
 
 ## She writes first
 
@@ -159,7 +166,7 @@ She can put a message into the open chat that answers nothing he wrote. In the h
 `status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
 words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
 
-The page fetches it with the next look at her (on her own page within seconds; on another page of the app every minute while it is in view, and
+The page fetches it with the next look at her (on her own page within seconds; on another page of the app every 20 seconds while it is in view, and
 at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
 really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
 never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
