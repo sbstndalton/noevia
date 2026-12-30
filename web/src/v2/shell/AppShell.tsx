@@ -31,7 +31,7 @@ import { Later, lazyNamed } from './lazy';
 import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
-import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
+import { DEFAULT_LAYOUT, RESET_NEXT_PREF_KEYS, clearUiPrefs, useLayout } from './layout';
 import { HiddenByColors } from './SafeColors';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
@@ -319,10 +319,10 @@ function Shell() {
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
   const modsState = useMods();
-  const themeState = useTheme(modsState.activeThemeOverrides);
+  const themeState = useTheme(next ? null : modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
-  useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
+  useEffect(() => { if (sessionUser && !next) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, next, setThemeChoice]);
   // Which second menus are out, one answer per entry and kept. The old single answer (the sidebar collapsed or not) is where each starts.
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
@@ -487,8 +487,14 @@ function Shell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [toggleEngineDrawer]);
 
-  /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
+  /** "Reset UI to default": on /next only /next's own settings (leaves today's app, mods, saved and shared layout alone); on today's app stock everything. */
   const resetUi = () => {
+    if (next) {
+      themeState.setTheme(DEFAULT_THEME);
+      themeState.setAppearance(DEFAULT_APPEARANCE);
+      clearUiPrefs(safeLocal, 'noevia.v2.', RESET_NEXT_PREF_KEYS);
+      return;
+    }
     themeState.setTheme(DEFAULT_THEME);
     themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
