@@ -120,6 +120,14 @@ const LOOK = () => {
     }
     return true;
   };
+  // A message's time that he hasn't tapped for is cut to one point: nobody sees it, and the page doesn't count it as a word.
+  const cut = (e) => {
+    for (let x = e; x && x !== nt; x = x.parentElement) {
+      const r = x.getBoundingClientRect();
+      if (r.width <= 1 && r.height <= 1 && getComputedStyle(x).overflow === 'hidden') return true;
+    }
+    return false;
+  };
   const walk = document.createTreeWalker(nt, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   const footEl = nt.querySelector('.nt-foot-run');
@@ -129,7 +137,7 @@ const LOOK = () => {
   while (walk.nextNode()) {
     const n = walk.currentNode;
     const e = n.parentElement;
-    if (!n.nodeValue.trim() || e.closest('.sr-only, .nt-foot-run') || !ground(e)) continue;
+    if (!n.nodeValue.trim() || e.closest('.sr-only, .nt-foot-run') || cut(e) || !ground(e)) continue;
     const scrolls = scroll.contains(e);
     range.selectNodeContents(n);
     for (const w of range.getClientRects()) {
@@ -152,6 +160,19 @@ const LOOK = () => {
     }
   }
   return out;
+};
+
+// While her words come in, a line can move between a drawing and this look at it. A dot that is too strong for a word is so in the next drawings too: only that counts.
+const calmLook = async (page) => {
+  const first = await page.evaluate(LOOK);
+  for (let i = 0; first?.strong.length && i < 3; i += 1) {
+    await wait(120);
+    const again = new Set((await page.evaluate(LOOK))?.strong.map(([words]) => words));
+    const gone = first.strong.filter(([words]) => !again.has(words));
+    if (gone.length) console.log(`  in one drawing only: ${JSON.stringify(gone)}`);
+    first.strong = first.strong.filter(([words]) => again.has(words));
+  }
+  return first;
 };
 
 const settled = async (page, most = 15_000) => {
@@ -533,7 +554,7 @@ const checkSunStill = async (page, waitMs = 1_200) => {
       const wrong = [];
       const attachPageErrors = (pg) => { pg.on('pageerror', (e) => wrong.push(String(e))); };
       attachPageErrors(page);
-      const look = () => page.evaluate(LOOK);
+      const look = () => calmLook(page);
       const shot = (n) => page.screenshot({ path: path.join(SHOTS, `${size.name}-${n}.png`) });
       const say = async (words) => {
         await page.locator('[data-novie-box]').fill(words);
@@ -949,7 +970,7 @@ const checkSunStill = async (page, waitMs = 1_200) => {
       const page = await ctx.newPage();
       const wrong = [];
       page.on('pageerror', (e) => wrong.push(String(e)));
-      const look = () => page.evaluate(LOOK);
+      const look = () => calmLook(page);
       const shot = (n) => page.screenshot({ path: path.join(SHOTS, `320x640-de-${n}.png`) });
       try {
         await page.goto(`${ORIGIN}/made-up-sign-in`);
