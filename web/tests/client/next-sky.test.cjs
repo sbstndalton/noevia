@@ -200,7 +200,7 @@ test('Sky.tsx only reads the shared switch and loads SkyBehind lazily; the switc
   assert.match(skySrc, /useMovingBackground\(\)/);
   const runtimeImports = skySrc.split('\n').filter((l) => /^import (?!type )/.test(l)).join('\n');
   assert.doesNotMatch(runtimeImports, /components\/ui\/moving-background|lib\/dots\//);
-  assert.match(read('tokens.css'), /\[data-sky-stage\]\s*\{\s*height:\s*var\(--sky-h,\s*0px\);\s*\}/);
+  assert.match(read('tokens.css'), /\[data-sky-stage\]\s*\{\s*height:\s*var\(--start,\s*var\(--sky-h,\s*0px\)\);\s*\}/);
   assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
   assert.equal(room.share(393, 852), 243);
   assert.equal(room.share(1440, 900), 315);
@@ -431,4 +431,71 @@ test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 3
   } finally {
     global.window.devicePixelRatio = prevDpr;
   }
+});
+
+test('room sky() and start() match concept dimensions; [data-sky-stage] reads --start', () => {
+  assert.equal(room.sky(390, 844), 329);
+  assert.equal(room.start(390, 844), 241);
+  assert.equal(room.sky(1440, 900), 432);
+  assert.equal(room.start(1440, 900), 315);
+  assert.equal(room.sky(390, 600), 170);
+  assert.equal(room.start(390, 600), 118);
+  assert.match(read('tokens.css'), /\[data-sky-stage\]\s*\{\s*height:\s*var\(--start,\s*var\(--sky-h,\s*0px\)\);\s*\}/);
+});
+
+test('collectGlass reads [data-sky-glass] and thick flag, clips to viewport, and skips [data-novie-ask]', () => {
+  return server.ssrLoadModule('/src/v2/lib/dots/glass.ts').then(({ collectGlass }) => {
+    const mk = (rect, attr, inAsk = false) => ({
+      getAttribute: (n) => (n === 'data-sky-glass' ? attr : null),
+      closest: (s) => (s === '[data-novie-ask]' && inAsk ? {} : null),
+      getBoundingClientRect: () => rect,
+    });
+    const root = {
+      querySelectorAll: () => [
+        mk({ left: 10, top: 100, width: 200, height: 60, bottom: 160 }, ''),
+        mk({ left: 0, top: 700, width: 390, height: 80, bottom: 780 }, 'thick'),
+        mk({ left: 20, top: 200, width: 300, height: 120, bottom: 320 }, 'thick', true),
+      ],
+    };
+    const boxes = collectGlass(root, 0, 0, 0, 750);
+    assert.deepEqual(boxes, [
+      { x: 10, y: 100, w: 200, h: 60 },
+      { x: 0, y: 700, w: 390, h: 50, thick: true },
+    ]);
+  });
+});
+
+test('task-lights store defaults empty/unknown and updates subscribers', () => {
+  return server.ssrLoadModule('/src/v2/lib/dots/task-lights.ts').then(({ getTaskLights, setTaskLights }) => {
+    assert.deepEqual(getTaskLights(), { tasks: [], known: false });
+    const list = [{ id: 'a', state: 'working' }];
+    setTaskLights(list, true);
+    assert.deepEqual(getTaskLights(), { tasks: list, known: true });
+    setTaskLights([], false);
+    assert.deepEqual(getTaskLights(), { tasks: [], known: false });
+  });
+});
+
+test('drawGlow draws cosine^1.2 dithered ellipse at 2.5 R by 1.85 R with peak 0.115', () => {
+  return server.ssrLoadModule('/src/v2/lib/dots/glow.ts').then(({ drawGlow }) => {
+    let written = null;
+    const canvas = {
+      width: 0,
+      height: 0,
+      style: {},
+      getContext: () => ({
+        createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        clearRect() {},
+        putImageData(im) { written = im; },
+      }),
+    };
+    const h = drawGlow(canvas, { W: 390, cx: 195, cy: 138, R: 105, accent: '#df7b90', peak: 0.115 }, () => 0.5);
+    assert.equal(h, Math.round(138 + 105 * 1.85 + 2));
+    assert.ok(written);
+    const center = (138 * 390 + 195) * 4;
+    assert.equal(written.data[center + 3], 255);
+    assert.equal(written.data[center], Math.round(0.115 * 0xdf + 0.5));
+    const corner = 0;
+    assert.equal(written.data[corner + 3], 0, 'far corner stays transparent');
+  });
 });
