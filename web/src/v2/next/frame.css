@@ -37,11 +37,10 @@ html[data-front="next"] [data-nav="next"] .nv-route-in { animation: nx-in var(--
 /* It runs on behind the message box and the bar and has faded out before the box ends, so no line of it shows between the two. What scrolls and has the picture above it (data-sky-scroll)
    also fades in under the header. Never what holds a question to be allowed: he must see all of that (use-seen.ts, .run in tokens.css). */
 .phone-page:has(> .nx-bar):not(:has([data-pro-status-bar])) main .run { --bar-bottom: var(--nx-bar, 71px); margin-bottom: calc(-1 * var(--bar-bottom)) }
-[data-nav="next"] .run { --nx-z: calc(100% - var(--bar-bottom, 0px) - 2px); --nx-a: calc(100% - var(--bar-bottom, 0px) - 26px); --nx-fades: linear-gradient(#000, #000 var(--nx-a), transparent var(--nx-z)) }
-[data-nav="next"] .phone-page .run :is([data-slot="scroll-area-viewport"], .run-scroll):not([data-sky-scroll], :has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) { -webkit-mask-image: var(--nx-fades); mask-image: var(--nx-fades) }
-[data-nav="next"] .run [data-sky-scroll]:not(:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) { --nx-fades: linear-gradient(transparent, #000 34px, #000 var(--nx-a), transparent var(--nx-z)); -webkit-mask-image: var(--nx-fades); mask-image: var(--nx-fades) }
+[data-nav="next"] .phone-page .run :is([data-slot="scroll-area-viewport"], .run-scroll):not([data-sky-scroll], :has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) { mask-image: linear-gradient(#000, #000 calc(100% - var(--bar-bottom, 0px) - 26px), transparent calc(100% - var(--bar-bottom, 0px) - 2px)) }
+html[data-front="next"] [data-nav="next"] .run [data-sky-scroll]:not(:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) { mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - var(--bar-bottom, 0px) - 26px), transparent calc(100% - var(--bar-bottom, 0px) - 2px)) }
 
-/* The phone's bar: four places, and one mark that slides to the one he is at. */
+/* The phone's bar: its places, and one mark that slides to the one he is at. */
 html[data-front="next"] .nx-bar[data-next-bar] { display: grid; flex: none; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 0; width: calc(100% - 20px); max-width: 700px; margin: 7px auto max(8px, env(safe-area-inset-bottom, 0px)); padding: 4px; border-radius: var(--nx-radius-pane) }
 html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 56px }
 .nx-bar[data-next-bar=""]::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n, 4)); border-radius: var(--nx-radius-bar-item); background: var(--nx-on2-pane); box-shadow: var(--nx-edge); transform: translateX(calc(var(--at, 0) * 100%)); transition: transform var(--nx-dur-slide) var(--nx-ease-slide), opacity var(--nx-dur-page) }
@@ -54,8 +53,6 @@ html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 56px }
 .nx-face { display: grid; justify-items: center; min-width: 0 }
 .nx-face[data-turns="out"] { position: absolute; inset: 0; place-content: center; opacity: 0; pointer-events: none }
 html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
-@keyframes nx-turn-in { from { opacity: 0; transform: scale(0.86) } }
-@keyframes nx-turn-out { from { opacity: 1 } to { opacity: 0; transform: scale(1.06) } }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion="reduce"]) .nx-face[data-turns="in"] { animation: nx-turn-in var(--nx-dur-turn) var(--nx-ease-slide) both }
   html:not([data-motion="reduce"]) .nx-face[data-turns="out"] { animation: nx-turn-out var(--nx-dur-turned) ease-out both }
