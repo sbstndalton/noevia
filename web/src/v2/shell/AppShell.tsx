@@ -47,6 +47,7 @@ import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
+import { useNovieAsks } from '../data/novie-asks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
@@ -276,6 +277,7 @@ function Shell() {
   // Code's list is read while its menu is there: on a computer with the entry, on a phone with the menu or the page.
   useCodeTasksFeed(railMode === 'code');
   useWaitingFeed(navSurface === 'waiting');
+  useNovieAsks(novie.on, userId);
   // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
@@ -556,8 +558,8 @@ function Shell() {
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
             )}
-            {/* Above every page but the list itself. */}
-            {navSurface !== 'waiting' && <Later fallback={null}><WaitingLine codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
+            {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
+            <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)

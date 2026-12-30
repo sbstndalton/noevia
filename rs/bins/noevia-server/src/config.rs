@@ -273,9 +273,14 @@ pub struct Config {
     pub novie_tab: Option<crate::novie_tab::Settings>,
     /// `NOEVIA_FEATURE_NOTICES=1`: phone push notices (notices.rs). Default off.
     pub notices: Option<crate::notices::Settings>,
+    /// `NOEVIA_TRY_NEW_ACCOUNTS`: who may try what is new (try_new.rs). Default nobody.
+    pub try_new: crate::try_new::Accounts,
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
+    /// `NOEVIA_FORK_DOOR=1` and its settings: isolated second-host door to the fork workspace
+    /// (fork_door.rs). Default off.
+    pub fork_door: Option<crate::fork_door::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
     /// (mail_connect.rs). Default off.
     pub mail_connect: Option<crate::mail_connect::Settings>,
@@ -1430,7 +1435,10 @@ impl Config {
             .filter(|d| !d.is_empty())
             .map(PathBuf::from);
         let notices = crate::notices::Settings::read(&get, notices_dir.as_deref())?;
+        let try_new =
+            crate::try_new::Accounts::parse(get(crate::try_new::ACCOUNTS_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
+        let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
@@ -1495,7 +1503,9 @@ impl Config {
             novie_screen,
             novie_tab,
             notices,
+            try_new,
             novie_door,
+            fork_door,
             mail_connect,
             live_status,
             provider_status_interval_secs,

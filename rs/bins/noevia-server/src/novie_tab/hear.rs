@@ -118,6 +118,15 @@ impl Hear {
     pub fn arguments(&self) -> Vec<String> {
         self.line.arguments(HOST_ALIAS)
     }
+
+    pub(crate) fn conflicts_with(
+        &self,
+        key_file: &std::path::Path,
+        user: &str,
+        at: std::net::SocketAddr,
+    ) -> bool {
+        self.line.key_file == key_file || (self.line.user == user && self.line.at == at)
+    }
 }
 
 /// Why there are no words.

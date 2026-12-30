@@ -133,3 +133,4 @@ NOEVIA_OLD_COOKIE_NAMES ^(0|1)$ both
 # docs/novie-door-into-noevia.md: Novie reads one account's projects. Its six other settings are deployment values; lib.sh kit_switch_requires
 # refuses the switch while one of them is missing (the front would not start).
 NOEVIA_NOVIE_DOOR ^1$ front
+NOEVIA_FORK_DOOR ^1$ front

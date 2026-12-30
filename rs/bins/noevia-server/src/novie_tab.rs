@@ -174,10 +174,20 @@ impl Settings {
     pub fn hears(&self) -> bool {
         self.hear.is_some()
     }
+
+    /// True when `key_file` or `(user, at)` collides with Novie's door or microphone SSH line.
+    pub(crate) fn conflicts_with(&self, key_file: &Path, user: &str, at: SocketAddr) -> bool {
+        self.line.key_file == key_file
+            || (self.line.user == user && self.line.at == at)
+            || self
+                .hear
+                .as_ref()
+                .is_some_and(|h| h.conflicts_with(key_file, user, at))
+    }
 }
 
 /// Reads the three settings of one [`door::Line`]: the address, the key file and the host key file.
-fn line(
+pub(crate) fn line(
     value: &impl Fn(&str) -> String,
     [at_env, key_env, host_env]: [&str; 3],
     alias: &str,
