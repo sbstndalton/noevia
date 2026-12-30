@@ -1419,7 +1419,15 @@ async fn handle(
         let path = whatwg.as_deref().unwrap_or_else(|| req.uri().path());
         uses_model(req.method(), path).then(|| agents.interactive_guard())
     });
-    let res = handle_request(State(app), ConnectInfo(conn), req).await;
+    // What he does with a task of Novie's goes on when he shuts the app (serve.rs). So all of it has its limits here.
+    let res = if let Some(places) = novie_tab::goes_on(&app, &req) {
+        novie_tab::on_its_own(&app, places, req, |req| {
+            handle_request(State(Arc::clone(&app)), ConnectInfo(conn), req)
+        })
+        .await
+    } else {
+        handle_request(State(app), ConnectInfo(conn), req).await
+    };
     match guard {
         None => res,
         Some(mut guard) => {

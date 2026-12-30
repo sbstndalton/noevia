@@ -3359,7 +3359,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   // The moving background knows only the shape of what the page says (its types), and is fetched by her page alone.
   for (const f of ['lib/dots/steps.ts', 'surfaces/NovieDots.tsx']) assert.match(src(f), /import type \{[^}]*\} from '[^']*data\/novie-tab'/); assert.equal([src('lib/dots/steps.ts'), src('surfaces/NovieDots.tsx')].join().match(/data\/novie-tab/g).length, 2);
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/lib/dots/steps.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NovieDots.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/lib/dots/steps.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NovieDots.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieTasks.tsx', 'v2/surfaces/NovieWords.tsx', 'v2/surfaces/OurTasks.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
