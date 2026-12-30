@@ -102,6 +102,13 @@ async function walk(browser, size) {
     let l = await fits(one.page, 'locked');
     check(l.places.join() === 'agent,tasks,diary,code', `${at}: Chat, Tasks, Diary, Code`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
+    // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
+    for (const id of ['tasks', 'diary', 'code']) {
+      await press(one.page, `[data-next-place="${id}"]`); await one.page.waitForTimeout(500);
+      const lock = await one.page.evaluate(() => { const e = [...document.querySelectorAll('main [data-nx-locked]')].find((x) => x.getClientRects().length); if (!e) return null; const b = document.querySelector('main [data-novie-unlock]').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(innerHeight - b.bottom), own: document.querySelectorAll('main textarea').length }; });
+      check(id === 'code' ? !lock : !!lock && lock.own === 0 && (size.height < 700 || size.letters || Math.min(lock.top, lock.bottom) > size.height * 0.25), `${at}: ${id}, locked: ${id === 'code' ? 'open' : 'covered, with the lock in the middle'}`, lock);
+      if (id !== 'code') { await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
+    }
     check(l.glass === 'tinted', `${at}: Tinted without a choice`, l.glass);
     await shot(one.page, '1-locked');
     await one.ctx.close();

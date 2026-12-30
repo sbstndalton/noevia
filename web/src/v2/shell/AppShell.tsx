@@ -49,6 +49,7 @@ import { isNext } from '../front';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
+import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
@@ -75,6 +76,7 @@ const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
 const fetchNextPages = () => { for (const get of [() => import('../next/chat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
+const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -116,6 +118,7 @@ function NotLoaded() {
 
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
+  const t = useT();
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
@@ -126,7 +129,8 @@ function AgentsRoute() {
   if (novie.on && isNext()) {
     const page = menuPageOf(parts);
     if (plain) return <NextChat />;
-    if (parts[0] === TASKS_SUB) return <NextTasks id={parts[1]} />;
+    if (parts[0] === TASKS_SUB) return <Cover title={t('next.bar.tasks')}><NextTasks id={parts[1]} /></Cover>;
+    if (page === 'made') return <Cover title={t('next.menu.made')}><NextMenuPage page={page} rest={parts.slice(2)} /></Cover>;
     if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
   }
   if (novie.on && plain) return <NovieChat />;
@@ -149,11 +153,17 @@ function CodeRoute() {
   return access === 'allowed' ? <CodeSurface /> : <CodeRouteOff />;
 }
 
+/** The next front end's Diary: covered while she is locked, open where she can't be asked. */
+function CoveredDiary() {
+  const t = useT();
+  return <Cover diary title={surfaceLabel(t, 'diary')}><NextDiary /></Cover>;
+}
+
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
     case 'projects': return <ProjectsSurface />;
-    case 'diary': return isNext() ? <NextDiary /> : <DiarySurface />;
+    case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
     case 'spaces': return <SpacesSurface />;
@@ -627,7 +637,7 @@ function Shell() {
             <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
+              ? (healthSettled && health[activeApp] ? <Later>{next ? <Cover title={t('next.menu.screen')}><NovieComputer /></Cover> : <NovieComputer />}</Later> : null)
               : activeApp
               ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (

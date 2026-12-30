@@ -15,7 +15,7 @@
 [data-nav="next"] .shell-row::before { content: none }
 :root:root:root:root:root:root:root [data-nav="next"] .top { border-color: transparent; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none }
 [data-nav="next"] .top::after { content: none }
-[data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
+:root [data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
 
 /* A number, not a stressed word. */
 .nx-bar-badge { font-style: normal }
