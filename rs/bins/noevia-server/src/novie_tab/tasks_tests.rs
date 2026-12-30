@@ -444,3 +444,55 @@ async fn the_mark_of_an_old_stop_is_not_put_on_his_next_message() {
         assert_eq!((t.n, t.stopping), (2, stands), "message {n}, mark {how}");
     }
 }
+
+/// The kind of her step goes with that step's end, and it is said only while she works: not while she waits for him, not when
+/// nobody can say, and not when only a helper goes on.
+#[tokio::test]
+async fn the_kind_of_a_step_goes_with_it_and_is_said_only_while_she_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = |name: &str| if name == ENABLE_ENV { "1".to_owned() } else { String::new() };
+    let tasks = Tasks::read(&on, Some(dir.path().display().to_string())).unwrap().unwrap();
+    tasks
+        .with(|c| {
+            c.execute_batch(
+                "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t','u1','k','x','working',1,1,1);
+                 INSERT INTO turns(task_id,n,message_id,run,at) VALUES('t',1,'m1','r_1',1);",
+            )
+        })
+        .await
+        .unwrap();
+    let begun = Followed::new(&tasks, "t");
+    let id = |name: &str| Id::try_from(name.to_owned()).ok().unwrap();
+    let says = |state: &'static str, why: Option<&'static str>| {
+        let tasks = Arc::clone(&tasks);
+        async move {
+            let set = "UPDATE tasks SET state=?1,why=?2 WHERE id='t'";
+            tasks.with(move |c| c.execute(set, params![state, why])).await.unwrap();
+            let t = tasks.one("u1", "t").await.unwrap().unwrap();
+            told(&tasks, &t)["step"].clone()
+        }
+    };
+    tasks.at_step("t", 1, id("s_1"), Kind::Searching, &Progress::Started);
+    assert_eq!(says("working", None).await, "searching");
+    for (state, why) in [
+        ("waiting", None),
+        ("needs_you", Some("approval")),
+        ("needs_you", Some("question")),
+        ("checking", None),
+        ("working", Some("helpers")),
+        ("ready", None),
+        ("stopped", None),
+    ] {
+        assert_eq!(says(state, why).await, Value::Null, "{state} {why:?}");
+    }
+    // Another step is over, and she is still at this one. Then this one is over, too, or fails.
+    tasks.at_step("t", 1, id("s_0"), Kind::Writing, &Progress::Done);
+    assert_eq!(says("working", None).await, "searching");
+    for (n, end) in [("s_1", Progress::Done), ("s_2", Progress::Failed)] {
+        tasks.at_step("t", 1, id(n), Kind::Searching, &Progress::Started);
+        assert_eq!(says("working", None).await, "searching", "{n}");
+        tasks.at_step("t", 1, id(n), Kind::Searching, &end);
+        assert_eq!(says("working", None).await, Value::Null, "{n} is over");
+    }
+    drop(begun);
+}
