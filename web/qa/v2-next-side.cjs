@@ -105,7 +105,9 @@ async function unlockWithPasskey(ctx, page, base) {
   });
   await page.waitForTimeout(700);
   const lock = page.locator('[data-novie-unlock]');
-  if (await lock.count()) await lock.last().click({ timeout: 5000 });
+  if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
+    await lock.last().click({ timeout: 5000 });
+  }
   await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(500);
 }
@@ -412,7 +414,11 @@ async function runPhone(browser) {
       throw new Error('no visible menu button');
     };
 
-    // Unlock and screenshot every place sheet
+    // Unlock and screenshot every place sheet (close sheet first if it was left open on Settings while locked!)
+    if (await page.locator('[data-next-menu][data-open="true"]').count()) {
+      await page.locator('[data-menu-close]').click();
+      await page.waitForTimeout(250);
+    }
     await unlockWithPasskey(ctx, page, base);
     // Also take Settings phone sheet after verifying planet dark/light while already on #/agents/our-tasks.
     for (const [name, hash] of [['novie', '#/agents'], ['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {

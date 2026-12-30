@@ -166,12 +166,13 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
   const t = useT();
   const activeSub = page === 'diary' ? sub[0] ?? '' : '';
 
-  const links: { id: string; label: string; to: string; lit: boolean; wish?: 'today' | 'calendar' | 'earlier' }[] = [
+  const allLinks: { id: string; label: string; to: string; lit: boolean; wish?: 'today' | 'calendar' | 'earlier' }[] = [
     { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub, wish: 'today' },
     { id: 'diary-calendar', label: t('diary.cal.calendar'), to: '#/diary', lit: false, wish: 'calendar' },
     { id: 'diary-on-this-day', label: t('next.side.onThisDay'), to: '#/diary', lit: false, wish: 'earlier' },
     { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files' },
-  ].filter((x) => matchesQuery(x.label, query, t.locale));
+  ];
+  const links = allLinks.filter((x) => matchesQuery(x.label, query, t.locale));
 
   return (
     <div data-side-body="diary" data-side-locked={locked ? 'true' : undefined}>

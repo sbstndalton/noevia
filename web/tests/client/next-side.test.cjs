@@ -62,10 +62,13 @@ test('diaryDatesOnly strictly keeps valid ISO dates and SidePlaces never renders
   assert.deepEqual(model.diaryDatesOnly(input), ['2026-12-30', '2026-12-29', '2026-12-25']);
   const src = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
   const diarySlice = src.slice(src.indexOf('function DiaryRecentDays'), src.indexOf('/** Chat (a model)'));
-  const noDiaryText = (code) =>
-    !/Object\.values\s*\(/.test(code) &&
-    !/corpus\.todayLog(?!\s*\?\?\s*''\s*\))/.test(code) &&
-    /if\s*\(!live\)\s*return;[\s\S]*fetchDiaryMonth[\s\S]*if\s*\(!live\)\s*return;/.test(code);
+  const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  const noDiaryText = (code) => {
+    const clean = stripComments(code);
+    return !/Object\.values\s*\(/.test(clean) &&
+      !/corpus\.todayLog(?!\s*\?\?\s*''\s*\))/.test(clean) &&
+      /if\s*\(!live\)\s*return;[\s\S]*fetchDiaryMonth[\s\S]*if\s*\(!live\)\s*return;/.test(clean);
+  };
   assert.equal(noDiaryText(diarySlice), true, 'DiaryRecentDays extracts only date keys and checks live inside the loop');
   // Real planted fault against the actual SidePlaces.tsx source: rendering Object.values(splitDays(...)) must fail.
   assert.equal(noDiaryText(diarySlice.replace('Object.keys(splitDays(', 'Object.values(splitDays(')), false);
