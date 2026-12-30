@@ -38,6 +38,96 @@ export function resolveSkyTasks(want: SkyPicture, tasks: readonly TaskItem[] | u
   return tasks ?? EMPTY_TASKS;
 }
 
+export interface SkyWatchDeps {
+  words: Words;
+  measureWords: (words: Words, el: HTMLElement, sc: HTMLElement, x: number, y: number) => boolean;
+  ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null;
+  place: () => void;
+  over: () => void;
+  onScrollAt: (t: number) => void;
+  onScroller?: (sc: HTMLElement | null) => void;
+}
+
+/** Watches ground, scroller, stage, and floor elements even when a page replaces them while Sky stays mounted. */
+export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
+  let scroll: HTMLElement | null = null;
+  let stage: HTMLElement | null = null;
+  let floor: HTMLElement | null = null;
+  let asked = 0, from = 0;
+
+  const sizes = new ResizeObserver(() => both());
+  sizes.observe(el);
+
+  const syncTargets = (): boolean => {
+    const nextScroll = el.querySelector<HTMLElement>('[data-sky-scroll]');
+    const nextStage = el.querySelector<HTMLElement>('[data-sky-stage]');
+    const nextFloor = el.querySelector<HTMLElement>('[data-sky-floor]');
+    let changed = false;
+    if (nextScroll !== scroll) {
+      if (scroll) sizes.unobserve(scroll);
+      if (nextScroll) sizes.observe(nextScroll);
+      scroll = nextScroll;
+      deps.onScroller?.(scroll);
+      changed = true;
+    }
+    if (nextStage !== stage) {
+      if (stage) sizes.unobserve(stage);
+      if (nextStage) sizes.observe(nextStage);
+      stage = nextStage;
+      changed = true;
+    }
+    if (nextFloor !== floor) {
+      if (floor) sizes.unobserve(floor);
+      if (nextFloor) sizes.observe(nextFloor);
+      floor = nextFloor;
+      changed = true;
+    }
+    return changed;
+  };
+
+  const again = () => {
+    asked ||= requestAnimationFrame(() => {
+      asked = 0;
+      const at = deps.ground();
+      if (!at) return;
+      if (syncTargets()) deps.place();
+      from = scroll?.scrollTop ?? 0;
+      if (deps.measureWords(deps.words, el, scroll ?? el, at.x, at.y)) deps.over();
+    });
+  };
+  const both = () => { syncTargets(); deps.place(); again(); };
+
+  const changes = new MutationObserver(again);
+  changes.observe(el, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['data-sky-scroll', 'data-sky-stage', 'data-sky-floor'],
+  });
+
+  const scrolls = (e: Event) => {
+    const current = el.querySelector<HTMLElement>('[data-sky-scroll]');
+    if (!current || e.target !== current) return;
+    deps.onScrollAt(performance.now());
+    deps.over();
+    if (Math.abs(current.scrollTop - from) > current.clientHeight / 2) again();
+  };
+
+  el.addEventListener('scroll', scrolls, { capture: true, passive: true });
+  window.addEventListener('resize', both);
+  syncTargets();
+  again();
+
+  return () => {
+    sizes.disconnect();
+    changes.disconnect();
+    if (asked) cancelAnimationFrame(asked);
+    el.removeEventListener('scroll', scrolls, { capture: true });
+    window.removeEventListener('resize', both);
+  };
+}
+
 export default function SkyBehind({ picture, works = false, tasks, done, known = true, asks = false }: SkyProps) {
   const it = useRef<MovingBackgroundRef>(null);
   const talk = useRef<HTMLElement | null>(null);
@@ -93,48 +183,32 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const g = it.current?.ground();
     if (!g || typeof ResizeObserver === 'undefined') return undefined;
     const { el } = g;
-    const scroll = el.querySelector<HTMLElement>('[data-sky-scroll]');
-    let asked = 0, from = 0;
-    const again = () => {
-      asked ||= requestAnimationFrame(() => {
-        asked = 0;
-        const at = it.current?.ground();
-        if (!at) return;
-        const sc = el.querySelector<HTMLElement>('[data-sky-scroll]');
-        talk.current = sc;
-        from = sc?.scrollTop ?? 0;
-        if (measure(words, el, sc ?? el, at.x, at.y)) it.current?.over();
-      });
-    };
-    const both = () => { look.current(); again(); };
-    const sizes = new ResizeObserver(both);
-    sizes.observe(el);
-    if (scroll) sizes.observe(scroll);
-    const changes = new MutationObserver(again);
-    changes.observe(el, { subtree: true, childList: true, characterData: true });
-    const scrolls = () => {
-      scrolledAt.current = performance.now();
-      it.current?.over();
-      if (scroll && Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again();
-    };
+    const unwatch = watchSky(el, {
+      words,
+      measureWords: measure,
+      ground: () => it.current?.ground() ?? null,
+      place: () => look.current(),
+      over: () => it.current?.over(),
+      onScrollAt: (t) => { scrolledAt.current = t; },
+      onScroller: (sc) => { talk.current = sc; },
+    });
     const unlistenFinger = listenFinger(
       el,
       () => asksRef.current,
       (at) => it.current?.finger(at),
       () => scrolledAt.current,
     );
-    scroll?.addEventListener('scroll', scrolls, { passive: true });
-    window.addEventListener('resize', both);
-    void document.fonts?.ready.then(again);
-    again();
+    void document.fonts?.ready.then(() => {
+      const at = it.current?.ground();
+      if (!at) return;
+      const sc = el.querySelector<HTMLElement>('[data-sky-scroll]');
+      talk.current = sc;
+      if (measure(words, el, sc ?? el, at.x, at.y)) it.current?.over();
+    });
     return () => {
-      sizes.disconnect();
-      changes.disconnect();
-      if (asked) cancelAnimationFrame(asked);
+      unwatch();
       el.style.removeProperty('--sky-h');
       unlistenFinger();
-      scroll?.removeEventListener('scroll', scrolls);
-      window.removeEventListener('resize', both);
     };
   }, [words]);
 
