@@ -2,7 +2,11 @@
 // what takes nothing from him.
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 /** A good quarter of a phone, a third of a computer. */
-const share = (width: number, height: number): number => Math.round(width < 768 ? clamp(height * 0.285, 140, 300) : clamp(height * 0.35, 190, 380));
+export const share = (width: number, height: number): number => Math.round(width < 768 ? clamp(height * 0.285, 140, 300) : clamp(height * 0.35, 190, 380));
+/** Next-face stage height: 39 % of height (190 to 400); from 900 px wide 48 % (240 to 520); 170 when low. */
+export const sky = (width: number, height: number): number => (height <= 620 ? 170 : width >= 900 ? Math.round(clamp(height * 0.48, 240, 520)) : Math.round(clamp(height * 0.39, 190, 400)));
+/** Next-face start of words: 28.5 % of height (140 to 300); from 900 px wide 35 % (190 to 380); 118 when low. */
+export const start = (width: number, height: number): number => (height <= 620 ? 118 : width >= 900 ? Math.round(clamp(height * 0.35, 190, 380)) : Math.round(clamp(height * 0.285, 140, 300)));
 /** How high the picture's place is; `free` is what lies between the top of the talk and the message box. It is the same whether the talk leaves its top free just now or not, so the
  *  picture never changes its size for that. */
 export const pictureHeight = (width: number, height: number, free: number): number => Math.max(0, Math.round(Math.min(free, height <= 620 ? 170 : share(width, height))));
