@@ -164,7 +164,7 @@ test('"Finish deleting" takes only what he was asked about: what he has written 
 test('a message whose entry he took out of the file himself is named with its day, though it is not shown; nobody speaks of something new', async () => {
   const p = play({ days: { [TODAY]: [ent(2, 'second words')] } }); for (const r of [rec(1, 'first words'), rec(2, 'second words')]) p.st.records.set(r.id, r);
   // One this page can't read is named too.
-  p.st.records.set('of-another-kind', { id: 'of-another-kind', day: TODAY, save: 'words-first', answer: { state: 'none' }, words: { state: 'saved' } });
+  p.st.records.set('of-another-kind', { id: 'of-another-kind', day: TODAY, kind: 'a newer kind', save: 'words-first', answer: { state: 'none' }, words: { state: 'saved' } });
   await diary(p, async (t) => {
     await opened(t, 1); assert.deepEqual(t.bubbles(), ['second words']); await askDay(t); await yes(t); await t.waitFor(() => t.q('[data-deleted=day]'));
     assert.deepEqual([asked(t)[0].asked.toSorted(), t.bubbles(), p.st.records.size], [[id(1), id(2), 'of-another-kind'].toSorted(), [], 0]);
