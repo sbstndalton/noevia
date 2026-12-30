@@ -3235,7 +3235,8 @@ html[data-front="next"][data-nx-own="on"][data-nx-own-tone="light"]:root:root {
   --elevated: color-mix(in srgb, var(--nx-own) 24%, #000000);
   --black-surface: color-mix(in srgb, var(--nx-own) 18%, #000000);
   --black-elevated: color-mix(in srgb, var(--nx-own) 24%, #000000);
-  --bubble: color-mix(in srgb, var(--nx-own) 38%, #000000);
+  --bubble: color-mix(in srgb, var(--nx-own) 32%, #000000);
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent), color-mix(in srgb, var(--nx-bubble) 84%, transparent);
   --accent: color-mix(in srgb, var(--nx-own) 82%, #ffffff);
 }
 html[data-front="next"][data-custom] { --nx-bubble: var(--elevated); }
