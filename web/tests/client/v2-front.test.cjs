@@ -320,3 +320,18 @@ test('the bar turns in its place: Tasks and every button stay, what changes mean
 test('pressed again, an everyday place leads to its own beginning and opens no menu', async () => {
   await app({ hash: '#/code/new' }, async (d) => { await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.equal(d.w.location.hash, '#/code'); await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.deepEqual([d.w.location.hash, d.qa('[data-next-menu][data-open="true"]').length], ['#/code', 0]); });
 });
+
+test('how high the bar is said to be is always a number, also when the one that kept its place is gone', async () => {
+  const watched = new Set(), real = global.ResizeObserver;
+  const Watch = class { constructor(f) { this.f = f; } observe(el) { this.el = el; watched.add(this); } unobserve() {} disconnect() { watched.delete(this); } };
+  await withDom(server, {}, async (d) => {
+    markIt(d.w); global.ResizeObserver = Watch;
+    try {
+      const { NextBar } = await d.ssr('/src/v2/next/Frame.tsx'), E = d.React.createElement, nav = (ids) => ({ hers: false, bar: ids.map((id) => ({ id, lit: id === 'diary' })) });
+      const draw = (ids) => d.mount(E('div', { id: 'around' }, E(NextBar, { nav: nav(ids), onPick() {}, inert: false })));
+      await draw([]); const first = [...watched].find((x) => x.el.matches?.('[data-next-bar="kept"]')); assert.ok(first, 'the kept place is measured');
+      await draw(['diary', 'classic', 'novie', 'tasks', 'code']); assert.equal([...watched].filter((x) => x.el.matches?.('.nx-bar')).map((x) => x.el.dataset.nextBar).join(), '', 'then the real one, and only that');
+      const say = d.q('#around').style.getPropertyValue('--nx-bar'); d.q('#around').style.setProperty('--nx-bar', '71px'); first.f(); assert.equal(d.q('#around').style.getPropertyValue('--nx-bar'), '71px', 'the one that has gone says nothing'); assert.doesNotMatch(say, /NaN/);
+    } finally { global.ResizeObserver = real; }
+  });
+});

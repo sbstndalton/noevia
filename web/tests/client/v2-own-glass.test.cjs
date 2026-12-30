@@ -97,7 +97,9 @@ const world = (hash = '#/settings/appearance') => ({ role: 'admin', hash, handle
 async function open(d, appearance = {}, mods = []) {
   d.w.localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify(appearance)); d.w.localStorage.setItem('noevia.v2.mods', JSON.stringify(mods));
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts'); const { useLayout } = await d.ssr('/src/v2/shell/layout.ts'); const { useMods } = await d.ssr('/src/v2/shell/mods.ts');
-  await d.mount(d.React.createElement(() => { const modsState = useMods(); return d.React.createElement(SettingsPage, { themeState: useTheme(modsState.activeThemeOverrides), layoutState: useLayout(), modsState, onResetUi() {} }); })); await d.settle(80);
+  // The next front end's header says what waits: that needs the app's list of tasks around it.
+  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), Around = d.q('meta[name="noevia-front"]') ? ActiveTasksProvider : d.React.Fragment;
+  await d.mount(d.React.createElement(Around, null, d.React.createElement(() => { const modsState = useMods(); return d.React.createElement(SettingsPage, { themeState: useTheme(modsState.activeThemeOverrides), layoutState: useLayout(), modsState, onResetUi() {} }); }))); await d.settle(80);
   const root = d.w.document.documentElement;
   return { root, value: (g) => d.q(`[data-ap-value="${g}"]`).textContent, look: () => JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')), openNow: () => d.qa('[data-ap]').filter((s) => !s.querySelector('.ap-panel').hidden).map((s) => s.dataset.ap), strength: () => root.style.getPropertyValue('--glass-strength') };
 }

@@ -67,7 +67,7 @@ const look = (page) => page.evaluate(() => {
     side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
     band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
     // The page fades before the bar; the talk under the header as well.
-    fades: [...document.querySelectorAll('main .run [data-slot="scroll-area-viewport"], main .run .run-scroll')].filter(seen).map((e) => { const c = getComputedStyle(e); return { on: c.maskImage.startsWith('linear-gradient'), is: c.maskImage.slice(0, 60), bottom: c.getPropertyValue('--bar-bottom'), asks: !!e.querySelector('[data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]') }; }),
+    fades: [...document.querySelectorAll('main .run [data-slot="scroll-area-viewport"], main .run .run-scroll')].filter(seen).map((e) => { const c = getComputedStyle(e); return { on: c.maskImage.startsWith('linear-gradient'), is: c.maskImage.slice(0, 60), bottom: c.getPropertyValue('--bar-bottom'), bar: getComputedStyle(document.querySelector('.phone-page') ?? document.body).getPropertyValue('--nx-bar'), asks: !!e.querySelector('[data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]') }; }),
     glass: document.documentElement.dataset.transparency, old: document.querySelectorAll('[data-slim-menu], .second-menu, .tabbar, .phone-menu, .one-side').length,
     stands: location.pathname,
   };
@@ -87,7 +87,7 @@ async function walk(browser, size) {
       if (size.phone && !l.name.back) { first ??= l.name.starts[0]; check(Math.abs(l.name.starts[0] - first) <= 2, `${at}: ${what}: at the same place as on every page`, { here: l.name.starts[0], first }); }
     }
     if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: the side stands beside the page, line under line`, l.side);
-    if (size.phone && l.fades.length) check(l.fades.every((f) => f.on !== f.asks), `${at}: ${what}: it fades out before the bar`, l.fades);
+    if (size.phone && l.fades.length) check(l.fades.every((f) => f.on !== f.asks && (!l.bar || /^\d+px$/.test(f.bar))), `${at}: ${what}: it fades out before the bar`, l.fades);
     check(l.band === '', `${at}: ${what}: the header has no ground of its own`, l.band);
     check(l.old === 0, `${at}: ${what}: nothing of today's navigation`, l.old);
     check(l.stands === '/next', `${at}: ${what}: still at /next`, l.stands);

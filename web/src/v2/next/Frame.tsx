@@ -65,7 +65,8 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   useLayoutEffect(() => {
     const el = bar.current, around = el?.parentElement;
     if (!el || !around) return undefined;
-    const say = () => { const c = getComputedStyle(el); around.style.setProperty('--nx-bar', `${Math.round(el.offsetHeight + parseFloat(c.marginTop) + parseFloat(c.marginBottom))}px`); };
+    // The one that keeps the place and the real one are two elements; one that has left the page has no measure.
+    const say = () => { if (!el.isConnected) return; const c = getComputedStyle(el); around.style.setProperty('--nx-bar', `${Math.round(el.offsetHeight + parseFloat(c.marginTop) + parseFloat(c.marginBottom))}px`); };
     say();
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(say);
     watch?.observe(el);
@@ -76,7 +77,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   useLayoutEffect(() => {
     if (known.current === hers) return;
     known.current = hers;
-    if (!hers && inside.current) bar.current?.querySelector<HTMLElement>('[aria-current], [data-next-place="novie"]')?.focus({ preventScroll: true });
+    if (!hers && inside.current) (bar.current?.querySelector<HTMLElement>('[aria-current]') ?? bar.current?.querySelector<HTMLElement>('[data-next-place="novie"]'))?.focus({ preventScroll: true });
   }, [hers]);
   if (!nav.bar) return null;
   if (places.length === 0) return <div ref={bar as never} className="nx-bar" data-next-bar="kept" data-sky-floor="" data-sky-glass="thick" aria-hidden="true" />;

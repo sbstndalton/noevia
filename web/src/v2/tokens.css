@@ -2836,7 +2836,6 @@ html[data-front="next"] {
   --nx-ease-pool: cubic-bezier(0.2, 0, 0.3, 1);
   --nx-dur-menu: 380ms;
   --nx-ease-menu: cubic-bezier(0.16, 1, 0.3, 1);
-  --nx-dur-veil: 260ms;
   --nx-ease-veil: ease-out;
   --nx-dur-fade: 200ms;
   --nx-dur-back: 250ms;
