@@ -60,7 +60,6 @@ export const EN_GB_SETTINGS = {
   "settings.dots.body": "Dots behind Novie’s talk show what she is doing.",
   "settings.dots.count": "Count the dots",
   "settings.dots.counted": "Fewest {fewest}, most {most}, in {frames} pictures since this page was opened.",
-  "settings.dots.asks": "And one yellow dot for her question.",
   "settings.dots.none": "Nothing drawn yet. Look at Novie’s page first, then come back.",
   "settings.type.soft": "Soft space",
   "settings.type.calm": "Calm",
