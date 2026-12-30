@@ -5,6 +5,8 @@
 // - her question: a small yellow star where there is room, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
 // - ten quick changes of the page, reduced motion, and "Count the dots": 2,400 and 2,400
 // - switched off, nothing of it is on the page and nothing of it is fetched
+// - switched on or off in Settings it comes and goes without a reload; without a canvas, with an error or without its file her page works as without it
+// - QA_DIST_MAIN=<build of main>: switched off, her page is the one of main, word for word and point for point
 //   npm run build && QA_SHOTS=<dir> node qa/v2-dots.cjs        QA_ENGINE=webkit for the engine of an iPhone        QA_REST_MS=60000
 'use strict';
 const crypto = require('node:crypto');
@@ -18,8 +20,9 @@ let passed = 0, failed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function stub() {
-  const port = takePort(), child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' }), base = `http://localhost:${port}`;
+const START = Date.now() - 5000;
+async function stub(dist = DIST) {
+  const port = takePort(), child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: dist, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' }), base = `http://localhost:${port}`;
   for (let i = 0; i < 150; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { base, stop: () => child.kill(), door: async (set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}) })).json() }; } catch { /* not up yet */ } await wait(100); }
   child.kill(); throw new Error('stub server did not start');
 }
@@ -67,7 +70,7 @@ const openKeyboard = (page, px) => page.evaluate((left) => {
 const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t = 0; t < most; t += 250) { const n = await page.evaluate(() => window.qa.pictures); same = n === last ? same + 1 : 0; last = n; if (same >= 4) return true; await wait(250); } return false; };
 
 const PHONE = { name: '393', w: 393, h: 852, phone: true }, SMALL = { name: '320-de', w: 320, h: 640, phone: true, locale: 'de-DE' }, COMPUTER = { name: '1440', w: 1440, h: 900 };
-const TALK = (de) => { const at = (m) => new Date(Date.now() - m * 60_000).toISOString(), m = (id, who, text, ago) => ({ message: id, at: at(ago), who, text, cut: false, pictures: 0 });
+const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOString(), m = (id, who, text, ago) => ({ message: id, at: at(ago), who, text, cut: false, pictures: 0 });
   return de ? [m('m1', 'him', 'Was brauche ich für den Balkon?', 95), m('m2', 'novie', 'Erde, zwei Töpfe und eine Gießkanne. Der Zitronenbaum möchte es hell, aber nicht mittags in der Sonne.', 94), m('m3', 'him', 'Und wie oft gieße ich ihn?', 6), m('m4', 'novie', 'Im Winter einmal die Woche. Steck den Finger in die Erde: Ist sie oben trocken, dann gießen. [Mehr dazu](https://example.org)', 5)]
     : [m('m1', 'him', 'What do I need for the balcony?', 95), m('m2', 'novie', 'Soil, two pots and a watering can. The lemon tree wants light, but no sun at noon.', 94), m('m3', 'him', 'And how often do I water it?', 6), m('m4', 'novie', 'Once a week in winter. Put a finger into the soil: when it is dry on top, water it. [More about that](https://example.org)', 5)]; };
 
@@ -76,17 +79,17 @@ const TALK = (de) => { const at = (m) => new Date(Date.now() - m * 60_000).toISO
   const launch = (args = []) => (WEBKIT ? pw.webkit.launch() : pw.chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), args }));
   const browser = await launch();
   /** Her page, open. `on` is the switch. */
-  const open = async (size, { on = true, scheme = 'dark', from = browser, reduced = false, look = {}, set = {} } = {}) => {
-    const server = await stub(); await server.door({ history: TALK(size.locale === 'de-DE'), byTap: true, ...set });
-    const ctx = await from.newContext({ viewport: { width: size.w, height: size.h }, deviceScaleFactor: 2, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!size.phone, reducedMotion: reduced ? 'reduce' : 'no-preference', locale: size.locale ?? 'en-GB' });
+  const open = async (size, { on = true, scheme = 'dark', from = browser, reduced = false, look = {}, set = {}, dist, before = async () => {} } = {}) => {
+    const server = await stub(dist); await server.door({ history: TALK(size.locale === 'de-DE'), byTap: true, ...set });
+    const ctx = await from.newContext({ viewport: { width: size.w, height: size.h }, deviceScaleFactor: size.dpr ?? 2, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!size.phone, reducedMotion: reduced ? 'reduce' : 'no-preference', locale: size.locale ?? 'en-GB' });
     await ctx.request.post(`${server.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     await ctx.request.put(`${server.base}/api/account/preferences`, { data: { locale: size.locale ?? 'en-GB' } }).catch(() => {});
     await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s.scheme)); localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: true, ...s.look })); if (s.on && localStorage.getItem('noevia.v2.movingBackground') === null) localStorage.setItem('noevia.v2.movingBackground', 'true'); } catch { /* none */ } Document.prototype.hasFocus = () => false; }, { scheme, on, look });
     await ctx.addInitScript(COUNT);
-    await unlock(ctx, server);
+    await unlock(ctx, server); await before(ctx);
     const page = await ctx.newPage(), wrong = [], fetched = []; page.on('pageerror', (e) => wrong.push(String(e))); page.on('request', (r) => fetched.push(new URL(r.url()).pathname));
     await page.goto(`${server.base}/ui-v2.html#/agents`); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20_000 });
-    if (on) await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 10_000 });
+    if (on === true) await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 10_000 });
     await wait(600);
     /** What her door says of her comes with the next look; coming back to the page is one. */
     const says = async (more) => { await server.door(more); await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')); }); };
@@ -223,6 +226,69 @@ const TALK = (de) => { const at = (m) => new Date(Date.now() - m * 60_000).toISO
     }
     check(shapes[0] === shapes[1], 'off: the rest of the page is the same with and without it', shapes.map((s) => s.length));
   };
+  /** Without a reload: this mark would be gone. */
+  const switching = async () => {
+    const it = await open(PHONE, { on: false }), { page } = it, there = () => page.locator('[data-moving-background]').count();
+    try {
+      await page.evaluate(() => { window.same = true; });
+      const flip = async () => { await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const s = page.locator('[data-testid="settings-moving-background"]'); await s.waitFor({ timeout: 15_000 }); await s.scrollIntoViewIfNeeded(); await s.tap(); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10_000 }); await page.locator('[data-novie-box]').waitFor({ timeout: 10_000 }); return Date.now(); };
+      const from = await flip(); await page.waitForFunction(() => document.querySelector('[data-dots="back"]')?.getClientRects().length, null, { timeout: 8000 }).catch(() => {}); const l = await it.look();
+      check(l?.drawn && l.inside > 500, `switch: on, and it is there, ${Date.now() - from} ms after her page`, l);
+      await flip(); check(await there() === 0, 'switch: off, and it is gone at once'); await wait(1500); check(await there() === 0, 'switch: and stays away');
+      await flip(); await wait(1500); check((await it.look())?.inside > 500, 'switch: on a second time'); check(await page.evaluate(() => window.same === true), 'switch: all without a reload'); check(!it.wrong.length, 'switch: no errors', it.wrong);
+    } finally { await it.end(); }
+  };
+  const inARow = async () => {
+    const it = await open(PHONE), { page } = it;
+    try {
+      await page.evaluate(() => { const e = document.querySelector('[data-moving-background]'); window.row = [[e.dataset.movingBackground, performance.now()]]; new MutationObserver(() => window.row.push([e.dataset.movingBackground, performance.now()])).observe(e, { attributes: true, attributeFilter: ['data-moving-background'] }); });
+      const says = new Set(), row = () => page.evaluate(() => window.row);
+      await it.say('#tool #steps #badstep #slow'); let unknown = false;
+      for (let i = 0; i < 150; i += 1) { const w = await page.locator('[data-novie-now]').innerText().catch(() => ''); if (w) says.add(w.replace(/ · .*/, '')); const r = await row(); if (r.some((x) => x[0] === 'look') && r.at(-1)[0] === 'rest') { unknown = true; break; } await wait(150); }
+      await wait(2000); const r = await row(), names = r.map((x) => x[0]), least = Math.min(...r.slice(1).map((x, i) => x[1] - r[i][1]).slice(1));
+      check(names.join().startsWith('rest,read,look') && unknown && names.at(-1) === 'rest', `steps: memory, searching, and one nobody knows: ${names.join(', ')}`, [...says]); check(names.every((n) => ['rest', 'read', 'look'].includes(n)), 'steps: none that she didn\'t take', names);
+      check(least >= 1150, `steps: each is there for ${Math.round(least)} ms at least`); check(!(await it.look()).works, 'steps: the unknown one stands still'); check(!it.wrong.length, 'steps: no errors', it.wrong);
+    } finally { await it.end(); }
+  };
+  // Whatever breaks, he can talk with her, and her question can be answered.
+  const breaks = (what, before) => async () => {
+    const it = await open(PHONE, { on: 'broken', before }), { page } = it;
+    try {
+      await wait(2500); check(await page.locator('[data-moving-background], [data-dots]').count() === 0, `breaks: ${what}: nothing of it is left on the page, no empty box either`);
+      await it.say('Hello'); await page.waitForFunction(() => document.querySelectorAll('[data-novie-said]').length > 2, null, { timeout: 15_000 }).then(() => check(true, `breaks: ${what}: she answers`), () => check(false, `breaks: ${what}: she answers`));
+      await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(900); const r = await page.evaluate(REACH); check(r.every((x) => x[1] === 'in reach'), `breaks: ${what}: Allow and Deny are in reach`, r);
+      await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 }); check(true, `breaks: ${what}: and answered`); await it.shot(`broken-${what.replace(/\W+/g, '-')}`);
+    } finally { await it.end(); }
+  };
+  // An iPhone, 390 by 844 with three points to each: the keyboard, back from the background, the picture and Allow.
+  const iphone = async () => {
+    const it = await open({ name: '390-iphone', w: 390, h: 844, phone: true, dpr: 3 }), { page } = it;
+    try {
+      await wait(1500); let l = await it.look(); check(l.drawn && l.inside > 500 && !l.words.length, 'iphone: the sun', l); await it.shot('sun');
+      const sharp = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); return [c.width / c.getBoundingClientRect().width, devicePixelRatio]; }); console.log(`     iphone: ${sharp[0]} points drawn for the ${sharp[1]} of the screen`);
+      await it.says(doing('reading')); await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(2000); await it.shot('book');
+      const turn = (away) => page.evaluate((h) => { for (const [k, v] of [['hidden', h], ['visibilityState', h ? 'hidden' : 'visible']]) Object.defineProperty(document, k, { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, away);
+      await turn(true); await wait(500); await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); c.getContext('2d').save(); c.getContext('2d').setTransform(1, 0, 0, 1, 0, 0); c.getContext('2d').fillStyle = 'black'; c.getContext('2d').globalCompositeOperation = 'copy'; c.getContext('2d').fillRect(0, 0, 0, 0); c.getContext('2d').restore(); }); await wait(500);
+      await turn(false); await wait(800); l = await it.look(); check(l.drawn && l.inside > 500, 'iphone: back from the background it is there again', l);
+      await it.says(doing(null)); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(2500); l = await it.look(); check(l.height >= 112 && l.yellow > 4, 'iphone: picture and question together, with the star', l); let r = await page.evaluate(REACH); check(r.every((x) => x[1] === 'in reach'), 'iphone: Allow and Deny are in reach', r); await it.shot('question');
+      await page.locator('[data-novie-box]').focus().catch(() => {}); await openKeyboard(page, 508); await wait(900); r = await page.evaluate(REACH); check(r.every((x) => x[1] === 'in reach'), 'iphone: and with the keyboard open', r); await it.shot('keyboard'); await openKeyboard(page, 0); await wait(600);
+      await page.locator('[data-novie-allow]').tap(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 }); check(await page.locator('[data-novie-answered="once"]').waitFor({ timeout: 10_000 }).then(() => true, () => false), 'iphone: allowed with one tap'); check(!it.wrong.length, 'iphone: no errors', it.wrong);
+    } finally { await it.end(); }
+  };
+  /** Off, beside the build of main: the same words and boxes, the same points in the picture, and no file that main hasn't but the one with the switch. */
+  const likeMain = (size, scheme) => async () => {
+    const seen = [], at = `main/${size.name}/${scheme}`;
+    for (const dist of [process.env.QA_DIST_MAIN, DIST]) {
+      const it = await open(size, { on: false, scheme, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/\d+:\d\d/g, ''));
+      try {
+        await page.addStyleTag({ content: '*{caret-color:transparent!important;animation:none!important;transition:none!important}' }).catch(() => {}); await wait(1200); const one = { quiet: await html(), points: await page.screenshot(), files: [...new Set(it.fetched.filter((f) => /v2-assets.*\.(js|css)$/.test(f)).map((f) => path.basename(f).replace(/-[\w-]{8}\.(js|css)$/, '.$1')))].sort() };
+        fs.writeFileSync(path.join(OUT, `like-${size.name}-${scheme}-${seen.length ? 'off' : 'main'}.png`), one.points);
+        await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1800); one.asks = await html(); one.reach = JSON.stringify(await page.evaluate(REACH)); seen.push(one);
+      } finally { await it.end(); }
+    }
+    const [m, o] = seen; for (const k of ['quiet', 'asks', 'reach']) check(m[k] === o[k], `${at}: switched off, ${k === 'reach' ? 'Allow and Deny stand where they stand in main' : `her page is the one of main (${k})`}`, k === 'reach' ? [m[k], o[k]] : [m[k].length, o[k].length]);
+    check(m.points.equals(o.points), `${at}: point for point`); const more = o.files.filter((f) => !m.files.includes(f)); check(!more.some((f) => /dots|engine|pictures|moving-background/i.test(f) && !/^moving-background\.js$/.test(f)), `${at}: files that main doesn't fetch: ${more.join(', ') || 'none'}`, more);
+  };
   const themes = (scheme, black) => async () => {
     const it = await open(PHONE, { scheme, look: { trueBlack: black } }), { page } = it;
     try {
@@ -233,12 +299,17 @@ const TALK = (de) => { const at = (m) => new Date(Date.now() - m * 60_000).toISO
     } finally { await it.end(); }
   };
 
+  const BROKEN = () => [
+    breaks('no canvas', (ctx) => ctx.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; })),
+    breaks('an error while it draws', (ctx) => ctx.addInitScript(() => { CanvasRenderingContext2D.prototype.drawImage = () => { throw new Error('made up'); }; })),
+    breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
+  ];
   const jobs = WEBKIT
-    ? [pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off]
+    ? [pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, iphone, ...BROKEN()]
     : [pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(PHONE), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
-      hidden, counting(false), counting(true), off, themes('dark', true), themes('dark', false), themes('light', false)];
+      hidden, counting(false), counting(true), off, switching, inARow, iphone, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
   const left = jobs.entries();
   await Promise.all(Array.from({ length: Number(process.env.QA_AT_ONCE || 4) }, async () => { for (const [i, job] of left) await job().catch((e) => check(false, `job ${i}: ${String(e).split('\n')[0]}`)); }));
   await browser.close();

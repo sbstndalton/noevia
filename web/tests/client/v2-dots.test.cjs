@@ -189,9 +189,15 @@ test('the picture gives its room away before the words need it: first a strip, t
   for (let free = 0; free < 900; free += 7) for (let ask = 0; ask < 700; ask += 50) { const got = h({ free, ask }); assert.ok(!got || (free - got >= 192 && (!ask || free - got >= ask + 48))); }
 });
 
+test('a picture that can\'t be drawn ends the dots, once, and nothing else', () => {
+  const { e, run } = start(); const told = []; e.broken = (x) => told.push(String(x)); e.working = true; e.show('read'); run(200);
+  e.pen.drawImage = () => { throw new Error('no memory'); }; run(1000);
+  assert.deepEqual(told, ['Error: no memory']); assert.equal(made.raf, null); e.go(); assert.equal(made.raf, null);
+});
+
 test('switched off, nothing of it is loaded: her page and Settings know only the switch and the count', () => {
   const chat = read('surfaces/NovieChat.tsx');
-  assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <Suspense fallback=\{null\}><NovieDots /);
+  assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <OnlyForTheEye><Suspense fallback=\{null\}><NovieDots /);
   const files = (dir) => fs.readdirSync(path.join(V2, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust)|moving-background'|\/NovieDots')/.test(read(f))).sort();
   assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);

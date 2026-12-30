@@ -59,6 +59,8 @@ export class NoeviaDots {
   /** She is at something: only then does a picture move. */
   working = false;
   reduced: boolean;
+  /** Told once when a picture could not be drawn; nothing is drawn after that. */
+  broken: (error: unknown) => void = () => undefined;
   readonly stats: Counted;
 
   /** back: canvas behind the page. front: canvas over it, only for a light in flight. seatOf(id): the element in the open page where the mark of that light sits. */
@@ -94,8 +96,8 @@ export class NoeviaDots {
     this.started = true; this.away = false;
     this.aim();
     if (first) this.jump(); else this.leave(0);
-    if (emptied && !document.hidden) this.draw(); // another size empties a canvas: not one picture without the dots
     this.wake();
+    if (emptied && !document.hidden) this.safely(() => this.draw()); // another size empties a canvas: not one picture without the dots
   }
   /** There is no room for the picture, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.last = 0; this.waves = []; for (const k of this.tasks) k.flying = false; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
@@ -225,7 +227,9 @@ export class NoeviaDots {
   private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
-  private frame = (now: number): void => {
+  private frame = (now: number): void => this.safely(() => this.next(now));
+  private safely(draws: () => void): void { try { draws(); } catch (error) { this.leaveOff(); this.broken(error); } }
+  private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = this.hurry <= 0 && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && this.working && SCENES[this.scene].live, live = active || (!this.reduced && this.tasks.length > 0);
@@ -237,7 +241,7 @@ export class NoeviaDots {
     if (live || this.tasks.some((k) => !k.seated && k.seat)) this.aim();
     const busy = this.move(dt); this.sit(); this.draw();
     if (live || busy || this.waves.length || this.fade < 1) this.wake(); else this.last = 0;
-  };
+  }
   private move(dt: number): boolean {
     let busy = false;
     for (let i = 0; i < COUNT; i++) {

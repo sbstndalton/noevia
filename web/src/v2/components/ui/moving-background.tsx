@@ -1,6 +1,6 @@
 // The picture of dots behind a page. It has a box of its own, where no word ever stands; around it lies quiet dust, behind everything. For the eye only: what it shows is always
 // said in words as well. The dots are made once for the life of the page and are the same ones wherever it is opened.
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { usePrefersReducedMotion } from '../../lib/motion';
 import { normalizeColor } from '../../shell/theme';
 import { counted } from '../../lib/dots/count';
@@ -32,6 +32,9 @@ export interface MovingBackgroundRef { box: HTMLDivElement | null; /** The page 
 export function MovingBackground({ picture, works, asks, foot, ref }: { picture: SceneName; works: boolean; asks: string | null; foot: string; ref: Ref<MovingBackgroundRef> }) {
   const box = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef('');
   const reduced = usePrefersReducedMotion();
+  // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
+  const [broken, setBroken] = useState<{ error: unknown } | null>(null);
+  if (broken) throw broken.error;
   const size = () => {
     const el = box.current, ground = el?.parentElement, host = all.current;
     if (!el || !ground || !host || !made) return;
@@ -49,7 +52,9 @@ export function MovingBackground({ picture, works, asks, foot, ref }: { picture:
   useImperativeHandle(ref, () => ({ box: box.current, size }));
   useEffect(() => {
     const it = theDots(), host = all.current;
-    if (!it || !host) return undefined;
+    if (!host) return undefined;
+    if (!it) { setBroken({ error: new Error('no canvas') }); return undefined; }
+    it.dots.broken = (error) => { made = null; setBroken({ error }); };
     host.append(it.back, it.front);
     let last = '';
     const paint = () => {
