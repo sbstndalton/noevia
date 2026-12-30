@@ -378,6 +378,13 @@ test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, 
   });
 });
 
+test('what she is doing stands at her own places only: nowhere does it read as if she were in Settings or in a channel', async () => {
+  for (const [hash, hers] of [['#/agents', true], ['#/agents/our-tasks', true], ['#/agents/more/made', true], ['#/settings', false], ['#/agents/channels/ops', false], ['#/agents/more/earlier', false], ['#/agents/more/search', false], ['#/agents/more/code', false], ['#/chat', false]]) await app({ hash, flags: { ...BOTH } }, async (d) => {
+    await d.settle(300); assert.ok(d.q('main .nx-word'), hash);
+    const said = d.qa('main [data-next-her]').map((e) => e.dataset.nextHer).filter((id) => id.startsWith('next.')); assert.equal(said.length, hers ? 1 : 0, `${hash}: ${said}`);
+  });
+});
+
 test('the lights of her tasks are kept for every page, without a question to her door, and only in the next front end', async () => {
   for (const [next, hash, flags, kept] of [[true, '#/code', BOTH, true], [true, '#/chat', { ...BOTH, novieTab: false, agents: false }, false], [false, '#/code', BOTH, false]]) await app({ next, hash, flags, open: false }, async (d) => {
     await d.settle(400);
