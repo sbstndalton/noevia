@@ -31,7 +31,7 @@
 //   radius-token   a border-radius (or a corner longhand) that does not come from the shape tokens
 //                  (#529), so one family's corners drift apart. Each corner value must be
 //                  var(--radius-*) with no literal fallback, a calc()/max()/min()/clamp() built on
-//                  a --radius-* token (a concentric inset), or one of RADIUS_ALLOW: 0 (square),
+//                  a --radius-* token (a concentric inset; --nx-radius-* is the next front end's, in tokens.css too), or one of RADIUS_ALLOW: 0 (square),
 //                  50% (circle), 999px (pill; prefer var(--radius-pill)) and inherit.
 //                  tokens.css defines the tokens and is exempt.
 // Silence a deliberate case on the line itself or the line above:  /* design-lint: allow <rule> — reason */
@@ -67,8 +67,8 @@ function untokenizedRadii(value) {
   }
   if (current) parts.push(current);
   return parts.filter((part) => !(RADIUS_ALLOW.has(part)
-    || /^var\(\s*--radius-[\w-]+\s*\)$/.test(part)
-    || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--radius-[\w-]+\s*,/.test(part))));
+    || /^var\(\s*--(?:nx-)?radius-[\w-]+\s*\)$/.test(part)
+    || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--(?:nx-)?radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--(?:nx-)?radius-[\w-]+\s*,/.test(part))));
 }
 
 /** Why a size of letters doesn't grow with the browser's text size, or null. From the inside out, a function with a part in rem, em, % or a token counts as growing; one that
