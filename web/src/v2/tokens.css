@@ -2484,7 +2484,9 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   :root:root:root:root:root:root[data-transparency="tinted"] :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: var(--see); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   :root:root:root:root:root:root[data-transparency="tinted"] .nv-glass { background-color: var(--glass-base); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   :root:root:root:root:root:root[data-transparency="tinted"] :is(.feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"]) { background-color: var(--surface); background-image: none; box-shadow: none; }
-  :root:root:root:root:root:root[data-transparency="tinted"] :is(.msg-u, .code-said > div) { background-color: var(--tint-bubble); background-image: none; box-shadow: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.msg-u, .code-said > div) { background-color: var(--bubble); background-image: none; box-shadow: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"][data-custom] :is(.msg-u, .code-said > div) { background-color: var(--elevated); }
+  :root:root:root:root:root:root[data-transparency="tinted"][data-custom][data-theme="light"] :is(.msg-u, .code-said > div) { background-color: var(--surface); }
   :root:root:root:root:root:root[data-transparency="tinted"] :is(.btn, .chip-btn) { background-color: var(--field); background-image: none; box-shadow: none; }
 }
 @media (forced-colors: active) {
