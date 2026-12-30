@@ -43,7 +43,8 @@ export function resolveSkyTasks(want: SkyPicture, tasks: readonly TaskItem[] | u
 /** The parts of a page that he sees now. A page's own scroller can stand inside the frame's, and a list beside a task be put away: it is the scroller round the room for the picture, else the innermost. */
 export function skyParts(el: HTMLElement): { scroll: HTMLElement | null; stage: HTMLElement | null; floor: HTMLElement | null } {
   const seen = (name: string) => [...el.querySelectorAll<HTMLElement>(`[data-sky-${name}]`)].filter((e) => e.getClientRects().length > 0);
-  const stage = seen('stage')[0] ?? null;
+  // Her screen (data-sky-cover) stands in the place of a page's room for the picture.
+  const stage = seen('stage')[0] ?? seen('cover')[0] ?? null;
   return { stage, scroll: stage?.closest<HTMLElement>('[data-sky-scroll]') ?? seen('scroll').at(-1) ?? null, floor: seen('floor')[0] ?? null };
 }
 
@@ -120,7 +121,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['data-sky-scroll', 'data-sky-stage', 'data-sky-floor'],
+    attributeFilter: ['data-sky-scroll', 'data-sky-stage', 'data-sky-cover', 'data-sky-floor'],
   });
 
   const scrolls = (e: Event) => {
@@ -193,7 +194,11 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const edge = scroll ? scroll.getBoundingClientRect().top - g.y : 0;
     const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
-    if (stageEl) {
+    if (stageEl?.hasAttribute('data-sky-cover')) {
+      // Her screen stands where the picture would: the picture keeps behind it, so only the stars are seen. None with large letters, as on every page.
+      const at = stageEl.getBoundingClientRect();
+      it.current?.place({ x: at.left - g.x, width: at.width, top: at.top - g.y, height: skyH ? at.height : 0, floor, edge });
+    } else if (stageEl) {
       // From the top of what scrolls, as on his page; the room only says where the words begin.
       const sr = stageEl.getBoundingClientRect();
       const top = Math.max(0, scroll ? edge : sr.top - g.y);

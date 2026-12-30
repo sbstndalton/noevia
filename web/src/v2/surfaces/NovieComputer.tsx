@@ -158,7 +158,7 @@ export function NovieComputer({ tools, handTools, framed = false, back = '' }: {
         )}
         {!framed && <HeaderEnd />}
       </header>
-      <div ref={room} className="her-screen-room" style={shape} data-own-swipe="">
+      <div ref={room} className="her-screen-room" data-sky-cover={framed ? '' : undefined} style={shape} data-own-swipe="">
         <div className="her-screen-frame" style={frame} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
           // The picture takes every key, Tab too. This is the way out for somebody without a mouse.
           onKeyDownCapture={(e) => { if (mine && e.shiftKey && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); main.current?.focus(); } }}>

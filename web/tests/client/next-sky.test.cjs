@@ -687,6 +687,7 @@ test('a page can have a scroller of its own inside the frame\'s, and a list put 
   assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner, away], stage: [roomAway] })).scroll, inner, 'what is put away counts for nothing');
   assert.equal(skyBehind.skyParts(page({ scroll: [outer], stage: [box(true, outer)] })).scroll, outer);
   assert.deepEqual(skyBehind.skyParts(page({})), { scroll: null, stage: null, floor: null });
+  const screen = box(true); assert.equal(skyBehind.skyParts(page({ cover: [screen] })).stage, screen, 'her screen stands where the picture would'); assert.equal(skyBehind.skyParts(page({ stage: [room], cover: [screen] })).stage, room);
 });
 
 test('a menu at the left and a list at the right of the picture don\'t make it step back; words over it do', () => {
