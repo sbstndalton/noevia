@@ -29,6 +29,7 @@ export const MOTION = {
   finger: 58, // px around a finger in which dots make way
   rests: 1500, // ms after which a finger that doesn't move is none
   calmFps: 30, // while only the picture moves
+  gentle: 0.3, // how fast a picture moves that is only to be there, and as seldom drawn as the sky
   slow: 24, // fewer than this for four seconds, and the dots are drawn less finely
   skyFps: 15, // while only the sky does
   skyPace: 0.45, // and how fast it turns then
@@ -43,6 +44,8 @@ const FITS = { above: 0.95, below: 1.19, line: 28 };
 /** Flat colours of the page. `flow`: twelve steps from the ink to the yellow, so that a wave has no edge. `dust` is for dots right behind words; null: no colour leaves the words readable, and there is none behind them (and the count says so). */
 export interface Colours { ink: string; accent?: string; dust: string | null; yellow: string; flow: readonly string[]; green?: string; greenFlow?: readonly string[] }
 export interface Rect { x: number; y: number; w: number; h: number }
+/** A frosted glass box on the page. Dots behind it draw soft instead of grey. */
+export interface GlassBox { x: number; y: number; w: number; h: number; thick?: boolean }
 /** `flow`: a colour runs out through the dots. Without it, a ring that only moves them a little. */
 interface Wave { x: number; y: number; t: number; flow: boolean; hue?: 2 | 3; speed?: number; band?: number; life?: number; done?: boolean }
 
@@ -69,6 +72,9 @@ export class NoeviaDots {
   /** His finger on the background, in px of the canvas, with how fast it goes. */
   private finger: { x: number; y: number; vx: number; vy: number; at: number; gone: boolean } | null = null;
   private waves: Wave[] = [];
+  private lens: readonly GlassBox[] = [];
+  private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
+  private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private stamps: { ink: HTMLCanvasElement; accent: HTMLCanvasElement; yellow: HTMLCanvasElement; green: HTMLCanvasElement; flow: HTMLCanvasElement[]; greenFlow: HTMLCanvasElement[] } | null = null;
   private picture: Picture = PICTURES.rest;
   private stage: Rect = { x: 0, y: 0, w: 1, h: 1 };
@@ -79,8 +85,8 @@ export class NoeviaDots {
   private hurry = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
-  /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second with three gets two, once and for as long as the page is open. */
-  private points = 3; private span = 0; private shown = 0;
+  /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second drops softness, then points, then sky pace, once each. */
+  private points = 3; private span = 0; private shown = 0; private softOff = false; private skySlow = false;
   private dust: string | null = null; private started = false; private known = false; private away = false; private leftAt = -Infinity;
   private o: Dot = { u: 0, v: 0, s: 1.75, a: 1 };
   private readonly pen: CanvasRenderingContext2D;
@@ -93,6 +99,12 @@ export class NoeviaDots {
   working = false;
   /** True when nobody can tell the current state: nothing moves, not even orbiting moons or drifting dust. */
   still = false;
+  /** The picture hardly moves: she writes. A device too slow even for that shows it still. */
+  gentle = false; private tired = false;
+  /** True on the next face: uses the concept geometry and 30 fps sky (falling back to 15 fps on slow devices). */
+  concept = false;
+  /** Halo strength round merged task/question light heads (0 = off). */
+  glow = 0;
   reduced: boolean;
   /** Told once when a picture could not be drawn; nothing is drawn after that. */
   broken: (error: unknown) => void = () => undefined;
@@ -114,9 +126,27 @@ export class NoeviaDots {
       return c;
     };
     const ink = stamp(colours.ink), flow = colours.flow.map(stamp);
-    this.stamps = { ink, accent: colours.accent ? stamp(colours.accent) : ink, yellow: stamp(colours.yellow), green: colours.green ? stamp(colours.green) : ink, flow, greenFlow: colours.greenFlow?.length ? colours.greenFlow.map(stamp) : flow };
+    const green = colours.green ? colours.green : null;
+    const soft = (col: string | null | undefined, stops: readonly [number, number][]): HTMLCanvasElement | null => {
+      if (!col || !/^#[0-9a-fA-F]{6}$/.test(col)) return null;
+      const c = document.createElement('canvas'); c.width = c.height = 48;
+      const p = c.getContext('2d')!; if (!p.createRadialGradient) return null;
+      const g = p.createRadialGradient(24, 24, 0, 24, 24, 24);
+      for (const [at, a] of stops) g.addColorStop(at, col + Math.round(a * 255).toString(16).padStart(2, '0'));
+      p.fillStyle = g; p.fillRect(0, 0, 48, 48); return c;
+    };
+    const palette = [colours.ink, colours.accent ?? colours.ink, colours.yellow, green];
+    this.frost = palette.map((col) => soft(col, [[0, 1], [0.35, 0.72], [0.7, 0.2], [1, 0]]));
+    this.halo = palette.map((col) => soft(col, [[0, 0.5], [0.25, 0.24], [0.6, 0.06], [1, 0]]));
+    this.stamps = { ink, accent: colours.accent ? stamp(colours.accent) : ink, yellow: stamp(colours.yellow), green: green ? stamp(green) : ink, flow, greenFlow: colours.greenFlow?.length ? colours.greenFlow.map(stamp) : flow };
     this.dust = colours.dust;
     this.wake();
+  }
+
+  /** Frosted glass boxes on the page: dots inside them (5 px inset) draw soft instead of grey. */
+  through(list: readonly GlassBox[]): void {
+    if (list.length === this.lens.length && list.every((b, i) => { const p = this.lens[i]!; return p.x === b.x && p.y === b.y && p.w === b.w && p.h === b.h && !!p.thick === !!b.thick; })) return;
+    this.lens = list; this.wake();
   }
 
   /** The page's size, the part of it the picture lies in, and where the message box begins (no dot goes behind it). */
@@ -125,8 +155,12 @@ export class NoeviaDots {
     const returning = this.away && performance.now() - this.leftAt < 1500;
     const jumped = first || (this.away && !returning);
     this.W = w; this.H = h; this.stage = stage; this.floor = floor;
-    const tall = Math.max(20, stage.h - FITS.line - 6), whole = FITS.above + FITS.below;
-    this.R = Math.min(tall / whole, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + FITS.above * this.R + (tall - whole * this.R) / 2;
+    if (this.concept) {
+      this.R = Math.min(stage.h * 0.4, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + stage.h * 0.42;
+    } else {
+      const tall = Math.max(20, stage.h - FITS.line - 6), whole = FITS.above + FITS.below;
+      this.R = Math.min(tall / whole, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + FITS.above * this.R + (tall - whole * this.R) / 2;
+    }
     const d = this.dpr = Math.min(this.points, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
     this.started = true; this.away = false;
@@ -142,7 +176,7 @@ export class NoeviaDots {
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.known = false; this.tasksKnown = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
-  private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w; return s.y + s.h - FITS.line - l[0] * hill((k - l[1]) / l[2]); }
+  private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
   /** Where dot k of a picture is now. */
   private spot(p: Picture, k: number): Dot { const o = this.o, d = p.dots[k]; o.u = d.u; o.v = d.v; o.s = d.s; o.a = d.a; o.c = d.c; p.move?.(k, this.clock, o); return o; }
 
@@ -182,6 +216,8 @@ export class NoeviaDots {
     this.tx[i] = (below ? h[0] * this.W : s.x + h[0] * s.w) + dx;
     this.ty[i] = (below ? s.y + s.h + (h[1] - 1) * Math.max(0, this.floor - s.y - s.h - 6) : s.y * 0.3 + h[1] * (s.y * 0.7 + s.h)) + dy;
     this.ta[i] = Math.max(MOTION.dim, below ? h[2] * 0.62 : h[2]); this.ts[i] = h[3];
+    // Not only in `aim`: dust that has just been given back stands here before that is asked again, and one that wants to go off the page would never arrive.
+    this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3);
   }
   private jump(): void { for (let i = 0; i < COUNT; i++) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
 
@@ -370,17 +406,18 @@ export class NoeviaDots {
   private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
-    if (this.still) { this.words.look(); this.follow(0); this.draw(); this.last = this.hurry = 0; return; }
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
-    const active = !this.reduced && this.working && !!this.picture.move, live = active || (!this.reduced && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
-    if (calm && this.last && gap < 1000 / (live && !active ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
+    const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), live = active || (!this.reduced && !this.still && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
+    const skyTarget = this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
+    if (calm && this.last && gap < 1000 / (live && (!active || this.gentle) ? skyTarget : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    if (active) { this.clock += dt; this.pace(gap); }
+    if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
+    else if (this.concept && live && !this.skySlow) { this.pace(gap); }
     this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
-    else if (this.waits || this.taskList.length) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
+    else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
     if (live || busy || this.waves.length || this.going.length || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
   }
@@ -388,7 +425,17 @@ export class NoeviaDots {
     if (gap > 1000) return; // it was away
     this.span += gap; this.shown += 1;
     if (this.span < 4000) return;
-    if (this.points > 2 && this.shown / (this.span / 1000) < MOTION.slow) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
+    const held = this.shown / (this.span / 1000);
+    if (this.gentle) { if (held < MOTION.skyFps * 0.7) this.tired = true; }
+    else if (held < MOTION.slow) {
+      if (this.concept) {
+        if (!this.softOff) this.softOff = true;
+        else if (this.points > 2) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
+        else if (!this.skySlow) this.skySlow = true;
+      } else if (this.points > 2) {
+        this.points = 2; this.place(this.W, this.H, this.stage, this.floor);
+      }
+    }
     this.span = this.shown = 0;
   }
   /** Follows the place where the words begin. */
@@ -461,14 +508,27 @@ export class NoeviaDots {
       x = clamp(x, 2, this.W - 2); y = clamp(y, 2, this.H - 2); a = Math.min(1, a) * this.fade;
       if (!leaving) a = Math.max(MOTION.dim, a);
       if (!(x >= 0 && y >= 0 && x <= this.W && y <= this.H)) st.outside++;
-      if (words.behind(x, y)) {
+      const m = !this.softOff && !mine && this.lens.length ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
+      const baseIndex = i < PICTURE && this.picColour[i] === 1 ? 1 : 0;
+      const frostStamp = m ? this.frost[tint > 0.4 ? hue : baseIndex] : null;
+      if (m && frostStamp) {
+        const z = m.thick ? 20 : 9;
+        pen.globalAlpha = Math.min(1, m.thick ? a * 2 : a * 0.95);
+        pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
+      } else if (words.behind(x, y)) {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) { pen.globalAlpha = a; pen.fillStyle = dust; pen.fillRect(x - s / 2, y - s / 2, s, s); } else quiet.push(x, y, s);
       } else {
+        const hi = this.dotColour[i];
+        if (!this.softOff && this.glow > 0 && mine && (hi === 2 || hi === 3) && this.s[i] > 3.85 && this.halo[hi]) {
+          const z = 46 + 22 * this.glow;
+          pen.globalAlpha = Math.min(1, a * 0.5 * this.glow);
+          pen.drawImage(this.halo[hi]!, x - z / 2, y - z / 2, z, z);
+        }
         const ramp = hue === 3 ? stamps.greenFlow : stamps.flow;
-        const own = this.dotColour[i] === 2 ? stamps.yellow : this.dotColour[i] === 3 ? stamps.green : stamps.ink;
-        const base = i < PICTURE && this.picColour[i] === 1 ? stamps.accent : stamps.ink;
+        const own = hi === 2 ? stamps.yellow : hi === 3 ? stamps.green : stamps.ink;
+        const base = baseIndex === 1 ? stamps.accent : stamps.ink;
         pen.globalAlpha = a; pen.drawImage(mine ? own : tint > 0.04 ? ramp[Math.min(ramp.length - 1, Math.floor(Math.pow(tint, 0.7) * ramp.length))]! : base, x - s / 2, y - s / 2, s, s);
       }
       drawn++; if (!leaving && a < st.faintest) st.faintest = a;
@@ -481,6 +541,8 @@ export class NoeviaDots {
     }
     st.frames++; st.min = Math.min(st.min, drawn); st.max = Math.max(st.max, drawn);
   }
+  /** Current picture geometry so the glow canvas sits on the exact center and radius of the picture. */
+  geometry(): { W: number; H: number; cx: number; cy: number; R: number } { return { W: this.W, H: this.H, cx: this.cx, cy: this.cy, R: this.R }; }
   /** Counted while drawing, not assumed. pass = the picture had all its dots in every drawing since the page opened, and none was off the page. */
   check(): Counted & { pass: boolean } { const s = this.stats; return { ...s, pass: s.min === COUNT && s.max === COUNT && s.outside === 0 }; }
 }

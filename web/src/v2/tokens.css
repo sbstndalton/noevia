@@ -2072,6 +2072,12 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 [data-moving-background] > div, [data-dots] { position: absolute; top: 0; left: 0; pointer-events: none; }
 [data-dots] { z-index: -1; }
 [data-dots-top] > .nt-scroll > .nt-col { padding-top: var(--dots-top); }
+/* The picture's room, only where dots are (`data-sky-on`, next/SkyBehind.tsx): as far down as the page's words are to begin (--start, frame.css; a page may have its own), less what stands above it in what scrolls. */
+[data-sky-stage] { height: 0; }
+[data-sky-on] [data-sky-stage] { height: max(0px, calc(var(--start, var(--sky-h, 0px)) - var(--sky-above, 0px))); }
+[data-sky-ground] { position: relative; isolation: isolate; }
+[data-sky-canvas] { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+[data-sky-canvas] > canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
 /* Over a picture an edge would show: the talk begins right under the lines of the header (nothing is kept free for a step that isn't there) and fades over one line. While her question
    stands an empty strip lies over the fade, so that what stands in it doesn't count as seen (components/use-seen.ts: something is drawn over it). */
 [data-dots-on]:not([data-asks]) > .nt-sky { min-height: 0; }

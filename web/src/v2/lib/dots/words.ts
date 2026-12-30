@@ -48,7 +48,7 @@ export class Words {
 }
 
 /** What has a ground of its own covers the dots anyway; it counts so that the dot of her question is never under it. */
-const SOLID = '[data-novie-ask], .msg-u, .nt-told, .nt-new-key > *, .nt-made > li, .nt-thing-card, .nt-picture, .nt-queue li, .nt-below button';
+const SOLID = '[data-novie-ask], [data-sky-solid], .msg-u, .nt-told, .nt-new-key > *, .nt-made > li, .nt-thing-card, .nt-picture, .nt-queue li, .nt-below button';
 function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom: number) => boolean): Box[] {
   const out: Box[] = [], add = (r: DOMRect) => { if (r.width > 2 && r.height > 2 && seen(r.top, r.bottom)) out.push([Math.round(r.left - x), Math.round(r.top - y), Math.round(r.right - x), Math.round(r.bottom - y)]); };
   const range = document.createRange(), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -57,10 +57,19 @@ function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom
   if (root.matches(SOLID)) add(root.getBoundingClientRect());
   return out;
 }
-/** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. */
-export function measure(words: Words, page: Element, talk: Element, x: number, y: number): boolean {
+/** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. When `root` differs from `page`, siblings of each element from `page` up to `root` count as still words too. */
+export function measure(words: Words, page: Element, talk: Element, x: number, y: number, root?: Element): boolean {
   const v = talk.getBoundingClientRect(), near = (top: number, bottom: number) => bottom > v.top - v.height && top < v.bottom + v.height, still: Box[] = [], moves: Box[] = [];
   for (const e of page.children) if (e !== talk && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
+  if (root && root !== page) {
+    let cur: Element | null = page;
+    while (cur && cur !== root) {
+      const parent: Element | null = cur.parentElement;
+      if (!parent) break;
+      for (const e of parent.children) if (e !== cur && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
+      cur = parent;
+    }
+  }
   for (const e of talk.firstElementChild?.children ?? []) { const r = e.getBoundingClientRect(); if (r.height && near(r.top, r.bottom)) moves.push(...boxesIn(e, x, y - talk.scrollTop, near)); }
   return words.set(still, moves, { top: Math.round(v.top - y), bottom: Math.round(v.bottom - y) });
 }
