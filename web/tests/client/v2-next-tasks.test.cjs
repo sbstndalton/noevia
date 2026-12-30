@@ -80,10 +80,10 @@ test('on a schedule: said whose they are; pause, resume, remove only after a sec
   await withDom(server, answers('broken'), async (d) => { const m = madeUp(), tab = await show(d, m); assert.match(d.q('[data-schedules-lost]').textContent, /can’t be loaded/); tab.close(); });
 });
 
-test('the lights: white only for one she has begun, checking keeps what it had, "completed" only by his press, and nobody knows is no empty list', async () => {
+test('the lights: white only for one she has begun, none for one that is checked or that only a helper is at, "completed" only by his press, and nobody knows is no empty list', async () => {
   await withDom(server, {}, async (d) => {
     const { taskLights } = await d.ssr('/src/v2/next/tasks/lights.ts'), row = (task, state) => ({ task, state });
     assert.deepEqual(taskLights([row('a', 'working'), row('b', 'needs_you'), row('c', 'ready'), row('d', 'waiting'), row('e', 'failed'), row('f', 'unclear'), row('g', 'unknown'), row('h', 'done'), row('i', 'stopped')]), { tasks: [{ id: 'a', state: 'working' }, { id: 'b', state: 'needs' }, { id: 'c', state: 'ready' }], completed: ['h'] });
-    assert.deepEqual(taskLights([row('a', 'checking'), row('z', 'checking')], [{ id: 'a', state: 'needs' }]), { tasks: [{ id: 'a', state: 'needs' }], completed: [] }); assert.equal(taskLights(null), null); assert.deepEqual(taskLights([]), { tasks: [], completed: [] });
+    assert.deepEqual(taskLights([row('a', 'checking'), { ...row('b', 'working'), why: 'helpers' }]), { tasks: [], completed: [] }); assert.equal(taskLights(null), null); assert.deepEqual(taskLights([]), { tasks: [], completed: [] });
   });
 });

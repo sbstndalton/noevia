@@ -12,6 +12,8 @@ import { activeLocale, useT, type Translate } from '../../i18n';
 import { NovieMadeOpen } from '../../surfaces/NovieMade';
 import { Ask } from '../../surfaces/NovieChat';
 import { Along, Known, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
+import { Sky } from '../Sky';
+import { taskLights } from './lights';
 import { Schedules } from './Schedules';
 import '../../i18n/common';
 import '../../i18n/novie';
@@ -39,12 +41,14 @@ function NotYet({ what, name }: { what: string; name: string }) {
 export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on;
   useEffect(() => store.looks(), [store]);
+  // The planet behind both: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
+  const rows = state.lost ? null : state.list?.rows, lights = useMemo(() => taskLights(rows), [rows]), known = shown && !!lights && !rows!.some((r) => r.state === 'checking');
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (
     <SurfaceLayout bare runs calm title={id ? '' : t('nextTasks.title')} back={id ? { label: t('nextTasks.all'), onClick: () => goPath('agents', TASKS_SUB) } : undefined}>
       {shown
-        ? <div className="nxt" data-next-tasks="" data-inside={id ? '' : undefined}><Board state={state} store={store} tab={tab} at={id ?? null} />{id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}</div>
+        ? <div className="nxt" data-next-tasks="" data-inside={id ? '' : undefined}><Sky picture="planet" works={!!rows?.some((r) => r.state === 'working' && r.why !== 'helpers')} tasks={lights?.tasks ?? []} done={lights?.completed ?? []} known={known} /><Board state={state} store={store} tab={tab} at={id ?? null} />{id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}</div>
         : <Closed her={her} tab={tab} state={state} />}
     </SurfaceLayout>
   );
@@ -149,7 +153,8 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
           </div>
         )}
         {it.state === 'ready' && <NotYet name="versions" what={t('nextTasks.not.versions')} />}
-        {works && <><NotYet name="steps" what={t('nextTasks.not.steps')} /><NotYet name="crew" what={t('nextTasks.not.crew')} /><p data-task-chat-waits="">{t('novie.task.chatWaits')}</p></>}
+        {works && <><NotYet name="steps" what={t('nextTasks.not.steps')} /><NotYet name="crew" what={t('nextTasks.not.crew')} /></>}
+        {works && it.why !== 'helpers' && <p data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
         <Talk task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} />
         <Along lines={it.talk ?? []} />
       </div></div>
