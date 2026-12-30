@@ -427,7 +427,7 @@ test('a lock and an unlock send no Stop again; a refusal as locked shows the loc
   });
   await withDom(server, {}, async (d) => {
     const m = madeUp(), tab = await show(d, m, 'NovieTasks'); await halfSent(d, m, tab, 'Will it freeze?'); m.line.refuse = { code: 'locked' }; m.its.asked.length = 0;
-    for (let i = 0; i < 3 && tab.snapshot().at !== 'locked' && !m.posts.filter((x) => x.p === '/task')[1]; i += 1) await d.act(async () => { await m.later(); }); assert.ok(!m.its.asked.includes('GET /task-write'), 'locked: nothing more is asked'); assert.equal(tab.tasks.snapshot().tries.length, 1); tab.close();
+    for (let i = 0; i < 3 && tab.snapshot().at !== 'locked' && !m.posts.filter((x) => x.p === '/task')[1]; i += 1) await d.act(async () => { await m.later(); }); assert.equal(tab.snapshot().at, 'locked', 'the second try went out, and its answer locks'); assert.ok(!m.its.asked.includes('GET /task-write'), 'locked: nothing more is asked'); assert.equal(tab.tasks.snapshot().tries.length, 1); tab.close();
   });
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); m.line.cut = 'before'; await press(d, d.q('[data-task-stop]')); assert.match(d.q('[data-task-why]').textContent, /may still be working/); m.line.cut = null;
