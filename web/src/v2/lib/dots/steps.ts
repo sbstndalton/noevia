@@ -39,6 +39,12 @@ export function pictureOf(state: NovieState, { doing, away, sure, tasks }: { doi
   return REST;
 }
 
+/** Picture for a task's own server step kind (`searching`, `browsing`, `reading`, `writing`, `drawing`, `terminal`, `screen`, `helping`, `asking`). Falls back to the planet when no known step is present. */
+export const taskStepPicture = (kind: string | null | undefined, working = true): Behind => {
+  const picture = of(kind);
+  return picture ? { picture, works: working } : { picture: 'planet', works: working };
+};
+
 /** The same for the other pages of the next face, from what the menus know of her (data/novie-mood.ts): the picture says what the header says (next/Frame.tsx, `herState`). A step in his Diary has no name there either. */
 export function behindHer(her: Pick<Her, 'at' | 'mood' | 'asks' | 'working' | 'asleepOver' | 'step'>, tasks: TaskLightsSnapshot): Behind | null {
   if (her.asks || her.at === 'checking' || her.at === 'locked') return REST;
