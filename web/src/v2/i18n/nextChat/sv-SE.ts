@@ -1,6 +1,6 @@
 import type { NextChatKey } from './en-GB';
 
-export const SV_SE_NEXT_CHAT: Record<NextChatKey, string> = {
+export const SV_SE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.how": "När hon får det du skriver",
   "nextChat.tell": "Säg det nu",
   "nextChat.after": "Efter detta",

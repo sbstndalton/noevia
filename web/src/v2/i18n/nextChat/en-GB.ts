@@ -1,5 +1,5 @@
 // The chat of the new front end, British English: the source of every other language and the fallback for a key one lacks.
-export const EN_GB_NEXT_CHAT = {
+export const EN_GB_NEXTCHAT = {
   "nextChat.how": "When she gets what you write",
   "nextChat.tell": "Tell her now",
   "nextChat.after": "After this",
@@ -20,4 +20,4 @@ export const EN_GB_NEXT_CHAT = {
   "nextChat.taskNot": "Make it a task: not there yet",
   "nextChat.acts": "What you can do with this message",
 };
-export type NextChatKey = keyof typeof EN_GB_NEXT_CHAT;
+export type NextChatKey = keyof typeof EN_GB_NEXTCHAT;
