@@ -671,7 +671,7 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
     pending();
     assert.equal(children.length, 0, 'host removed after 1.5 s idle');
     assert.match(read('tokens.css'), /\[data-sky-ground\]\s*\{\s*position:\s*relative;\s*isolation:\s*isolate;\s*\}/);
-    assert.match(read('tokens.css'), /\[data-sky-canvas\]\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*z-index:\s*-1;\s*overflow:\s*hidden;\s*pointer-events:\s*none;\s*\}/);
+    assert.match(read('tokens.css'), /\[data-sky-canvas\]\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*z-index:\s*-1;\s*overflow:\s*hidden;\s*pointer-events:\s*none;\s*transition:\s*opacity 0\.2s;\s*\}/);
   } finally {
     global.document.createElement = prevCreate;
     global.window.setTimeout = prevSetTimeout;
@@ -700,4 +700,15 @@ test('a menu at the left and a list at the right of the picture don\'t make it s
   assert.equal(over[0], 100); assert.ok(over[1] < bare[1] * 0.7, `${over[1]} of ${bare[1]}`);
   const w = new words.Words(() => 0); w.set([[30, 70, 200, 90]], [], { top: 54, bottom: 800 }); assert.ok(w.inLine(80)); assert.ok(!w.inLine(80, 236, 1120));
   assert.match(read('surfaces/NovieDots.tsx'), /STEP = nextFace \? 0 : ROOM/);
+});
+
+test('a page without room for the picture (the Diary with large letters, a phone on its side) has nothing left of the page before, its lights least of all', () => {
+  const src = read('components/ui/moving-background.tsx');
+  // "No room" is an empty list, and joined it is ''. What says that nothing was placed yet must be something else, or it is never carried out.
+  assert.match(src, /const NOT_YET = '-';/); assert.equal(src.match(/useRef\(NOT_YET\)|was\.current = NOT_YET/g).length, 3); assert.doesNotMatch(src, /was\.current = ''/);
+  assert.match(src, /if \(!room\) \{ made\.dots\.leaveOff\(\); made\.dots\.wipe\(\); made\.glow\.hidden = true; return; \}/); assert.match(src, /rootHost\.hidden = !room;/);
+  const c = canvas(), e = new engine.NoeviaDots({ back: c }), wiped = []; c.getContext().clearRect = (...a) => { wiped.push(a); };
+  e.words = new words.Words(() => 0); e.paint(PAINT); e.place(390, 720, STAGE, 504); e.tasks([{ id: 'a', state: 'needs' }]); e.leaveOff(); wiped.length = 0; made.raf = null; e.wipe();
+  assert.deepEqual(wiped, [[0, 0, c.width, c.height]]); assert.ok(c.width > 0 && c.height > 0);
+  e.tasks([], [], true); e.show(parts.PICTURES.rest); const f = made.raf; if (f) { made.drawn = []; f(5000); assert.equal(made.drawn.length, 0, 'and nothing is drawn there again'); }
 });
