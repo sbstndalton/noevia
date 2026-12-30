@@ -404,10 +404,14 @@ const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dar
 /**
  * A saved appearance merged over the defaults. True black is the default, but an appearance saved before it was
  * (no boolean `trueBlack`) that carries custom colours keeps its own background. public/v2-boot.js applies the same rule.
+ * In the next front end (`next = true`), Tinted is the default when no glass choice was saved; an explicit `off` stays `off`.
  */
-export function resolveAppearance(stored: Partial<Appearance> | null | undefined): Appearance {
+export function resolveAppearance(stored: Partial<Appearance> | null | undefined, next = false): Appearance {
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
+  if (typeof saved.glass !== 'string' || !TRANSPARENCIES.includes(saved.glass)) {
+    merged.glass = next ? 'tinted' : DEFAULT_APPEARANCE.glass;
+  }
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
   if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
     merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'mix';
@@ -472,8 +476,9 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   ownGlass: 'works' | 'solid' | null;
 } {
   const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
-  const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
-  const loaded = resolveAppearance(stored);
+  const [stored, setAppearance] = usePref<Partial<Appearance> | null>('appearance', null);
+  const nextFront = typeof document !== 'undefined' && document.documentElement.dataset.front === 'next';
+  const loaded = resolveAppearance(stored, nextFront);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const themeMode = resolveMode(theme, prefersLight);
   const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);

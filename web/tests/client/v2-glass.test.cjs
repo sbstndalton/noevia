@@ -164,3 +164,51 @@ test('the frames are counted for Tinted as well: slow frames turn it solid', asy
     } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
   });
 });
+
+test('in the next face, Tinted is the default when never chosen, and an explicit Off is kept', async () => {
+  await withDom(server, {}, async (d) => {
+    const { resolveAppearance, useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    assert.equal(resolveAppearance(null, false).glass, 'off');
+    assert.equal(resolveAppearance({}, false).glass, 'off');
+    assert.equal(resolveAppearance({ preset: 'slate' }, false).glass, 'off');
+    assert.equal(resolveAppearance(null, true).glass, 'tinted');
+    assert.equal(resolveAppearance({}, true).glass, 'tinted');
+    assert.equal(resolveAppearance({ preset: 'slate' }, true).glass, 'tinted');
+    assert.equal(resolveAppearance({ glass: 'bogus' }, true).glass, 'tinted');
+    assert.equal(resolveAppearance({ glass: 'off' }, true).glass, 'off');
+    assert.equal(resolveAppearance({ glass: 'little' }, true).glass, 'little');
+    assert.equal(resolveAppearance({ glass: 'more' }, true).glass, 'more');
+
+    const root = d.w.document.documentElement;
+    root.dataset.front = 'next';
+    d.w.localStorage.removeItem('noevia.v2.appearance');
+    let state;
+    const Host = () => { state = useTheme(); return null; };
+    await d.mount(d.React.createElement(Host));
+    assert.equal(state.appearance.glass, 'tinted');
+    assert.equal(root.dataset.transparency, 'tinted');
+  });
+
+  await withDom(server, {}, async (d) => {
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const root = d.w.document.documentElement;
+    root.dataset.front = 'next';
+    d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify({ glass: 'off' }));
+    let state;
+    const Host = () => { state = useTheme(); return null; };
+    await d.mount(d.React.createElement(Host));
+    assert.equal(state.appearance.glass, 'off');
+    assert.equal(root.dataset.transparency, 'off');
+  });
+
+  await withDom(server, {}, async (d) => {
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const root = d.w.document.documentElement;
+    d.w.localStorage.removeItem('noevia.v2.appearance');
+    let state;
+    const Host = () => { state = useTheme(); return null; };
+    await d.mount(d.React.createElement(Host));
+    assert.equal(state.appearance.glass, 'off');
+    assert.equal(root.dataset.transparency, 'off');
+  });
+});
