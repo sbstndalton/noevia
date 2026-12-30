@@ -3,6 +3,7 @@ export const EN_GB_SHELL = {
   "shell.nav.chat": "Chat",
   "shell.nav.projects": "Projects",
   "shell.nav.diary": "Diary",
+  "shell.nav.next": "New Chat and Code",
   "shell.nav.engine": "Models",
   "shell.nav.spaces": "Spaces",
   "shell.nav.assistants": "Assistants",

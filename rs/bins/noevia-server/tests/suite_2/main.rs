@@ -10,6 +10,7 @@ mod classify_ask_oracle;
 mod decision_client_oracle;
 mod diary;
 mod embedding_config_state;
+mod fork_door;
 mod framing_suggest_native;
 mod inference_budget;
 mod load_advisor_replay;

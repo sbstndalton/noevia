@@ -12,7 +12,7 @@ import { MfaChallenge } from './MfaChallenge';
 /** Sign-in for the v2 page: passkey first when this browser can, password otherwise, plus invitation and reset links.
  *  First-run setup of a brand-new server is its own wizard (SetupWizard), which the session gate shows instead of this
  *  screen when the server says it has never been set up. */
-export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, mfa, error, notice, checking, passkeys, link }: SignInProps) {
+export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, mfa, error, notice, checking, passkeys, link, toContinue }: SignInProps & { /** Opened at #/continue. */ toContinue?: boolean }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [usePassword, setUsePassword] = useState(passkeys !== 'ok');
@@ -54,7 +54,7 @@ export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, o
   const shown = problem ?? error;
   return (
     <GetInCard title={t('auth.title')} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
+      {(notice || toContinue) && <p role="status" className="text-sm text-fg-muted">{notice ?? t('auth.continue.signIn')}</p>}
       <Field label={t('auth.username')}>
         <Input ref={nameField} autoComplete="username webauthn" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
       </Field>
