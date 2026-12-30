@@ -170,7 +170,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.state === 'waiting' || it.state === 'working' || it.state === 'checking';
+  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
   const going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id);
   return (
     <section className="nk" data-novie-task="here" data-state={it.state} aria-label={plain(it.title)}>

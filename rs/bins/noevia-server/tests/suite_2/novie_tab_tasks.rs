@@ -588,7 +588,7 @@ async fn she_works_from_her_first_sign_on_and_not_before() {
 /// Her answer is over, and a helper of hers goes on: nothing is ready.
 #[tokio::test]
 async fn while_a_helper_is_at_it_nothing_is_ready() {
-    let (_data, door, _app, him) = begin().await;
+    let (data, door, _app, him) = begin().await;
     door.set(json!({"helpers": 1}));
     let task = him.add("Plan the shelf").await;
     for _ in 0..200 {
@@ -601,11 +601,35 @@ async fn while_a_helper_is_at_it_nothing_is_ready() {
     }
     let now = him.task(&task).await;
     assert_eq!((&now["state"], &now["can"]["stop"]), (&json!("working"), &json!(false)));
+    // A Stop that came too late for her: nothing is being stopped any more.
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute("UPDATE tasks SET stopping=2", []).unwrap();
+    assert_eq!(him.task(&task).await["stopping"], false);
     // It is in no other's way.
     let other = him.add("Plan the roof").await;
     him.until(&other, "working").await;
     door.set(json!({"helpers": 0}));
     him.until(&task, "ready").await;
+}
+
+/// Her door doesn't know a message sent just now: it may still be on its way, and a second one could make two of it. Only
+/// a minute later she didn't get it.
+#[tokio::test]
+async fn that_she_didnt_get_it_is_believed_a_minute_later() {
+    let (data, door, app, mut him) = begin().await;
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute("UPDATE turns SET run=NULL", []).unwrap();
+    door.set(json!({"forgetMessages": true}));
+    let _app = app.again(data.path(), &door, &mut him);
+    for _ in 0..8 {
+        him.get("/status").await;
+        assert_eq!(him.task(&task).await["state"], "checking");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    c.execute("UPDATE turns SET at=at-61000", []).unwrap();
+    assert_eq!(him.until(&task, "failed").await["why"], "not_sent");
 }
 
 /// Her door takes no more just now: that is said, his words are still the task, and he can try again.
