@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
+const { pressed } = require('./steady.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-asks'));
@@ -129,7 +130,8 @@ async function underThumb({ page, name, how, LINE, door, answers, attr, yes, aim
   if (s.moved <= 1.5) { check(yeses().length === 1 && answers.length === 1, `${name}: "Allow" stayed where it was, and the press he meant counts once`, answers); return; }
   check(yeses().length === 0, `${name}: "Allow" moved, so the press at once allows nothing`, answers);
   if (answers.length) return;
-  await page.waitForTimeout(900); await allow.click({ delay: 80, timeout: 5000 }); await page.waitForTimeout(250);
+  // Brought into view first, then left alone, then pressed: a scroll moves it too.
+  await page.waitForTimeout(900); await pressed(allow); await page.waitForTimeout(250);
   check(yeses().length === 1, `${name}: once it stood still, "Allow" works again, once`, answers);
 }
 
