@@ -24,3 +24,5 @@ html[data-front="next"] :is(.nx-lock, .nx-opens) .np-form [data-slot="button"][t
 html[data-front="next"] :is(.nx-lock, .nx-opens) .np-form { padding: var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge) }
 /* Beside the phone it is one of two quiet ways, not the loud one. */
 html[data-front="next"] .nx-lock-ways > [data-slot="button"][data-novie-password]:not(.nx-btn) { background: transparent; box-shadow: none; color: var(--text-muted); font-size: 0.9375rem }
+/* With large letters its words go onto a second line instead of to the edges. */
+html[data-front="next"] .nx-lock-middle :is(.nx-btn, [data-slot="button"][data-novie-password]) { height: auto; max-width: 100%; padding-block: var(--sp-2); white-space: normal; text-wrap: balance }
