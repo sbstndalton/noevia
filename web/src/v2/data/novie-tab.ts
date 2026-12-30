@@ -120,6 +120,8 @@ export interface NovieState {
   why: Code | null;
   mood: Mood;
   wakes: string | null;
+  /** The end of a sleep (`hourOf`) for which her door has said since how she is. */
+  hourSaid: string | null;
   /** Set ONLY by a fresh `status` message with `novie: 'away'` and a future `wakes`. Cleared on every other path to `away`/loss/lock. */
   awayUntil: string | null;
   lines: Line[];
@@ -234,9 +236,11 @@ interface Mine { id: string; text: string; since?: number; files?: string }
 interface Unsent { userId: string; draft: string; kept: Mine | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, hourSaid: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
+/** Until when she sleeps, as it was said last: over the answer that is open, or without one. */
+export const hourOf = ({ live, mood, wakes }: Pick<NovieState, 'live' | 'mood' | 'wakes'>): string | null => (live ? live.asleepUntil : mood === 'asleep' ? wakes : null);
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', steps: [], left: null, since: null, woke: null, quiet: 0, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
 
 /** The events of a stream as the ordinary chat's are framed: `data: {...}` and an empty line. */
@@ -388,7 +392,7 @@ export class NovieTab {
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
     const { keys } = this.keys.snapshot();
-    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() || this.hourUnsaid() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -469,6 +473,25 @@ export class NovieTab {
     if (this.state.at !== 'open' || this.state.mood !== 'away' || this.state.live?.lost || !this.sure()) return null;
     return futureIso(this.state.awayUntil, this.clock());
   }
+  /** Her hour is over by the clock, and her door hasn't said yet how she is. */
+  hourUnsaid(): boolean { const hour = hourOf(this.state); return !!hour && Date.parse(hour) <= this.clock() && this.state.hourSaid !== hour; }
+  private hourAsked: string | null = null;
+  /** Her hour is over: her door is asked at once how she is, also while a line of hers is open, over which nothing else asks. Until it has answered nobody knows. */
+  async hourOver(): Promise<void> {
+    const hour = hourOf(this.state);
+    if (this.closed || this.state.at !== 'open' || !this.hourUnsaid() || this.hourAsked === hour) return;
+    this.hourAsked = hour;
+    this.set({}); // the menus don't know it any more either
+    try {
+      const status = await this.ask<Status>('GET', '/status');
+      if (this.closed || hourOf(this.state) !== hour) return; // she has shown herself meanwhile
+      if (!status.unlocked) { this.lock(); return; }
+      const mood = status.novie ?? 'awake', wakes = validIso(status.wakes), later = mood === 'asleep' ? futureIso(wakes, this.clock()) : null, { live } = this.state;
+      this.looked = this.deps.now();
+      // Asleep still, with a new hour or without one. The old one stays with her answer, so that nothing below says that she is at it.
+      this.set({ mood, awayUntil: mood === 'away' ? futureIso(wakes, this.clock()) : null, ...(live ? { hourSaid: hour, live: { ...live, asleepUntil: later ?? live.asleepUntil } } : { wakes: later, hourSaid: later ? null : hour }) });
+    } catch { /* nobody knows; the page asks again */ } finally { if (this.hourAsked === hour) this.hourAsked = null; }
+  }
   private drawn = '';
   /** Draws again when something has become too old to stand there. */
   private age(): void {
@@ -547,7 +570,7 @@ export class NovieTab {
       const began = status.waiting ? !status.waiting.some((w) => w.run === run) : same?.began || same?.asleepUntil ? same.began : null;
       // Not begun: since when she has it. Begun: what her door says (FORMAT, 7: her first sign, anew after a sleep), or what this page has counted itself, unless she slept since.
       const waits = status.waiting?.find((w) => w.run === run), woke = same?.asleepUntil && mood !== 'asleep' ? this.clock() : same?.woke ?? null;
-      const since = waits ? waits.since : status.doing?.kind === 'here' ? status.doing.since : same?.since != null && same.since >= (woke ?? 0) ? same.since : null;
+      const since = waits ? waits.since : status.doing?.kind === 'here' ? status.doing.since : same?.began && same.since !== null && same.since >= (woke ?? 0) ? same.since : null;
       this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, steps: [], since, woke, asleepUntil: mood === 'asleep' ? wakes : null } : null });
       // Her last words can take a moment to reach the history.
       const end = this.state.lines.filter((l) => l.kind !== 'said' || !l.began).at(-1), missing = followed && end?.kind === 'said' && end.who === 'him' && !end.next;
@@ -1353,7 +1376,7 @@ export class NovieTab {
         this.set({ mood: 'answering', live: { ...live, ...this.sign(live), steps, quiet: this.clock(), asleepUntil: null } });
         return;
       }
-      case 'approval': this.set({ live: { ...live, ...this.sign(live) } }); this.show(e as unknown as Card); return;
+      case 'approval': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), asleepUntil: null } }); this.show(e as unknown as Card); return;
       case 'approval_over': if (this.state.card?.request === e.request) this.decided(this.state.card!, e.result as Outcome); return; // only of the one he sees
       case 'reply': {
         const line = replyOf(e, this.deps.now());

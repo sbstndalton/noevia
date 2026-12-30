@@ -169,6 +169,44 @@ test('after a reload and on a second device: since when she answers and the step
   });
 });
 
+test('once her hour is over "asleep until" is gone, below and at the top; her door is asked at once, and until it answers nobody says how she is', async () => {
+  const over = (d) => d.act(async () => { await new Promise((r) => { setTimeout(r, 1200); }); }), signs = async (d) => (await d.ssr('/src/v2/data/novie-mood.ts')), top = (d) => d.q('.nt-bar small').textContent.trim();
+  const mood = async (d) => { const { useHer } = await signs(d); let seen; const { createRoot } = require('react-dom/client'), at = d.w.document.createElement('div'), root = createRoot(at); await d.act(async () => { root.render(d.React.createElement(() => { seen = useHer().mood; return null; })); }); await d.act(async () => { root.unmount(); }); return seen; };
+  for (const [began, says, word] of [[false, 'awake', 'Awake'], [true, 'answering', 'Answering'], [true, 'asleep', 'Asleep'], [false, 'away', 'Not answering right now']]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m), now = () => d.q('[data-novie-now]')?.textContent ?? null;
+    const late = held(() => status({ novie: says, runs: ['r_1'] })); m.she.answer['/status'] = late.answer;
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, ...(began ? [{ event: 'text', add: 'Let me see. ' }] : []), { event: 'asleep', until: new Date(m.deps.now() + 900).toISOString() }); await tick(); });
+    assert.match(d.text(), /[Uu]ntil \d/); assert.match(top(d), /^Asleep/); assert.equal(await mood(d), 'asleep'); m.asked.length = 0;
+    await over(d); // nothing is heard of her, and the page finds it out by itself
+    const below = began ? 'Still answering. It appears here when she is done.' : 'She has your message';
+    assert.deepEqual(m.asked.map((a) => a.p), ['/status'], 'asked once, over her open line'); assert.equal(now(), below); assert.equal(top(d), '', 'no word yet'); assert.equal(await mood(d), null, 'and her sun is empty'); assert.doesNotMatch(d.text(), /[Uu]ntil \d/);
+    await d.act(async () => { late.go(); await tick(); }); assert.equal(top(d), word); if (says !== 'away') assert.equal(now(), below, 'below nobody guesses'); assert.doesNotMatch(d.text(), /[Uu]ntil \d/);
+    ahead += 120000; await d.act(async () => { m.say({ event: 'text', add: 'Now' }); await tick(); }); ahead += 6000; await over(d); assert.match(now(), /^Answering · 0:0[6-8]$/); assert.equal(top(d), 'Answering');
+  });
+  await withDom(server, {}, async (d) => { // nothing of his is with her; her door doesn't answer, and then says a later hour
+    const m = madeUp(); Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 900).toISOString() }); const { tab } = await page(d, m); assert.match(top(d), /^Asleep until/);
+    m.she.answer['/status'] = () => { throw new TypeError('Failed to fetch'); }; await over(d); assert.equal(top(d), '');
+    m.she.answer['/status'] = () => status({ novie: 'asleep', wakes: new Date(Date.now() + 3600000).toISOString() }); await d.act(async () => { await tab.hourOver(); }); assert.match(top(d), /^Asleep until \d/, 'the new hour');
+  });
+});
+
+test('her first sign after her sleep is a question: the sleep is over, and the line says that she waits', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Let me see. ' }, { event: 'asleep', until: new Date(Date.now() + 3600000).toISOString() }, { event: 'approval', ...card() }); await tick(); });
+    assert.equal(tab.snapshot().live.asleepUntil, null); assert.equal(d.q('[data-novie-now]').textContent, 'Waiting for your answer');
+  });
+});
+
+test('a time from before she had begun is no time she answers, also with a door that says less', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); }); ahead += 65000;
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1'], waiting: [], messages: [line('m_1', 'him', 'Hello')] }); await d.act(async () => { m.cut(); await tick(20); await tab.refresh(true); });
+    assert.match(d.q('[data-novie-now]').textContent, /^Still answering\./);
+  });
+});
+
 test('no sign from her is counted from when the message left this page', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m);

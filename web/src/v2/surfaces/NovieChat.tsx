@@ -16,7 +16,7 @@ import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
-import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -82,6 +82,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const away = tab.awayUntil();
   const awayAt = away ? awayTime(away, tab.clock()) : '';
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
+  // Her hour is over when its time has come: then her door is asked how she is, and until it has said so there is no word at the top.
+  const hour = hourOf(state), slept = useStillAhead(hour, tab, () => void tab.hourOver()) === null && hour !== null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine')
@@ -90,6 +92,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
+    : slept && !state.card ? (tab.hourUnsaid() ? '\u00a0' : t(state.mood === 'asleep' ? 'novie.asleep' : state.mood === 'answering' ? 'novie.answering' : 'novie.here'))
     : !tab.sure() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
@@ -240,7 +243,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const [metAgain, setMetAgain] = useState('');
   const quote = useCallback((words: string) => quoteIntoBox(tab, words), [tab]);
   /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
-  const asleep = live && !live.lost && live.began === false ? live.asleepUntil : null;
+  const sleeps = useStillAhead(live?.asleepUntil ?? null, tab), asleep = live && !live.lost && live.began === false ? sleeps : null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
   const [below, setBelow] = useState<'question' | 'new' | null>(null);
   const fresh = useRef(false);
@@ -529,10 +532,12 @@ function doingNow(state: NovieState, now: number, t: ReturnType<typeof useT>): {
   if (!live) return null;
   if (live.stopping) return { words: t('novie.stopping') };
   if (live.lost) return { words: t('novie.lostAnswer'), still: true };
-  if (live.asleepUntil) return { words: t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) }), still: true };
+  if (live.asleepUntil && Date.parse(live.asleepUntil) > now) return { words: t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) }), still: true };
   if (state.card) return { words: t('novie.waitsForYou'), still: true };
   if (!live.run) return live.left !== null && now - live.left >= STILL_MS ? { words: t('novie.doing.noSign'), since: live.left } : { words: t('novie.sending') };
   if (state.mood === 'away') return { words: t('novie.away'), still: true };
+  // Her hour is over, and nobody has heard of her yet: what was true before it, and no time.
+  if (live.asleepUntil) return { words: t(live.began === false ? 'novie.thinking' : 'novie.stillAnswering') };
   // Another message can be before it, from another device too: until her first sign only this is known.
   if (live.began === false) return { words: t('novie.thinking'), since: live.since };
   const step = live.steps.at(-1);
@@ -544,10 +549,30 @@ function doingNow(state: NovieState, now: number, t: ReturnType<typeof useT>): {
   return { words: t('novie.doing.answering'), since: live.since, at: doing };
 }
 const upper = (words: string): string => words.charAt(0).toLocaleUpperCase() + words.slice(1);
+/** This time as long as it is still to come, by her server's clock; then null, by itself. */
+function useStillAhead(time: string | null, tab: NovieTab, whenOver?: () => void): string | null {
+  const [, over] = useState(0), left = time ? Date.parse(time) - tab.clock() : 0, ahead = left > 0;
+  useEffect(() => {
+    if (!ahead) return undefined;
+    // Looked at now and then as well: a phone that slept doesn't keep its appointments.
+    const at = window.setTimeout(() => over((n) => n + 1), Math.min(left + 50, 2 ** 31 - 1)), look = window.setInterval(() => over((n) => n + 1), 30_000);
+    return () => { window.clearTimeout(at); window.clearInterval(look); };
+  }, [time, ahead]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Asked again now and then, if nobody has answered.
+  const tell = useRef(whenOver); tell.current = whenOver;
+  useEffect(() => {
+    if (!time || ahead || !tell.current) return undefined;
+    tell.current();
+    const again = window.setInterval(() => tell.current?.(), 30_000);
+    return () => window.clearInterval(again);
+  }, [time, ahead]);
+  return ahead ? time : null;
+}
 /** The same by the clock, every second as long as there is something to count. */
 function useDoingNow(state: NovieState, tab: NovieTab) {
   const t = useT();
   const [, tick] = useState(0);
+  useStillAhead(state.live?.asleepUntil ?? null, tab);
   const counts = !!state.live && !state.live.stopping && !state.live.lost && !state.live.asleepUntil && !state.card;
   useEffect(() => {
     if (!counts) return undefined;
