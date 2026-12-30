@@ -176,6 +176,9 @@ export class NoeviaDots {
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.known = false; this.tasksKnown = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
+  /** Takes away what is drawn, for a page that has no room for it. */
+  wipe(): void { this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height); }
+
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
   /** Where dot k of a picture is now. */
   private spot(p: Picture, k: number): Dot { const o = this.o, d = p.dots[k]; o.u = d.u; o.v = d.v; o.s = d.s; o.a = d.a; o.c = d.c; p.move?.(k, this.clock, o); return o; }

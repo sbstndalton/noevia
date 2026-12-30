@@ -71,12 +71,14 @@ function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
 /** How much of the yellow is in each step of a wave of it. */
 const FLOW = Array.from({ length: 12 }, (_, n) => 0.08 + (0.8 * n) / 11);
 
+/** Nothing has been placed on this page yet. Not the same as `no room`, which has to be carried out. */
+const NOT_YET = '-';
 /** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
 export interface Place { x?: number; width?: number; top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
 export interface MovingBackgroundRef { /** The page element (`el`), the canvas root (`root`), and where the canvas begins on screen (`x, y, width, height`). */ ground: () => { el: HTMLElement; root: HTMLElement; whole: boolean; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** Frosted glass boxes on the page for soft dots. */ through: (list: readonly GlassBox[]) => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
 /** It lies behind the nearest [data-sky-ground] or its parent element. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
 export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, calm = false, quietTasks = false, concept = false, glow = 0, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; /** It hardly moves. */ calm?: boolean; quietTasks?: boolean; concept?: boolean; glow?: number; ref: Ref<MovingBackgroundRef> }) {
-  const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null), accentRef = useRef(''), glowTimer = useRef(0), prevConcept = useRef(concept);
+  const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(NOT_YET), last = useRef<Place | null>(null), accentRef = useRef(''), glowTimer = useRef(0), prevConcept = useRef(concept);
   const reduced = usePrefersReducedMotion();
   // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
   const [broken, setBroken] = useState<{ error: unknown } | null>(null);
@@ -132,7 +134,8 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     } else {
       host.hidden = !room;
     }
-    if (!room) { made.dots.leaveOff(); made.glow.hidden = true; return; }
+    // Without room nothing may be left of the page before: its lights least of all (the Diary shows none).
+    if (!room) { made.dots.leaveOff(); made.dots.wipe(); made.glow.hidden = true; return; }
     const [w, h, x, y, stx, top, stw, height, floor] = now;
     if (!g.whole) { host.style.left = `${-x}px`; host.style.top = `${-y}px`; host.style.width = `${w}px`; host.style.height = `${h}px`; }
     made.dots.place(w, h, { x: stx, y: top, w: stw, h: height }, floor);
@@ -164,7 +167,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
       it.dots.paint({ ink: c.ink, accent: c.accent, yellow: c.yellow, green: c.green, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), greenFlow: FLOW.map((k) => mix(c.green, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
       syncGlow(true);
     };
-    paint(); was.current = ''; if (last.current) place(last.current);
+    paint(); was.current = NOT_YET; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
     return () => {
@@ -182,7 +185,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     const conceptChanged = prevConcept.current !== concept;
     prevConcept.current = concept;
     it.lastPic = next; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.concept = concept; d.glow = glow; d.show(next); d.go();
-    if (conceptChanged && last.current) { was.current = ''; place(last.current); }
+    if (conceptChanged && last.current) { was.current = NOT_YET; place(last.current); }
     syncGlow();
   }, [reduced, works, still, calm, concept, glow, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
