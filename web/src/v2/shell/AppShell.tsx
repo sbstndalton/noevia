@@ -18,7 +18,7 @@ import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
-import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
+import { hashCommand, renamedHash, requestArchivedList, requestTag, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { go, goPath, hashIsUnknownSurface, useHashParts, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
@@ -46,7 +46,8 @@ import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } f
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
 import { navLook } from './nav-look';
 import { isNext } from '../front';
-import { menuPageOf } from '../next/menu/pages';
+import { FILTER_TAG_EVENT } from '../components/ChatLinks';
+import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useTrying } from '../data/try-new';
@@ -88,6 +89,9 @@ import '../i18n/engine';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { openSettingsPage, closeSettingsPage } from './settings-nav';
+
+/** The next front end's page of earlier talks. */
+const EARLIER = `#/agents/${MORE_SUB}/earlier`;
 
 /** The phone's bottom bar (owner, 22 Dec 2026): the modes this account has, in the order of its home (novie-home.ts), then Settings (Code since 23 Dec, his words: "a dedicated tab at the bottom"). The same in every mode and every preset. Everything else is in a tab's own menu (PhoneMenu) or in Settings. */
 const PHONE_TABS = [
@@ -335,13 +339,29 @@ function Shell() {
     const run = () => {
       const cmd = hashCommand(window.location.hash);
       if (!cmd) return;
+      // The next front end has a page for them.
+      if (next && novie.on) { requestArchivedList(); window.location.replace(EARLIER); return; }
+      // Whether it is hers isn't known yet: the address waits for it.
+      if (next && !novie.known && !novie.failed) return;
       window.location.replace('#/chat');
       setMenus({ ...menus, chat: true }); requestArchivedList(); if (isMobile) setMenuAsked(true);
     };
     run();
     window.addEventListener('hashchange', run);
     return () => window.removeEventListener('hashchange', run);
-  }, [isMobile, menus, setMenus]);
+  }, [isMobile, menus, setMenus, next, novie.on, novie.known, novie.failed]);
+  // There, a tag pressed in a chat goes to that page too, which shows the chats that have it. On the page already, it hears the press itself.
+  useEffect(() => {
+    if (!next || !novie.on) return undefined;
+    const onTag = (e: Event) => {
+      const tag = (e as CustomEvent<{ tag?: unknown }>).detail?.tag;
+      if (typeof tag !== 'string' || !tag || window.location.hash === EARLIER) return;
+      requestTag(tag);
+      window.location.hash = EARLIER;
+    };
+    window.addEventListener(FILTER_TAG_EVENT, onTag);
+    return () => window.removeEventListener(FILTER_TAG_EVENT, onTag);
+  }, [next, novie.on]);
 
   // The apps beside Noevia: Hermes and Novie's Place (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
   const lastNoevia = useRef('#/chat');
@@ -420,7 +440,7 @@ function Shell() {
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
     themeState.setTheme(DEFAULT_THEME);
-    themeState.setAppearance(DEFAULT_APPEARANCE, true);
+    themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
     modsState.clearMods();
     setMenus({});

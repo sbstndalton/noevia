@@ -12,6 +12,8 @@
  *   .nx-group        List/card container grouping rows with hairlines only between items (no outer border).
  *   .nx-code         Tinted code block (monospace, horizontal scroll, no blur).
  *   .nx-row          Interactive row: upright bar (.nx-mark) + title (.nx-row-title) + meta (.nx-row-meta), >= 44 px tall.
+ *                    aria-selected="true": the row chosen with the arrow keys (tokens.css).
+ *                    data-restored: just brought back, a light that fades within 4 s (tokens.css).
  *   .nx-row-title    Primary row label.
  *   .nx-row-meta     Secondary row text below the title.
  *   .nx-row-acts     Action row indented to line up with .nx-row-title.
@@ -124,7 +126,7 @@ html[data-front="next"] .nx-box-asks::before {
   background: var(--nx-state-wash);
 }
 html[data-front="next"] .nx-card-needs::before { opacity: 0.62; }
-html[data-front="next"] .nx-card-ready::before { opacity: 0.5; --nx-state-colour: var(--success); }
+html[data-front="next"] .nx-card-ready::before { opacity: 0.5; }
 html[data-front="next"] .nx-box-asks::before { opacity: 1; }
 
 html[data-front="next"] .nx-code {
@@ -156,7 +158,7 @@ html[data-front="next"] .nx-row {
   border-bottom: 1px solid var(--nx-line);
   background: transparent;
   color: var(--text);
-  text-align: left;
+  text-align: start;
   transition: opacity var(--dur-xs) var(--ease-standard), background-color var(--dur-xs) var(--ease-standard);
 }
 html[data-front="next"] .nx-group > .nx-row:last-child,
@@ -186,7 +188,7 @@ html[data-front="next"] .nx-mark {
   display: block;
   width: 3px;
   height: 15px;
-  border-radius: 2px;
+  border-radius: var(--radius-full);
   align-self: center;
   justify-self: center;
   background: var(--text);
@@ -419,9 +421,11 @@ html[data-front="next"] .nx-bar-badge {
 /* Menu & tray (positioning and deepest blur in tokens.css). */
 html[data-front="next"] .nx-menu {
   visibility: hidden;
+  transition: visibility 0s var(--dur-menu); /* closed only when the panel is out */
 }
 html[data-front="next"] .nx-menu[data-open="true"] {
   visibility: visible;
+  transition: none;
 }
 html[data-front="next"] .nx-menu-veil {
   position: absolute;
@@ -477,7 +481,7 @@ html[data-front="next"] .nx-nav-item {
   border-radius: var(--nx-radius-chip);
   background: transparent;
   color: var(--text);
-  text-align: left;
+  text-align: start;
   transition: background-color var(--dur-xs) var(--ease-standard);
 }
 html[data-front="next"] .nx-nav-item[aria-current="page"] {
@@ -523,12 +527,12 @@ html[data-front="next"] :is(.nx-not-yet, .nx-unknown) {
 
 /* Reduced motion: no travel or shrink. */
 @media (prefers-reduced-motion: reduce) {
-  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-bar-item, .nx-nav-item, .nx-menu-panel, .nx-menu-veil) {
+  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-bar-item, .nx-nav-item, .nx-menu, .nx-menu-panel, .nx-menu-veil) {
     transition: none;
   }
   html[data-front="next"] :is(.nx-btn, .nx-chip):active { transform: none; }
 }
-html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-bar-item, .nx-nav-item, .nx-menu-panel, .nx-menu-veil) {
+html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-bar-item, .nx-nav-item, .nx-menu, .nx-menu-panel, .nx-menu-veil) {
   transition: none;
 }
 html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip):active { transform: none; }

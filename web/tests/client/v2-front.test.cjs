@@ -182,3 +182,34 @@ test('nothing in the browser answers for the server: no service worker, no cache
   assert.equal(manifest.display, 'standalone'); assert.equal(manifest.start_url, '/'); assert.ok(manifest.scope === undefined || manifest.scope === '/', 'everything under / is the app');
   assert.match(read('ui-next.html'), /rel="manifest" href="\/v2-assets\/logo\/planet\/manifest\.webmanifest"/);
 });
+
+test('Ctrl or Cmd and K open the Search page there, from anywhere; today they open the palette', async () => {
+  const press = (d, more) => { const e = new d.w.KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true, ...more }); d.w.dispatchEvent(e); return e.defaultPrevented; };
+  for (const more of [{ ctrlKey: true }, { metaKey: true }]) {
+    await app({ phone: false, hash: '#/diary' }, async (d) => { assert.equal(press(d, more), true); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/search'); assert.equal(d.qa('[data-palette-input]').length, 0); });
+    await app({ next: false, phone: false, hash: '#/diary' }, async (d) => { press(d, more); await d.settle(100); assert.equal(d.w.location.hash, '#/diary'); assert.equal(d.qa('[data-palette-input]').length, 1); });
+  }
+});
+
+test('there, the archive and a tag open the page of earlier talks, which is told what was asked for, once; today both stay with the chat list', async () => {
+  const tag = (d, detail) => d.w.dispatchEvent(new d.w.CustomEvent('noevia:filter-tag', { detail }));
+  const { takeArchivedRequest, takeTagRequest } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts');
+  for (const phone of [true, false]) {
+    takeArchivedRequest(); takeTagRequest();
+    // Typed into an open tab, and as the first address.
+    for (const first of [true, false]) await app({ phone, hash: first ? '#/archived' : '#/diary' }, async (d) => {
+      if (!first) { d.w.location.hash = '#/archived'; await d.settle(200); }
+      assert.equal(d.w.location.hash, '#/agents/more/earlier'); takeArchivedRequest();
+    });
+    await app({ phone, hash: '#/chat' }, async (d) => {
+      tag(d, { tag: '' }); tag(d, {}); await d.settle(50); assert.equal(d.w.location.hash, '#/chat', 'no tag, nowhere to go');
+      tag(d, { tag: 'garden' }); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/earlier'); takeTagRequest();
+    });
+    await app({ next: false, phone, hash: '#/chat' }, async (d) => {
+      tag(d, { tag: 'garden' }); await d.settle(100); assert.equal(d.w.location.hash, '#/chat'); assert.equal(takeTagRequest(), '');
+      d.w.location.hash = '#/archived'; await d.settle(200); assert.equal(d.w.location.hash, '#/chat');
+    });
+  }
+  const { requestTag } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts');
+  requestTag('garden'); assert.deepEqual([takeTagRequest(), takeTagRequest()], ['garden', '']);
+});

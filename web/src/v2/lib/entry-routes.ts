@@ -170,6 +170,11 @@ export const ARCHIVED_EVENT = 'noevia:v2-show-archived';
 export function requestArchivedList(): void { wantArchived = true; if (typeof window !== 'undefined') window.dispatchEvent(new Event(ARCHIVED_EVENT)); }
 export function takeArchivedRequest(): boolean { const v = wantArchived; wantArchived = false; return v; }
 
+/** The same for a tag chosen in a chat (ChatLinks.tsx): the next front end's list of earlier talks is a page of its own, which may not be there yet when the tag is pressed. */
+let wantTag = '';
+export function requestTag(tag: string): void { wantTag = tag; }
+export function takeTagRequest(): string { const v = wantTag; wantTag = ''; return v; }
+
 // ── A line that says why the address changed ────────────────────────────────────────────────
 
 let notice = '';

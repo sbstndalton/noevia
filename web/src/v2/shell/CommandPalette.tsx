@@ -5,6 +5,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../compon
 import { projectFileTextSearchOffered, searchChatText, searchProjectFileText } from '../../shared/api';
 import { FILE_RESULTS_MAX, SEARCH_MAX_QUERY, highlightSegments, mergeProjectFileHits, searchQuery, searchText, type ProjectFileTextSearch } from '../../shared/sidebar-search';
 import { useWorkspace } from '../data/workspace';
+import { isNext } from '../front';
+import { MORE_SUB } from '../next/menu/pages';
 import { useNavFacts } from './nav-facts';
 import { useNovieHome } from './novie-home';
 import { ShellContext } from './shell-context';
@@ -57,16 +59,24 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const show = () => { setQuery(''); setActive(0); setOpen(true); };
+    // The next front end has a page for it. Pressed again there, its field has the focus.
+    const page = () => {
+      if (!isNext() || !novie) return false;
+      goPath('agents', MORE_SUB, 'search');
+      document.querySelector<HTMLInputElement>('main [data-next-search-input]')?.focus();
+      return true;
+    };
+    const show = () => { if (page()) return; setQuery(''); setActive(0); setOpen(true); };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
       e.preventDefault();
+      if (page()) return;
       setOpen((was) => { if (!was) { setQuery(''); setActive(0); } return !was; });
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener(PALETTE_EVENT, show);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener(PALETTE_EVENT, show); };
-  }, []);
+  }, [novie]);
 
   useEffect(() => { if (!open) setMore({ query: '', steps: {} }); }, [open]);
 
