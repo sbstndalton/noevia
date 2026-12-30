@@ -136,6 +136,7 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.oled.setBy": "{name} define el fondo",
   "settings.reset.title": "¿Restablecer la interfaz?",
   "settings.reset.body": "Esto devuelve el tema, los colores personalizados, las fuentes, el resplandor, el radio de las esquinas y el diseño modular (orden de la barra lateral, secciones ocultas, módulos del espacio de trabajo, densidad e inspector) a los valores originales de Noevia en este dispositivo. Tus chats, proyectos y Diario no se tocan.",
+  "settings.reset.bodyNext": "Esto elimina tus ajustes del nuevo Noevia (tema, colores, fuentes, resplandor, esquinas, transparencia, movimiento y fondo en movimiento) en este dispositivo. El Noevia de hoy, tus cambios, diseños guardados, diseño compartido, chats, proyectos y Diario no se tocan.",
   "settings.reset.confirm": "Restablecer interfaz",
   "settings.reset.note": "Restaura el aspecto y el diseño originales. No se puede deshacer.",
   "settings.rail.title": "Barra lateral izquierda",

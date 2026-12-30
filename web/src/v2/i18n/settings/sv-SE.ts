@@ -136,6 +136,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.oled.setBy": "{name} bestämmer bakgrunden",
   "settings.reset.title": "Återställa gränssnittet till standard?",
   "settings.reset.body": "Det här återställer tema, egna färger, teckensnitt, sken, hörnradie och den modulära layouten (ordning i sidofältet, dolda delar, arbetsytemoduler, täthet och inspektör) till Noevias standardvärden på den här enheten. Dina chattar, projekt och din Dagbok påverkas inte.",
+  "settings.reset.bodyNext": "Det här tar bort dina inställningar för nya Noevia (tema, färger, teckensnitt, sken, hörn, genomskinlighet, rörelse och rörlig bakgrund) på den här enheten. Dagens Noevia, dina ändringar, sparade layouter, delad layout, chattar, projekt och din Dagbok påverkas inte.",
   "settings.reset.confirm": "Återställ gränssnitt",
   "settings.reset.note": "Återställer standardutseendet och layouten. Det går inte att ångra.",
   "settings.rail.title": "Vänster sidofält",

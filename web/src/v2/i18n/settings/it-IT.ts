@@ -136,6 +136,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.oled.setBy": "{name} imposta lo sfondo",
   "settings.reset.title": "Ripristinare l’interfaccia predefinita?",
   "settings.reset.body": "Questo riporta tema, colori personalizzati, caratteri, bagliore, raggio degli angoli e layout modulare (ordine della barra laterale, sezioni nascoste, moduli dell’area di lavoro, densità e ispettore) ai valori originali di Noevia su questo dispositivo. Chat, progetti e Diario non vengono toccati.",
+  "settings.reset.bodyNext": "Questo rimuove le tue impostazioni per il nuovo Noevia (tema, colori, caratteri, bagliore, angoli, trasparenza, movimento e sfondo animato) su questo dispositivo. Il Noevia di oggi, le tue modifiche, i layout salvati, il layout condiviso, chat, progetti e Diario non vengono toccati.",
   "settings.reset.confirm": "Ripristina interfaccia",
   "settings.reset.note": "Ripristina l’aspetto e il layout originali. Non si può annullare.",
   "settings.rail.title": "Barra laterale sinistra",

@@ -39,7 +39,7 @@ async function open(browser, base, size, focus = true) {
   await fetch(`${base}/api/auth/login/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) });
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: size.scheme || 'dark', isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
   await ctx.addInitScript(({ s, f, l }) => {
-    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ }
+    try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify(s)); } catch { /* none */ }
     Document.prototype.hasFocus = () => f;
     if (l) document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${l}%`; });
   }, { s: size.scheme || 'dark', f: focus, l: size.letters });
@@ -271,11 +271,11 @@ async function walk(browser, size) {
     const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });
     await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); await page.waitForTimeout(1500);
     const lies = await sky(); const none = size.letters || size.height <= 480; if (lies.n) check(lies.n === 1 && lies.root && (none ? !(await page.locator('[data-sky-canvas]').isVisible()) : Math.abs(lies.bottom) <= 1), `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
-    await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackground', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); }); await page.waitForTimeout(2600);
+    await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackgroundNext', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackgroundNext' })); }); await page.waitForTimeout(2600);
     check((await sky()).n === 0, `${at}: switched off, nothing of the dots is left`, await sky());
     // And no empty room is left where the picture was.
     const room = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-sky-stage]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)))); check(room === 0, `${at}: nor an empty room for the picture`, room); await shot(page, '9-tasks-no-dots');
-    await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackground'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); });
+    await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackgroundNext'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackgroundNext' })); });
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
