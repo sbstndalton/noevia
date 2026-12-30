@@ -23,8 +23,11 @@ html[data-front="next"] [data-nav="next"] .top + .run { --bar-top: 0px; margin-t
 .nx-name p { margin: 1px 0 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap }
 /* Today's talk brings its name and her state for the middle of a header: here only the name counts. */
 .nx-name .nt-bar { display: contents }
-.nx-name .nt-bar b { font: inherit }
+.nx-name .nt-bar b { display: inline; font: inherit }
+.nx-word { text-align: start }
 .nx-name .nt-bar small { display: none }
+/* An app inside the shell (her place) has a strip of its own; the logo stands there as everywhere. */
+[data-nav="next"] :is(.app-head, [data-novies-place-caption]) { padding-inline-start: 16px }
 .nx-waits { display: contents }
 .nx-waits > .nx-chip { flex: none; text-decoration: none }
 
@@ -57,7 +60,7 @@ html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
   html:not([data-motion="reduce"]) .nx-bar[data-swap="in"] > .nx-place { animation: nx-bar-in var(--nx-dur-bar) var(--nx-ease-slide) both }
   html:not([data-motion="reduce"]) .nx-bar[data-swap="out"] > .nx-place { animation: nx-bar-out var(--nx-dur-bar) var(--nx-ease-slide) both }
 }
-.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: 0.8125rem }
+.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px) }
 .nx-place > span:not(.sr-only) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .nx-place > .nx-icon { width: 22px; height: 22px }
 .nx-place[aria-current] { color: var(--text); font-weight: 600 }
@@ -85,7 +88,7 @@ html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
 /* The drawer comes in over the page, which stays as it is. Its own curve moves it; under a finger it follows the finger (use-phone-menu.ts). */
 html[data-front="next"] [data-nav="next"][data-menu-out] { background-color: var(--bg); background-image: none }
 html[data-front="next"] [data-nav="next"][data-menu-out] > .phone-page { border-radius: 0; box-shadow: none }
-html[data-front="next"] .nx-menu[data-next-menu] { transition: visibility 0s linear var(--nx-dur-slide) }
+html[data-front="next"] .nx-menu[data-next-menu] { transition: visibility var(--nx-dur-slide) }
 html[data-front="next"] .nx-menu[data-next-menu][data-open="true"] { transition: none }
 html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil { transition: opacity var(--nx-dur-veil) ease-out }
 html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-panel { gap: 0; transition: transform var(--nx-dur-slide) var(--nx-ease-slide) }

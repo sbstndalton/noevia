@@ -109,8 +109,14 @@ test('Transparency says what is so: it works with own colours that allow it, and
     const p = await open(d, { custom: GOOD, trueBlack: false, glass: 'little' });
     assert.equal(p.root.dataset.ownGlass, 'on'); assert.match(p.strength(), /^\d+%$/); assert.equal(p.value('transparency'), 'A little');
     const little = parseInt(p.strength(), 10); await d.click(d.q('[data-transparency-choice="more"]')); assert.ok(parseInt(p.strength(), 10) < little); assert.equal(p.value('transparency'), 'More');
-    await d.click(d.q('[data-transparency-choice="tinted"]')); assert.equal(p.value('transparency'), 'Tinted'); assert.equal(p.root.dataset.transparency, 'tinted'); assert.equal(p.root.dataset.ownGlass, 'on');
+    assert.equal(d.q('[data-transparency-choice="tinted"]'), null, 'Tinted belongs to the next front end');
     await d.click(d.q('[data-colors-back]')); assert.equal(p.strength(), '', 'a theme has its own measured strength'); assert.equal(p.root.dataset.ownGlass, undefined);
+  });
+  await withDom(server, world(), async (d) => {
+    const mark = d.w.document.createElement('meta'); mark.setAttribute('name', 'noevia-front'); mark.setAttribute('content', 'next'); d.w.document.head.append(mark);
+    const p = await open(d, { custom: GOOD, trueBlack: false, glass: 'little' });
+    assert.equal(p.value('transparency'), 'Tinted'); assert.equal(p.root.dataset.transparency, 'tinted'); assert.equal(p.root.dataset.ownGlass, 'on');
+    await d.click(d.q('[data-transparency-choice="more"]')); assert.equal(p.value('transparency'), 'More'); await d.click(d.q('[data-transparency-choice="tinted"]')); assert.equal(p.value('transparency'), 'Tinted');
   });
   await withDom(server, world(), async (d) => {
     const p = await open(d, { custom: PALE, trueBlack: false, glass: 'little' });

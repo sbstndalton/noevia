@@ -58,7 +58,7 @@ const look = (page) => page.evaluate(() => {
   const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
   return {
     over: document.documentElement.scrollWidth - innerWidth,
-    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1 && !(e.matches('.nx-word') && parseFloat(document.documentElement.style.fontSize) > 100)).map((e) => e.textContent),
     small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),

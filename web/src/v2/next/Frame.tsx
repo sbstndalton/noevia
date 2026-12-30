@@ -17,13 +17,13 @@ import { NextIcon, type NextIconName } from './icons';
 import './frame.css';
 
 const ICON: Partial<Record<PlaceId, NextIconName>> = { agent: 'chat', classic: 'chat', tasks: 'tasks', diary: 'diary', code: 'code', made: 'made', screen: 'screen' };
-type Pick = (place: NavPlace) => void;
+type OnPick = (place: NavPlace) => void;
 
 function usePlaceName(): (id: PlaceId) => string {
   const t = useT();
   return (id) => (id === 'novie' ? 'Novie' : id === 'tasks' ? t('next.bar.tasks') : id === 'made' ? t('next.bar.made') : id === 'screen' ? t('shell.one.screen') : id === 'diary' || id === 'code' ? surfaceLabel(t, id) : t('next.bar.chat'));
 }
-function Places({ places, onPick }: { places: readonly NavPlace[]; onPick: Pick }) {
+function Places({ places, onPick }: { places: readonly NavPlace[]; onPick: OnPick }) {
   const t = useT(), nameOf = usePlaceName();
   return places.map((place) => {
     const { id, lit, count = 0 } = place;
@@ -39,7 +39,7 @@ function Places({ places, onPick }: { places: readonly NavPlace[]; onPick: Pick 
 }
 
 /** The phone's bar: his everyday one, or at one of her places Novie's own. It changes in its place: hers comes in from the right, his from the left. The page runs on behind it (`--nx-bar`, frame.css). Its place is kept, empty, until the server has said whose app it is. */
-export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: Pick; inert: boolean }) {
+export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; inert: boolean }) {
   const bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false), there = !!nav.bar, hers = !!nav.hers;
   // Which way the last change of the bar went. None on the first look at it.
   const [was, setWas] = useState<{ hers: boolean; swap?: 'in' | 'out' }>({ hers });
@@ -77,7 +77,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: Pick; inert:
 }
 
 /** A wide screen has no drawer: the places and her menu stand at the side, always. */
-export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: Pick; lines: HerLinesProps }) {
+export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lines: HerLinesProps }) {
   const t = useT();
   return (
     <nav className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>

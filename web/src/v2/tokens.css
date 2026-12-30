@@ -2498,7 +2498,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
    itself, so everything stands where it stood. With an approval on the page it doesn't: what has to be read before Allow is never under anything (use-seen.ts). */
 .run { position: relative; z-index: 0; display: flex; flex: 1; flex-direction: column; min-block-size: 0; isolation: isolate; }
 [data-shell] .top { z-index: var(--z-raise); }
-.phone-page > :is(.tabbar, .nx-bar) { z-index: var(--z-raise); }
+.phone-page > .tabbar { z-index: var(--z-raise); }
 .top + .run { --bar-top: var(--topbar-h); margin-top: calc(-1 * var(--bar-top)); }
 [data-shell="desktop"] .top + .run { --bar-top: calc(var(--topbar-h) + var(--sp-4)); }
 @media (max-height: 480px) { [data-shell="desktop"] .top + .run { --bar-top: var(--topbar-h); } }
@@ -2985,6 +2985,7 @@ html[data-front="next"] .nx-glow {
     radial-gradient(ellipse 68% 72% at 50% 24%, color-mix(in oklab, var(--accent) var(--nx-glow-peak), transparent) 0%, color-mix(in oklab, var(--accent) var(--nx-glow-mid), transparent) 38%, color-mix(in oklab, var(--accent) var(--nx-glow-far), transparent) 68%, transparent 100%);
 }
 html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) .nx-glow { display: none; }
+html[data-front="next"] .phone-page > .nx-bar { z-index: var(--z-raise); }
 /* Positioning and stacking for menu and tray live here so next/look.css stays clean of fixed and z-index. */
 html[data-front="next"] .nx-menu { position: fixed; z-index: var(--z-overlay); inset: 0; }
 html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); inset: auto 10px max(10px, env(safe-area-inset-bottom, 0px)); }
