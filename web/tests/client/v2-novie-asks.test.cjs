@@ -191,16 +191,38 @@ test('it doesn\'t come under a press: not while a finger is down, nor right afte
   });
 });
 
+/** One line by itself, with times of its own. `fn` gets the hands, and what the line says. */
+const alone = (ms, fn) => withDom(server, {}, async (d) => {
+  const { useComesCalmly, CALM_MS } = await d.ssr('/src/v2/lib/calm-hands.ts'), was = { ...CALM_MS }, E = d.React.createElement, Line = ({ there, place }) => E('p', null, useComesCalmly(there, place) ? 'here' : 'not');
+  Object.assign(CALM_MS, ms);
+  try { await fn(d, { h: hands(d), says: () => d.q('p').textContent, draw: (there, place = 'a') => d.mount(E(Line, { there, place })) }); } finally { Object.assign(CALM_MS, was); }
+});
+
 test('a finger whose going nobody told holds it back for a while only, and that is so for the line of the others, too', async () => {
-  await withDom(server, {}, async (d) => {
-    const { useComesCalmly, CALM_MS } = await d.ssr('/src/v2/lib/calm-hands.ts'), was = { ...CALM_MS }, E = d.React.createElement, Line = ({ there, place }) => E('p', null, useComesCalmly(there, place) ? 'here' : 'not');
-    const says = () => d.q('p').textContent, h = hands(d); Object.assign(CALM_MS, { after: 60, most: 200 });
-    try {
-      await d.mount(E(Line, { there: false, place: 'a' })); await h.finger(1); await d.mount(E(Line, { there: true, place: 'a' })); assert.equal(says(), 'not'); await d.settle(60); assert.equal(says(), 'not'); await d.settle(300); assert.equal(says(), 'here');
-    } finally { Object.assign(CALM_MS, was); }
+  await alone({ after: 60, most: 200, soon: 20, more: 200 }, async (d, { h, says, draw }) => {
+    await draw(false); await h.finger(1); await draw(true); assert.equal(says(), 'not'); await d.settle(60); assert.equal(says(), 'not'); await d.waitFor(() => says() === 'here', { timeout: 4000, what: 'the line, with the finger still down' });
   });
   const fs = require('node:fs'), path = require('node:path'), src = fs.readFileSync(path.join(__dirname, '../../src/v2/components/WaitingLine.tsx'), 'utf8');
   assert.match(src, /useComesCalmly\(hers \|\| says !== null, hash\)/);
+});
+
+test('somebody who goes on tapping sees it all the same, and never in the very moment of a press', async () => {
+  await alone({ after: 2000, most: 700, soon: 40, more: 60_000 }, async (d, { h, says, draw }) => {
+    await draw(false); await h.finger(1); await draw(true); const from = Date.now(); let taps = 0;
+    while (says() === 'not' && Date.now() - from < 8000) {
+      await d.settle(30); assert.equal(says(), 'not', `tap ${taps}: a finger is down`); await h.finger(0); await d.settle(150); taps += 1;
+      if (says() === 'not') { await h.finger(1); assert.equal(says(), 'not', `tap ${taps}: it came with the press`); }
+    }
+    assert.equal(says(), 'here'); assert.ok(taps > 1 && Date.now() - from >= 650, `${taps} taps, ${Date.now() - from} ms`);
+  });
+});
+
+test('the time of day has no say in it: a clock that is set brings no line under a finger', async () => {
+  await alone({ after: 60, most: 60_000, soon: 20, more: 60_000 }, async (d, { h, says, draw }) => {
+    const real = Date.now;
+    await draw(false); await h.finger(1); await draw(true); await d.settle(80);
+    try { Date.now = () => real() + 3_600_000; await d.settle(150); assert.equal(says(), 'not', 'set forward'); await h.finger(0); Date.now = () => real() - 3_600_000; await d.waitFor(() => says() === 'here', { timeout: 3000, what: 'the line, with the clock set back' }); } finally { Date.now = real; }
+  });
 });
 
 test('beside hers: how much else there is, at least; with very large letters only a screen reader hears that', async () => {
