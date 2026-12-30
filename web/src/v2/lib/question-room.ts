@@ -71,7 +71,8 @@ export function useQuestionRoom(card: RefObject<HTMLElement | null>, on: boolean
     // Not drawn, so there is nothing to measure.
     if (!el.getClientRects().length) { tell('normal', zoomed() ? 'zoom' : null); return; }
     const answers = el.querySelector<HTMLElement>('.nt-foot'), box = foot.querySelector<HTMLElement>('.nt-box'), field = form?.querySelector('textarea'), look = getComputedStyle(el);
-    const sees = window.visualViewport ? window.visualViewport.height * window.visualViewport.scale : window.innerHeight, free = Math.min(foot.getBoundingClientRect().bottom, foot.parentElement!.getBoundingClientRect().bottom) - talk.getBoundingClientRect().top /* a foot that runs out of the page has no more room for that */, line = px(getComputedStyle(text).lineHeight) || 20;
+    const sees = window.visualViewport ? window.visualViewport.height * window.visualViewport.scale : window.innerHeight, free = Math.min(foot.getBoundingClientRect().bottom, foot.parentElement!.getBoundingClientRect().bottom) - talk.getBoundingClientRect().top /* a foot that runs out of the page has no more room for that */
+      - px(getComputedStyle(talk).paddingTop) - px(getComputedStyle(talk).paddingBottom) /* that much the talk keeps in any case */, line = px(getComputedStyle(text).lineHeight) || 20;
     // Another width or other letters: measured from the beginning, with everything standing there.
     const how = `${window.innerWidth} ${window.innerHeight <= 480} ${line} ${document.documentElement.hasAttribute('data-short-viewport')}`, was = kept.current, anew = was.how !== how;
     if (anew) delete el.dataset.room;
