@@ -1136,7 +1136,7 @@ async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
     assert_eq!(places.available_permits(), 2);
     // Two that hang have both places.
     for _ in 0..2 {
-        tokio::spawn(goes_on_for(soon, most, all(), true, ask(), hangs));
+        crate::egress::spawn_in_context(goes_on_for(soon, most, all(), true, ask(), hangs));
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(places.available_permits(), 0);
@@ -1170,7 +1170,7 @@ async fn a_sender_who_dawdles_takes_nobodys_place() {
     let slow = Request::new(Body::from_stream(never));
     let quick = |_| async { Response::new(Body::empty()) };
     let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
-    let one = tokio::spawn(goes_on_for(
+    let one = crate::egress::spawn_in_context(goes_on_for(
         soon,
         most,
         Arc::clone(&places),

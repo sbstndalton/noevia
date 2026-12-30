@@ -2,6 +2,38 @@
 // The whole shell of one of the app's two faces, for the tests of the frame (v2-front*.test.cjs). Made-up servers; no network. `getServer`: the test file's own, once it has started.
 const { withDom } = require('./v2-dom-harness.cjs');
 
+/** Until nothing changes any more: no question to the server, no address and nothing on the page, five looks long. It goes by what happens and not by the clock, so a slow machine only takes longer. */
+const quiet = async (d) => {
+  for (let was = '', same = 0, i = 0; i < 200 && same < 4; i += 1) {
+    await d.settle(20);
+    const now = `${d.requests.length} ${d.w.location.hash} ${d.w.document.body.innerHTML}`;
+    same = now === was ? same + 1 : 0; was = now;
+  }
+};
+/** Does something, and waits until the browser has told the page that it is at this address, and the page is drawn. */
+const moves = async (d, to, act) => {
+  let there = false;
+  const told = () => { there ||= d.w.location.hash === to; };
+  d.w.addEventListener('hashchange', told);
+  try { await d.act(async () => { await act(); }); await d.waitFor(() => there, { interval: 5, what: `the address ${to}, not ${d.w.location.hash}` }); } finally { d.w.removeEventListener('hashchange', told); }
+  await d.settle(0);
+};
+/** The page's clock in the test's hand: what the page plans for a tenth of a second or later comes only when `pass` has let that time go by. The browser's own steps (0 ms) go on by themselves. */
+const hold = (w) => {
+  const set = w.setTimeout, clear = w.clearTimeout, planned = new Map(); let now = 0, last = 1e9;
+  w.setTimeout = (f, ms = 0, ...more) => { if (!(ms >= 100)) return set.call(w, f, ms, ...more); last += 1; planned.set(last, { f, more, at: now + ms }); return last; };
+  w.clearTimeout = (id) => { if (!planned.delete(id)) clear.call(w, id); };
+  return { pass(ms) {
+    const end = now + ms;
+    for (;;) {
+      const next = [...planned].filter(([, x]) => x.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      planned.delete(next[0]); now = next[1].at; next[1].f(...next[1].more);
+    }
+    now = end;
+  } };
+};
+
 module.exports = (getServer) => {
   const soon = () => new Date(Date.now() + 300000).toISOString();
   const BOTH = { agents: true, novieTab: true, tryNew: true, nextPage: true, codeHarness: true, workspaceNovieComputer: true };
@@ -30,9 +62,9 @@ module.exports = (getServer) => {
       const E = d.React.createElement;
       const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
       await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
-      await d.settle(500);
+      await quiet(d);
       try { await fn(d); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); }
     });
   }
-  return { app, BOTH, markIt, soon };
+  return { app, BOTH, markIt, soon, quiet, moves, hold };
 };
