@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-front="next">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Noevia</title>
+    <meta name="application-name" content="Noevia" />
+    <meta name="noevia-shell" content="v2" />
+    <!-- The next front end: what src/v2/front.ts reads. Everything else in this page is ui-v2.html, line for line (tests/client/v2-front.test.cjs). -->
+    <meta name="noevia-front" content="next" />
+    <meta name="description" content="noevia — a focused space for conversation, journaling, and code." />
+    <!-- Light and dark get their own colour so the browser chrome matches the page. v2-boot.js keeps both in step with the chosen theme. -->
+    <meta name="theme-color" content="#fff8f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/v2-assets/logo/planet/tab.svg" type="image/svg+xml" sizes="any" />
+    <link rel="icon" href="/v2-assets/logo/planet/tab-32.png" type="image/png" sizes="32x32" />
+    <!-- Install as an app. -->
+    <link rel="apple-touch-icon" href="/v2-assets/logo/planet/icon-180.png" sizes="180x180" />
+    <link rel="manifest" href="/v2-assets/logo/planet/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-title" content="Noevia" />
+    <!-- Run before the page paints, so there is no flash of the wrong theme or layout. Same-origin files, not inline script. -->
+    <!-- The faces the first paint may need, by font set. Only listed here: v2-boot.js turns the chosen set's into a preload, the others are never fetched. -->
+    <link rel="font-of-set" data-set="soft onest" href="/src/v2/fonts/onest-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="font-of-set" data-set="soft" href="/src/v2/fonts/kodchasan-latin-600.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="font-of-set" data-set="suse" href="/src/v2/fonts/suse-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="font-of-set" data-set="classic" href="/src/v2/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <script src="/v2-boot.js"></script>
+    <script src="/layout-mode.js"></script>
+    <!-- iOS: follows the visible viewport when the keyboard opens (--visible-viewport-height) and puts back a page iOS scrolled to lift a field. Same file classic loads. -->
+    <script defer src="/viewport.js?v=3"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/v2/next/main.tsx"></script>
+  </body>
+</html>
