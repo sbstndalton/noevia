@@ -167,6 +167,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_may_open_fork = false;
     // Who may try what is new: the accounts named in the server's settings.
     let mut viewer_may_try_new = false;
+    // The one account that is shown the new page.
+    let mut viewer_may_see_next_page = false;
     // Who may connect Gmail: the same account when NOEVIA_MAIL_SOCKET is set.
     let mut viewer_may_connect_mail = false;
     if framing || features {
@@ -193,6 +195,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 viewer_may_try_new =
                     matches!(identity.credential, server_auth::Credential::Session { .. })
                         && app.config.try_new.has(&identity.user.id);
+                viewer_may_see_next_page =
+                    crate::next_page::allowed(&app.config.next_page, &identity);
                 viewer_may_connect_mail = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.mail_connect.as_ref())
@@ -402,6 +406,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 &request.method,
                 &request.path,
                 crate::try_new::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_see_next_page,
+                &request.method,
+                &request.path,
+                crate::next_page::FLAG,
                 r,
             );
             let r = crate::chat_model::with_flag_named(
