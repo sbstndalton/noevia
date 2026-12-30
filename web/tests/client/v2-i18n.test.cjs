@@ -581,6 +581,7 @@ test('an export the server refuses for now says why in every language, as the pa
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
+  { file: 'next/chat/Locked.tsx' }, { file: 'next/menu/opens/OpensHer.tsx' },
   { file: 'shell/MailPane.tsx' }, { file: 'lib/mail-model.ts' },
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AppearancePage.tsx' }, { file: 'shell/MovingBackgroundRow.tsx' }, { file: 'shell/TryNew.tsx' }, { file: 'shell/SafeColors.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
@@ -645,7 +646,7 @@ test('a converted file imports every catalogue area whose keys it writes (a key 
     const full = read('src', 'v2', c.file);
     const src = c.only ? todo.extractFunctions(full, c.only) : full;
     const used = new Set([...src.matchAll(/\bt(?:Now|Plural)?(?:\.plural)?\(\s*['`]([a-zA-Z]+)\./g)].map((m) => AREA_OF[m[1]] || m[1]));
-    const importedIn = (text) => [...text.matchAll(/import '(?:\.\.\/)+i18n\/([a-z]+)'/g)].map((m) => m[1]);
+    const importedIn = (text) => [...text.matchAll(/import '(?:\.\.\/)+i18n\/([a-zA-Z]+)'/g)].map((m) => m[1]);
     const imported = new Set([...importedIn(full), ...(c.registeredBy ? importedIn(read('src', 'v2', c.registeredBy)) : [])]);
     for (const a of used) if (!imported.has(a)) missing.push(`${c.file} writes ${a}.* keys but does not import '../i18n/${a}'`);
   }
