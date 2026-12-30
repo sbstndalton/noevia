@@ -259,6 +259,9 @@ test('under words the horizon falls apart into dust, softly, and never behind th
   LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 256); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
   assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 257), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
 });
+test('dust that is given back always has a place it can reach: whatever the moment, the loop stops after her question', () => {
+  for (let n = 0; n < 60; n++) { const { e, run } = start(); run(300); e.sky = n * 1.7; e.asks(`q${n}`); run(900); e.asks(null); run(6000); assert.equal(made.raf, null, `question ${n}`); for (let i = 0; i < 2400; i++) assert.ok(e.tx[i] >= 3 && e.tx[i] <= 387 && e.ty[i] >= 3 && e.ty[i] <= 717, `${n}: dot ${i} at ${e.tx[i]}, ${e.ty[i]}`); }
+});
 test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
   let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));
   assert.ok(w.behind(30, 110)); assert.ok(!w.behind(210, 110)); assert.ok(!w.behind(30, 130)); at = 40; assert.ok(w.behind(30, 110), 'the place is read once for each drawing'); w.look(); assert.ok(!w.behind(30, 110)); assert.ok(w.behind(30, 70)); at = 80; w.look(); assert.ok(!w.behind(30, 30), 'scrolled out of view');
