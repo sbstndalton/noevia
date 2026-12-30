@@ -103,5 +103,5 @@ test('the header, the feet of the talks and the field in a message box have no g
 });
 
 test('no pseudo-element stands inside :is() or :where(): a browser drops such a rule without a word', () => {
-  for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens]]) sheet.walkRules((r) => assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
+  for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens], ['frame.css', read('next/frame.css')]]) sheet.walkRules((r) => assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
 });

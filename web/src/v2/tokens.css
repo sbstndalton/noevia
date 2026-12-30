@@ -2466,7 +2466,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
     & .btn.ink { background: var(--tint-btn-main); color: var(--text); box-shadow: var(--tint-edge); }
     & .composer .chip-btn { background: var(--tint-on-pane); }
     & .composer :is(.chip-btn.on, .chip-btn[aria-pressed="true"]) { background: var(--tint-on2-pane); }
-    & .composer :is(p, textarea::placeholder) { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
+    & .composer p, & .composer textarea::placeholder { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
     & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; }
     & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
