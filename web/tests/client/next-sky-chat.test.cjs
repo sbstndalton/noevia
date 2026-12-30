@@ -72,3 +72,8 @@ test('she works at a task of his while he is in the talk: the planet, turning; n
   face = 'today'; assert.deepEqual(is({}, { tasks: lights(true, 'working') }), REST, 'today\'s face stays as it is'); face = 'next';
   assert.match(fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8'), /sure: tab\.sure\(\), tasks: lights \}\)/);
 });
+
+test('a finger that rests on the talk after a stroke is still a finger: the free top doesn\'t come back under it', () => {
+  const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  assert.match(page, /const touched = \(e: TouchEvent\) => \{\n {6}touches\.current = e\.touches\.length > 0;/); assert.match(page, /if \(!touches\.current && performance\.now\(\) - went\.current > GOES_ON_MS\) put\(want\)/);
+});

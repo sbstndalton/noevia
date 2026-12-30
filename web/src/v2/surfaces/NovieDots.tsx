@@ -122,6 +122,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const moves = (x: number, y: number) => { next = { x, y }; soon ||= requestAnimationFrame(() => { soon = 0; const p = next, now = performance.now(); next = null; if (!p) return; /* While the talk scrolls, less often: to ask makes the page work. */ if (now - went.current > 200 || now - looked > 120) { free = ground(p.x, p.y); looked = now; } it.current?.finger(free && !stands.current ? p : null); }); };
     const ups = (x: number, y: number, at: number) => { const f = began; began = null; next = null; it.current?.finger(null); if (f && at - f.at < TAP.ms && Math.hypot(x - f.x, y - f.y) < TAP.px && ground(x, y)) it.current?.finger({ x, y, tap: true }); };
     const touched = (e: TouchEvent) => {
+      touches.current = e.touches.length > 0; // a stroke that scrolls ends the pointer (`pointercancel`), but not the finger that rests there
       const one = e.touches.length === 1 ? e.touches[0] : null, last = e.changedTouches[0];
       if (e.type === 'touchend' && !e.touches.length && last) { ups(last.clientX, last.clientY, e.timeStamp); return; }
       if (!one || e.type === 'touchcancel') { began = null; next = null; it.current?.finger(null); return; } // two fingers zoom
