@@ -49,7 +49,6 @@ import { isNext } from '../front';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
-import { NextGround } from '../next/NextGround';
 import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
@@ -74,6 +73,7 @@ const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 // The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
 const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NextGround = lazyNamed(() => import('../next/NextGround'), 'NextGround');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
@@ -258,7 +258,7 @@ function Shell() {
   const activeTasks = useActiveTasks();
   const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
   const codeCount = canOpenCode && activeTasks.loaded && !activeTasks.error ? activeTasks.needsYou : null;
-  const codeUnknown = canOpenCode && activeTasks.error;
+  const codeUnknown = Boolean(canOpenCode && activeTasks.error);
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
     screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, codeCount, codeUnknown, last,
