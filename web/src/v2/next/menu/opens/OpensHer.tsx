@@ -20,7 +20,7 @@ type View = 'home' | 'devices' | 'password' | 'open';
 
 function wantedView(tab: NovieTab, fallback: 'home' | 'open'): View {
   const s = tab.password.snapshot();
-  if (s.said || s.why || s.form) return 'password';
+  if (s.set !== null && (s.said || s.why || s.form)) return 'password';
   if (fallback === 'open') return s.set !== null ? 'open' : 'devices';
   return 'home';
 }

@@ -148,7 +148,7 @@ test('what opens her: three rows in one card; each opens its own page; "Close al
 
 test('a new device notice stands above the rows and on a row’s page; "That wasn’t me" shows the sentence and form here and anew', () => withDom(server, {}, async (d) => {
   const m = madeUp({ unlocked: true, list: [MINE, session('s_new', { new: true, name: 'Phone, Safari' })] });
-  const tab = await mount(d, m, opens(d));
+  await mount(d, m, opens(d));
   await d.waitFor(() => d.q('[data-novie-new-sign-in]'), { what: 'new device notice' });
   const notice = d.q('[data-novie-new-sign-in]'), rows = d.q('[data-nx-opens-rows]');
   assert.ok(notice.compareDocumentPosition(rows) & 4, 'notice stands before the rows');
@@ -159,10 +159,15 @@ test('a new device notice stands above the rows and on a row’s page; "That was
   await d.click(d.q('[data-novie-not-me]'));
   await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'closed sentence on this page' });
   assert.ok(d.q('[data-novie-password-new]'), 'form is open on this page');
-  // Opened anew (as when coming from Chat after `show()` was already cleared).
-  await d.mount(await opens(d)(tab));
-  await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'closed sentence on a fresh mount' });
-  assert.ok(d.q('[data-novie-password-new]'), 'form is open on a fresh mount');
+  // Opened anew after the answer was given on another page (as when coming from Chat after `show()` was already cleared).
+  const n = madeUp({ unlocked: true, list: [MINE, session('s_new', { new: true })] });
+  const other = await mount(d, n, covered(d));
+  await d.act(() => other.password.list());
+  await d.act(() => other.password.notMe('s_new')); await d.settle(20);
+  await d.act(async () => { other.keys.show(false); });
+  await d.mount(await opens(d)(other));
+  await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'the sentence on a page opened anew' });
+  assert.ok(d.q('[data-novie-password-new]'), 'form is open on a page opened anew');
 }));
 
 test('Back wipes a typed new password and closes the form', () => withDom(server, {}, async (d) => {
