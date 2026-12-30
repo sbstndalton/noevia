@@ -35,3 +35,25 @@ test('what opens her: .nx-group matches concept margin-inline (-4px) and padding
   assert.equal(d['margin-inline'], '-4px');
   assert.equal(d['padding-inline'], '14px');
 });
+
+test('her place: uses useMenuSky(null) instead of inheriting previous page picture, and matches concept column padding and drop shadow', () => {
+  const src = read('src/v2/next/menu/place/index.tsx');
+  assert.doesNotMatch(src, /<Sky\s+picture="last"/);
+  assert.match(src, /useMenuSky\(null\)/);
+  assert.match(src, /<Sky\s+\{\.\.\.sky\}\s*\/>/);
+
+  const css = parse('src/v2/next/menu/hers.css');
+  assert.equal(declsFor(css, 'html[data-front="next"] .nx-place-head')['padding-bottom'], '0');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-workspace-sandbox="novies-place"]').padding, '0 max(16px, calc((100% - 680px) / 2)) var(--sp-2)');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-workspace-frame="novies-place"]')['box-shadow'], 'var(--nx-edge), var(--nx-drop)');
+  let widePadding = null;
+  css.walkAtRules('media', (at) => {
+    if (!/min-width:\s*900px/.test(at.params)) return;
+    at.walkRules((r) => {
+      if (r.selector === 'html[data-front="next"] [data-workspace-sandbox="novies-place"]') {
+        r.walkDecls('padding-inline', (d) => { widePadding = d.value.replace(/\s+/g, ' ').trim(); });
+      }
+    });
+  });
+  assert.equal(widePadding, 'max(24px, calc((100% - 720px) / 2))');
+});
