@@ -66,7 +66,7 @@ const VOUCHED: bool = false;
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
+  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','put_off','checking','unclear','failed','stopped','done')),
   why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
   touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
   since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -80,11 +80,26 @@ CREATE TABLE turns (
 CREATE TABLE writes (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, at INTEGER NOT NULL
 );";
+/// Rebuilds an older v1 `tasks` table in place so `put_off` fits the CHECK constraint while `user_version` stays 1.
+const PUT_OFF_SQL: &str = "
+CREATE TABLE tasks_next (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','put_off','checking','unclear','failed','stopped','done')),
+  why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
+  touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
+  since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+INSERT INTO tasks_next (id,user_id,own,request,state,why,question,choices,result,cut,touched,stopping,since,created_at,updated_at)
+  SELECT id,user_id,own,request,state,why,question,choices,result,cut,touched,stopping,since,created_at,updated_at FROM tasks;
+DROP TABLE tasks;
+ALTER TABLE tasks_next RENAME TO tasks;
+CREATE INDEX tasks_of ON tasks (user_id, updated_at);";
 
 // ── What she is told, and how her question is read ──
 
 const HEAD: &str = "[Noevia task ";
 const MARK: &str = "TASK-QUESTION:";
+const MARK_NOT_NOW: &str = "TASK-NOT-NOW:";
 const FOOT: &str = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". Otherwise finish the task.]";
 
 /// His words as she gets them. This is the only place that says how; she has been told, and he can open it on the page.
@@ -108,6 +123,22 @@ fn unframed(text: &str) -> Option<(&str, &str, &str)> {
 pub struct Said {
     pub text: String,
     pub question: Option<(String, Vec<String>)>,
+    pub put_off: Option<String>,
+}
+
+/// Whether `above` opens a fenced code block that has not been closed yet.
+fn in_fence(above: &[&str]) -> bool {
+    let mut fence: Option<&str> = None;
+    for l in above {
+        let l = l.trim_start();
+        match fence {
+            Some(open) if l.starts_with(open) => fence = None,
+            None if l.starts_with("```") => fence = Some("```"),
+            None if l.starts_with("~~~") => fence = Some("~~~"),
+            _ => {}
+        }
+    }
+    fence.is_some()
 }
 
 /// A line without what can't be seen and with single spaces, to tell whether two say the same.
@@ -120,69 +151,90 @@ fn bare_line(line: &str) -> String {
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Her question, when her whole answer ends with exactly the block she was told about, outside of a quote and of code.
-/// Anything else is simply her answer. `his`: his own messages in this task. A question that stands in one of them is
-/// one she gives back, and not hers. What she copies from a page she has opened herself can't be told apart: then a
-/// wrong question stands there, and its buttons can only answer.
+/// Her question or "not now", when her whole answer ends with exactly the block she was told about, outside of a quote
+/// and of code. Both in one answer, or anything else, is simply her answer. `his`: his own messages in this task. A
+/// line that stands in one of them is one she gives back, and not hers. What she copies from a page she has opened
+/// herself can't be told apart: then a wrong question stands there, and its buttons can only answer.
 pub fn read(text: &str, cut: bool, his: &[String]) -> Said {
     let plain = || Said {
         text: text.trim().to_owned(),
         question: None,
+        put_off: None,
     };
     if cut {
         return plain();
     }
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let mut marked = lines.iter().enumerate().filter(|(_, l)| l.contains(MARK));
-    let (Some((at, line)), None) = (marked.next(), marked.next()) else {
-        return plain();
-    };
-    // Inside of code that was opened above and never closed, it is something she shows and not something she asks.
-    let above = lines.get(..at).unwrap_or_default();
-    let mut fence: Option<&str> = None;
-    for l in above {
-        let l = l.trim_start();
-        match fence {
-            Some(open) if l.starts_with(open) => fence = None,
-            None if l.starts_with("```") => fence = Some("```"),
-            None if l.starts_with("~~~") => fence = Some("~~~"),
-            _ => {}
-        }
-    }
+    let mut not_now = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(MARK_NOT_NOW));
     // As she wrote it, or not at all: nothing in it that he couldn't see, and nothing cut off.
     let one = |s: &str, most: usize| {
         let s = s.trim();
         let clean = String::from(Words::<QUESTION>::from(s.to_owned()));
         (!s.is_empty() && s.chars().count() <= most && clean == s).then_some(clean)
     };
-    let asked = line.strip_prefix(MARK).and_then(|q| one(q, QUESTION));
-    let (Some(question), None) = (asked, fence) else {
-        return plain();
+    let echoed = |line: &str| {
+        let mark = bare_line(line);
+        his.iter()
+            .flat_map(|m| m.lines())
+            .any(|l| bare_line(l).contains(&mark))
     };
-    let mark = bare_line(line);
-    if his
-        .iter()
-        .flat_map(|m| m.lines())
-        .any(|l| bare_line(l).contains(&mark))
-    {
-        return plain();
-    }
-    let choices: Option<Vec<String>> = lines
-        .get(at + 1..)
-        .unwrap_or_default()
-        .iter()
-        .map(|l| l.strip_prefix("- ").and_then(|c| one(c, CHOICE)))
-        .collect();
-    let twice = |all: &[String]| {
-        all.iter()
-            .enumerate()
-            .any(|(i, c)| all.iter().take(i).any(|d| d == c))
-    };
-    match choices {
-        Some(choices) if choices.len() <= CHOICES && !twice(&choices) => Said {
-            text: above.join("\n").trim().to_owned(),
-            question: Some((question, choices)),
-        },
+    match (
+        (marked.next(), marked.next()),
+        (not_now.next(), not_now.next()),
+    ) {
+        ((Some((at, line)), None), (None, None)) => {
+            let above = lines.get(..at).unwrap_or_default();
+            let asked = line.strip_prefix(MARK).and_then(|q| one(q, QUESTION));
+            let Some(question) = asked.filter(|_| !in_fence(above)) else {
+                return plain();
+            };
+            if echoed(line) {
+                return plain();
+            }
+            let choices: Option<Vec<String>> = lines
+                .get(at + 1..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.strip_prefix("- ").and_then(|c| one(c, CHOICE)))
+                .collect();
+            let twice = |all: &[String]| {
+                all.iter()
+                    .enumerate()
+                    .any(|(i, c)| all.iter().take(i).any(|d| d == c))
+            };
+            match choices {
+                Some(choices) if choices.len() <= CHOICES && !twice(&choices) => Said {
+                    text: above.join("\n").trim().to_owned(),
+                    question: Some((question, choices)),
+                    put_off: None,
+                },
+                _ => plain(),
+            }
+        }
+        ((None, None), (Some((at, line)), None)) => {
+            let above = lines.get(..at).unwrap_or_default();
+            if at != lines.len().saturating_sub(1) || in_fence(above) {
+                return plain();
+            }
+            let Some(words) = line
+                .strip_prefix(MARK_NOT_NOW)
+                .and_then(|w| one(w, QUESTION))
+            else {
+                return plain();
+            };
+            if echoed(line) {
+                return plain();
+            }
+            Said {
+                text: above.join("\n").trim().to_owned(),
+                question: None,
+                put_off: Some(words),
+            }
+        }
         _ => plain(),
     }
 }
@@ -541,7 +593,9 @@ impl Tasks {
 
     /// She has said something in this task that he should see, and this process doesn't know it.
     fn lacks(&self, t: &Task) -> bool {
-        let shown = t.asks() || t.state == "ready" && t.why.as_deref() != Some("no_words");
+        let shown = t.asks()
+            || (t.state == "ready" && t.why.as_deref() != Some("no_words"))
+            || t.state == "put_off";
         let known = |l: &mut Live| {
             l.looked == Some(t.n) || l.said.as_ref().is_some_and(|(n, ..)| *n == t.n)
         };
@@ -663,6 +717,39 @@ fn open(dir: &Path) -> Result<Connection, Unkept> {
         )?;
     }
     tx.commit()?;
+    // Came later too: widen CHECK for `put_off` while keeping user_version 1, so older versions still open the file.
+    // `foreign_keys = OFF` only takes effect outside a transaction, so `DROP TABLE tasks` doesn't cascade into `turns`/`writes`.
+    let has_put_off = c
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_none_or(|sql| sql.contains("'put_off'"));
+    if !has_put_off {
+        c.pragma_update(None, "foreign_keys", "OFF")?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let still_missing = tx
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some_and(|sql| !sql.contains("'put_off'"));
+        if still_missing {
+            tx.execute_batch(PUT_OFF_SQL)?;
+            let bad: Option<String> = tx
+                .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+                .optional()?;
+            if bad.is_some() {
+                return Err(Unkept);
+            }
+        }
+        tx.commit()?;
+        c.pragma_update(None, "foreign_keys", "ON")?;
+    }
     Ok(c)
 }
 
@@ -859,7 +946,7 @@ pub async fn arrived(
 
 /// One task as the page gets it. Her key for its talk is never in it.
 fn told(tasks: &Tasks, t: &Task) -> Value {
-    let (mut question, mut choices) = (t.question.clone(), t.choices.clone());
+    let (mut question, mut choices, mut put_off) = (t.question.clone(), t.choices.clone(), None);
     let (mut result, mut cut, mut again) = (t.result.clone(), t.cut, false);
     tasks.live(&t.id, |l| {
         again = t.n == 1 || t.words.is_some() || l.words.contains_key(&t.n);
@@ -869,13 +956,19 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
         if let Some((q, all)) = s.question.clone().filter(|_| t.asks()) {
             (question, choices) = (Some(q), all);
         }
+        if t.state == "put_off" {
+            put_off = s.put_off.clone();
+        }
         result = Some(s.text.chars().take(RESULT).collect()).filter(|r: &String| !r.is_empty());
         cut = *c || s.text.chars().count() > RESULT;
     });
-    let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
-    json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
+    let over = matches!(
+        t.state.as_str(),
+        "ready" | "put_off" | "failed" | "stopped" | "unclear"
+    );
+    json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "put_off": put_off, "result": result, "cut": cut,
         "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
-        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
+        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && !matches!(t.state.as_str(), "ready" | "put_off"), "done": over}})
 }
 
 /// A page of the task's own talk: his words without what was sent along, and beside them exactly that.
@@ -1298,9 +1391,13 @@ async fn follow(
                 diary: said,
                 ..
             } => {
-                tasks.live(id, |l| l.card = None);
+                let open_card = tasks.live(id, |l| l.card.take().is_some());
                 diary |= said != Some(false);
-                let said = read(&text, cut, &tasks.his(id).await);
+                let mut said = read(&text, cut, &tasks.his(id).await);
+                // An unresolved Allow in the same answer cannot be hidden behind "not now".
+                if open_card {
+                    said.put_off = None;
+                }
                 let now = helped(helpers, ended(&result, code, said, cut, diary));
                 let _ = tasks.put(id, n, now).await;
                 return "ok";
@@ -1356,11 +1453,13 @@ fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: boo
         (Ending::Completed, _) if said.question.is_some() => {
             with("needs_you", Some("question"), said)
         }
+        (Ending::Completed, _) if said.put_off.is_some() => with("put_off", None, said),
         (Ending::Completed, _) => with("ready", None, said),
         (Ending::Stopped, _) => bare("stopped", None),
         (Ending::Failed, Some(Why::Limit)) => {
             let said = Said {
                 question: None,
+                put_off: None,
                 ..said
             };
             with("ready", Some("limit"), said)
@@ -1377,7 +1476,7 @@ fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: boo
 
 /// Her answer is over, and somebody she has sent out is still at it: then nothing is ready yet.
 fn helped(helpers: Option<u32>, now: Now<'static>) -> Now<'static> {
-    if helpers.is_some_and(|n| n > 0) && now.state == "ready" {
+    if helpers.is_some_and(|n| n > 0) && matches!(now.state, "ready" | "put_off") {
         Now {
             touched: now.touched,
             ..bare("working", Some("helpers"))
@@ -1419,7 +1518,7 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
             }
         }
         // Only after that, and the newest first: one that is still with her keeps every new one waiting.
-        let said = "t.state IN ('needs_you','ready') ORDER BY t.updated_at DESC";
+        let said = "t.state IN ('needs_you','ready','put_off') ORDER BY t.updated_at DESC";
         for t in tasks.all(&settings.account, said).await.unwrap_or_default() {
             if tasks.lacks(&t) && remember(&settings, &tasks, &pass, &t).await.is_err() {
                 return;

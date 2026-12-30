@@ -1681,3 +1681,47 @@ async fn her_real_door_and_this_server_understand_each_other() {
     let _ = play.wait();
     drop(app);
 }
+
+#[tokio::test]
+async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
+    let (data, door, app, mut him) = begin().await;
+    let reason = "PUTOFFsecret9182 wait until Friday";
+    door.set(json!({"says": [{"text": format!("Checked it.\n\nTASK-NOT-NOW: {reason}")}, {"text": "Second task done."}]}));
+    let first = him.add("Check the roof").await;
+    let put_off = him.until(&first, "put_off").await;
+    assert_eq!(put_off["put_off"], reason);
+    assert_eq!(put_off["result"], "Checked it.");
+    assert_eq!(put_off["can"]["reply"], true);
+    assert_eq!(put_off["can"]["done"], true);
+    assert_eq!(put_off["can"]["retry"], false);
+    assert_eq!(put_off["can"]["stop"], false);
+    assert_eq!(him.get("/tasks").await.json()["needs_you"], 0);
+    // Her words never touch the disk.
+    assert!(!on_disk(data.path()).contains(reason));
+    // Does not block another task.
+    let second = him.add("Second task").await;
+    him.until(&second, "ready").await;
+    // After a restart her words are read again from her talk into memory.
+    let app = app.again(data.path(), &door, &mut him);
+    let after = him.until(&first, "put_off").await;
+    let mut restored = after;
+    for _ in 0..80 {
+        if restored["put_off"] == reason {
+            break;
+        }
+        him.get("/status").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        restored = him.task(&first).await;
+    }
+    assert_eq!(restored["put_off"], reason);
+    assert!(!on_disk(data.path()).contains(reason));
+    // Both blocks in one answer is a plain answer.
+    let both = "TASK-QUESTION: Wait?\n- Yes\nTASK-NOT-NOW: Later";
+    door.set(json!({"says": [{"text": both}]}));
+    him.does("reply", json!({"task": first["task"], "text": "Check the roof"})).await;
+    let plain = him.until(&first, "ready").await;
+    assert_eq!(plain["question"], Value::Null);
+    assert_eq!(plain["put_off"], Value::Null);
+    assert_eq!(him.just("done", &plain).await["state"], "done");
+    drop(app);
+}

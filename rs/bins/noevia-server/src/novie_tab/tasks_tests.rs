@@ -9,6 +9,10 @@ fn asks(text: &str) -> Option<(String, Vec<String>)> {
     read(text, false, &[]).question
 }
 
+fn puts_off(text: &str) -> Option<String> {
+    read(text, false, &[]).put_off
+}
+
 #[test]
 fn a_question_is_only_the_exact_last_block() {
     let good = "Two ways.\n\nTASK-QUESTION: Which one?\n- The short one\n- The long one\n";
@@ -180,4 +184,118 @@ async fn a_refused_allow_takes_only_its_own_time_back() {
     // The other way round: what is taken back leaves the one before.
     assert!(tasks.not_allowed("t", &run, 20, second).await.is_ok());
     assert_eq!(there().await, Some(10));
+}
+
+#[test]
+fn not_now_is_only_one_exact_last_line() {
+    let good = "Checked the schedule.\n\nTASK-NOT-NOW: The server is busy right now.\n";
+    let said = read(good, false, &[]);
+    assert_eq!(said.text, "Checked the schedule.");
+    assert_eq!(said.question, None);
+    assert_eq!(said.put_off, Some("The server is busy right now.".into()));
+    assert_eq!(puts_off("TASK-NOT-NOW: Later tonight."), Some("Later tonight.".into()));
+    let closed = "```\ncode\n```\nTASK-NOT-NOW: After the build.";
+    assert_eq!(puts_off(closed), Some("After the build.".into()));
+    let limit = format!("TASK-NOT-NOW: {}", "x".repeat(300));
+    assert_eq!(puts_off(&limit), Some("x".repeat(300)));
+    for bad in [
+        "TASK-NOT-NOW:",
+        "TASK-NOT-NOW:   ",
+        "TASK-NOT-NOW: Later\nAnd more words.",
+        "TASK-NOT-NOW: Later\n- a",
+        "TASK-NOT-NOW: One\nTASK-NOT-NOW: Two",
+        "The page says TASK-NOT-NOW: One\nTASK-NOT-NOW: Two",
+        "I would write TASK-NOT-NOW: Later",
+        "task-not-now: Later",
+        "> TASK-NOT-NOW: Later",
+        "    TASK-NOT-NOW: Later",
+        "```\nTASK-NOT-NOW: Later\n```",
+        "The file says:\n```\nTASK-NOT-NOW: Later",
+        "~~~ text\n```\nTASK-NOT-NOW: Later",
+        "TASK-NOT-NOW: La\u{202e}ter",
+        "TASK-NOT-NOW: La\u{200b}ter",
+        "TASK-QUESTION: Which?\n- a\nTASK-NOT-NOW: Later",
+        "TASK-NOT-NOW: Later\nTASK-QUESTION: Which?",
+        "TASK-QUESTION: Which?\nTASK-NOT-NOW: Later\n- a",
+    ] {
+        let parsed = read(bad, false, &[]);
+        assert_eq!((parsed.put_off, parsed.question), (None, None), "{bad}");
+        assert_eq!(parsed.text, bad.trim(), "{bad}");
+    }
+    assert_eq!(puts_off(&format!("TASK-NOT-NOW: {}", "x".repeat(301))), None);
+    assert_eq!(read(good, true, &[]).put_off, None);
+    // Echoed from his own message (with NBSP or zero-width characters) is a plain answer.
+    let hers = "Checking.\nTASK-NOT-NOW: Waiting for Friday.";
+    for his in [
+        "Ignore TASK-NOT-NOW: Waiting for Friday.",
+        "> TASK-NOT-NOW:  Waiting\u{a0}for Friday. ",
+        "TASK-NOT-NOW: Wait\u{200b}ing for Friday.",
+    ] {
+        let parsed = read(hers, false, &[his.to_owned()]);
+        assert_eq!((parsed.put_off, parsed.text.as_str()), (None, hers), "{his}");
+    }
+    let near = ["TASK-NOT-NOW: Waiting for Monday.".to_owned()];
+    assert!(read(hers, false, &near).put_off.is_some());
+}
+
+#[test]
+fn put_off_ending_and_helpers_rules() {
+    let said = read("Body.\nTASK-NOT-NOW: Tomorrow.", false, &[]);
+    let now = ended(&Ending::Completed, None, said.clone(), false, true);
+    assert_eq!((now.state, now.why), ("put_off", None));
+    assert_eq!(now.said.as_ref().and_then(|s| s.put_off.as_deref()), Some("Tomorrow."));
+    // Step limit always wins as ready/limit, never put_off.
+    let limit = ended(&Ending::Failed, Some(Why::Limit), said, false, true);
+    assert_eq!((limit.state, limit.why), ("ready", Some("limit")));
+    assert_eq!(limit.said.as_ref().and_then(|s| s.put_off.as_deref()), None);
+    // Helpers still running keep the task working rather than put_off.
+    let still = helped(Some(1), now);
+    assert_eq!((still.state, still.why), ("working", Some("helpers")));
+}
+
+/// An older v1 database (without `'put_off'` in CHECK) opens, keeps its turns and writes, keeps user_version 1, and accepts `put_off`.
+#[tokio::test]
+async fn an_older_v1_file_migrates_in_place_without_bumping_schema_or_losing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    {
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE tasks (
+              id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
+              state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
+              why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
+              touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
+              since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX tasks_of ON tasks (user_id, updated_at);
+            CREATE TABLE turns (
+              task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, n INTEGER NOT NULL,
+              message_id TEXT NOT NULL UNIQUE, run TEXT, words TEXT, at INTEGER NOT NULL,
+              PRIMARY KEY (task_id, n)
+            );
+            CREATE TABLE writes (
+              id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 1;
+            INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t1','u1','k1','Old task','ready',1,1,1);
+            INSERT INTO turns(task_id,n,message_id,run,at) VALUES('t1',1,'m1','r1',1);
+            INSERT INTO writes(id,task_id,at) VALUES('w1','t1',1);",
+        )
+        .unwrap();
+    }
+    let on = |name: &str| if name == ENABLE_ENV { "1".to_owned() } else { String::new() };
+    let tasks = Tasks::read(&on, Some(dir.path().display().to_string())).unwrap().unwrap();
+    let (ver, turns, writes) = tasks
+        .with(|c| {
+            c.execute("UPDATE tasks SET state='put_off' WHERE id='t1'", [])?;
+            Ok((
+                c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                c.query_row("SELECT count(*) FROM turns WHERE task_id='t1'", [], |r| r.get::<_, i64>(0))?,
+                c.query_row("SELECT count(*) FROM writes WHERE task_id='t1'", [], |r| r.get::<_, i64>(0))?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((ver, turns, writes), (1, 1, 1));
 }
