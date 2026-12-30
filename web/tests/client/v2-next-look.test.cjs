@@ -67,6 +67,14 @@ test('words on every layer are 4.5 to 1 over the page, on every preset, dark and
   assert.deepEqual([...new Set(low)], []);
 });
 
+test('what stands in it from today\'s app is painted with its layers: every --tint- that is painted is its --nx- twin, stronger than any choice, and none reads back', () => {
+  const at = 'html[data-front="next"][data-transparency="tinted"]:root:root';
+  for (const n of ['base', 'go', 'card', 'pane', 'top', 'me', 'btn-main', 'on', 'on2', 'on-pane', 'on2-pane', 'line', 'edge', 'drop', 'filter-pane', 'filter-top']) assert.equal(value(at, `--tint-${n}`), `var(--nx-${n})`, n);
+  const strength = (s) => (s.match(/\[|:root/g) ?? []).length; // attributes and :root count the same
+  for (const { r, sels } of rules(tokens)) if (r.nodes.some((d) => d.prop?.startsWith('--tint-'))) for (const s of sels) if (!s.startsWith(at.slice(0, 24))) assert.ok(strength(s) < strength(at) + 1 && !/^html/.test(s), s);
+  tokens.walkDecls(/^--nx-/, (d) => assert.doesNotMatch(d.value, /--tint-/, String(d)));
+});
+
 test('"ready" has a light of its own, worked out on the layer, and it lies under the words', () => {
   assert.equal(value('html[data-front="next"]', '--nx-state-wash'), null, 'on the root it would keep the root\'s yellow');
   const both = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)', pool = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before, html[data-front="next"] .nx-wash::after';
