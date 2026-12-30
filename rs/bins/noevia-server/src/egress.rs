@@ -1405,6 +1405,21 @@ where
         .map_err(Http1ConnectError::Handshake)
 }
 
+/// Performs a `hyper` HTTP/1.1 handshake over an already-established private stream (such as a
+/// pinned forced-command SSH byte pipe to one Unix socket). Keeps all `hyper::client::conn::http1`
+/// construction inside `egress.rs` (enforced by `tests/egress_chokepoint.rs`).
+pub async fn http1_handshake_io<I, B>(
+    io: I,
+) -> Result<(Http1SendRequest<B>, Http1Connection<I, B>), hyper::Error>
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    B: hyper::body::Body + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    hyper::client::conn::http1::handshake(io).await
+}
+
 /// Destination-checked TCP connect for raw loopback/local probes (health / node presence).
 pub async fn tcp_connect_checked(addr: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
     if check_resolved_addrs_async(&[addr]).await.is_err() {

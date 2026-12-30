@@ -24,7 +24,6 @@ import type { Heard, HearWhy } from './hearing';
 import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type Held } from './novie-files';
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
-import { clearNovieTasks } from './novie-tasks';
 import { NovieKeys, thisDevice } from './novie-keys';
 import { madeOf, NovieMadeStore, type Made } from './novie-made';
 import { saveBlob } from '../lib/download';
@@ -1541,7 +1540,6 @@ export function novieTabOf(userId: string): NovieTab {
 // Wherever the ordinary chats are forgotten, so is this one: a sign-out, a session that is gone, another account in this browser. Only his own unsent words
 // outlive a session that ran out under him; a sign-out, or anybody else signing in, takes them too.
 registerNovieClearer((how, userId) => {
-  clearNovieTasks();
   if (how === 'signed-in') {
     if (unsent && unsent.userId !== userId) unsent = null;
     if (current && current.userId !== userId) { current.close(); clearActiveNovieThings(); current = null; }

@@ -36,13 +36,14 @@ import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
 import { parseSidebarQuery } from '../../shared/sidebar-search';
 import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
-import { currentRoute, go, goPath, NOVIE_TASKS, useHashParts, useSubroute, useSurface, type Surface } from './routes';
+import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
+import { TASKS_SUB, useNavTasks } from './nav-tasks';
 import { useNovieHome } from './novie-home';
+import { useTrying } from '../data/try-new';
 import { useHer } from '../data/novie-mood';
-import { useNovieTasks } from '../data/novie-tasks';
 import { NovieThingsRailRows } from '../surfaces/NovieThings';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
@@ -1115,12 +1116,14 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
 function HerList({ nav, place, computer, extra }: { nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const { keys, showKeys } = useHer();
-  const [{ tasks }, , keepsTasks] = useNovieTasks(), sub = useSubroute();
-  const needs = tasks?.filter((x) => x.state === 'needs_you').length ?? 0;
+  // Not everybody's yet (data/try-new.ts). The number is what waits for him, and only while that is known.
+  const tasks = useNavTasks(useSession().user.id), trying = useTrying('tasks').on, parts = useHashParts(), onAgents = useSurface() === 'agents';
   return (
     <>
-      {/* The tasks he gave her, where the server keeps them. */}
-      {keepsTasks && <RailRow icon={ListChecks} label={t('rail.hers.tasks')} collapsed={false} active={sub === NOVIE_TASKS} onClick={() => nav('agents', NOVIE_TASKS)} trailing={needs ? <span className="ms-auto flex-none text-xs text-warning" data-novie-tasks-needs="">{needs}</span> : null} />}
+      {trying && tasks.on && (
+        <RailRow icon={ListChecks} label={t('rail.hers.tasks')} collapsed={false} active={onAgents && parts[0] === TASKS_SUB} onClick={() => nav('agents', TASKS_SUB)}
+          trailing={tasks.count ? <span aria-label={t('rail.waiting', { count: tasks.count })} className="badge" data-task-count="">{tasks.count}</span> : null} />
+      )}
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       <NovieThingsRailRows onNavigate={() => nav('agents')} />
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
