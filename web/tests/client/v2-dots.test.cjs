@@ -113,6 +113,7 @@ test('her question brings one yellow dot of its own, and it goes out within a se
     const { e, run } = start({ reduced }); let last; const see = (d) => { last = d; }, yellow = () => last.filter((d) => d.paint === 'yellow');
     run(3000, 60, see); assert.equal(last.length, 2400); assert.equal(yellow().length, 0); assert.equal(made.raf, null);
     e.asks('q'); run(6000, 60, see); assert.equal(last.length, 2401); assert.equal(yellow().length, 1, 'and its neighbours take no colour'); assert.ok(!word(yellow()[0].x, yellow()[0].y)); assert.ok(Math.abs(yellow()[0].s - 3) < 0.1, `a small one: ${yellow()[0].s}`); assert.equal(e.check().extra, 1);
+    LINES.at = 110; e.over(); run(4000, 60, see); assert.ok(word(80, yellow()[0].y, 4), 'the talk has come over its place'); assert.ok(!word(yellow()[0].x, yellow()[0].y), 'and it can be seen beside the words'); LINES.at = 0;
     e.asks('q'); assert.equal(e.stats.extra, 1); e.asks(null); run(1100, 60, see); assert.equal(last.length, 2400, 'gone'); run(3000, 60, see); assert.equal(yellow().length, 0); assert.equal(made.raf, null, 'and all is still again');
     e.asks('r'); run(200, 60, see); e.asks(null); run(100, 60, see); e.asks('s'); run(3000, 60, see); assert.equal(last.length, 2401, 'the next came while the last one was going'); e.asks(null); run(4000, 60, see); assert.equal(last.length, 2400);
   }
@@ -199,8 +200,8 @@ test('the picture lies behind the talk; the talk leaves its own top free for it 
   for (const [what, o] of [['her question stands', { asks: true }], ['the keyboard is open', { low: true }], ['a low screen', { height: 568, free: 400 }], ['large letters', { letter: 32 }], ['a tall message box', { free: 420 }]]) assert.equal(top(o), 0, what);
 });
 test('where words lie over it there are fewer bright dots, by number; above them all of them; it follows without a jump, and only while something changes', () => {
-  LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 175 && d.y < 245 && !word(d.x, d.y, 3)).length;
-  run(4000, 60, see); const alone = bright(); assert.ok(alone > 100, String(alone)); assert.equal(made.raf, null);
+  LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => { const at = LINES.at; LINES.at = 60; const n = last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 175 && d.y < 245 && !word(d.x, d.y, 3)).length; LINES.at = at; return n; }; // the same places both times
+  run(4000, 60, see); const alone = bright(); assert.ok(alone > 40, String(alone)); assert.equal(made.raf, null);
   LINES.at = 60; e.over(); const n = run(4000, 60, see), under = bright(); assert.ok(n > 1 && n < 60, `${n} drawings for one step of the talk`); assert.equal(made.raf, null); assert.ok(under < alone * 0.75, `${under} of ${alone}`); assert.equal(last.length, 2400);
   let was = e.cover; LINES.at = 0; e.over(); run(1000, 60, () => { assert.ok(Math.abs(e.cover - was) < 40, 'step by step'); was = e.cover; }); LINES.at = 0;
 });

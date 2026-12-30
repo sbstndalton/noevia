@@ -219,19 +219,23 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     } finally { await it.end(); }
   };
 
-  /** What stands in the fade at the top doesn't count as seen, neither the beginning of her question nor its end. */
+  /** What stands in the fade at the top doesn't count as seen. The same without the dots, where a beginning at that place counts: so this check can tell the two apart. */
   const fades = (size) => async () => {
-    const it = await open(size), { page } = it, at = `fade/${size.name}`;
-    try {
-      await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200);
-      const put = (mark, y) => page.evaluate(([m, to]) => { const e = document.querySelector('.nt-scroll'), r = document.querySelector(m).getBoundingClientRect(); e.scrollTop += r.top - e.getBoundingClientRect().top - to; return Math.round(document.querySelector(m).getBoundingClientRect().top - e.getBoundingClientRect().top); }, [mark, y]);
-      const waits = () => page.locator('[data-novie-allow]').evaluate((b) => b.matches('[aria-disabled="true"], :disabled'));
-      // Its end first, whole. Then its beginning, in the fade: not yet. And below that: now.
-      await page.evaluate(() => document.querySelector('[data-novie-end]').scrollIntoView({ block: 'center' })); await wait(700); const start = '[data-novie-ask] [data-request-start]';
-      const y = await put(start, 12); await wait(900); const inFade = await waits(), says = await page.locator('[data-novie-more]').getAttribute('data-novie-more').catch(() => null); await it.shot('fade-start');
-      check(inFade, `${at}: its beginning ${y} px below the edge, in the fade: Allow still waits`, says); await put(start, 30); await wait(900); check(!(await waits()), `${at}: below the fade it counts, and Allow is there`);
-      check(!it.wrong.length, `${at}: no errors`, it.wrong);
-    } finally { await it.end(); }
+    const said = {};
+    for (const on of [false, true]) {
+      const it = await open(size, { on }), { page } = it;
+      try {
+        await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200);
+        const put = (y) => page.evaluate((to) => { const e = document.querySelector('.nt-scroll'), m = document.querySelector('[data-novie-ask] [data-request-start]'); e.scrollTop += m.getBoundingClientRect().top - e.getBoundingClientRect().top - to; return Math.round(m.getBoundingClientRect().top - e.getBoundingClientRect().top); }, y);
+        const waits = () => page.locator('[data-novie-allow]').evaluate((b) => b.matches('[aria-disabled="true"], :disabled'));
+        // Another width: nothing of it counts as seen any more. Its beginning stands in the fade then, and nowhere else until the end was seen.
+        await put(12); await page.setViewportSize({ width: size.w - 20, height: size.h }); for (let i = 0; i < 8; i += 1) { await put(12); await wait(40); } const y = await put(12); await wait(700); if (on) await it.shot('fade-start');
+        await page.evaluate(() => document.querySelector('[data-novie-end]').scrollIntoView({ block: 'center' })); await wait(700); said[on] = [y, await waits()];
+        if (on) { await put(30); await wait(700); check(!(await waits()), `fade/${size.name}: below the fade it counts, and Allow is there`); }
+        check(!it.wrong.length, `fade/${size.name}: no errors`, it.wrong);
+      } finally { await it.end(); }
+    }
+    check(said[true][1] === true, `fade/${size.name}: its beginning ${said[true][0]} px below the edge, in the fade: Allow still waits`, said); console.log(`     fade/${size.name}: without the dots, ${said[false][0]} px below the edge, it ${said[false][1] ? 'waits too' : 'counts'}`);
   };
   // The most important one: at rest nothing is drawn, for a whole minute, in every state.
   const rest = (what, before, more) => async () => {
@@ -362,13 +366,16 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const likeMain = (size, scheme) => async () => {
     const seen = [], at = `main/${size.name}/${scheme}`;
     for (const dist of [process.env.QA_DIST_MAIN, DIST]) {
-      const it = await open(size, { on: false, scheme, same: true, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/\d+:\d\d/g, ''));
+      const it = await open(size, { on: false, scheme, same: true, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/ datetime="[^"]*"/g, '').replace(/\d+:\d\d/g, '').replace(/--list-h: \d+px/g, 'list')), list = () => page.evaluate(() => document.querySelector('.nt-foot-run').style.getPropertyValue('--list-h'));
       try {
-        await page.addStyleTag({ content: '*{caret-color:transparent!important;animation:none!important;transition:none!important}' }).catch(() => {}); await wait(1200); const one = { quiet: await html(), points: await page.screenshot(), files: [...new Set(it.fetched.filter((f) => /v2-assets.*\.(js|css)$/.test(f)).map((f) => path.basename(f).replace(/-[\w-]{8}\.(js|css)$/, '.$1')))].sort() };
+        await page.addStyleTag({ content: '*{caret-color:transparent!important;animation:none!important;transition:none!important}' }).catch(() => {}); await wait(1200); const one = { list: await list(), quiet: await html(), points: await page.screenshot(), files: [...new Set(it.fetched.filter((f) => /v2-assets.*\.(js|css)$/.test(f)).map((f) => path.basename(f).replace(/-[\w-]{8}\.(js|css)$/, '.$1')))].sort() };
         fs.writeFileSync(path.join(OUT, `like-${size.name}-${scheme}-${seen.length ? 'off' : 'main'}.png`), one.points);
         await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1800); one.asks = await html(); one.reach = JSON.stringify(await page.evaluate(REACH)); seen.push(one);
       } finally { await it.end(); }
     }
+    // The room of a list that isn't open: a rounded number, one more or less from one opening to the next in main too.
+    const px = seen.map((x) => parseInt(x.list, 10)); console.log(`     ${at}: --list-h ${px.join(' and ')}`); check(Math.abs(px[0] - px[1]) <= 1, `${at}: the room for the list is the same`, px);
+    if (px[0] !== px[1]) { const again = []; for (let i = 0; i < 4; i += 1) { const it = await open(size, { on: false, scheme, same: true, dist: path.resolve(process.env.QA_DIST_MAIN) }); await wait(1200); again.push(parseInt(await it.page.evaluate(() => document.querySelector('.nt-foot-run').style.getPropertyValue('--list-h')), 10)); await it.end(); } check([...again, px[0]].includes(px[1]), `${at}: main alone has that number too: ${again.join(', ')}`); }
     const [m, o] = seen; for (const k of ['quiet', 'asks', 'reach']) check(m[k] === o[k], `${at}: switched off, ${k === 'reach' ? 'Allow and Deny stand where they stand in main' : `her page is the one of main (${k})`}`, k === 'reach' ? [m[k], o[k]] : (() => { const i = [...m[k]].findIndex((c, n) => c !== o[k][n]); return [m[k].slice(i - 60, i + 60), o[k].slice(i - 60, i + 60)]; })());
     check(m.points.equals(o.points), `${at}: point for point`); const more = o.files.filter((f) => !m.files.includes(f)); check(!more.some((f) => /dots|engine|pictures|moving-background/i.test(f) && !/^moving-background\.js$/.test(f)), `${at}: files that main doesn't fetch: ${more.join(', ') || 'none'}`, more);
   };

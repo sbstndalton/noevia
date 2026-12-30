@@ -44,6 +44,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
     const put = (h: number) => { had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0); g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
+    g.el.style.setProperty('--dots-above', `${sky?.width ? Math.max(0, STEP - Math.round(sky.height)) : 0}px`);
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
     owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current;
@@ -71,7 +72,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      sizes.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      sizes.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.style.removeProperty('--dots-above'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
