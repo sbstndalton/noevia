@@ -383,10 +383,14 @@ test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, 
 });
 
 test('what she is doing stands at her own places only: nowhere does it read as if she were in Settings or in a channel', async () => {
-  for (const [hash, hers] of [['#/agents', true], ['#/agents/our-tasks', true], ['#/agents/more/made', true], ['#/settings', false], ['#/agents/channels/ops', false], ['#/agents/more/earlier', false], ['#/agents/more/search', false], ['#/agents/more/code', false], ['#/chat', false]]) await app({ hash, flags: { ...BOTH } }, async (d) => {
-    await d.settle(300); assert.ok(d.q('main .nx-word'), hash);
-    const said = d.qa('main [data-next-her]').map((e) => e.dataset.nextHer).filter((id) => id.startsWith('next.')); assert.equal(said.length, hers ? 1 : 0, `${hash}: ${said}`);
-  });
+  const HERS = ['#/agents', '#/agents/our-tasks', '#/agents/our-tasks/t1', '#/agents/more/made'];
+  // Every surface the app knows, so a new one is asked about too, and what stands below her address without being hers.
+  const { SURFACES } = await server.ssrLoadModule('/src/v2/shell/routes.ts'), { MENU_PAGES } = await server.ssrLoadModule('/src/v2/next/menu/pages.ts');
+  const OTHERS = [...SURFACES.filter((x) => x !== 'agents').map((x) => `#/${x}`), '#/settings/general', '#/agents/channels/ops', '#/agents/channels', '#/agents/tasks', '#/agents/tasks/r1', ...MENU_PAGES.filter((x) => x !== 'made').map((x) => `#/agents/more/${x}`), '#/agents/more/code'];
+  const said = async (hash, open = true) => { let of; await app({ hash, flags: { ...BOTH }, open }, async (d) => { await d.settle(700); of = d.qa('main [data-next-her]').map((e) => e.dataset.nextHer).filter((id) => id.startsWith('next.')); }); return of; };
+  for (const hash of HERS) assert.equal((await said(hash)).length, 1, hash);
+  for (const hash of OTHERS) assert.deepEqual(await said(hash), [], hash);
+  for (const hash of [...HERS, '#/workspace/novie-computer']) assert.deepEqual(await said(hash, false), ['next.her.locked'], `${hash}, locked`);
 });
 
 test('the chip in the header names what it counts, so its number never seems to be the one on Tasks; nothing waits, no chip', async () => {

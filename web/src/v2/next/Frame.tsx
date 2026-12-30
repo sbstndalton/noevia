@@ -10,8 +10,9 @@ import '../i18n/next';
 import '../i18n/shell';
 import { isHers, TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
-import { useHashParts, useSurface } from '../shell/routes';
 import { useTaskLights, type TaskLightsSnapshot } from '../lib/dots/task-lights';
+import { useHash, useHashParts, useSurface } from '../shell/routes';
+import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
 import { MORE_SUB } from './menu/pages';
@@ -133,7 +134,9 @@ export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'st
 /** The Diary says that it is private, Code what runs there, and her own places what she is doing. Under any other name (Settings, a channel, Earlier) "Here" would read as if she were there: nothing stands there. */
 function useSays(): { id: string; text: string } | null {
   const t: Translate = useT(), surface = useSurface(), her = herState(useHer(), useTaskLights()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
-  const hers = on && surface === 'agents' && parts[0] !== 'channels' && isHers(surface, parts, null);
+  // Her screen and her place are apps: the address alone says so, and `surface` is then the page before.
+  const app = workspaceFromHash(useHash()), hers = on && (app ? isHers(null, [], app) : surface === 'agents' && parts[0] !== 'channels' && isHers(surface, parts, null));
+  if (app) return hers && her ? { id: her, text: t(her) } : null;
   if (surface === 'diary') return { id: 'private', text: t('next.her.private') };
   if (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code')) {
     if (!code) return null;
