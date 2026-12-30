@@ -352,6 +352,8 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.legendInUse": "I bruk",
   "settings.env.count": "{count} maskiner",
   "settings.agent.hint": "Agenten som alltid er på: om løkken kjører, når den våknet sist, modellkøen, hva den har og hva den gjorde nylig. Bare tall, aldri innhold.",
+  "settings.agent.earlierHint": "Oppgaver fra Noevias egne agenter, fra før Novie. De er ikke hennes.",
+  "settings.agent.earlierOpen": "Åpne",
   "settings.agent.adminOnly": "Agentens status er for administratorer.",
   "settings.agent.unsupported": "Denne serveren melder status i en form denne versjonen ikke kan lese.",
   "settings.agent.loadFailed": "Agentens status kunne ikke leses. Prøver igjen.",
