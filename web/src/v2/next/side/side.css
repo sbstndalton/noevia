@@ -49,6 +49,11 @@ html[data-front="next"] [data-shell="phone"]:has(.nx-menu[data-next-menu][data-o
   opacity: 0;
   pointer-events: none;
 }
+/* The light of the sky behind the open sheet is turned down on the sky itself, not by a filter on the glass: it is the same in every browser, and a phone has no whole screen to filter.
+ * However many dots lie on each other, none is brighter than this. The dots are soft by themselves then (lib/dots/engine.ts, `sheet`). */
+html[data-front="next"] [data-shell="phone"]:is(:has(.nx-menu[data-next-menu][data-open="true"]), [data-menu-drag]) > [data-sky-canvas]:not([data-leaving]) {
+  opacity: var(--nx-side-dot-dim);
+}
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] [data-shell="phone"] > .phone-page { transition: none; }
 }

@@ -3595,7 +3595,9 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
     /* Living translucent frost for side bar & whole-screen phone sheet: light CSS blur preserves the engine's 20 px soft double-light frost stamps while dimming bright dots for >= 7:1 contrast. */
-    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
+    & .nx-side[data-next-side] { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
+    /* The phone's sheet needs none: behind it the sky itself is soft and dim (next/side/side.css). */
+    & .nx-menu[data-next-menu] > .nx-menu-panel { -webkit-backdrop-filter: none; backdrop-filter: none; }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
 }
