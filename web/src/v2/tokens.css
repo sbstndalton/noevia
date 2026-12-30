@@ -3086,7 +3086,7 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
-    & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    & :is(.nx-menu-panel, .nx-tray, [data-settings-modal]) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
 }
@@ -3098,7 +3098,7 @@ html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [dat
   --nx-me: var(--nx-bubble);
   --nx-btn-main: var(--surface);
   --nx-cap-bg: var(--elevated);
-  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) {
   background: var(--elevated);
@@ -3122,14 +3122,14 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
   }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap) {
+  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap, [data-settings-modal]) {
     background-color: Canvas;
     background-image: none;
     -webkit-backdrop-filter: none;
