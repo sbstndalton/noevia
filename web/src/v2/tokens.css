@@ -3373,7 +3373,7 @@ html[data-front="next"] .nx-swatch[data-theme="light"][data-preset="matcha"] {
 /* Quiet cross-fade when switching colours in /next (skipped with reduced motion and never applied to the Allow card). */
 @media (prefers-reduced-motion: no-preference) {
   html[data-front="next"][data-colour-fade]:not([data-motion="reduce"]),
-  html[data-front="next"][data-colour-fade]:not([data-motion="reduce"]) :not([data-approval="open"], [data-approval="open"] *) {
+  html[data-front="next"][data-colour-fade]:not([data-motion="reduce"]) :not([data-approval="open"], [data-approval="open"] *, [data-novie-ask], [data-novie-ask] *, [data-armed], [data-armed] *) {
     transition: background-color 260ms ease-out, color 260ms ease-out, border-color 260ms ease-out, fill 260ms ease-out, stroke 260ms ease-out, box-shadow 260ms ease-out;
   }
 }
