@@ -343,10 +343,11 @@ test('each account is asked only for what it has: a member only for agents, and 
   });
 });
 
-test('where the tab is Novie the list uses the name of her menu, never hers, and the menu shows the same number', async () => {
+test('where the tab is Novie the list says whose tasks they are, never hers, and her menu has no row for them', async () => {
   await shell(world({ flags: { codeHarness: true, agents: true, novieTab: true } }), { hash: '#/agents/tasks' }, async (d) => {
-    const earlier = await d.waitFor(() => d.byText('nav[data-rail-mode="agents"] button', 'Earlier tasks'), { what: 'the row' });
-    assert.equal(earlier.querySelector('.badge').textContent, '1');
+    await d.waitFor(() => d.byText('nav[data-rail-mode="agents"] button', 'Our talk'), { what: 'her menu' });
+    assert.equal(!!d.byText('nav[data-rail-mode="agents"] button', 'Earlier tasks'), false);
+    assert.equal(line(d)?.textContent, '2 things wait for you', 'and still nobody is forgotten');
     await d.goTo('#/waiting');
     assert.equal(d.q('[data-waiting-item="agents/r1"] .waiting-about').textContent, 'Earlier tasks');
     assert.match(page(d).textContent, /Only Code and Earlier tasks are on this list/);
