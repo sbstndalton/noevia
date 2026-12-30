@@ -10,6 +10,7 @@ import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
 import type { MenuPage } from './pages';
 import { Sky } from '../Sky';
+import { SkyRoom } from '../sky-room';
 import { OpensHer } from './opens/OpensHer';
 import './menu.css';
 
@@ -17,7 +18,7 @@ export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', 
 
 /** Behind these pages the picture goes on that was there before, with the lights of her tasks. `rest`: what stands after the page's name in the address. */
 export function NextMenuPage(props: { page: MenuPage; rest: readonly string[] }) {
-  return <div className="nxm-ground"><Sky picture={props.page === 'code' ? 'code' : 'last'} /><Page {...props} /></div>;
+  return <div className="nxm-ground"><Sky picture={props.page === 'code' ? 'code' : 'last'} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
 }
 
 function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {

@@ -233,10 +233,12 @@ async function walk(browser, size) {
     // Two tasks need him: two yellow lights on Chat, though nobody has opened Tasks in this tab, and on what her menu opens. None in the Diary.
     await door(base, { tasks: [['add', 'Frost plan'], ['asks', 'Frost plan', 'Which plant comes in first?', ['The lemon', 'The fig']], ['add', 'Old photos'], ['asks', 'Old photos', 'By year or by place?', ['By year', 'By place']]] });
     await page.goto('about:blank'); await page.goto(`${base}/next#/agents`); await page.locator('[data-novie-said]').first().waitFor({ timeout: 20000 });
-    for (const [id, hash, n] of [['Chat', '#/agents', 2], ['What she made', '#/agents/more/made', 2], ['the Diary', '#/diary', 0], ['Chat again', '#/agents', 2]]) {
-      await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(2600); const seen = await yellows(page);
+    for (const [id, hash, n] of [['Chat', '#/agents', 2], ['What she made', '#/agents/more/made', 2], ['the Diary', '#/diary', 0], ['Chat again', '#/agents', 2], ['the Diary from Chat', '#/diary', 0], ['Search', '#/agents/more/search', 2], ['the Diary from Search', '#/diary', 0]]) {
+      await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(2600);
+      // With very large letters and on a phone on its side the picture has no room, and then there is none of it, nor a light.
+      const seen = await yellows(page), wants = size.letters || size.height <= 480 ? 0 : n;
       const on = await covered(page); check(on.length === 0, `${at}: the number on Tasks covers no word: ${id}`, on);
-      check(seen?.length === n, `${at}: two tasks need him, ${n} yellow lights: ${id}`, seen); await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
+      check((seen?.length ?? 0) === wants, `${at}: two tasks need him, ${wants} yellow lights: ${id}`, seen); await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
     }
     try { await sheAsks(page, base, at, size, shot); } catch (e) { check(false, `${at}: she asks: stopped: ${String(e.message).split('\n')[0]}`); await shot(page, '9-asks-stopped').catch(() => {}); }
     // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
