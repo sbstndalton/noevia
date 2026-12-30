@@ -6,6 +6,7 @@
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
 use super::made;
+use super::tasks;
 use super::things::{By, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -694,6 +695,10 @@ pub enum Code {
     KeysFull,
     /// A thing description or value failed format checks.
     BadThing,
+    /// The same `write` was sent before with something else in it.
+    OtherText,
+    /// The task doesn't take this any more.
+    MovedOn,
     /// That isn't the password, or none is set: the door doesn't say which.
     Wrong,
     /// The door doesn't take this password.
@@ -731,6 +736,8 @@ impl Code {
             Code::KeyKnown => "key_known",
             Code::KeysFull => "keys_full",
             Code::BadThing => "bad_thing",
+            Code::OtherText => "other_text",
+            Code::MovedOn => "moved_on",
             Code::Wrong => "wrong",
             Code::Weak | Code::WeakBy(_) => "weak",
             Code::CodeNeeded => "code_needed",
@@ -830,6 +837,9 @@ pub enum Event {
         /// Files she gave him in this answer. Not with an older door, and not when there are none.
         #[serde(default, deserialize_with = "if_good")]
         made: Option<made::List>,
+        /// Tasks this answer started or changed. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        tasks: Option<tasks::NamedTasks>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
         #[serde(default, deserialize_with = "if_good")]
@@ -838,8 +848,10 @@ pub enum Event {
         seconds: Option<u32>,
     },
     Alive,
+    /// `run` for an answer of hers. A task that is stopped without an unlock has none, and says nothing else either.
     Stopping {
-        run: Id,
+        #[serde(default)]
+        run: Option<Id>,
     },
     /// Files he took out of the box again.
     Dropped,
@@ -866,7 +878,16 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        #[serde(default, deserialize_with = "if_good")]
+        tasks: Option<tasks::NamedTasks>,
+        /// A question or a result of a task, back in the talk it began in.
+        #[serde(default, deserialize_with = "if_good")]
+        back: Option<tasks::Back>,
     },
+    /// One task: a row, or the whole of it (tasks.rs, section 27).
+    Task(Box<tasks::Task>),
+    /// The count over all of them, after the rows.
+    Tasks(tasks::Totals),
     /// A live thing fetched, listed, or updated at her door; checked in `things.rs` (Section 15).
     Thing {
         thing: Id,
@@ -931,6 +952,9 @@ pub enum Event {
         /// Whether a line of a list can be marked as his or hers. Without it the page offers no such choice.
         #[serde(default, deserialize_with = "if_good")]
         whose: Option<bool>,
+        /// Rises with every change of any task. Not there with a door that has no tasks.
+        #[serde(default, deserialize_with = "if_good")]
+        tasks: Option<u64>,
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
@@ -1036,6 +1060,7 @@ impl Event {
                 shown,
                 things,
                 made,
+                tasks: named,
                 code,
                 steps,
                 seconds,
@@ -1050,6 +1075,7 @@ impl Event {
                     o.insert("things".into(), json!(things));
                 }
                 made::tell(made.as_ref(), &mut v);
+                tasks::tell(named.as_ref(), None, &mut v);
                 v
             }
             Event::Alive => json!({"event": "alive"}),
@@ -1078,6 +1104,8 @@ impl Event {
             | Event::Message { .. }
             | Event::Thing { .. }
             | Event::Changed { .. }
+            | Event::Task(_)
+            | Event::Tasks(_)
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }

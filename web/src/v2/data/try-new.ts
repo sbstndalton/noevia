@@ -7,7 +7,7 @@ import { useFeature } from './features';
 import { SessionContext } from './session';
 
 export type NewThing = 'tasks' | 'nav';
-export const TRYABLE: readonly NewThing[] = [];
+export const TRYABLE: readonly NewThing[] = ['tasks'];
 
 const readers = new Set<() => void>();
 const key = (thing: NewThing, userId: string): string => `tryNew.${thing}.${userId}`;

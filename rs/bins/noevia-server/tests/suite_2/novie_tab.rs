@@ -32,6 +32,8 @@ use tokio::net::{TcpListener, TcpStream};
 mod key;
 #[path = "novie_tab_password.rs"]
 mod password;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
@@ -708,6 +710,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
+            ("GET", "/tasks"),
+            ("GET", "/task?task=k_q7m2x9k4ta"),
+            ("POST", "/task"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
@@ -2645,6 +2650,20 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     let bad = him.made(&format!("{MARKER}/"), &name).await;
     assert!(bad.status == 400 && !bad.text.contains(MARKER));
     told.push(("made", bad));
+    // A task with the word in his words, in hers and in an answer that is refused.
+    door.set(json!({"withTasks": true}));
+    let add = json!({"act": "add", "write": uuid(), "text": format!("{MARKER} please")});
+    let added = him.post("/task", add).await;
+    let task = added.json()["task"].as_str().unwrap().to_owned();
+    assert!(added.status == 200 && added.text.contains(MARKER));
+    door.set(json!({"hers": {"do": "asks", "task": task, "question": format!("{MARKER}?"), "choices": [MARKER]}}));
+    told.push(("task", added));
+    told.push(("tasks", him.get("/tasks").await));
+    let bad = him
+        .post("/task", json!({"act": MARKER, "text": MARKER}))
+        .await;
+    assert!(bad.status == 400 && !bad.text.contains(MARKER));
+    told.push(("task", bad));
     // A further device: its name, the number and the key it brings.
     let (asked, made) = key::ask(&him, &door, MARKER).await;
     let new_key = made["credential"]["id"].as_str().unwrap().to_owned();
@@ -2697,6 +2716,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         pass.as_str(),
         new_key.as_str(),
         made_id.as_str(),
+        task.as_str(),
         "Bertha",
         "made-up-folder",
         "rm -rf",
@@ -2735,6 +2755,9 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         "key bad_request",
         "made ok",
         "made bad_request",
+        "task ok",
+        "tasks ok",
+        "task bad_request",
     ] {
         assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
     }

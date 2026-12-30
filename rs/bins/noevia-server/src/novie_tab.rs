@@ -20,6 +20,7 @@ pub mod hear;
 mod key;
 pub mod made;
 mod password;
+pub mod tasks;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -66,6 +67,10 @@ const HINTS: usize = 6;
 /// Stop, Deny and the lock have places of their own, so that nothing else can be in their way.
 const URGENT: usize = 8;
 const PLACE: Duration = Duration::from_secs(5);
+/// So many requests may go on by themselves at once, and each for so long: a place, her door, and who he is. The page
+/// asks what became of a write only after more than that (`LEFT_MS` in web/src/v2/data/novie-tasks.ts).
+const GOING: usize = 16;
+const GOES_ON: Duration = Duration::from_secs(50);
 /// Pictures have places of their own: a page full of them is in nobody's way, and each waits its turn.
 const PICTURES: usize = 4;
 const PICTURE_PLACE: Duration = Duration::from_secs(30);
@@ -104,6 +109,8 @@ pub struct Settings {
     talks: Arc<Semaphore>,
     pub(super) shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
+    /// Writes to tasks that go on when his app is shut.
+    going: Arc<Semaphore>,
     carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
@@ -153,6 +160,7 @@ impl Settings {
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
             urgent: Arc::new(Semaphore::new(URGENT)),
+            going: Arc::new(Semaphore::new(GOING)),
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
@@ -283,6 +291,64 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
         .strip_prefix(PREFIX)
         .is_some_and(|rest| rest.starts_with('/'));
     asks.then(|| creds(req.method(), req.headers()))
+}
+
+/// The longest a write to one of her tasks can be: 4000 characters, each written as `\uXXXX\uXXXX`, and its ids.
+const WRITE: u64 = 64 * 1024;
+
+/// A write to one of her tasks. Once it is with this server it is done, also when his app is shut in that moment: a
+/// request that is given up would otherwise end while this server is still asking who he is. Whoever sends it, and
+/// whether they may, is found out as ever. One that is too long, or that comes while too many go on already, takes the
+/// ordinary way, which ends with its sender.
+pub fn goes_on(app: &App, req: &Request<Body>) -> Option<OwnedSemaphorePermit> {
+    let settings = app.config.novie_tab.as_ref()?;
+    let long = req.headers().get(header::CONTENT_LENGTH);
+    let long = long.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let is_write = req.method() == Method::POST
+        && req.uri().path().strip_prefix(PREFIX) == Some("/task")
+        && long.is_some_and(|long| long <= WRITE);
+    is_write
+        .then(|| Arc::clone(&settings.going).try_acquire_owned().ok())
+        .flatten()
+}
+
+/// Reads the request to its end and answers it in a task of its own, which nobody's leaving ends. It ends with its
+/// answer, for a stranger with the refusal, and after [`GOES_ON`] in any case.
+pub async fn on_its_own<F, A>(
+    place: OwnedSemaphorePermit,
+    req: Request<Body>,
+    answer: F,
+) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
+{
+    goes_on_for(GOES_ON, place, req, answer).await
+}
+
+async fn goes_on_for<F, A>(
+    most: Duration,
+    place: OwnedSemaphorePermit,
+    req: Request<Body>,
+    answer: F,
+) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
+{
+    let (parts, body) = req.into_parts();
+    let Ok(read) = crate::account_routes::read_body(body, BODY).await else {
+        return reply::error(StatusCode::BAD_REQUEST, "Bad request", true);
+    };
+    let answer = answer(Request::from_parts(parts, Body::from(read.bytes)));
+    let done = tokio::spawn(async move {
+        let _place = place;
+        tokio::time::timeout(most, answer).await
+    });
+    match done.await {
+        Ok(Ok(answer)) => answer,
+        _ => refuse(&Refusal::Lost),
+    }
 }
 
 pub fn creds(method: &Method, headers: &HeaderMap) -> Creds {
@@ -553,6 +619,19 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             things::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
         ("POST", "/thing") => ("thing", things::set(&settings, pass, body).await),
+        ("GET", "/tasks") => (
+            "tasks",
+            tasks::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/task") => (
+            "task",
+            tasks::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/task-write") => (
+            "task-write",
+            tasks::arrived(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("POST", "/task") => ("task", tasks::act(&settings, pass, body).await),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/drop") => ("drop", drop_files(&settings, pass, body).await),
@@ -634,6 +713,8 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
+            | Code::OtherText
+            | Code::MovedOn
             | Code::KeysFull => StatusCode::CONFLICT,
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Code::Unfinished | Code::FileBroken => StatusCode::CONFLICT,
@@ -739,6 +820,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         chat,
         things,
         whose,
+        tasks,
         files,
         once_touch,
         approval,
@@ -773,6 +855,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         state.insert("with".into(), json!(with));
         state.insert("session".into(), json!(session));
         state.insert("signins".into(), json!(signins));
+    }
+    // A door without them says nothing, and then nothing about tasks is offered.
+    if let (Some(tasks), Some(state)) = (tasks, state.as_object_mut()) {
+        state.insert("tasks".into(), json!(tasks));
     }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
@@ -831,6 +917,8 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 things,
                 made,
                 began,
+                tasks,
+                back,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
@@ -841,6 +929,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                         m.insert("things".into(), json!(things));
                     }
                     made::tell(made.as_ref(), &mut m);
+                    tasks::tell(tasks.as_ref(), back.as_ref(), &mut m);
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));

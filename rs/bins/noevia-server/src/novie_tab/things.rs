@@ -28,7 +28,7 @@ pub const MAX_ITEM_TEXT: usize = 200;
 /// Disallowed control, line-break, bidi-override, and invisible characters.
 /// Multi-sign emoji (U+200D ZWJ, U+FE0F VS-16, skin tones, regional indicators) are allowed so
 /// phone keyboards work identically on page and server; every other invisible sign is refused.
-fn is_disallowed_char(c: char) -> bool {
+pub(super) fn is_disallowed_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

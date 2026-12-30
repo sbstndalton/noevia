@@ -1,0 +1,82 @@
+/* Tasks on Novie's page (NovieTasks.tsx). They fill the place they get, and what fits is asked of that place, never of the window. Every value of the look stands in look.css, in
+   the section of tasks. No outlines: rows, steps and her words stand free, and only what is held has a ground (his words, her question, the box). */
+.nk { container: tasks / inline-size; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; padding-top: var(--bar-top, 0px) }
+/* The page reaches under the two bars (tokens.css, .run): the top belongs to this part, the bottom to the box, or to the list where there is none. */
+.nk > .nk-scroll { --bar-top: 0px }
+.nk:has(> .nk-box) > .nk-scroll { --bar-bottom: 0px }
+.nk-asks { display: flex; justify-content: center; flex: none; padding: var(--look-task-pad-asks) }
+.nk-off { width: 100%; margin-top: var(--bar-top, 0px); max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page); color: var(--text-muted); font-size: var(--look-task-letters-next) }
+.nk-unreached { flex: 1; align-items: center; justify-content: center; text-align: center }
+.nk-left { display: flex; flex-wrap: wrap; align-items: center; gap: var(--look-task-gap-acts) }
+.nk-asks:empty { display: none }
+.nk-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
+.nk-col { display: flex; flex-direction: column; gap: var(--look-task-gap-groups); width: 100%; max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page) }
+.nk-search { flex: none; width: 100%; min-height: var(--look-press); padding-inline: var(--look-task-pad-search); border: 0; border-radius: var(--radius-look-task-search); background: var(--look-task-held); color: var(--text); font-size: var(--look-task-letters-box) }
+.nk-search::placeholder { color: var(--text-muted) }
+.nk-says, .nk-event, .nk-whose { color: var(--text-muted); font-size: var(--look-task-letters-small); line-height: var(--look-task-line) }
+.nk-says { font-size: var(--look-task-letters-next) }
+.nk-says:empty { display: none }
+.nk-group { padding: var(--look-task-pad-group); color: var(--text-muted); font-size: var(--look-task-letters-group); font-weight: var(--look-task-weight) }
+.nk :is(.nk-group, .nk-fold) [aria-expanded="true"] svg { transform: var(--look-task-unfolded) }
+.nk-n { padding-inline-start: var(--look-task-gap-word); font-variant-numeric: tabular-nums }
+.nk-row { display: flex; gap: var(--look-task-gap-sign); width: 100%; min-height: var(--look-press); padding: var(--look-task-pad-row); border-radius: var(--radius-look-task-row); text-align: start }
+.nk-what { display: block; flex: 1; min-width: 0 }
+.nk-what > span { display: block }
+.nk-what > .nk-first { display: flex; align-items: baseline; justify-content: space-between; gap: var(--look-task-gap-sign) }
+.nk-title { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-size: var(--look-task-letters-title); font-weight: var(--look-task-weight); line-height: var(--look-task-line) }
+.nk-age { flex: none; color: var(--text-muted); font-size: var(--look-task-letters-small) }
+.nk-what > .nk-next { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: var(--look-task-gap-lines); overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--look-task-letters-next); line-height: var(--look-task-line) }
+/* A question is never cut: half of it would be another one. */
+.nk-what > .nk-next[data-whole] { display: block; overflow: visible; white-space: pre-wrap }
+.nk-what > .nk-whose { margin-top: var(--look-task-gap-word) }
+.nk-one { gap: var(--look-task-gap-page) }
+.nk-one .nk-group { padding-inline: 0 }
+.nk-one > h1 { overflow-wrap: anywhere; font-size: var(--look-task-letters-head); font-weight: var(--look-task-weight-head); line-height: var(--look-task-line-head); letter-spacing: var(--look-task-tight); text-wrap: balance; outline: none }
+.nk-stands { display: flex; flex-wrap: wrap; align-items: center; gap: var(--look-task-gap-stands); color: var(--text-muted); font-size: var(--look-task-letters-next) }
+.nk-stands [data-tone="asks"] { color: var(--warning) }
+.nk-stands [data-tone="good"] { color: var(--success) }
+.nk-stands [data-tone="bad"] { color: var(--danger) }
+.nk-stands [data-tone="runs"] { color: var(--accent) }
+.nk-promise, .nk-line, .nk-words { overflow-wrap: anywhere; white-space: pre-wrap }
+.nk-promise { color: var(--text-muted) }
+.nk-steps { display: grid; gap: var(--look-task-gap-lines) }
+.nk-fold { display: flex; min-height: var(--look-press) }
+.nk-now { display: flex; gap: var(--look-task-gap-sign); padding-block: var(--look-task-pad-step); font-weight: var(--look-task-weight) }
+.nk-now .nk-whose, .nk-step { font-weight: normal }
+.nk-step { padding-block: var(--look-task-pad-step); padding-inline-start: var(--look-task-step-in); color: var(--text-muted) }
+.nk-step .nk-what, .nk-now .nk-what { overflow-wrap: anywhere }
+.nk-record { display: grid; gap: var(--look-task-gap-page) }
+.nk-record:empty { display: none }
+.nk-entry[data-who="him"] { justify-self: end; max-width: var(--look-task-his-wide) }
+.nk-entry[data-who="him"] > .nk-words { padding: var(--look-task-pad-his); border-radius: var(--radius-look-task-his); background: var(--look-task-held) }
+.nk-seen { position: relative; display: grid }
+.nk-question { display: grid; gap: var(--look-task-gap-page); width: 100%; max-width: var(--look-task-wide); padding: var(--look-task-pad-question); border-radius: var(--radius-look-task-question); background: var(--look-task-question) }
+.nk-question > .nk-words { color: var(--text); font-weight: var(--look-task-weight) }
+.nk-acts { display: flex; flex-wrap: wrap; gap: var(--look-task-gap-acts) }
+/* The cards of her files are shared with today's talk (novie-chat.css): here without their line. */
+.nk .nt-made > li { border-color: transparent; background: var(--look-task-held) }
+
+/* Filled signs. What waits, rests or is over is a small dot. */
+.nk-sign { display: grid; flex: none; place-items: center; width: var(--look-task-sign); height: var(--look-task-sign); margin-top: var(--look-task-sign-down); border-radius: 50%; color: var(--bg); font-size: var(--look-task-sign-letters); font-weight: var(--look-task-sign-weight); line-height: 1; forced-color-adjust: none }
+.nk-sign:not([data-sign])::after { content: ""; width: var(--look-task-dot); height: var(--look-task-dot); border-radius: 50%; background: var(--text-muted) }
+.nk-sign > svg { width: var(--look-task-sign-letters); height: var(--look-task-sign-letters) }
+.nk-sign[data-sign="asks"] { background: var(--warning) }
+.nk-sign[data-sign="good"] { background: var(--success) }
+.nk-sign[data-sign="bad"] { background: var(--danger) }
+.nk-sign[data-sign="runs"] { background: var(--look-task-runs) }
+.nk-stands > .nk-sign { margin-top: 0 }
+@media (prefers-reduced-motion: no-preference) { .nk-sign[data-turns] { animation: nk-turn var(--look-task-turn) linear infinite } }
+@keyframes nk-turn { to { transform: var(--look-task-round) } }
+
+/* The box at the foot. */
+.nk-box { flex: none; width: 100%; max-width: var(--look-task-wide); margin-inline: auto; margin-bottom: var(--bar-bottom, 0px); padding: var(--look-task-pad-foot) }
+.nk-box > form { display: flex; align-items: flex-end; gap: var(--look-task-gap-word); padding: var(--look-task-pad-box); border-radius: var(--radius-look-task-box); background: var(--look-task-held) }
+.nk-box textarea.nk-field { flex: 1; min-width: 0; min-height: var(--look-press); max-height: var(--look-task-box-high); padding: var(--look-task-pad-words); overflow-y: auto; border: 0; background: none; box-shadow: none; color: var(--text); font-size: var(--look-task-letters-box); line-height: var(--look-task-line) }
+.nk-box textarea.nk-field::placeholder { color: var(--text-muted) }
+
+.nk :is(.nk-row, .nk-search):focus-visible, .nk-box > form:has(textarea:focus-visible) { outline: var(--look-focus) solid var(--accent); outline-offset: var(--look-focus) }
+@media (hover: hover) { .nk-row:hover { background: var(--look-task-over) } }
+@container tasks (max-width: 22rem) { .nk-col { padding: var(--look-task-pad-page-narrow) } }
+/* Only a device that asks for more contrast, or draws in its own colours, gets a line. */
+@media (prefers-contrast: more) { .nk-question, .nk-box > form, .nk-search, .nk-entry[data-who="him"] > .nk-words { box-shadow: inset 0 0 0 1px var(--text-muted) } }
+@media (forced-colors: active) { .nk-question, .nk-box > form, .nk-search, .nk-entry[data-who="him"] > .nk-words { border: 1px solid } }

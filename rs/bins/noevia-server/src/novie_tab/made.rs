@@ -132,17 +132,22 @@ pub struct List(Vec<Made>);
 
 impl From<Vec<Value>> for List {
     fn from(said: Vec<Value>) -> Self {
-        let mut list: Vec<Made> = Vec::new();
-        for one in said {
-            let Ok(one) = serde_json::from_value::<Made>(one) else {
-                continue;
-            };
-            if list.len() < MOST && list.iter().all(|m| m.made != one.made) {
-                list.push(one);
-            }
-        }
-        List(list)
+        List(read(said, MOST))
     }
+}
+
+/// Every entry that can be read, each once, at most `most`.
+pub fn read(said: Vec<Value>, most: usize) -> Vec<Made> {
+    let mut list: Vec<Made> = Vec::new();
+    for one in said {
+        let Ok(one) = serde_json::from_value::<Made>(one) else {
+            continue;
+        };
+        if list.len() < most && list.iter().all(|m| m.made != one.made) {
+            list.push(one);
+        }
+    }
+    list
 }
 
 /// Puts `made` into what the page is told, when there is something in it.
