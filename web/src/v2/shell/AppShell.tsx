@@ -71,12 +71,13 @@ const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurfa
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
-const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
+// The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
+const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
-const fetchNextPages = () => { for (const get of [() => import('../next/chat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
+const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
