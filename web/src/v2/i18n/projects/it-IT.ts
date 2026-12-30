@@ -245,6 +245,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.task.readFailed": "Lo stato dell’attività non è disponibile al momento. Continuerà a riprovare.",
   "projects.task.cancelFailed": "Non è stato possibile annullare l’attività. Riprova.",
   "projects.approval.plan": "Il piano proposto",
+  "projects.approval.besidePlan": "Questo non è uguale nel piano qui sopra:",
   "projects.approval.permission": "Un permesso",
   "projects.approval.asking": "L’attività chiede il permesso",
   "projects.approval.command": "Comando",
