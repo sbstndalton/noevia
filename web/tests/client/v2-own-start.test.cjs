@@ -357,14 +357,15 @@ test('Reset on /next removes only /next keys and leaves today and shared layout 
   };
   await withDom(server, {}, async (d) => {
     const { clearUiPrefs, RESET_NEXT_PREF_KEYS, RESET_PREF_KEYS } = await d.ssr('/src/v2/shell/layout-model.ts');
-    assert.deepEqual([...RESET_NEXT_PREF_KEYS], ['appearanceNext', 'themeNext', 'movingBackgroundNext']);
+    assert.deepEqual([...RESET_NEXT_PREF_KEYS], ['themeNext', 'movingBackgroundNext']);
 
-    // /next Reset clears ONLY /next's 3 keys; all today + shared keys remain byte-for-byte identical.
+    // /next Reset clears themeNext and movingBackgroundNext (appearanceNext is overwritten with DEFAULT_NEXT_APPEARANCE so legacy nextGlass never comes back on reload).
     const nextStore = makeStore(SEED);
     clearUiPrefs(nextStore, 'noevia.v2.', RESET_NEXT_PREF_KEYS);
-    for (const k of ['themeNext', 'appearanceNext', 'movingBackgroundNext']) {
+    for (const k of ['themeNext', 'movingBackgroundNext']) {
       assert.equal(nextStore.map.has(`noevia.v2.${k}`), false, `/next Reset removes ${k}`);
     }
+    assert.equal(nextStore.map.get('noevia.v2.appearanceNext'), SEED['noevia.v2.appearanceNext'], 'appearanceNext kept for DEFAULT_NEXT_APPEARANCE overwrite');
     for (const k of ['theme', 'appearance', 'mods', 'savedLayouts', 'movingBackground', 'layout', 'railCollapsed', 'inspectorOpen']) {
       assert.equal(nextStore.map.get(`noevia.v2.${k}`), SEED[`noevia.v2.${k}`], `/next Reset keeps ${k} byte-for-byte`);
     }

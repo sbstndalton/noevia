@@ -16,8 +16,16 @@
   const luminance = (rgb) => { const [r, g, b] = rgb.map((c) => { const x = c / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const custom = appearance.custom && typeof appearance.custom === 'object' ? appearance.custom : null;
   const bg = custom && hex(custom.bg);
+  const nxOwn = next && typeof appearance.nxOwn === 'string' && hex(appearance.nxOwn) ? appearance.nxOwn.trim().toLowerCase() : null;
   let theme = choice === 'system' ? (systemLight ? 'light' : 'dark') : choice;
-  if (bg) {
+  if (nxOwn && !bg) {
+    const lum = luminance(hex(nxOwn));
+    theme = 'dark';
+    root.dataset.nxOwn = 'on';
+    if (lum > 0.28) root.dataset.nxOwnTone = 'light';
+    else if (lum < 0.1) root.dataset.nxOwnTone = 'dark';
+    root.style.setProperty('--nx-own', nxOwn);
+  } else if (bg) {
     theme = luminance(bg) > 0.4 ? 'light' : 'dark';
     root.dataset.custom = 'on';
     for (const key of ['bg', 'surface', 'text', 'accent']) if (hex(custom[key])) root.style.setProperty('--' + key, custom[key]);

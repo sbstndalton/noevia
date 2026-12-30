@@ -127,7 +127,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   };
   const pickMode = (choice: ThemeChoice) => {
     colors.take('page'); // a change that sets the page would keep it light or dark
-    if (custom) set({ custom: null });
+    if (custom || appearance.nxOwn) set({ custom: null, nxOwn: null });
     setTheme(choice);
     setSyncFailed(false);
     if (!isNext()) void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
@@ -141,7 +141,11 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const TITLE: Record<Group, string> = { themes: t('settings.ap.themes'), colors: t('settings.ap.colors'), fonts: t('settings.ap.fonts'), shape: t('settings.ap.shape'), transparency: t('settings.ap.transparency') };
   const glassNow = glass === 'off' ? t('common.off') : t(`settings.glass.${glass}`);
   const VALUE: Record<Group, string> = {
-    themes: t(`settings.preset.short.${appearance.preset}` as V2Key),
+    themes: isNext() && appearance.nxOwn
+      ? t('settings.color.any')
+      : isNext() && appearance.preset === 'burgundy' && mode === 'light'
+        ? t('settings.preset.short.paper')
+        : t(`settings.preset.short.${appearance.preset}` as V2Key),
     colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
     fonts: setBy(['fontUi', 'fontDisplay', 'fontMono']) ?? t(FONT_NAMES[appearance.font]),
     shape: setBy(['radius']) ?? t(`settings.radius.${appearance.radius}` as V2Key),
