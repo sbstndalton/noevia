@@ -735,6 +735,7 @@ def _settled(d: Deployment, deadline_s=60):
     end = time.monotonic() + deadline_s
     while _dirty(d) and time.monotonic() < end:
         time.sleep(0.2)
+    assert not _dirty(d)  # all of them still owing the same would look equal
 
 
 def _embedding_sequence(d: Deployment, stub: StubEmbeddings):
