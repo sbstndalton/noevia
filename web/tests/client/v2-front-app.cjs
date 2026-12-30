@@ -59,6 +59,9 @@ module.exports = (getServer) => {
       d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
       (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
       const load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name];
+      // The pages the shell fetches when they are first opened, one after the other. Two of them on their way at once can meet in the modules they share, and Vite's loader then hands out one that
+      // isn't finished ("Cannot access ... before initialization"); a browser waits for the whole of it.
+      for (const file of ['surfaces/NovieChat.tsx', 'next/chat/Beside.tsx', 'next/tasks/NextTasks.tsx', 'next/diary/index.tsx', 'surfaces/Code.tsx', 'next/menu/index.tsx', 'next/menu/place/index.tsx', 'next/menu/screen/index.tsx', 'next/Cover.tsx', 'next/KeepsLights.tsx', 'next/SkyBehind.tsx']) await d.ssr(`/src/v2/${file}`);
       const E = d.React.createElement;
       const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
       await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
