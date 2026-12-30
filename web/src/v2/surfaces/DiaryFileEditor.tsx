@@ -266,7 +266,7 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
           <div role="group" aria-label={t('diary.fe.view')} className="flex gap-1.5">
             {(['edit', 'preview'] as const).map((m) => (
               <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}
-                className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', mode === m ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
+                className={cn('inline-flex h-line-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', mode === m ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
                 {m === 'edit' ? t('diary.fe.write') : t('diary.fe.preview')}
               </button>
             ))}

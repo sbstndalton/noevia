@@ -10,7 +10,7 @@ export function SkillPinSelect({ options, value, onChange, disabled }: { options
   const t = useT();
   if (!options.length) return null;
   return (
-    <label className={cn('inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-within:bg-hover', value && 'bg-selected text-fg')} title={t('chat.skill.title')}>
+    <label className={cn('inline-flex h-line-8 min-w-0 max-w-full items-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-within:bg-hover', value && 'bg-selected text-fg')} title={t('chat.skill.title')}>
       <Sparkles className="size-4 shrink-0" strokeWidth={1.75} aria-hidden />
       <span className="sr-only sm:not-sr-only">{t('chat.skill.label')}</span>
       <select

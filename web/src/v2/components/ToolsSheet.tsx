@@ -18,7 +18,7 @@ function Choice<V extends string>({ label, value, options, onChange, disabled = 
     <div role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} className={cn('inline-flex shrink-0 rounded-full bg-selected p-0.5 text-xs', disabled && 'opacity-75')}>
       {options.map((o) => (
         <button key={o.id} type="button" role="radio" aria-checked={o.id === value} data-choice={o.id} disabled={disabled} onClick={() => !disabled && onChange(o.id)}
-          className={cn('h-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch phone:min-w-touch pointer-coarse:min-h-touch pointer-coarse:min-w-touch disabled:cursor-not-allowed', o.id === value ? 'bg-surface font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
+          className={cn('h-line-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch phone:min-w-touch pointer-coarse:min-h-touch pointer-coarse:min-w-touch disabled:cursor-not-allowed', o.id === value ? 'bg-surface font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
       ))}
     </div>
   );
