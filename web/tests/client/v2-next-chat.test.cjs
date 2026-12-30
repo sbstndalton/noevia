@@ -60,7 +60,7 @@ test('where she can’t be told now, that is off and says why, and what he sends
 test('nothing is under the box while she isn’t answering', () => withDom(server, {}, async (d) => { await chat(d); assert.equal(d.q('.nxc-tools'), null); }));
 
 test('what waits stands in the talk, and under it he changes it or takes it back', () => withDom(server, {}, async (d) => {
-  const p = await chat(d, { runs: RUN, waiting: [{ run: 'r_2', message_id: 'w_1', at: AT, text: 'And the letters', cut: false, files: [] }] }), li = d.q('.nt-scroll [data-novie-waits]');
+  const p = await chat(d, { runs: ['r_1', 'r_2'], waiting: [{ run: 'r_2', message_id: 'w_1', since: Date.now(), why: 'behind', text: 'And the letters', cut: false, files: [] }] }), li = d.q('.nt-scroll [data-novie-waits]');
   assert.equal(!!li && !d.q('.nt-queue') && !d.q('[data-novie-waits-line]'), true, 'in the talk, and nowhere else'); assert.match(li.textContent, /And the letters/);
   await d.click(li.querySelector('[data-novie-change]')); await d.click(li.querySelector('[data-novie-take-back]'));
   assert.deepEqual(p.did.map((x) => [x[0], x.length]), [['takeBack', 2], ['takeBack', 3]]); assert.equal(p.did[1][2], false);
@@ -84,7 +84,7 @@ test('"Talk" says that it isn’t there where it isn’t switched on', () => wit
 }));
 
 test('without the mark today’s page is what it was: nothing of this shows', () => withDom(server, {}, async (d) => {
-  await chat(d, { next: false, runs: RUN, waiting: [{ run: 'r_2', message_id: 'w_1', at: AT, text: 'And the letters', cut: false, files: [] }] });
+  await chat(d, { next: false, runs: ['r_1', 'r_2'], waiting: [{ run: 'r_2', message_id: 'w_1', since: Date.now(), why: 'behind', text: 'And the letters', cut: false, files: [] }] });
   assert.equal(d.qa('[class*="nxc-"], [class*="nx-"]').length, 0); assert.equal(!!d.q('.nt-queue') && !!d.q('.nt-box form [data-novie-stop]') && !!d.q('.nt-row'), true);
 }));
 

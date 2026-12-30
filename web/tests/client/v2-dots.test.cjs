@@ -273,5 +273,5 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
   assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
-  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, false\) === true/);
+  assert.match(read('lib/moving-background.ts'), /const chosen = readPref<unknown>\(KEY, null\); return typeof chosen === 'boolean' \? chosen : isNext\(\);/, 'on today’s page it is off until he switches it on');
 });
