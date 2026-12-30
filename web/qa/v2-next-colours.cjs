@@ -160,9 +160,17 @@ async function stitch(browser, title, items, outFile) {
         await page.locator('.nx-swatch').first().waitFor({ timeout: 15000 });
         await waitPaint(page);
         const swatchCount = await page.locator('.nx-swatch').count();
-        if (swatchCount < 11) throw new Error(`expected >= 11 swatches, got ${swatchCount}`);
+        if (swatchCount < 12) throw new Error(`expected 12 swatches (11 presets incl. paper + Any color), got ${swatchCount}`);
+        const hasPaper = await page.locator('[data-nx-colour="paper"]').count();
+        if (!hasPaper) throw new Error('phone chooser missing Paper swatch');
+        const h1Box = await page.locator('.sbody-only .sbody-head h1').boundingBox();
+        if (h1Box && h1Box.height > 2) throw new Error(`phone Appearance h1 should be visually hidden (duplicate of top bar), got height ${h1Box.height}`);
         await page.screenshot({ path: path.join(OUT, 'chooser-burgundy.png') });
-        console.log(`PASS: captured chooser-burgundy (${swatchCount} swatches)`);
+        console.log(`PASS: captured chooser-burgundy (${swatchCount} swatches, paper present, single title)`);
+        await page.locator('[data-ap="transparency"] h3 > button').click();
+        await waitPaint(page);
+        await page.screenshot({ path: path.join(OUT, 'chooser-phone-390-transparency.png') });
+        console.log('PASS: captured chooser-phone-390-transparency');
       }
       await ctx.close();
     }
