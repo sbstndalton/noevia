@@ -97,18 +97,18 @@ function MadeArt({ type, gone }: { type: MadeType; gone: boolean }) {
   if (type === 'text/html') {
     return (
       <svg className="nxm-art" viewBox="0 0 150 96" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <rect width="150" height="96" fill="#2a2024" />
-        <rect x="16" y="16" width="118" height="64" rx="8" fill="#1a1114" />
-        <rect x="28" y="30" width="40" height="36" rx="5" fill="#68132d" />
-        <path d="M80 36h40M80 50h28" stroke="#b3a6aa" strokeWidth="5" />
+        <rect width="150" height="96" className="nxm-art-bg" />
+        <rect x="16" y="16" width="118" height="64" rx="8" className="nxm-art-card" />
+        <rect x="28" y="30" width="40" height="36" rx="5" className="nxm-art-accent" />
+        <path d="M80 36h40M80 50h28" className="nxm-art-page-lines" strokeWidth="5" />
       </svg>
     );
   }
   if (type === 'text/markdown' || type === 'text/plain' || type === 'application/pdf') {
     return (
       <svg className="nxm-art" viewBox="0 0 150 96" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <rect width="150" height="96" fill="#2a2024" />
-        <path d="M20 24h74M20 38h100M20 52h88M20 66h60" stroke="#8d7a80" strokeWidth="5" />
+        <rect width="150" height="96" className="nxm-art-bg" />
+        <path d="M20 24h74M20 38h100M20 52h88M20 66h60" className="nxm-art-lines" strokeWidth="5" />
       </svg>
     );
   }

@@ -83,6 +83,7 @@ html[data-front="next"] .nxm-tile {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  gap: 0;
   width: 100%;
   padding: 0;
   border: 0;
@@ -122,6 +123,11 @@ html[data-front="next"] .nxm-art-unknown {
   place-items: center;
   color: var(--text-muted);
 }
+html[data-front="next"] .nxm-art-bg { fill: color-mix(in srgb, var(--surface) 70%, var(--bg)); }
+html[data-front="next"] .nxm-art-card { fill: color-mix(in srgb, var(--bg) 72%, var(--surface)); }
+html[data-front="next"] .nxm-art-accent { fill: var(--bubble); }
+html[data-front="next"] .nxm-art-lines { stroke: color-mix(in srgb, var(--text-muted) 65%, transparent); }
+html[data-front="next"] .nxm-art-page-lines { stroke: var(--text-muted); }
 html[data-front="next"] .nxm-where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sp-2); margin-top: 2px; }
 html[data-front="next"] .nxm-where > a { display: inline-flex; align-items: center; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 @media (pointer: coarse) { html[data-front="next"] .nxm-where > a { min-height: 44px; } }
