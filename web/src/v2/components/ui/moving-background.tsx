@@ -12,6 +12,37 @@ import type { Words } from '../../lib/dots/words';
 
 interface Made { dots: NoeviaDots; back: HTMLCanvasElement; glow: HTMLCanvasElement; lastPic: Picture | null; lastTasks: readonly TaskItem[]; glowKey: string }
 let made: Made | null = null;
+let skyHost: HTMLDivElement | null = null;
+let skyHostRoot: HTMLElement | null = null;
+let skyHostTimer = 0;
+
+/** Returns the single [data-sky-canvas] host as the root's first child, reused across page changes. */
+export function acquireSkyCanvasHost(root: HTMLElement): HTMLDivElement {
+  window.clearTimeout(skyHostTimer);
+  skyHostTimer = 0;
+  if (skyHost && skyHostRoot === root && root.contains(skyHost)) return skyHost;
+  if (skyHost && skyHostRoot !== root) { skyHost.remove(); skyHost = null; }
+  const existing = root.querySelector<HTMLDivElement>(':scope > [data-sky-canvas]');
+  if (existing) { skyHost = existing; skyHostRoot = root; return existing; }
+  const el = document.createElement('div');
+  el.setAttribute('data-sky-canvas', '');
+  el.setAttribute('aria-hidden', 'true');
+  root.prepend(el);
+  skyHost = el;
+  skyHostRoot = root;
+  return el;
+}
+
+/** Removes [data-sky-canvas] only after 1.5 s with no page using the dots. */
+export function releaseSkyCanvasHost(): void {
+  window.clearTimeout(skyHostTimer);
+  skyHostTimer = window.setTimeout(() => {
+    skyHostTimer = 0;
+    skyHost?.remove();
+    skyHost = null;
+    skyHostRoot = null;
+  }, 1500);
+}
 function theDots(): Made | null {
   if (made) return made;
   const back = document.createElement('canvas');
@@ -91,10 +122,17 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     if (!g || !host || !el || !made) return;
     const room = at.height >= 40 && g.width >= 1 && sw >= 1, from = el.getBoundingClientRect(), now = room ? [g.width, g.height, from.left - g.x, from.top - g.y, sx, at.top, sw, at.height, at.floor].map(Math.round) : [];
     if (now.join() === was.current) return;
-    was.current = now.join(); host.hidden = !room;
+    was.current = now.join();
+    if (g.whole) {
+      const rootHost = acquireSkyCanvasHost(g.root);
+      rootHost.hidden = !room;
+      host.hidden = true;
+    } else {
+      host.hidden = !room;
+    }
     if (!room) { made.dots.leaveOff(); made.glow.hidden = true; return; }
     const [w, h, x, y, stx, top, stw, height, floor] = now;
-    host.style.left = `${-x}px`; host.style.top = `${-y}px`; host.style.width = `${w}px`; host.style.height = `${h}px`;
+    if (!g.whole) { host.style.left = `${-x}px`; host.style.top = `${-y}px`; host.style.width = `${w}px`; host.style.height = `${h}px`; }
     made.dots.place(w, h, { x: stx, y: top, w: stw, h: height }, floor);
     syncGlow();
   };
@@ -107,7 +145,14 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     it.dots.words = words;
     it.dots.concept = concept;
     it.dots.glow = glow;
-    host.append(it.glow, it.back);
+    const g0 = ground();
+    const whole = !!g0?.whole;
+    if (whole && g0) {
+      const rootHost = acquireSkyCanvasHost(g0.root);
+      if (it.glow.parentElement !== rootHost || it.back.parentElement !== rootHost) rootHost.append(it.glow, it.back);
+    } else {
+      host.append(it.glow, it.back);
+    }
     let had = '';
     const paint = () => {
       const c = pageColours(), key = JSON.stringify(c);
@@ -120,7 +165,14 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     paint(); was.current = ''; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
-    return () => { window.clearTimeout(glowTimer.current); watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.glow.remove(); it.back.remove(); };
+    return () => {
+      window.clearTimeout(glowTimer.current);
+      watch.disconnect();
+      it.dots.asks(null);
+      it.dots.leaveOff();
+      if (whole) releaseSkyCanvasHost();
+      else { it.glow.remove(); it.back.remove(); }
+    };
   }, [words]);
   useEffect(() => {
     const it = made; if (!it) return;
