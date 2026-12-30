@@ -455,10 +455,7 @@ pub fn decrypt_aes128gcm(
         return Err("bad header");
     }
     let mut as_public = [0u8; PUBLIC_KEY_BYTES];
-    as_public.copy_from_slice(
-        body.get(21..21 + PUBLIC_KEY_BYTES)
-            .ok_or("bad header")?,
-    );
+    as_public.copy_from_slice(body.get(21..21 + PUBLIC_KEY_BYTES).ok_or("bad header")?);
     let ciphertext = body.get(21 + PUBLIC_KEY_BYTES..).ok_or("bad header")?;
 
     let as_pk = PublicKey::from_sec1_bytes(&as_public).map_err(|_| "invalid as public key")?;

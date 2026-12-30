@@ -2534,7 +2534,7 @@ async fn a_count_that_rises_is_one_alarm_and_nothing_else_is() {
 }
 
 #[tokio::test]
-async fn what_happened_while_the_server_was_down_is_told_but_not_what_happened_while_nobody_listened() {
+async fn what_happened_while_the_server_was_down_is_told_and_with_nobody_listening_not() {
     let dir = tempfile::tempdir().unwrap();
     let now = identity::now_ms();
     let _db = fixture_db(dir.path(), now);

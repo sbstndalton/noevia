@@ -1445,11 +1445,14 @@ pub async fn news(
                     code,
                     retry_after,
                     run,
+                    left,
+                    why,
                 } => {
                     return Err(Refusal::Door {
-                        code,
+                        code: code.because(why),
                         retry_after,
                         run,
+                        left,
                     });
                 }
                 _ => return Err(Refusal::Odd),
