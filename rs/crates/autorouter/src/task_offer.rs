@@ -525,7 +525,11 @@ pub fn evaluate_task_offer(input: &TaskOfferInput<'_>) -> TaskOfferSignal {
     }
 
     // 8. Short quick facts / standalone math Q&A with real feature evidence only.
-    if (input.category == Category::ReasoningMath || f.has_quick_fact_signal || f.has_math)
+    //    If the request opened with a polite action prefix ("Can you ..."), do not treat
+    //    a bare question mark's `has_quick_fact_signal` as a harmless fact lookup.
+    let stripped_polite = strip_polite_prefix(lower.trim_start()).len() < lower.trim_start().len();
+    let real_quick_fact = f.has_quick_fact_signal && !stripped_polite;
+    if (input.category == Category::ReasoningMath || real_quick_fact || f.has_math)
         && !has_any_work_signal
         && effective_len <= 200
     {
@@ -1022,6 +1026,18 @@ mod tests {
         assert_eq!(sig.reason_code, OfferReasonCode::SingleStepTask);
         assert_eq!(sig.helper, OfferHelperKind::Code);
         assert!(sig.read_only_plan_ceiling);
+    }
+
+    #[test]
+    fn polite_action_requests_with_unlisted_verbs_fail_closed_to_plan() {
+        for msg in [
+            "Can you organise my photo library by year?",
+            "Can you translate this letter and email it to my landlord?",
+        ] {
+            let sig = eval_shared(msg, TaskOfferOverride::Auto);
+            assert!(sig.should_plan, "{msg}: {sig:?}");
+            assert!(sig.read_only_plan_ceiling, "{msg}: {sig:?}");
+        }
     }
 
     #[test]

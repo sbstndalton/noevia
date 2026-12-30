@@ -344,19 +344,20 @@ impl Autorouter {
         let task_offer_is_diary = req.project.is_diary || req.project.is_diary_tainted;
         let task_offer_category =
             if !task_offer_is_diary && final_category == Category::DiaryPrivate {
-            let mut non_diary_req = req.clone();
-            non_diary_req.features.has_diary_mention = false;
-            crate::task_offer::fallback_category(&non_diary_req)
-        } else {
-            final_category
-        };
-        let task_offer = crate::task_offer::evaluate_task_offer(&crate::task_offer::TaskOfferInput {
-            message: "",
-            is_diary: task_offer_is_diary,
-            category: task_offer_category,
-            features: &req.features,
-            override_mode: crate::task_offer::TaskOfferOverride::Auto,
-        });
+                let mut non_diary_req = req.clone();
+                non_diary_req.features.has_diary_mention = false;
+                crate::task_offer::fallback_category(&non_diary_req)
+            } else {
+                final_category
+            };
+        let task_offer =
+            crate::task_offer::evaluate_task_offer(&crate::task_offer::TaskOfferInput {
+                message: "",
+                is_diary: task_offer_is_diary,
+                category: task_offer_category,
+                features: &req.features,
+                override_mode: crate::task_offer::TaskOfferOverride::Auto,
+            });
 
         TurnPlan {
             category: final_category,
