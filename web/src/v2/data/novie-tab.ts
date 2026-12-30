@@ -331,6 +331,7 @@ export class NovieTab {
     this.tasks = new NovieTasksStore(userId, {
       /* A write goes on when he shuts the app. */ ask: (method, path, body) => this.ask(method, path, body, method === 'POST'), look: async () => { if (this.state.at === 'open') await this.status().catch(() => { this.tasks.unreachable(); }); },
       ...(deps === realDeps || deps.shell ? { shell: deps.shell ?? tellNavTasks } : {}),
+      stops: (task, how) => this.stopsTask(task, how),
       tab: deps.tab, tries: deps.tries ?? (() => switchedOn('tasks', userId)), uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
     }, unsent?.tasks);
     // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.
@@ -539,6 +540,7 @@ export class NovieTab {
     this.onlyLocked = false;
     try {
       const status = await this.ask<Status>('GET', '/status');
+      this.stillAsks(status);
       // What it says is as old as this answer, however long her history takes after it.
       const answered = this.deps.now();
       if (late()) return;
@@ -952,6 +954,7 @@ export class NovieTab {
   /** One look beside the ordinary ones, also while she answers: who may do what, and whether somebody new has opened her. */
   private async status(): Promise<Status> {
     const s = await this.ask<Status>('GET', '/status');
+    this.stillAsks(s);
     if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); if (this.state.at === 'open') { this.tasks.tell(s.tasks); this.asksInTask(s.approval ?? null); } } else if (this.state.at === 'open' && !this.now?.stream) this.lock();
     return s;
   }
@@ -1436,6 +1439,7 @@ export class NovieTab {
     if (!live?.run) return !live;
     if (this.stopping) return this.stopping;
     if (live.stopping) return true;
+    if (this.state.card && !this.state.card.task) this.halted = { question: questionOf(this.state.card), task: null, asked: false };
     this.stopping = this.askStop(live, live.run).finally(() => { this.stopping = null; });
     return this.stopping;
   }
@@ -1446,8 +1450,35 @@ export class NovieTab {
       if (!this.state.live) return true;
       if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.now?.stream) await this.refresh(true); return true; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
+      this.goesOn(null, UNKNOWN.has(code));
       return false;
     }
+  }
+  /** The question he has pressed Stop at: from that press on "Allow" is dead here, before any answer has come. `asked`: nobody could say what became of the Stop; once her door says that she still
+   *  asks, he can allow again. "Deny" and Stop work all the time. */
+  private halted: { question: string; task: string | null; asked: boolean } | null = null;
+  /** Whether he has stopped what asks this. Then it can't be allowed here any more. */
+  halts(card: Card): boolean {
+    return this.halted?.question === questionOf(card) || (card.task ? this.tasks.stopping(card.task) : !!this.state.live?.stopping);
+  }
+  /** His Stop came to nothing: that at a task, or that of the talk. */
+  private goesOn(task: string | null, unknown: boolean): void {
+    if (!this.halted || this.halted.task !== task) return;
+    this.halted = unknown ? { ...this.halted, asked: true } : null;
+    this.set({});
+    if (unknown) void this.status().catch(() => {});
+  }
+  /** Her door says that she still asks, after a Stop of which nobody knew what became: he can allow again. */
+  private stillAsks({ approval }: Status): void {
+    if (this.halted?.asked && approval && questionOf(approval) === this.halted.question) { this.halted = null; this.set({}); }
+  }
+  /** Stop at a task, as its store says it. */
+  private stopsTask(task: string, how: 'pressed' | 'refused' | 'unknown'): void {
+    const { card } = this.state;
+    if (how !== 'pressed') { this.goesOn(task, how === 'unknown'); return; }
+    if (card?.task !== task) return;
+    this.halted = { question: questionOf(card), task, asked: false };
+    this.set({});
   }
 
   // ── Speaking ──────────────────────────────────────────────────────────────────────────────
@@ -1497,7 +1528,7 @@ export class NovieTab {
 
   private async answer(choice: 'once' | 'deny', phone = false): Promise<void> {
     const card = this.state.card;
-    if (!card || this.state.cardBusy || !card.choices.includes(choice)) return;
+    if (!card || this.state.cardBusy || !card.choices.includes(choice) || (choice === 'once' && this.halts(card))) return;
     const which = { run: card.run, request: card.request, generation: card.generation, choice, ...(card.task ? { task: card.task } : {}) };
     const byTap = choice === 'once' && this.state.byTap;
     this.set({ cardBusy: true, cardTouch: choice === 'once' && !byTap, cardWhy: null });
@@ -1505,6 +1536,8 @@ export class NovieTab {
     let sent = false;
     try {
       const touch = choice === 'once' && !byTap ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which }), phone) : {};
+      // He has pressed Stop while his passkey was asked for: this yes goes nowhere.
+      if (choice === 'once' && this.halts(card)) return;
       // She asks something else by now: his yes was for the words he had read.
       if (this.state.card && !this.shows(card)) { this.set({ cardWhy: 'changed' }); return; }
       if (this.shows(card)) this.set({ cardTouch: false });

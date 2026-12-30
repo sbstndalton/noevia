@@ -6,7 +6,7 @@
 import { clamp, COUNT, FIELD, hill, HORIZON, PICTURE, PICTURES, rng, sound, type Dot, type Picture } from './pictures';
 import { fresh, type Counted } from './count';
 import { Words } from './words';
-import { ARRIVE_FLOW, BURST, colourOf, DONE_FLOW, MAX_TASKS, ROOM, steerTask, SWARM, TAIL, type TaskItem, type TaskLight, type TaskState } from './lights';
+import { arrange, ARRIVE_FLOW, BURST, colourOf, DONE_FLOW, MAX_TASKS, ROOM, steerTask, SWARM, TAIL, type TaskItem, type TaskLight, type TaskState } from './lights';
 
 export { COUNT, MAX_TASKS, SWARM, TAIL, type TaskItem, type TaskState };
 const TAU = Math.PI * 2;
@@ -176,6 +176,9 @@ export class NoeviaDots {
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.known = false; this.tasksKnown = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
+  /** Takes away what is drawn, for a page that has no room for it. */
+  wipe(): void { this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height); }
+
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
   /** Where dot k of a picture is now. */
   private spot(p: Picture, k: number): Dot { const o = this.o, d = p.dots[k]; o.u = d.u; o.v = d.v; o.s = d.s; o.a = d.a; o.c = d.c; p.move?.(k, this.clock, o); return o; }
@@ -193,7 +196,8 @@ export class NoeviaDots {
     if (this.taskList.length) {
       const box = { stage: this.stage, W: this.W, H: this.H, R: this.R, cx: this.cx, cy: this.cy, cover: this.cover, sky: this.sky, words: this.words, planet: this.picture.planet === true };
       const out = { tx: this.tx, ty: this.ty, ta: this.ta, ts: this.ts, dotColour: this.dotColour };
-      for (const k of this.taskList) steerTask(k, box, out);
+      const asks = this.waits?.crew[0]; arrange(this.taskList, box, asks === undefined ? [] : [[this.tx[asks], this.ty[asks]]]);
+      for (const k of this.taskList) if (k.hidden) for (const i of k.crew) { this.dotColour[i] = 0; this.rest(i, i - DUST); } else steerTask(k, box, out);
     }
     // Nothing may leave the page: a dot off the screen is a dot taken away.
     for (let i = 0; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
@@ -201,7 +205,7 @@ export class NoeviaDots {
   /** Where a light is: a star among the stars, with a region of the sky in which it wanders, above the words where there is room. Where words stand it goes beside them. */
   private steer(w: { crew: number[]; aside: boolean }): void {
     const { x: sx, y: sy, w: sw, h: sh } = this.stage, t = this.sky, room = Math.max(36, Math.min(sh * 0.62, (this.cover ?? Infinity) - sy - 56));
-    const x = clamp(sx + sw * (0.07 + 0.86 * 0.17) + 30 * Math.sin(t * 0.13) + 9 * Math.sin(t * 0.31), 16, this.W - 38), y = Math.max(40, sy + 14 + room * 0.13 + 12 * Math.cos(t * 0.11)), beside = this.words.beside(x, y);
+    const x = clamp(sx + sw * (0.07 + 0.86 * 0.17) + 30 * Math.sin(t * 0.13) + 9 * Math.sin(t * 0.31), 16, this.W - 38), y = Math.max(40, sy + 14 + room * 0.13 + 12 * Math.cos(t * 0.11)), beside = this.words.beside(x, y, sx, sx + sw);
     w.aside = beside !== x;
     w.crew.forEach((i, n) => {
       const f = n / (LIGHT - 1), d = 4 + 22 * f;
@@ -292,7 +296,7 @@ export class NoeviaDots {
     const taken = new Set(this.taskList.filter((k) => seen.has(k.id)).map((k) => k.place));
     for (const w of want) {
       let k = old.get(w.id); const was = k ? k.state : null;
-      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false }; }
+      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false, slot: 0, spot: [0, 0], hidden: false }; }
       k.state = w.state; next.push(k);
       if (was === w.state) continue;
       if (w.state === 'working') {
@@ -440,7 +444,7 @@ export class NoeviaDots {
   }
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
-    const s = this.stage, to = this.words.begin(s.y) ?? s.y + s.h + 100;
+    const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100;
     if (this.cover === null || this.reduced) { this.cover = to; return false; }
     this.cover += (to - this.cover) * (1 - Math.exp(-14 * dt));
     if (Math.abs(to - this.cover) >= 0.5) return true;
@@ -482,7 +486,7 @@ export class NoeviaDots {
     const clear: [number, number, number][] = [];
     if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
     for (const k of this.taskList) {
-      if (!k.crew.length || k.behind) continue;
+      if (!k.crew.length || k.behind || k.hidden) continue;
       if (k.merged) clear.push([this.x[k.crew[0]!], this.y[k.crew[0]!], 14]);
       else { let sx = 0, sy = 0; for (const i of k.crew) { sx += this.x[i]; sy += this.y[i]; } clear.push([sx / k.crew.length, sy / k.crew.length, planet ? 16 : ROOM]); }
     }
@@ -501,7 +505,7 @@ export class NoeviaDots {
       }
       if (y > cover - 26 && i < DUST) {
         const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
-        if (i < PICTURE && this.picture.letters && words.inLine(y)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; } // letters of dots never stand beside real ones: there they fall apart
+        if (i < PICTURE && this.picture.letters && words.inLine(y, this.stage.x, this.stage.x + this.stage.w)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; } // letters of dots never stand beside real ones: there they fall apart
         else if (i < PICTURE) a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
         else { y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4)); a *= 1 - 0.55 * smooth(z); } // under words the line falls apart into dust, so none runs through a sentence; never behind the message box
       }

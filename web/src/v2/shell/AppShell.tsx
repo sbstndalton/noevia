@@ -76,6 +76,8 @@ const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
+const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
+const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
 const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
@@ -561,8 +563,10 @@ function Shell() {
   // The one navigation: a press on any of its places, in the bar or a menu.
   const pickPlace = (place: NavPlace) => {
     const { id } = place;
-    // The next front end's two bars (next/steps.ts).
-    if (next && place.lit && (id === 'agent' || id === 'tasks' || id === 'made' || id === 'screen')) { if (id === 'agent' && withHer) pickTab(id, true); else if (id === 'agent' || (id === 'tasks' && hashParts[1])) toHers(NEXT_HREF[id]!); }
+    // The next front end: Code begins with a small page and its two ways. Today's Code stays at #/code, and every address into it.
+    if (next && novie.on && id === 'code') goPath('agents', MORE_SUB, 'code');
+    // Its two bars (next/steps.ts).
+    else if (next && place.lit && (id === 'agent' || id === 'tasks' || id === 'made' || id === 'screen')) { if (id === 'agent' && withHer) pickTab(id, true); else if (id === 'agent' || (id === 'tasks' && hashParts[1])) toHers(NEXT_HREF[id]!); }
     // Pressed again, an everyday place leads to its own beginning; her menu has its button.
     else if (next && place.lit) { if (hashParts.length > 0) window.location.hash = `#/${id === 'classic' ? 'chat' : id}`; }
     else if (next && id === 'back') backToDay(dayHash);
@@ -666,9 +670,9 @@ function Shell() {
             {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover> : <NovieComputer />}</Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
               : activeApp
-              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

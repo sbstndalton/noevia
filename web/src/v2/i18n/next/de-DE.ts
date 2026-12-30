@@ -59,4 +59,5 @@ export const DE_DE_NEXT: Record<NextKey, string> = {
   "next.menu.allChannels": "Alle Kanäle",
   "next.bar.screen": "Monitor",
   "next.screen.none": "Ihr Bildschirm lässt sich gerade nicht zeigen.",
+  "next.her.onTask": "Arbeitet an einer Aufgabe",
 };

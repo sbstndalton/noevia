@@ -844,6 +844,141 @@ async fn a_stop_beside_his_answer_wins() {
     }
 }
 
+impl Him {
+    /// The task, once that stands beside its state. He looks at her meanwhile.
+    async fn until_so(&self, task: &Value, state: &str, why: Value) -> Value {
+        for _ in 0..400 {
+            assert_eq!(self.get("/status").await.status, 200);
+            let now = self.task(task).await;
+            if now["state"] == state && now["why"] == why {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never {state} {why}: {:?}", self.tasks().await);
+    }
+}
+
+/// A Stop ends her turn, and not the helper she had sent out: that is said as long as her door says so, nothing is
+/// claimed while nobody can say, and it holds up no other task.
+#[tokio::test]
+async fn a_stop_ends_her_turn_and_says_that_a_helper_goes_on() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"helpers": 1}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    let now = him.until_so(&task, "stopped", json!("helpers")).await;
+    assert_eq!((&now["can"]["stop"], &now["can"]["reply"]), (&json!(false), &json!(true)));
+    let other = him.add("#tillstop Another").await;
+    him.until(&other, "working").await;
+    // Nobody can say: neither that one is at it nor that none is. Then it is known again.
+    door.set(json!({"noAnswer": true}));
+    him.until_so(&task, "stopped", Value::Null).await;
+    door.set(json!({"noAnswer": false}));
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    // After a restart it is said only once her door has been asked.
+    let _app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&task).await["why"], Value::Null);
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    door.set(json!({"helpers": 0}));
+    him.until_so(&task, "stopped", Value::Null).await;
+    // The same after a Stop while she waited for his answer.
+    him.just("stop", &other).await;
+    him.until(&other, "stopped").await;
+    door.set(json!({"helpers": 2, "says": [{"text": ASKS}]}));
+    let asks = him.add("Plan the shelf").await;
+    him.until(&asks, "needs_you").await;
+    him.just("stop", &asks).await;
+    him.until_so(&asks, "stopped", json!("helpers")).await;
+}
+
+/// Done ends it for him: nothing about a helper stays beside it, nobody would ever take that back.
+#[tokio::test]
+async fn done_after_such_a_stop_says_nothing_of_a_helper() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"helpers": 1}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    let done = him.just("done", &task).await;
+    assert_eq!((&done["state"], &done["why"]), (&json!("done"), &Value::Null));
+    assert_eq!(him.tasks().await[0]["why"], Value::Null);
+}
+
+/// Another task can't be read, so nobody gets to ask about the helper any more. Her page asks for the tasks only when the
+/// number has changed: it hears all the same that nobody can say. This one waits as long as the app does.
+#[tokio::test]
+async fn a_helper_nobody_can_ask_about_is_taken_off_her_page() {
+    let (data, door, _app, him) = begin().await;
+    let other = him.add("Pack the coat").await;
+    him.until(&other, "ready").await;
+    door.set(json!({"helpers": 1}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    door.set(json!({"noTalk": true}));
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let lost = "UPDATE tasks SET state='checking' WHERE state='ready'";
+    assert_eq!(c.execute(lost, []).unwrap(), 1);
+    let mut number = him.get("/status").await.json()["tasks"].clone();
+    let mut shown = him.task(&task).await;
+    assert_eq!(shown["why"], "helpers");
+    for _ in 0..240 {
+        let now = him.get("/status").await;
+        assert_eq!(now.status, 200);
+        let now = now.json()["tasks"].clone();
+        if now != number {
+            (number, shown) = (now, him.task(&task).await);
+        }
+        if shown["why"] == Value::Null {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!((&shown["state"], &shown["why"]), (&json!("stopped"), &Value::Null));
+    assert_eq!(him.task(&other).await["state"], "checking", "it still can't be read");
+}
+
+/// Nobody knew the run, and her door says that she is done and only a helper goes on: nothing goes out to be stopped, and
+/// he doesn't hear that something was.
+#[tokio::test]
+async fn a_stop_that_finds_only_a_helper_stops_nothing() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"helpers": 1}));
+    let task = him.add("Pack the coat").await;
+    him.until_so(&task, "working", json!("helpers")).await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute("UPDATE turns SET run=NULL", []).unwrap();
+    c.execute("UPDATE tasks SET state='checking',why=NULL", []).unwrap();
+    let said = him.press("stop", &task).await;
+    assert_eq!(code(&said), (409, "moved_on".into()));
+    assert_eq!(sent(&door, "stop").len(), 0);
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["why"]), (&json!("working"), &json!("helpers")));
+}
+
+/// The app went before it had written down which run it is. A Stop then asks her door for it and counts at once; without
+/// his unlock nobody can ask, and he hears that it didn't get through.
+#[tokio::test]
+async fn a_stop_counts_though_the_run_was_never_written_down() {
+    let (data, door, app, mut him) = begin().await;
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let forget = "UPDATE turns SET run=NULL";
+    c.execute(forget, []).unwrap();
+    let _app = app.again(data.path(), &door, &mut him);
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.press("stop", &task).await).1, "lost");
+    assert_eq!(him.task(&task).await["stopping"], false);
+    c.execute(forget, []).unwrap();
+    assert_eq!(him.press("stop", &task).await.status, 200);
+    him.until(&task, "stopped").await;
+}
+
 /// He allowed a command and stops her right after it: she stops, and it is known since when it may have run. Only then.
 #[tokio::test]
 async fn a_stop_after_an_allow_wins_and_the_time_of_the_allow_stays() {
@@ -953,6 +1088,24 @@ async fn a_file_without_the_time_of_an_allow_goes_on() {
     assert_eq!((&now["state"], &now["title"], &now["allowed"]), (&was["state"], &was["title"], &Value::Null));
     let number: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(number, 1, "an app from before this still takes the file");
+}
+
+/// He presses Stop while her door hasn't said yet that she has it: nobody knows the run then. With her first word she is
+/// stopped, once, and not before.
+#[tokio::test]
+async fn a_stop_before_her_first_word_goes_out_with_it() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"yesMs": 900}));
+    let task = him.add("#tillstop Run it").await;
+    assert_eq!(him.press("stop", &task).await.status, 200);
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let run = "SELECT run FROM turns";
+    let known: Option<String> = c.query_row(run, [], |r| r.get(0)).unwrap();
+    assert_eq!((known, sent(&door, "stop").len()), (None, 0), "she hasn't said a word");
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["stopping"]), (&json!("waiting"), &json!(true)));
+    him.until(&task, "stopped").await;
+    assert_eq!(sent(&door, "stop").len(), 1);
 }
 
 // ── A: at rest ──

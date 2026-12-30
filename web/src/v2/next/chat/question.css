@@ -37,10 +37,12 @@ html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .composer > te
 html[data-front="next"] .nt-docked .nxc-stop { flex: none; width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; order: 2; margin-inline-start: auto }
 html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex: 1 1 60%; order: 1 }
 @media (max-height: 480px) { html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex-basis: 0 } }
-html[data-front="next"] .nt-docked[data-room="low"] { gap: var(--sp-2) }
-html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop { position: sticky; bottom: 0; order: 0; align-self: flex-end; margin-top: calc(-44px - var(--sp-2)); background: var(--elevated) }
+html[data-front="next"] .nt-docked[data-room="low"] { --strip: max(44px, 1.625rem); gap: var(--sp-2) }
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop { position: sticky; bottom: 0; order: 0; align-self: flex-end; height: var(--strip); margin-top: calc(-1 * (var(--strip) + var(--sp-2))); background: var(--elevated); box-shadow: 0 0 0 var(--sp-2) var(--surface) }
+/* "Allow" can lie under this strip. Nothing of it is seen between the two, and a finger that lands there finds Stop. */
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop::before { content: ""; position: absolute; inset-block: 0; inset-inline-end: 100%; width: var(--sp-2) }
 html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop + .nt-left { flex: none; order: 0 }
-html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny]:has(+ .nxc-stop) { margin-inline-end: 52px }
+html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny]:has(+ .nxc-stop) { height: var(--strip); margin-inline-end: calc(44px + var(--sp-2)) }
 /* What is new in the talk is said over the talk, as without a question: she asks further down, and nothing of that can lie under it. */
 html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below:has([data-novie-below="new"]) { height: 0 }
 html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below button[data-novie-below="new"] { position: absolute; margin: 0; transform: translateX(-50%) }

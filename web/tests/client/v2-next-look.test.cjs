@@ -121,6 +121,12 @@ test('the header, the feet of the talks and the field in a message box have no g
   assert.deepEqual(has, { 'border-color': 'transparent', background: 'none', 'box-shadow': 'none', '-webkit-backdrop-filter': 'none', 'backdrop-filter': 'none' });
 });
 
+test('the foot of the chat with a model covers the words beneath it with the page\'s plain ground, and is no second slab', () => {
+  const found = []; tokens.walkRules((r) => { if (r.selector === 'html[data-front="next"] :is(.run-foot:not([data-diary-talk] > *):has(> .dock), [data-home-docked] .home-box)') found.push(r); });
+  assert.equal(found.length, 1); const has = {}; found[0].each((d) => { assert.ok(d.important, d.prop); has[d.prop] = d.value; });
+  assert.deepEqual(has, { 'border-color': 'transparent', background: 'var(--bg)', 'box-shadow': 'none', '-webkit-backdrop-filter': 'none', 'backdrop-filter': 'none' });
+});
+
 test('no pseudo-element stands inside :is() or :where(): a browser drops such a rule without a word', () => {
   for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens], ['frame.css', read('next/frame.css')]]) sheet.walkRules((r) => /data-front|nx-/.test(r.selector) && assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
 });

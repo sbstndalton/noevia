@@ -411,6 +411,7 @@ test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 3
     const startR = e.R;
     run(1000, 60);
     assert.equal(e.softOff, false);
+    e.span = e.shown = 0; // the first second is drawn faster, right after it was placed
     assert.equal(e.points, 3);
     assert.equal(e.skySlow, false);
     // Step 1: 4 s below 24 fps turns softness (frost + halo) off first.
@@ -507,8 +508,8 @@ test('drawGlow draws cosine^1.2 dithered ellipse at 2.5 R by 1.85 R with peak 0.
 
 test('MovingBackground sets concept and glow before first place() and re-places when concept changes', () => {
   const mbSrc = read('components/ui/moving-background.tsx');
-  assert.match(mbSrc, /it\.dots\.concept = concept;\s*it\.dots\.glow = glow;[\s\S]*if \(last\.current\) place\(last\.current\);/);
-  assert.match(mbSrc, /if \(conceptChanged && last\.current\) \{ was\.current = ''; place\(last\.current\); \}/);
+  assert.match(mbSrc, /it\.dots\.concept = concept;\s*it\.dots\.glow = haloOf\(glow\);[\s\S]*if \(last\.current\) place\(last\.current\);/);
+  assert.match(mbSrc, /if \(conceptChanged && last\.current\) \{ was\.current = NOT_YET; place\(last\.current\); \}/);
   assert.match(mbSrc, /setTimeout\(run, 150\)/);
 });
 
@@ -639,6 +640,7 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
       tagName: tag.toUpperCase(),
       setAttribute: (k, v) => { attrs[k] = v; },
       getAttribute: (k) => attrs[k],
+      removeAttribute: (k) => { delete attrs[k]; },
       remove() { const idx = children.indexOf(this); if (idx >= 0) children.splice(idx, 1); },
     };
   };
@@ -657,8 +659,11 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
     // Page change: previous page releases, next page acquires within 1.5 s -> same node.
     releaseSkyCanvasHost();
     assert.equal(children.length, 1, 'host stays during page change');
+    assert.equal(h1.getAttribute('data-leaving'), '', 'and fades at once, if no page takes it');
     const h2 = acquireSkyCanvasHost(root);
     assert.equal(h2, h1, 'reuses the exact same host node across page change');
+    assert.equal(h2.getAttribute('data-leaving'), undefined, 'and there is nothing of the fading left');
+    assert.match(read('tokens.css'), /\[data-sky-canvas\]\[data-leaving\] \{ opacity: 0; transition: opacity 0\.25s 0\.05s; \}/);
     assert.equal(pending, null, 'removal timer cancelled on re-acquire');
     // No page wants dots for 1.5 s -> removed.
     releaseSkyCanvasHost();
@@ -666,7 +671,7 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
     pending();
     assert.equal(children.length, 0, 'host removed after 1.5 s idle');
     assert.match(read('tokens.css'), /\[data-sky-ground\]\s*\{\s*position:\s*relative;\s*isolation:\s*isolate;\s*\}/);
-    assert.match(read('tokens.css'), /\[data-sky-canvas\]\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*z-index:\s*-1;\s*overflow:\s*hidden;\s*pointer-events:\s*none;\s*\}/);
+    assert.match(read('tokens.css'), /\[data-sky-canvas\]\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*z-index:\s*-1;\s*overflow:\s*hidden;\s*pointer-events:\s*none;\s*transition:\s*opacity 0\.2s;\s*\}/);
   } finally {
     global.document.createElement = prevCreate;
     global.window.setTimeout = prevSetTimeout;
@@ -682,4 +687,74 @@ test('a page can have a scroller of its own inside the frame\'s, and a list put 
   assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner, away], stage: [roomAway] })).scroll, inner, 'what is put away counts for nothing');
   assert.equal(skyBehind.skyParts(page({ scroll: [outer], stage: [box(true, outer)] })).scroll, outer);
   assert.deepEqual(skyBehind.skyParts(page({})), { scroll: null, stage: null, floor: null });
+});
+
+test('a menu at the left and a list at the right of the picture don\'t make it step back; words over it do', () => {
+  const light = (still) => {
+    const e = new engine.NoeviaDots({ back: canvas() }); let now = 1000; e.concept = true; e.words = new words.Words(() => 0); e.words.set(still, [], { top: 54, bottom: 800 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES.planet);
+    e.place(1440, 900, { x: 236, y: 54, w: 884, h: 432 }, 900); for (let i = 0; i < 200; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 17); }
+    return [e.cover, made.drawn.filter((d) => d.a > 0.5).length];
+  };
+  const bare = light([]), side = light([[30, 70, 200, 90], [30, 110, 200, 130], [1140, 60, 1400, 90], [260, 10, 340, 40]]), over = light([[260, 100, 700, 130]]);
+  assert.equal(side[0], bare[0], 'the words begin where they did'); assert.ok(Math.abs(side[1] - bare[1]) < bare[1] * 0.03, `${side[1]} bright dots of ${bare[1]}`);
+  assert.equal(over[0], 100); assert.ok(over[1] < bare[1] * 0.7, `${over[1]} of ${bare[1]}`);
+  const w = new words.Words(() => 0); w.set([[30, 70, 200, 90]], [], { top: 54, bottom: 800 }); assert.ok(w.inLine(80)); assert.ok(!w.inLine(80, 236, 1120));
+  assert.match(read('surfaces/NovieDots.tsx'), /STEP = nextFace \? 0 : ROOM/);
+});
+
+test('a page without room for the picture (the Diary with large letters, a phone on its side) has nothing left of the page before, its lights least of all', () => {
+  const src = read('components/ui/moving-background.tsx');
+  // "No room" is an empty list, and joined it is ''. What says that nothing was placed yet must be something else, or it is never carried out.
+  assert.match(src, /const NOT_YET = '-';/); assert.equal(src.match(/useRef\(NOT_YET\)|was\.current = NOT_YET/g).length, 3); assert.doesNotMatch(src, /was\.current = ''/);
+  assert.match(src, /if \(!room\) \{ made\.dots\.leaveOff\(\); made\.dots\.wipe\(\); made\.glow\.hidden = true; return; \}/); assert.match(src, /rootHost\.hidden = !room;/);
+  const c = canvas(), e = new engine.NoeviaDots({ back: c }), wiped = []; c.getContext().clearRect = (...a) => { wiped.push(a); };
+  e.words = new words.Words(() => 0); e.paint(PAINT); e.place(390, 720, STAGE, 504); e.tasks([{ id: 'a', state: 'needs' }]); e.leaveOff(); wiped.length = 0; made.raf = null; e.wipe();
+  assert.deepEqual(wiped, [[0, 0, c.width, c.height]]); assert.ok(c.width > 0 && c.height > 0);
+  e.tasks([], [], true); e.show(parts.PICTURES.rest); const f = made.raf; if (f) { made.drawn = []; f(5000); assert.equal(made.drawn.length, 0, 'and nothing is drawn there again'); }
+});
+
+test('where words begin at the top of a page his lights find free places across the sky: apart, never in a corner, clear of the menu and the words', () => {
+  for (const [W, stage, still] of [[390, { x: 0, y: 54, w: 390, h: 329 }, []], [1440, { x: 236, y: 54, w: 884, h: 432 }, [[20, 60, 220, 90], [20, 95, 220, 125], [1140, 60, 1400, 160]]]]) {
+    const e = new engine.NoeviaDots({ back: canvas() }), talk = [[stage.x + 16, 62, stage.x + 180, 96], [stage.x + 16, 104, stage.x + 150, 122], [stage.x + 16, 150, stage.x + stage.w - 16, 200]]; let now = 1000; made.raf = null;
+    e.concept = true; e.words = new words.Words(() => 0); e.words.set(still, talk, { top: 54, bottom: 800 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES.rest); e.place(W, 844, stage, 844);
+    e.tasks([{ id: 'a', state: 'needs' }, { id: 'b', state: 'needs' }]);
+    for (let i = 0; i < 1500; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); if (i < 200) continue;
+      const at = e.taskList.map((k) => [e.x[k.crew[0]], e.y[k.crew[0]]]);
+      for (const [x, y] of at) { assert.ok(x > stage.x + 10 && x < stage.x + stage.w - 10, `${W}: at ${x}`); for (const [l, t, r, b] of [...still, ...talk]) assert.ok(!(x > l && x < r && y > t && y < b), `${W}: ${x}, ${y} is behind a word`); }
+      assert.ok(Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]) > 24, `${W}: they stand apart: ${JSON.stringify(at)}`);
+    }
+  }
+});
+
+test('no free place in the whole sky (a small phone, the talk at its end, her question in the box): the lights stand at the edge one below the other, never on one spot', () => {
+  const e = new engine.NoeviaDots({ back: canvas() }), stage = { x: 0, y: 54, w: 320, h: 250 }, talk = Array.from({ length: 24 }, (_, i) => [16, 58 + i * 22, 304, 77 + i * 22]); let now = 1000; made.raf = null;
+  e.concept = true; e.words = new words.Words(() => 0); e.words.set([], talk, { top: 54, bottom: 560 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES.rest); e.place(320, 640, stage, 640);
+  e.tasks([{ id: 'a', state: 'needs' }, { id: 'b', state: 'needs' }, { id: 'c', state: 'ready' }]);
+  for (let i = 0; i < 900; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); if (i < 250) continue;
+    const at = e.taskList.map((k) => [e.x[k.crew[0]], e.y[k.crew[0]]]); assert.ok(at.every(([x, y]) => x < 16 && x > 2 && y > 54 && y < 616), JSON.stringify(at));
+    for (let a = 0; a < at.length; a++) for (let b = 0; b < a; b++) assert.ok(Math.abs(at[a][1] - at[b][1]) > 24, JSON.stringify(at));
+  }
+});
+
+test('every light has a place of its own, whatever the words leave: yellow first, then green, and a swarm without a place is none', () => {
+  const lines = (W, from, step, to) => Array.from({ length: Math.floor((to - from) / step) }, (_, i) => [W * 0.04, from + i * step, W * 0.96, from + i * step + 18]);
+  const VIEWS = {
+    'a phone, a little sky': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, [[80, 118, 374, 183], ...lines(390, 200, 23, 430)]], 'a phone, hardly any': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, lines(390, 58, 23, 800)],
+    'a small phone': [320, 640, { x: 0, y: 54, w: 320, h: 250 }, lines(320, 58, 22, 560)], 'a computer': [1440, 900, { x: 236, y: 54, w: 884, h: 432 }, [[600, 360, 1100, 400], [260, 430, 900, 450]]], 'no words': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, []],
+  };
+  for (const [name, [W, H, stage, talk]] of Object.entries(VIEWS)) for (const picture of ['rest', 'look']) for (const asks of [null, 'q']) {
+    const e = new engine.NoeviaDots({ back: canvas() }); let now = 1000; made.raf = null; e.concept = true; e.words = new words.Words(() => 0); e.words.set([], talk, { top: 54, bottom: H - 80 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES[picture]); e.place(W, H, stage, H);
+    e.tasks([['w1', 'working'], ['w2', 'working'], ['r1', 'ready'], ['w3', 'working'], ['n1', 'needs'], ['w4', 'working']].map(([id, state]) => ({ id, state }))); if (asks) e.asks(asks);
+    let seen = 0;
+    for (let i = 0; i < 1400; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); assert.equal(made.drawn.length, engine.COUNT); if (i < 60 || i % 7) continue; seen++;
+      const there = e.taskList.filter((k) => !k.hidden).map((k) => [...k.spot, k.state]); if (e.waits) there.push([e.tx[e.waits.crew[0]], e.ty[e.waits.crew[0]], 'needs']);
+      assert.ok(e.taskList.every((k) => k.state === 'working' || !k.hidden), `${name}: what needs him or is ready is always there`);
+      for (let a = 0; a < there.length; a++) for (let b = 0; b < a; b++) { const far = Math.hypot(there[a][0] - there[b][0], there[a][1] - there[b][1]); assert.ok(far >= (there[a][2] === 'working' || there[b][2] === 'working' ? 36 : 26.9), `${name}, ${picture}, ${asks}: ${JSON.stringify([there[a], there[b]])} are ${Math.round(far)} px apart`); }
+      for (const [x, y] of there) assert.ok(x > 2 && x < W - 2 && y > 40 && y < H - 20, `${name}: ${x}, ${y}`);
+    }
+    assert.ok(seen > 100, `${name}: ${seen}`); if (name === 'no words') assert.ok(e.taskList.every((k) => !k.hidden), 'with a whole sky each has its place');
+  }
+});
+test('light round a light only in the dark: on paper there is none', () => {
+  const src = read('components/ui/moving-background.tsx'); assert.match(src, /haloOf = \(glow: number\): number => \(document\.documentElement\.getAttribute\('data-theme'\) === 'light' \? 0 : glow\)/); assert.equal(src.match(/haloOf\(glow\)/g).length, 3); assert.doesNotMatch(src, /glow = glow;/);
 });

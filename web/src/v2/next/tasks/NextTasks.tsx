@@ -1,7 +1,7 @@
 // Tasks in the new front end (concept port of noevia.html v61: `board`, `row`, `inside`):
 // concept markup, sizes, glass cards, state washes and multi-column desktop grid connected to the real store.
 // Logic for questions, cards, Stop and data stays untouched in data/novie-tasks.ts and surfaces/NovieTasks.tsx.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Chip } from './Chip';
 import { asksNow, asksToRun, findTasks, groupOf, type NovieTasksStore, type Task, type TaskRow, type TasksState } from '../../data/novie-tasks';
 import type { NovieState, NovieTab } from '../../data/novie-tab';
@@ -33,15 +33,9 @@ let left: { top: number; task: string } | null = null;
 const MARK: Partial<Record<TaskRow['state'], string>> = { needs_you: 'needs', ready: 'ready', working: 'working' };
 const Bar = ({ state }: { state: TaskRow['state'] }) => <span aria-hidden className="nx-mark nxt-seat" data-state={MARK[state] ?? 'waiting'} />;
 
-/** Something of the plan that isn't there yet. It says so, and is no button. */
-function NotYet({ what, name }: { what: string; name: string }) {
-  const t = useT();
-  return <p className="nx-not-yet" data-not-yet={name}>{t('nextTasks.notYet', { what })}</p>;
-}
-
 /** All tasks, or one of them. Locked, the frame stands in front of this page (WhileLocked). */
 export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
-  const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on;
+  const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on, foot = useRunFoot(), it = id ? state.tasks[id]?.it ?? null : null;
   useEffect(() => store.looks(), [store]);
   // The planet behind both: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
   const sky = useMemo(() => skyOf(shown, state), [shown, state]);
@@ -57,6 +51,10 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
               <Board state={state} store={store} tab={tab} at={id ?? null} />
               {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}
             </div>
+            {/* One box for the whole page: for a new task, or for the one that is open. What scrolls runs on under it. */}
+            {(!id || it) && <div ref={foot} className="run-foot">{it && id
+              ? <Foot it={it} id={id} store={store} state={state} t={t} />
+              : <>{state.why[''] === 'one_at_a_time' && <p className="nxt-later nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}<TaskBox floor store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} /></>}</div>}
           </div>
         )
         : <Closed her={her} tab={tab} state={state} />}
@@ -79,7 +77,7 @@ export function TasksBeside({ tab: given }: { tab?: NovieTab }) {
 }
 
 function Board({ state, store, tab, at, beside = false }: { state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null; beside?: boolean }) {
-  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null), foot = useRunFoot(), [seeks, setSeeks] = useState(false), field = useRef<HTMLInputElement>(null), [plans, setPlans] = useState(false);
+  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null), [seeks, setSeeks] = useState(false), field = useRef<HTMLInputElement>(null), [plans, setPlans] = useState(false);
   useEffect(() => store.watch(), [store]);
   const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), ready = !!list;
   // Back from a task: the same place, with the focus on its row.
@@ -98,12 +96,12 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
       <div ref={scroll} data-sky-scroll={at || beside ? undefined : ''} className="nxt-scroll run-scroll">
         <div className="nxt-board-page">
           {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
-          {/* Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
+          {/* The page's h1 is its name, and the frame gives it (SurfaceLayout). Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
           {beside ? <h2 className="nxt-beside-name">{t('nextTasks.title')}</h2> : (
             <header className="nxt-head">
-              <h1 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
+              <h2 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
                 {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
-              </h1>
+              </h2>
               {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
             </header>
           )}
@@ -125,42 +123,38 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
           {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
           <div className="nxt-cols">
             {GROUPS.filter((g) => g !== 'done').map((g) => (
-              <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} more={list && g === 'waiting' && !words ? <NotYet name="line" what={t('nextTasks.not.line')} /> : undefined} />
+              <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} />
             ))}
             {!words && !beside && <Schedules here={setPlans} />}
             <Group name="done" rows={rows} at={at} now={lost ? null : now} go={go} />
           </div>
         </div>
       </div>
-      {!beside && <div ref={foot} className="run-foot"><TaskBox floor={!at} store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} /></div>}
     </section>
   );
 }
 
-function Group({ name, rows, at, now, go, more }: { /** What isn't there yet of this group: with it the group stands there without a task, too. */ more?: ReactNode; name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
+function Group({ name, rows, at, now, go }: { name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
   const t = useT(), mine = rows.filter((r) => groupOf(r.state) === name);
-  if (!mine.length && !more) return null;
-  // The dots go on softly behind the glass of a card, never behind what she asks.
+  if (!mine.length) return null;
+  // The dots go on softly behind every card, also behind her question: without the glass they would stand sharp behind its words.
   const washClass = name === 'needs_you' ? ' nx-card-needs' : name === 'ready' ? ' nx-card-ready' : '';
   return (
     <section className="nxt-col" data-task-group={name} aria-label={t(`nextTasks.g.${name}`)}>
       <h2 className="nx-heading nxt-h2">{t(`nextTasks.g.${name}`)}</h2>
-      {mine.length > 0 && (
-        <ul data-sky-glass={name === 'needs_you' ? undefined : ''} className={`nx-group nxt-group${washClass}`}>
-          {mine.map((r) => (
-            <li key={r.task}>
-              <Row row={r} here={r.task === at} now={now} t={t} go={go} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {more}
+      <ul data-sky-glass="" className={`nx-group nxt-group${washClass}`}>
+        {mine.map((r) => (
+          <li key={r.task}>
+            <Row row={r} here={r.task === at} now={now} t={t} go={go} />
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
 
 function Row({ row, here, now, t, go }: { row: TaskRow; here: boolean; now: number | null; t: Translate; go: (task: string) => void }) {
-  const next = nextOf(row, t);
+  const next = nextOf(row, t, now !== null);
   return (
     <button type="button" data-row="" className="nx-row nxt-row" data-task={row.task} data-state={row.state} aria-current={here || undefined} onClick={() => go(row.task)}>
       <Bar state={row.state} />
@@ -173,7 +167,7 @@ function Row({ row, here, now, t, go }: { row: TaskRow; here: boolean; now: numb
 
 /** One task from the inside: its question or result first, then what the two of them said about it, and nothing else. */
 function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; tab: NovieTab; store: NovieTasksStore; state: TasksState }) {
-  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it, foot = useRunFoot();
+  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
   useEffect(() => store.watch(id), [store, id]);
   useEffect(() => { if (here) title.current?.focus({ preventScroll: true }); }, [here, id]);
   const all = inOrder(state.list?.rows ?? []), n = all.findIndex((r) => r.task === id), next = all.length > 1 && n >= 0 ? all[(n + 1) % all.length]! : null;
@@ -198,7 +192,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = isOn(it);
   return (
     <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />
@@ -223,14 +217,12 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
               {it.can.stop && <Chip data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</Chip>}
             </div>
           )}
-          {it.state === 'ready' && <NotYet name="versions" what={t('nextTasks.not.versions')} />}
-          {works && <><NotYet name="steps" what={t('nextTasks.not.steps')} /><NotYet name="crew" what={t('nextTasks.not.crew')} /></>}
+          {works && it.can.stop && <p className="nxt-later" data-task-later="">{t('nextTasks.later')}</p>}
           {works && it.why !== 'helpers' && <p data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
           <Talk task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} />
           <Along lines={it.talk ?? []} />
         </div>
       </div>
-      <div ref={foot} className="run-foot"><Foot it={it} id={id} store={store} state={state} works={works} t={t} /></div>
     </section>
   );
 }
@@ -239,8 +231,8 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
 function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost: boolean }) {
   const t = useT(), busy = lost || store.busy('answer', task.task);
   return (
-    <section className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
-      <h2 className="nx-heading" dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
+    <section data-sky-glass="" className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
+      <h2 dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
       {asButtons(task.choices)
         ? <div className="nx-actions nxt-acts">{task.choices.map((c, i) => <Chip key={i} data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></Chip>)}</div>
         : task.choices.length > 0 && <ul data-task-choices="text">{task.choices.map((c, i) => <li key={i} dir="auto">{plain(c)}</li>)}</ul>}
@@ -249,8 +241,11 @@ function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost
   );
 }
 
-function Foot({ it, id, store, state, works, t }: { it: Task; id: string; store: NovieTasksStore; state: TasksState; works: boolean; t: Translate }) {
+/** She has it, or may have it. */
+const isOn = (it: Task): boolean => it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
+
+function Foot({ it, id, store, state, t }: { it: Task; id: string; store: NovieTasksStore; state: TasksState; t: Translate }) {
   const asks = asksNow(it);
   if (asks || it.can.reply) return <TaskBox floor store={store} state={state} name={id} placeholder={t(asks ? 'novie.task.answer' : 'nextTasks.reply')} asks={asks ? it.round : null} busy={store.busy(asks ? 'answer' : 'reply', id)} send={(text) => { if (asks) store.answer(id, it.round, { text }); else store.reply(id, text); }} />;
-  return <div className="nxt-foot" data-sky-floor=""><Way task={id} store={store} why={state.why[id]} />{(works || it.state === 'done') && <NotYet name="reply" what={t(works ? 'nextTasks.not.join' : 'nextTasks.not.reopen')} />}</div>;
+  return <div className="nxt-foot" data-sky-floor=""><Way task={id} store={store} why={state.why[id]} /></div>;
 }

@@ -556,6 +556,30 @@ test('after a reload the page shows what waits in his own words, and what she ke
   });
 });
 
+test('Stop and her question: from the press on nothing is allowed here, "No" goes on, and he is never stuck', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), said = (m) => m.asked.filter((x) => x.p === '/approval').map((x) => [x.body.step, x.body.choice].join(' '));
+    const start = async (more = {}) => { const m = madeUp(); Object.assign(m.she, { novie: 'answering', runs: ['r_1'], approval: card(), ...more }); const tab = new NovieTab('u1', m.deps); await tab.open(); return { m, tab, halts: () => tab.halts(card0(tab)) }; }, card0 = (tab) => tab.snapshot().card;
+    for (const byTap of [false, true]) { // before any answer to the Stop has come, and after it
+      const { m, tab, halts } = await start(byTap ? { once_touch: false } : {}), stop = held(() => new Response('{"stopping":true}', { status: 200 })); m.she.answer['/stop'] = stop.answer; assert.equal(halts(), false);
+      const going = tab.stop(); assert.equal(halts(), true, 'at once'); await tab.allow(); await tab.allow(true); assert.deepEqual(said(m), []); assert.equal(m.touches.length, 0); stop.go(); await going; await tick(); assert.equal(halts(), true); await tab.allow(); assert.deepEqual(said(m), []);
+      await tab.deny(); assert.deepEqual(said(m), ['answer deny'], '"No" is never off');
+    }
+    { // his passkey is being asked for when he presses Stop
+      const { m, tab } = await start(), finger = held(() => ({ id: 'k' })); m.deps.touch = finger.answer; const yes = tab.allow(); await tick(); assert.deepEqual(said(m), ['begin once']); await tab.stop(); finger.go(); await yes; assert.deepEqual(said(m), ['begin once'], 'the yes goes nowhere'); assert.equal(tab.snapshot().cardBusy, false);
+    }
+    { // refused: she goes on, and so does he
+      const { m, tab, halts } = await start(); m.she.answer['/stop'] = () => refuse('busy', 503); assert.equal(await tab.stop(), false); assert.equal(halts(), false); await tab.allow(); assert.deepEqual(said(m), ['begin once', 'answer once']);
+    }
+    { // nobody knows whether it arrived: off until her door says that she still asks
+      const { m, tab, halts } = await start(); m.she.down = true; assert.equal(await tab.stop(), false); await tick(); assert.equal(halts(), true); await tab.allow(); assert.deepEqual(said(m), []); m.she.down = false; await tab.status(); assert.equal(halts(), false); await tab.allow(); assert.deepEqual(said(m), ['begin once', 'answer once']);
+    }
+    { // the next question is a new one
+      const { m, tab, halts } = await start(); m.she.down = true; await tab.stop(); m.she.down = false; m.she.approval = card({ request: 'a_2' }); await tab.open(); await tick(); assert.equal(card0(tab).request, 'a_2'); assert.equal(halts(), false);
+    }
+  });
+});
+
 test('Stop from the menus also takes back what waits, and says honestly when it could not', async () => {
   await withDom(server, {}, async (d) => {
     const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');

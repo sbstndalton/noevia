@@ -388,6 +388,7 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.unclear": "Personne ne peut dire comment ça s’est terminé. Regarde la conversation. Si tu réessaies, elle le fera peut-être deux fois.",
   "novie.task.r.allowed": "Ce que vous avez autorisé à {time} a peut-être déjà été exécuté.",
   "novie.task.r.allowedOn": "Ce que vous avez autorisé le {day} à {time} a peut-être déjà été exécuté.",
+  "novie.task.r.helperGoesOn": "Un assistant qu’elle a envoyé y travaille encore.",
   "novie.task.why.one_at_a_time": "Novie est sur une autre tâche. Tes mots restent ici jusqu’à ce qu’elle ait fini.",
   "novie.task.why.not_kept": "Impossible de l’enregistrer, donc rien n’a été envoyé.",
 };

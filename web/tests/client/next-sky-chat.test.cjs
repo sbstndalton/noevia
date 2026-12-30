@@ -58,3 +58,22 @@ test('calm scales: a third of the pace, drawn as seldom as the sky, and still fo
   const slow = begin(); slow.e.gentle = true; slow.e.go(); slow.run(12_000, 7); slow.run(4000, 7); assert.equal(raf, null, 'a slow one stands still'); from = slow.e.clock; slow.e.go(); slow.run(3000, 7); assert.equal(slow.e.clock, from);
   slow.e.gentle = false; slow.e.go(); slow.run(1000, 30); assert.ok(slow.e.clock > from, 'and a real step moves there all the same');
 });
+
+test('she works at a task of his while he is in the talk: the planet, turning; never the sun, which would say that there is nothing for him', () => {
+  face = 'next'; const lights = (known, ...states) => ({ known, tasks: states.map((state, i) => ({ id: `t${i}`, state })) }), PLANET = { picture: 'planet', works: true };
+  const elsewhere = { kind: 'elsewhere', step: null, where: null, words: null };
+  assert.deepEqual(is({}, { doing: elsewhere, tasks: lights(true, 'needs', 'working') }), PLANET); assert.deepEqual(is({}, { tasks: lights(true, 'working') }), PLANET);
+  assert.deepEqual(is({}, { doing: { kind: 'elsewhere', step: 'reading' }, tasks: lights(true, 'working') }), { picture: 'read', works: true }, 'a step that is known comes first');
+  // Nothing of his is being worked at: her private time, and all that only waits, is the sun as before.
+  for (const tasks of [undefined, lights(true), lights(true, 'needs', 'ready'), lights(false)]) { assert.deepEqual(is({}, { tasks }), REST); assert.deepEqual(is({}, { doing: { kind: 'own', step: null }, tasks }), REST); }
+  assert.equal(is({}, { tasks: lights(false, 'working') }), null, 'nobody can tell now: the last picture, still');
+  assert.deepEqual(is({ live: LIVE }, { tasks: lights(true, 'working') }), ANSWERS, 'what she does here comes first'); assert.deepEqual(is({ card: { request: 'a' } }, { tasks: lights(true, 'working') }), REST, 'her question, still');
+  assert.deepEqual(is({ mood: 'asleep' }, { tasks: lights(true, 'working') }), { picture: 'sleep', works: false }); assert.equal(is({ mood: 'away' }, { tasks: lights(true, 'working') }), null);
+  face = 'today'; assert.deepEqual(is({}, { tasks: lights(true, 'working') }), REST, 'today\'s face stays as it is'); face = 'next';
+  assert.match(fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8'), /sure: tab\.sure\(\), tasks: lights \}\)/);
+});
+
+test('a finger that rests on the talk after a stroke is still a finger: the free top doesn\'t come back under it', () => {
+  const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  assert.match(page, /const touched = \(e: TouchEvent\) => \{\n {6}touches\.current = e\.touches\.length > 0;/); assert.match(page, /if \(!touches\.current && performance\.now\(\) - went\.current > GOES_ON_MS\) put\(want\)/);
+});

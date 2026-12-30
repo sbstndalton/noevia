@@ -354,3 +354,8 @@ test('page change under 1.5 s sweeps from where dots were; after 1.5 s it jumps'
     performance.now = realNow;
   }
 });
+
+test('today\'s page: her question goes with the talk when the keyboard takes the room above it or gives it back, and "Deny" is never pushed under the edge', () => {
+  const page = read('surfaces/NovieDots.tsx');
+  assert.match(page, /ask = talk\.current\?\.querySelector\('\[data-novie-ask\]'\)/); assert.match(page, /holds\(\); follows\(\); both\(\); holds\(\);/); assert.match(page, /scroll\.scrollTop \+= was\.room - now\.room;/); assert.match(page, /if \(now\.room > was\.room && cut > 0\) scroll\.scrollTop \+= Math\.min\(cut, now\.room - was\.room\);/);
+});

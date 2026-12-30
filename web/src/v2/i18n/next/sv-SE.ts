@@ -59,4 +59,5 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.menu.allChannels": "Alla kanaler",
   "next.bar.screen": "Skärm",
   "next.screen.none": "Hennes skärm kan inte visas just nu.",
+  "next.her.onTask": "Arbetar med en uppgift",
 };

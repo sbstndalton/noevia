@@ -388,6 +388,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.unclear": "Ingen kan si hvordan dette endte. Se i samtalen. Prøver du igjen, gjør hun det kanskje to ganger.",
   "novie.task.r.allowed": "Det du tillot kl. {time}, kan allerede ha kjørt.",
   "novie.task.r.allowedOn": "Det du tillot {day} kl. {time}, kan allerede ha kjørt.",
+  "novie.task.r.helperGoesOn": "En hjelper hun har sendt, holder fortsatt på.",
   "novie.task.why.one_at_a_time": "Novie holder på med en annen oppgave. Ordene dine blir her til hun er ferdig.",
   "novie.task.why.not_kept": "Det kunne ikke lagres, så det ble ikke sendt.",
 };

@@ -17,6 +17,7 @@ import { isNext } from '../front';
 import { NextName } from '../next/Frame';
 import { WaitingChip } from '../next/WaitingChip';
 import { useOneTitle } from '../next/one-title';
+import { SkyRoom } from '../next/sky-room';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
@@ -110,7 +111,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen, one } = useShell();
   const bar = usePhoneBar(isMobile);
   // The next front end's header is on every page and always says its name.
-  const next = isNext(), names = useOneTitle(bar.canvas, next);
+  const next = isNext(), names = useOneTitle(bar.canvas, next), room = useContext(SkyRoom);
   // Null for the page you see; the address it is held at for one kept under Settings.
   const under = useContext(HeldHash) !== null;
   const pageLead = useContext(PageLead);
@@ -178,7 +179,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const canvas = bare ? (
     <div className="run" data-bare={runs ? 'runs' : ''}>{children}</div>
   ) : (
-    <div className="run"><ScrollArea className="flex-1" viewportRef={next ? skyScroll : undefined}>{lead}{children}</ScrollArea></div>
+    <div className="run"><ScrollArea className="flex-1" viewportRef={next ? skyScroll : undefined}>{next && room && <div data-sky-stage="" aria-hidden="true" />}{lead}{children}</ScrollArea></div>
   );
 
   return (
