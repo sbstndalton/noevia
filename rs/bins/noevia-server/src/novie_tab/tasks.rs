@@ -58,7 +58,7 @@ const KNOWN_MS: i64 = 40 * 3_600_000;
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('working','needs_you','ready','checking','unclear','failed','stopped','done')),
+  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
   why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
   touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
   since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -276,7 +276,7 @@ fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
 impl Task {
     /// She has it, or may have it.
     fn with_her(&self) -> bool {
-        matches!(self.state.as_str(), "working" | "checking")
+        matches!(self.state.as_str(), "waiting" | "working" | "checking")
             || (self.state == "needs_you" && self.why.as_deref() == Some("approval"))
     }
     fn asks(&self) -> bool {
@@ -297,7 +297,7 @@ struct Now<'a> {
 
 impl Now<'_> {
     fn with_her(&self) -> bool {
-        matches!(self.state, "working" | "checking") || self.why == Some("approval")
+        matches!(self.state, "waiting" | "working" | "checking") || self.why == Some("approval")
     }
 }
 
@@ -363,7 +363,7 @@ impl Tasks {
                 let c = open(&it.dir)?;
                 c.execute(
                     "UPDATE tasks SET state='checking',why=NULL,since=?1,stopping=CASE stopping WHEN 2 THEN 2 ELSE 0 END \
-                     WHERE state='working' OR (state='needs_you' AND why='approval')",
+                     WHERE state IN ('waiting','working') OR (state='needs_you' AND why='approval')",
                     [identity::now_ms()],
                 )?;
                 *db = Some(c);
@@ -441,7 +441,7 @@ impl Tasks {
                 }
                 tx.execute(
                     "UPDATE tasks SET since=CASE WHEN state=?2 AND why IS ?3 THEN since ELSE ?9 END,state=?2,why=?3,question=?4,choices=?5,result=?6,cut=?7,touched=?8,updated_at=?9,\
-                     stopping=CASE WHEN ?2 IN ('working','checking') OR ?3='approval' THEN stopping ELSE 0 END WHERE id=?1",
+                     stopping=CASE WHEN ?2 IN ('waiting','working','checking') OR ?3='approval' THEN stopping ELSE 0 END WHERE id=?1",
                     params![which, state, why, question, choices, result, cut || long, touched, at],
                 )?;
                 tx.commit().map(|()| true)
@@ -975,7 +975,7 @@ async fn begin(
     was: Option<&Task>,
     words: String,
 ) -> Result<(), Not> {
-    let others = "t.state IN ('working','checking','needs_you')";
+    let others = "t.state IN ('waiting','working','checking','needs_you')";
     let busy = tasks.all(&settings.account, others).await?;
     if busy.iter().any(|t| t.with_her() && t.id != id) {
         return Err(Not::OneAtATime);
@@ -1004,9 +1004,9 @@ async fn begin(
         .with(move |c| {
             let (tx, now) = (c.transaction()?, identity::now_ms());
             if n == 1 {
-                tx.execute("INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES(?1,?2,?3,?4,'working',?5,?5,?5)", params![row.0, row.1, row.2, row.3, now])?;
+                tx.execute("INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES(?1,?2,?3,?4,'waiting',?5,?5,?5)", params![row.0, row.1, row.2, row.3, now])?;
             } else {
-                tx.execute("UPDATE tasks SET state='working',why=NULL,question=NULL,choices=NULL,result=NULL,cut=0,stopping=0,since=?2,updated_at=?2 WHERE id=?1", params![row.0, now])?;
+                tx.execute("UPDATE tasks SET state='waiting',why=NULL,question=NULL,choices=NULL,result=NULL,cut=0,stopping=0,since=?2,updated_at=?2 WHERE id=?1", params![row.0, now])?;
             }
             tx.execute("INSERT INTO turns(task_id,n,message_id,words,at) VALUES(?1,?2,?3,?4,?5)", params![row.0, n, row.4, kept, now])?;
             tx.execute("INSERT INTO writes(id,task_id,at) VALUES(?1,?2,?3)", params![row.4, row.0, now])?;
@@ -1119,7 +1119,8 @@ async fn follow(
 ) -> &'static str {
     let (tasks, id) = (&begun.tasks, begun.id.as_str());
     let until = Instant::now() + super::LONGEST_TALK;
-    let (mut arrived, mut diary, mut asleep) = (false, false, false);
+    // She has begun with her first sign, and not when she has it.
+    let (mut arrived, mut begun_it, mut diary, mut asleep) = (false, false, false, false);
     let mut answer = match door::open(settings, ask).await {
         Ok(answer) => answer,
         Err(why) => return broke(tasks, id, n, why).await,
@@ -1160,13 +1161,15 @@ async fn follow(
                 if matches!(asked, Ok(Some(t)) if t.stopping == 1 && t.n == n) {
                     let _ = stop_run(settings, tasks, id, own, &run).await;
                 }
-                bare("working", None)
+                bare("waiting", None)
             }
             Event::Asleep { .. } => {
                 asleep = true;
-                bare("working", Some("asleep"))
+                let has = if begun_it { "working" } else { "waiting" };
+                bare(has, Some("asleep"))
             }
             Event::Approval(card) => {
+                begun_it = true;
                 tasks.live(id, |l| l.card = Some(card));
                 bare("needs_you", Some("approval"))
             }
@@ -1178,7 +1181,16 @@ async fn follow(
                 let first = matches!(kind, Kind::Diary) && !diary;
                 diary |= first;
                 let woke = std::mem::take(&mut asleep);
-                if !woke && !first {
+                let begins = !std::mem::replace(&mut begun_it, true);
+                if !woke && !first && !begins {
+                    continue;
+                }
+                bare("working", None)
+            }
+            Event::Text { .. } | Event::Aside { .. } => {
+                let woke = std::mem::take(&mut asleep);
+                let begins = !std::mem::replace(&mut begun_it, true);
+                if !woke && !begins {
                     continue;
                 }
                 bare("working", None)
@@ -1188,13 +1200,14 @@ async fn follow(
                 text,
                 cut,
                 code,
+                helpers,
                 diary: said,
                 ..
             } => {
                 tasks.live(id, |l| l.card = None);
                 diary |= said != Some(false);
                 let said = read(&text, cut, &tasks.his(id).await);
-                let now = ended(&result, code, said, cut, diary);
+                let now = helped(helpers, ended(&result, code, said, cut, diary));
                 let _ = tasks.put(id, n, now).await;
                 return "ok";
             }
@@ -1254,13 +1267,25 @@ fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: boo
             with("ready", Some("limit"), said)
         }
         // She has it and answers later. Nobody reads along then, so her door is asked.
-        (Ending::Failed, Some(Why::Kept)) => bare("working", Some("kept")),
+        (Ending::Failed, Some(Why::Kept)) => bare("waiting", Some("kept")),
         (Ending::Failed, Some(Why::Away)) => bare("checking", None),
         (Ending::Failed, Some(Why::Model)) => bare("failed", Some("model")),
         (Ending::Failed, Some(Why::TooLong)) => bare("failed", Some("too_long")),
         (Ending::Failed, _) => bare("failed", Some("failed")),
     };
     Now { touched, ..now }
+}
+
+/// Her answer is over, and somebody she has sent out is still at it: then nothing is ready yet.
+fn helped(helpers: Option<u32>, now: Now<'static>) -> Now<'static> {
+    if helpers.is_some_and(|n| n > 0) && now.state == "ready" {
+        Now {
+            touched: now.touched,
+            ..bare("working", Some("helpers"))
+        }
+    } else {
+        now
+    }
 }
 
 // ── When nobody read along ──
@@ -1284,7 +1309,7 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
     let (settings, tasks, pass) = (settings.clone(), Arc::clone(tasks), pass.clone());
     egress::spawn_in_context(async move {
         let _over = Over(Arc::clone(&tasks));
-        let open = "t.state IN ('working','checking','needs_you','unclear') ORDER BY t.updated_at";
+        let open = "t.state IN ('waiting','working','checking','needs_you','unclear') ORDER BY t.updated_at";
         for t in tasks.all(&settings.account, open).await.unwrap_or_default() {
             let old = identity::now_ms() - t.updated_at > LATER_MS;
             let lost = t.with_her() && !tasks.live(&t.id, |l| l.followed);
@@ -1310,15 +1335,16 @@ async fn settle(
         Ok(events) => only(events),
         Err(why) => Err(why),
     };
-    let (state, run, why, code, message, diary) = match asked {
+    let (state, run, why, code, message, helpers) = match asked {
         Ok(Event::Answer {
             state,
             run,
             why,
             code,
             message,
-            diary,
-        }) => (state, run, why, code, message, diary),
+            helpers,
+            diary: _,
+        }) => (state, run, why, code, message, helpers),
         // Her door remembers a number for days: one it doesn't know so soon never got there. Later nobody can say.
         Err(Refusal::Door {
             code: Code::NotFound,
@@ -1341,18 +1367,27 @@ async fn settle(
     if let (Some(run), None) = (&run, &t.run) {
         let _ = tasks.ran(&t.id, t.n, run).await;
     }
-    let touched = diary != Some(false);
+    // Her door can say "no Diary" here after it had died in the middle of an answer. Until it looks through the whole talk
+    // for this (`begun` in its `own_has`), only the `reply` of an answer that was read along with is believed.
+    let touched = true;
     let now = match state {
-        // Her door says "waiting" also while she is at it, and while she waits for him.
+        // Her door says "waiting" also while she is at it, and while she waits for him. What she hasn't read is in its list.
         Became::Waiting | Became::Running => {
-            let card = asks(settings, pass, &t.own).await?;
+            let (card, unread, runs) = its(settings, pass, t).await?;
             let waits = card.is_some();
             tasks.live(&t.id, |l| l.card = card);
-            match why {
-                _ if waits => bare("needs_you", Some("approval")),
-                Some(NotYet::Asleep) => bare("working", Some("asleep")),
-                Some(NotYet::Kept) => bare("working", Some("kept")),
-                _ => bare("working", None),
+            let why = match why {
+                Some(NotYet::Asleep) => Some("asleep"),
+                Some(NotYet::Kept) => Some("kept"),
+                Some(NotYet::Behind) => Some("behind"),
+                None => None,
+            };
+            if waits {
+                bare("needs_you", Some("approval"))
+            } else if runs && !unread {
+                bare("working", why.filter(|w| *w == "asleep"))
+            } else {
+                bare("waiting", why)
             }
         }
         Became::Answered | Became::Failed
@@ -1371,7 +1406,8 @@ async fn settle(
                 Became::Answered => (Ending::Completed, None),
                 _ => (Ending::Failed, code),
             };
-            ended(&how, code, read(&text, cut, &his), cut, touched)
+            let said = read(&text, cut, &his);
+            helped(helpers, ended(&how, code, said, cut, touched))
         }
         // After these she may still finish: then it becomes an answer by itself.
         Became::Failed if matches!(code, Some(Why::Away | Why::Door)) => {
@@ -1400,11 +1436,24 @@ async fn put(tasks: &Arc<Tasks>, t: &Task, now: Now<'_>) -> Result<(), Refusal> 
     tasks.put(&t.id, t.n, now).await.map_err(|_| Refusal::Lost)
 }
 
-/// The command she wants to run in this talk, if she waits for him there.
-async fn asks(settings: &Settings, pass: &Pass, own: &str) -> Result<Option<Card>, Refusal> {
-    let ask = Ask::new("status", json!({"pass": pass.secret(), "own": own}));
+/// How this talk stands now: the command she wants to run there, whether the task's last message is one she hasn't read
+/// yet, and whether anything runs.
+async fn its(
+    settings: &Settings,
+    pass: &Pass,
+    t: &Task,
+) -> Result<(Option<Card>, bool, bool), Refusal> {
+    let ask = Ask::new("status", json!({"pass": pass.secret(), "own": t.own}));
     match only(door::once(settings, ask).await?)? {
-        Event::State { approval, .. } => Ok(approval.map(|card| *card)),
+        Event::State {
+            approval,
+            waiting,
+            runs,
+            ..
+        } => {
+            let unread = waiting.is_some_and(|all| all.iter().any(|w| w.is(&t.message_id)));
+            Ok((approval.map(|card| *card), unread, !runs.is_empty()))
+        }
         _ => Err(Refusal::Odd),
     }
 }

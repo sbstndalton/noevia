@@ -9,7 +9,7 @@ function madeUpTasks({ now = () => Date.now() } = {}) {
   const it = { on: true, reads: true, number: 1, asked: [], acts: [] };
   const changed = (t) => { it.number += 1; if (t) t.updated = Math.max(now(), t.updated + 1); };
   const line = (who, text, more = {}) => ({ message: `m_${crypto.randomBytes(8).toString('hex')}`, who, at: new Date(now()).toISOString(), text, cut: false, ...more });
-  const withHer = (t) => t.state === 'working' || t.state === 'checking' || (t.state === 'needs_you' && t.why === 'approval');
+  const withHer = (t) => t.state === 'waiting' || t.state === 'working' || t.state === 'checking' || (t.state === 'needs_you' && t.why === 'approval');
   const asks = (t) => t.state === 'needs_you' && !withHer(t), over = (t) => ['ready', 'failed', 'stopped', 'unclear'].includes(t.state);
   const row = ({ talk: _, ...t }) => ({ ...t, can: t.can ?? { reply: over(t), stop: withHer(t) || asks(t), retry: over(t) && t.state !== 'ready', done: over(t) } });
   const to = (t, state, more = {}) => { Object.assign(t, { state, why: null, question: null, choices: [], result: null, cut: false, stopping: false, since: now(), ...more }); changed(t); return t; };

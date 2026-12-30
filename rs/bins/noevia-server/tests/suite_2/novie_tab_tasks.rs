@@ -145,7 +145,8 @@ async fn a_task_is_asked_about_answered_and_only_he_ends_it() {
     let task = him.add("  Make a packing list  ").await;
     assert_eq!(
         (&task["state"], &task["title"]),
-        (&json!("working"), &json!("Make a packing list"))
+        (&json!("waiting"), &json!("Make a packing list")),
+        "she hasn't said a word yet"
     );
     // While she has it there is nothing to end, and no second one beside it.
     let moved = (409, "moved_on".to_owned());
@@ -174,7 +175,7 @@ async fn a_task_is_asked_about_answered_and_only_he_ends_it() {
     assert_eq!(him.get("/tasks").await.json()["needs_you"], 1);
     assert_eq!(code(&him.press("done", &asks).await), moved);
     let on = him.answer(&asks, json!({"choice": 0})).await;
-    assert_eq!(on.json()["task"]["state"], "working", "{}", on.text);
+    assert_eq!(on.json()["task"]["state"], "waiting", "{}", on.text);
     let ready = him.until(&task, "ready").await;
     assert_eq!(
         (&ready["result"], &ready["question"], &ready["can"]["done"]),
@@ -241,7 +242,7 @@ async fn every_ending_has_its_state() {
             if now["state"] == state {
                 break now;
             }
-            assert!(seen.len() < 4, "{words}: {seen:?}");
+            assert!(seen.len() < 6, "{words}: {seen:?}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         assert_eq!(over["why"], why, "{words}");
@@ -518,6 +519,52 @@ async fn an_app_that_goes_in_the_middle_finds_the_task_again() {
     assert_eq!(him.until(&task, "ready").await["result"], "Ordered.");
     assert_eq!(sent(&door, "send").len(), 2, "nothing was sent to find out");
     drop(app);
+}
+
+/// "Working" comes with her first sign. Before that she has it and hasn't begun, and it says why where her door does.
+#[tokio::test]
+async fn she_works_from_her_first_sign_on_and_not_before() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"novie": "asleep"}));
+    let task = him.add("#asleep #night Plan the shelf").await;
+    let waits = him.until(&task, "waiting").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["why"]), (&json!("waiting"), &json!("asleep")), "{waits}");
+    // The same after a restart, from her door's own word.
+    let _app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.until(&task, "waiting").await["why"], "asleep");
+    door.set(json!({"novie": "awake"}));
+    him.until(&task, "ready").await;
+    // One she is at says so after a restart, too.
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    let app = Running::start(data.path(), &door);
+    him.at = app.at;
+    assert_eq!(him.task(&task).await["state"], "checking");
+    him.until(&task, "working").await;
+    // What was found again is never written down as untouched.
+    him.just("stop", &task).await;
+    assert_eq!(him.until(&task, "stopped").await["kept"], false);
+}
+
+/// Her answer is over, and a helper of hers goes on: nothing is ready.
+#[tokio::test]
+async fn while_a_helper_is_at_it_nothing_is_ready() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"helpers": 1}));
+    let task = him.add("Plan the shelf").await;
+    for _ in 0..200 {
+        let now = him.task(&task).await;
+        assert_ne!(now["state"], "ready");
+        if now["why"] == "helpers" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(him.task(&task).await["state"], "working");
+    door.set(json!({"helpers": 0}));
+    him.until(&task, "ready").await;
 }
 
 /// Whatever her door says of a message, and when it can say nothing.
