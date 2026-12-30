@@ -200,7 +200,8 @@ test('Sky.tsx only reads the shared switch and loads SkyBehind lazily; the switc
   assert.match(skySrc, /useMovingBackground\(\)/);
   const runtimeImports = skySrc.split('\n').filter((l) => /^import (?!type )/.test(l)).join('\n');
   assert.doesNotMatch(runtimeImports, /components\/ui\/moving-background|lib\/dots\//);
-  assert.match(read('tokens.css'), /\[data-sky-stage\]\s*\{\s*height:\s*var\(--start,\s*var\(--sky-h,\s*0px\)\);\s*\}/);
+  assert.match(read('tokens.css'), /\n\[data-sky-stage\] \{ height: 0; \}\n\[data-sky-on\] \[data-sky-stage\] \{ height: max\(0px, calc\(var\(--start, var\(--sky-h, 0px\)\) - var\(--sky-above, 0px\)\)\); \}/);
+  assert.match(read('next/SkyBehind.tsx'), /toggleAttribute\('data-sky-on', startH > 0\)/); assert.match(read('next/SkyBehind.tsx'), /removeAttribute\('data-sky-on'\)/);
   assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
   assert.equal(room.share(393, 852), 243);
   assert.equal(room.share(1440, 900), 315);
@@ -434,14 +435,15 @@ test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 3
   }
 });
 
-test('room sky() and start() match concept dimensions; [data-sky-stage] reads --start', () => {
+test('room sky() and start() match concept dimensions; [data-sky-stage] has room only where dots are', () => {
   assert.equal(room.sky(390, 844), 329);
   assert.equal(room.start(390, 844), 241);
   assert.equal(room.sky(1440, 900), 432);
   assert.equal(room.start(1440, 900), 315);
   assert.equal(room.sky(390, 600), 170);
   assert.equal(room.start(390, 600), 118);
-  assert.match(read('tokens.css'), /\[data-sky-stage\]\s*\{\s*height:\s*var\(--start,\s*var\(--sky-h,\s*0px\)\);\s*\}/);
+  assert.match(read('tokens.css'), /\n\[data-sky-stage\] \{ height: 0; \}\n\[data-sky-on\] \[data-sky-stage\] \{ height: max\(0px, calc\(var\(--start, var\(--sky-h, 0px\)\) - var\(--sky-above, 0px\)\)\); \}/);
+  assert.match(read('next/SkyBehind.tsx'), /toggleAttribute\('data-sky-on', startH > 0\)/); assert.match(read('next/SkyBehind.tsx'), /removeAttribute\('data-sky-on'\)/);
 });
 
 test('collectGlass reads [data-sky-glass] and thick flag, clips to viewport, and skips [data-novie-ask]', () => {
