@@ -111,7 +111,10 @@ const until = async (page, fn, ms = 8000, arg) => { for (const end = Date.now() 
 const CASES = Object.entries(SIZES).flatMap(([name, how]) => [['short', '#command'], ['long', '#long']].map(([what, word]) => (b) => one(b, `${name} ${what}`, how, async ({ page, door, say, shot }) => {
   const at = `${name} ${what}`, box = page.locator('[data-novie-box]'); await box.fill('Half a thought'); let before = await look(page);
   // She asks while his words stand in the box.
-  await box.fill(''); await say(word); await box.fill('Half a thought'); await page.locator(ASK).waitFor({ timeout: 15000 }); await page.waitForTimeout(500); let s = await look(page); await shot('1-asks');
+  await box.fill(word);
+  // He writes on at once: with very large letters her question takes the whole room, and a test that types later finds no box.
+  await page.locator('[data-novie-send]:enabled').waitFor({ timeout: 5000 }); await page.evaluate(async () => { const b = document.querySelector('[data-novie-box]'), frame = () => new Promise(requestAnimationFrame); document.querySelector('[data-novie-send]').click(); for (let i = 0; i < 300 && b.value; i += 1) await frame(); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(b, 'Half a thought'); b.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.locator(ASK).waitFor({ timeout: 15000 }); await page.waitForTimeout(500); let s = await look(page); await shot('1-asks');
   check(await box.inputValue() === 'Half a thought', `${at}: his words stay`); if (s.box) check(Math.abs(s.box[1] - before.box[1]) <= 1 && s.touch >= -1 && s.touch <= 1, `${at}: the box doesn't move, and the question stands on it`, JSON.stringify(s)); else check(s.room === 'alone', `${at}: no room for both: the box waits`, JSON.stringify(s));
   check(!s.over && s.sideways <= 0 && (s.room !== 'normal' || s.half <= 0.51), `${at}: no answer over the command, nothing sideways, at most half of what he sees`, JSON.stringify(s));
   let no = await inReach(page, DENY); check(!no, `${at}: "Deny" is in reach at once`, no); if (what === 'long') check(s.allow !== true, `${at}: "Allow" is off before he has read it`);
