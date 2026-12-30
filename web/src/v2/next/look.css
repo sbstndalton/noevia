@@ -8,7 +8,6 @@
  *   .nx-title        Large display page title (32 px, 26 px on short screens, Kodchasan 600, 1.1 line height).
  *   .nx-subtitle     Muted lead line directly under .nx-title (margin 4 0 14).
  *   .nx-heading      Section / group heading (16 px, Kodchasan 600, 1.1 line height, margin 18 0 4).
- *   .nx-name-page    Header wordmark (19 px, Kodchasan 600, 1.1 line height, glow on dark).
  *   .nx-prose        Comfortable reading copy block (16 px, line height 1.45, selectable).
  *   .nx-card         Rounded tinted card on the base body (never blurred, no outline). Add .nx-card-needs or .nx-card-ready for faint state light.
  *   .nx-group        List/card container grouping rows with hairlines only between items (no outer border).
@@ -39,15 +38,9 @@
  *   .nx-plus         "+" control button inside .nx-box (44 px, 24 px / 1, 400 weight).
  *   .nx-files        Attached files row inside .nx-box.
  *   .nx-bar          Mode/navigation bar (Chat, Tasks, Diary, Code; blurred via tokens.css).
- *                    Phone sliding indicator uses --nx-at (0..3); add .nx-bar-away to fade it out.
- *   .nx-bar-item     Button inside .nx-bar (aria-current="page" marks the active place).
- *   .nx-bar-badge    Count badge inside .nx-bar-item (yellow only for "needs you", glowing on dark).
  *   .nx-menu         Slide-out menu wrapper (positioning in tokens.css). Toggle with data-open="true".
  *   .nx-menu-veil    Scrim behind .nx-menu-panel.
  *   .nx-menu-panel   Menu surface (deepest blur via tokens.css).
- *   .nx-menu-brand   Brand wordmark row inside .nx-menu-panel (Kodchasan 20 px / 600).
- *   .nx-menu-cat     Group label inside .nx-menu-panel (13 px).
- *   .nx-nav-item     Navigation row inside .nx-menu-panel or desktop bar (aria-current="page" marks active).
  *   .nx-menu-foot    Footer strip anchored at the bottom of .nx-menu-panel (14 px).
  *   .nx-tray         Floating bottom/corner tray surface (deepest blur via tokens.css).
  *   .nx-empty        Honest empty-state note (no card inside card, calm muted words).
@@ -77,8 +70,8 @@ html[data-front="next"] .nx-page {
 html[data-front="next"] .nx-page-mask {
   --nx-mask-a: calc(100% - var(--nx-foot2, 72px) - 26px);
   --nx-mask-z: calc(100% - var(--nx-foot2, 72px) - 2px);
-  padding-bottom: calc(var(--nx-foot) + 16px);
-  scroll-padding-bottom: var(--nx-foot);
+  padding-bottom: calc(var(--foot, 150px) + 16px);
+  scroll-padding-bottom: var(--foot, 150px);
   -webkit-mask-image: linear-gradient(transparent, var(--nx-veil) var(--nx-mask-top), var(--nx-veil) var(--nx-mask-a), transparent var(--nx-mask-z));
   mask-image: linear-gradient(transparent, var(--nx-veil) var(--nx-mask-top), var(--nx-veil) var(--nx-mask-a), transparent var(--nx-mask-z));
 }
@@ -88,14 +81,6 @@ html[data-front="next"] .nx-page-in {
 }
 @keyframes nx-in {
   from { opacity: 0; transform: translateY(6px); }
-}
-
-html[data-front="next"] .nx-name-page {
-  font-family: var(--nx-font-display);
-  font-size: 1.1875rem;
-  font-weight: 600;
-  line-height: 1.1;
-  text-shadow: var(--nx-text-glow);
 }
 
 html[data-front="next"] .nx-title {
@@ -456,10 +441,13 @@ html[data-front="next"] .nx-box :is(.nx-btn, .nx-chip) {
   min-width: var(--tap);
   padding: 0 12px;
   border-radius: var(--nx-radius-box-chip);
+}
+html[data-front="next"] .nx-box :is(.nx-btn, .nx-chip):not(.nx-btn-main, .nx-chip-main, .nx-btn-quiet, .nx-chip-quiet) {
   background: var(--nx-on-pane);
 }
 html[data-front="next"] .nx-box :is(.nx-btn-main, .nx-chip-main) {
   background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
 }
 html[data-front="next"] .nx-box :is(.nx-btn-quiet, .nx-chip-quiet) {
   background: transparent;
@@ -532,7 +520,7 @@ html[data-front="next"] .nx-box-input::placeholder {
   opacity: 1;
 }
 
-/* Navigation bar (blurred in tokens.css). */
+/* Navigation bar (blurred in tokens.css; items, badges and sliding light live in frame.css). */
 html[data-front="next"] .nx-bar {
   position: relative;
   display: grid;
@@ -546,42 +534,6 @@ html[data-front="next"] .nx-bar {
   background: var(--nx-pane);
   box-shadow: var(--nx-edge), var(--nx-drop);
 }
-html[data-front="next"] .nx-bar-item {
-  position: relative;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  min-height: 48px;
-  border: 0;
-  border-radius: var(--nx-radius-bar-item);
-  background: transparent;
-  color: var(--nx-placeholder);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  transition: background-color var(--nx-dur-chip), color var(--nx-dur-chip);
-}
-html[data-front="next"] .nx-bar-item[aria-current="page"] {
-  background: var(--nx-on2-pane);
-  box-shadow: var(--nx-edge);
-  color: var(--text);
-  font-weight: 600;
-}
-/* The mark that slides between the places is the frame's (next/frame.css). */
-html[data-front="next"] .nx-bar-badge {
-  position: absolute;
-  top: 3px;
-  inset-inline-start: calc(50% + 9px);
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: var(--nx-radius-badge);
-  background: var(--warning);
-  color: var(--bg);
-  box-shadow: var(--nx-badge-glow);
-  font-family: var(--nx-font-ui);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.125rem;
-}
 @media (min-width: 900px) {
   html[data-front="next"] .nx-bar {
     grid-template-columns: 1fr;
@@ -592,27 +544,12 @@ html[data-front="next"] .nx-bar-badge {
     padding: 12px 10px 10px;
     border-radius: var(--nx-radius-top);
   }
-  html[data-front="next"] .nx-bar-item {
-    grid-template-columns: 22px 1fr;
-    gap: 12px;
-    place-content: center start;
-    justify-items: start;
-    min-height: 38px;
-    padding: 0 12px;
-    font-size: 0.9375rem;
-    border-radius: var(--nx-radius-chip);
-  }
-  html[data-front="next"] .nx-bar-badge {
-    position: static;
-    grid-column: 3;
-    box-shadow: none;
-  }
 }
 
 /* Menu & tray (positioning and deepest blur in tokens.css). */
 html[data-front="next"] .nx-menu {
   visibility: hidden;
-  transition: visibility var(--nx-dur-menu);
+  transition: visibility 0s var(--nx-dur-menu);
 }
 html[data-front="next"] .nx-menu[data-open="true"] {
   visibility: visible;
@@ -646,46 +583,9 @@ html[data-front="next"] .nx-menu-panel {
 html[data-front="next"] .nx-menu[data-open="true"] .nx-menu-panel {
   transform: none;
 }
-html[data-front="next"] .nx-menu-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 12px 10px;
-  font-family: var(--nx-font-display);
-  font-size: 1.25rem;
-  font-weight: 600;
-  color: var(--text);
-}
-html[data-front="next"] .nx-menu-cat {
-  padding: 14px 12px 4px;
-  font-size: 0.8125rem;
-  color: var(--nx-menu-muted);
-}
 html[data-front="next"] .nx-menu-panel small {
   color: var(--nx-menu-muted);
   font-size: 0.8125rem;
-}
-html[data-front="next"] .nx-nav-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: var(--tap);
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--nx-radius-chip);
-  background: transparent;
-  color: var(--text);
-  text-align: start;
-  transition: background-color var(--nx-dur-chip);
-}
-html[data-front="next"] .nx-nav-item[aria-current="page"] {
-  background: var(--nx-on2);
-  box-shadow: var(--nx-edge);
-  font-weight: 600;
-}
-@media (hover: hover) and (pointer: fine) {
-  html[data-front="next"] .nx-nav-item:hover { background: var(--nx-on); }
 }
 html[data-front="next"] .nx-menu-foot {
   margin-top: auto;
@@ -707,7 +607,7 @@ html[data-front="next"] .nx-tray p {
   font-size: 0.875rem;
   color: var(--nx-menu-muted);
 }
-html[data-front="next"] .nx-tray :is(.nx-btn, .nx-chip) {
+html[data-front="next"] .nx-tray :is(.nx-btn, .nx-chip):not(.nx-btn-main, .nx-chip-main, .nx-btn-quiet, .nx-chip-quiet) {
   background: var(--nx-on-pane);
 }
 html[data-front="next"] .nx-tray :is(.nx-btn[aria-pressed="true"], .nx-chip[aria-pressed="true"]) {
@@ -716,6 +616,11 @@ html[data-front="next"] .nx-tray :is(.nx-btn[aria-pressed="true"], .nx-chip[aria
 }
 html[data-front="next"] .nx-tray :is(.nx-btn-main, .nx-chip-main) {
   background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+}
+html[data-front="next"] .nx-tray :is(.nx-btn-quiet, .nx-chip-quiet) {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Honest states: empty, not finished yet, or unreadable. */
@@ -736,18 +641,16 @@ html[data-front="next"] :is(.nx-not-yet, .nx-unknown) {
 
 /* Reduced motion: no travel or shrink. */
 @media (prefers-reduced-motion: reduce) {
-  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-bar-item, .nx-nav-item, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
+  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
     transition: none;
   }
   html[data-front="next"] :is(.nx-page-in, .nx-wash::after) { animation: none; }
-  html[data-front="next"] .nx-bar::before { transition: none; }
   html[data-front="next"] .nx-box::before { transition: none; }
   html[data-front="next"] :is(.nx-btn, .nx-chip):active { transform: none; }
 }
-html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-bar-item, .nx-nav-item, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
+html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
   transition: none;
 }
 html[data-front="next"][data-motion="reduce"] :is(.nx-page-in, .nx-wash::after) { animation: none; }
-html[data-front="next"][data-motion="reduce"] .nx-bar::before { transition: none; }
 html[data-front="next"][data-motion="reduce"] .nx-box::before { transition: none; }
 html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip):active { transform: none; }
