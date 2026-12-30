@@ -12,8 +12,10 @@ export const TRYABLE: readonly NewThing[] = ['tasks'];
 const readers = new Set<() => void>();
 const key = (thing: NewThing, userId: string): string => `tryNew.${thing}.${userId}`;
 
-/** Whether he has switched it on here, for what isn't drawn (data/novie-tasks.ts). Who may is another question, and the page asks it. */
-export const switchedOn = (thing: NewThing, userId: string): boolean => readPref<unknown>(key(thing, userId), false) === true;
+/** What the server said last, for what isn't drawn. */
+let offers: { userId: string; on: boolean } | null = null;
+/** Whether he tries it now, for what isn't drawn (data/novie-tasks.ts): switched on here, and offered to this account. Not before the server has said so. */
+export const switchedOn = (thing: NewThing, userId: string): boolean => offers?.on === true && offers.userId === userId && readPref<unknown>(key(thing, userId), false) === true;
 
 export interface Trying {
   /** The server offers it to this account and he has switched it on here. The only one of these that shows anything. */
@@ -32,7 +34,7 @@ export function useTrying(thing: NewThing): Trying {
   const { on, known, failed } = useFeature('tryNew');
   // A question that got no answer takes back none that was there.
   const said = useRef<boolean | null>(null);
-  if (known && !failed) said.current = on;
+  if (known && !failed) { said.current = on; if (offers?.userId !== userId || offers.on !== on) offers = { userId, on }; }
   const wanted = useSyncExternalStore((fn) => { readers.add(fn); return () => { readers.delete(fn); }; }, () => readPref<unknown>(key(thing, userId), false) === true, () => false);
   const choose = useCallback((next: boolean) => { writePref(key(thing, userId), next); for (const fn of [...readers]) fn(); }, [thing, userId]);
   return { on: wanted && said.current === true, offered: said.current, wanted, failed: failed && said.current === null, choose };

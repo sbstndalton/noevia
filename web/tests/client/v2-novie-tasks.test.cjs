@@ -251,6 +251,12 @@ test('C2 S4: no "Allow" on his tasks: a new device is said here and leads to the
   });
 });
 
+/** The browser's locks: which tabs are open, and one page after the other. `null`: a browser without them. */
+async function withLocks(d, open, fn) {
+  const was = Object.getOwnPropertyDescriptor(d.w.navigator, 'locks'); let last = Promise.resolve();
+  Object.defineProperty(d.w.navigator, 'locks', { configurable: true, value: open && { request: (name, cb) => { if (!name.endsWith('take')) return Promise.resolve(); const next = last.then(cb); last = next.catch(() => {}); return next; }, query: async () => ({ held: open.map((x) => ({ name: `noevia.v2.novieTab.draft:${x}` })) }) } });
+  try { return await fn(); } finally { if (was) Object.defineProperty(d.w.navigator, 'locks', was); else delete d.w.navigator.locks; }
+}
 /** One write that has arrived, and nobody here heard it. */
 async function halfSent(d, m, tab, words) { m.line.cut = 'after'; await d.act(async () => { tab.tasks.add(words, null); await tick(30); }); m.line.cut = null; assert.equal(m.tasks().length, 1); }
 const ids = (m, act) => new Set(m.writes(act).map((b) => b.write));
@@ -354,7 +360,7 @@ test('C1 to C3: he hears when what he writes has become an answer, a try without
     d.w.localStorage.setItem('noevia.v2.novieTasks.u1:t1', JSON.stringify([{ act: 'add' }, { write: 'w', act: 'odd' }, { write: 'w3', act: 'done' }]));
     const { NovieTasksStore } = await d.ssr('/src/v2/data/novie-tasks.ts'), s = new NovieTasksStore('u1', { ...m.deps, clock: Date.now }).snapshot(); assert.deepEqual([s.drafts, s.tries, s.left], [{}, [], [{ write: 'w3', act: 'done', how: 'asking' }]]);
     const { claimNovieHints, clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts'), there = () => d.w.localStorage.getItem('noevia.v2.novieTasks.u1:t1');
-    claimNovieHints('u1'); assert.ok(there()); claimNovieHints('u2'); assert.equal(there(), null, 'another account'); d.w.localStorage.setItem('noevia.v2.novieTasks.u1:t1', '[]'); clearNovieHints(); assert.equal(there(), null, 'a sign-out');
+    claimNovieHints('u1'); assert.ok(there()); for (const x of ['u1:t2', 'u2:t9']) d.w.localStorage.setItem(`noevia.v2.novieTasks.${x}`, '[]'); claimNovieHints('u2'); assert.equal(there(), null, 'another account'); const all = () => Object.keys(d.w.localStorage).filter((k) => k.startsWith('noevia.v2.novieTasks.')); assert.deepEqual(all(), ['noevia.v2.novieTasks.u2:t9'], 'every tab of the one before'); d.w.localStorage.setItem('noevia.v2.novieTasks.u2:t8', '[]'); clearNovieHints(); assert.deepEqual(all(), [], 'a sign-out, every tab');
   });
 });
 
@@ -423,10 +429,15 @@ test('after a reload: arrived, not arrived, or nobody can say; "not arrived" onl
     now += 100_000; hold = null; await d.act(async () => { go(); await tick(40); }); assert.deepEqual(says(), ['unknown', 'asking'], 'the question was from before'); await d.act(async () => { await tab.open(); await tick(40); }); assert.deepEqual(says(), ['unknown', 'not']); tab.close();
   });
   // A tab he has duplicated has a copy. While the first one is open, that one tells.
-  for (const alive of [true, false]) await withDom(server, {}, async (d) => {
-    const was = Object.getOwnPropertyDescriptor(d.w.navigator, 'locks'); Object.defineProperty(d.w.navigator, 'locks', { configurable: true, value: { request: async () => {}, query: async () => ({ held: alive ? [{ name: 'noevia.v2.novieTab.draft:other' }] : [] }) } });
-    const m = madeUp(); await m.open(); d.w.localStorage.setItem('noevia.v2.novieTasks.u1:other', JSON.stringify([{ write: crypto.randomUUID(), act: 'add' }])); const tab = await show(d, m, 'NovieTasks'); assert.equal(d.qa('[data-task-left]').length, alive ? 0 : 1); tab.close(); if (was) Object.defineProperty(d.w.navigator, 'locks', was); else delete d.w.navigator.locks;
-  });
+  for (const [open, there] of [[['other'], 0], [[], 1], [null, 0]]) await withDom(server, {}, (d) => withLocks(d, open, async () => {
+    const m = madeUp(), other = JSON.stringify([{ write: crypto.randomUUID(), act: 'add' }]); await m.open(); d.w.localStorage.setItem('noevia.v2.novieTasks.u1:other', other); const tab = await show(d, m, 'NovieTasks'); await settle(d);
+    assert.equal(d.qa('[data-task-left]').length, there, JSON.stringify(open)); assert.equal(d.w.localStorage.getItem('noevia.v2.novieTasks.u1:other'), there ? null : other, 'taken over, or left alone'); tab.close();
+  }));
+  // Two pages that open at the same moment after the app was shut: one of them says it.
+  await withDom(server, {}, (d) => withLocks(d, [], async () => {
+    const m = madeUp(), n = madeUp(); await m.open(); await n.open(); m.deps.tab = () => 'a1'; n.deps.tab = () => 'b1'; d.w.localStorage.setItem('noevia.v2.novieTasks.u1:gone', JSON.stringify([{ write: crypto.randomUUID(), act: 'add' }]));
+    const [a, b] = await Promise.all([hersTab(d, m), hersTab(d, n)]); await tick(60); assert.equal(a.tasks.snapshot().left.length + b.tasks.snapshot().left.length, 1); a.close(); b.close();
+  }));
   // What an older version of this page wrote there, words and all, goes at once.
   await withDom(server, {}, async (d) => { const m = madeUp(); await m.open(); const { claimNovieHints } = await d.ssr('/src/shared/novie-hints.ts'); d.w.sessionStorage.setItem('noevia.v2.novieTasks.u1', JSON.stringify({ drafts: { '': 'old words' }, tries: [] })); claimNovieHints('u1'); assert.equal(d.w.sessionStorage.getItem('noevia.v2.novieTasks.u1'), null); });
 });
@@ -528,12 +539,12 @@ test('unclear, then refused, although the first one arrived: her door is asked b
 });
 
 test('sent without a network, and the app shut: the next page says that it didn\'t arrive, though the tab and the words are gone', async () => {
-  await withDom(server, {}, async (d) => {
+  await withDom(server, {}, (d) => withLocks(d, [], async () => {
     const m = madeUp(); await m.open(); let now = Date.now(); m.deps.now = () => now; const gone = await hersTab(d, m); m.line.cut = 'before'; gone.tasks.add('A quince list', null); await tick(20); gone.closed = true; // shut: nothing of it runs any more, and nothing is tidied up
     assert.doesNotMatch(JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]), /quince/i); d.w.sessionStorage.clear(); m.line.cut = null; m.deps.tab = () => 't2'; now += 3_600_000;
     const tab = await show(d, m, 'NovieTasks'), says = () => d.q('[data-task-left]')?.dataset.taskLeft; assert.equal(says(), 'asking'); now += 80_000; await d.act(async () => { await tab.open(); await tick(40); });
     assert.equal(says(), 'not'); assert.match(d.q('[data-task-left]').textContent, /Earlier: your new task\. That didn’t arrive\. Please do it once more\./); assert.equal(m.posts.filter((x) => x.p === '/task' && m.tasks().length).length, 0); assert.equal(d.w.localStorage.getItem('noevia.v2.novieTasks.u1:t1'), null, 'taken over, and said once'); tab.close();
-  });
+  }));
 });
 
 test('the switch off: the list isn\'t fetched at all, and what was there goes; on again it is there', async () => {
@@ -541,7 +552,11 @@ test('the switch off: the list isn\'t fetched at all, and what was there goes; o
     const m = madeUp(); await m.open(); m.line.tries = false; m.hers({ do: 'start', title: TITLE, whose: 'both' }); const tab = await hersTab(d, m), asked = () => m.door.heard.filter((h) => String(h.do).startsWith('task')).length; await tab.open(); await tick(40); assert.equal(asked(), 0); assert.equal(tab.tasks.snapshot().list, null);
     m.line.tries = true; await tab.open(); await tick(40); assert.equal(tab.tasks.snapshot().list.rows.length, 1); m.line.tries = false; await tab.open(); await tick(40); assert.equal(tab.tasks.snapshot().list, null); tab.close();
   });
-  await withDom(server, {}, async (d) => { const { switchedOn } = await d.ssr('/src/v2/data/try-new.ts'); assert.equal(switchedOn('tasks', 'u1'), false); d.w.localStorage.setItem('noevia.v2.tryNew.tasks.u1', '"yes"'); assert.equal(switchedOn('tasks', 'u1'), false); d.w.localStorage.setItem('noevia.v2.tryNew.tasks.u1', 'true'); assert.equal(switchedOn('tasks', 'u1'), true); });
+  // His switch, and the server's word for this account: both, and not before it has spoken.
+  for (const [offered, on, want] of [[true, 'true', true], [false, 'true', false], [true, 'false', false], [true, '"yes"', false], [null, 'true', false]]) await withDom(server, { handler: (p) => (p === '/api/features' ? (offered === null ? new Response('{}', { status: 502 }) : { flags: { tryNew: offered }, features: [] }) : undefined) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); d.w.localStorage.setItem('noevia.v2.tryNew.tasks.u1', on); const { switchedOn, useTrying } = await d.ssr('/src/v2/data/try-new.ts'), user = offered === null ? 'u7' : 'u1';
+    if (offered !== null) { await d.mount(d.React.createElement(function Asks() { useTrying('tasks'); return null; })); await d.settle(60); } assert.equal(switchedOn('tasks', user), want, `${offered} ${on}`); assert.equal(switchedOn('tasks', 'u2'), false, 'somebody else');
+  });
 });
 
 test('four sentences, each true, and the way from one to the other: out of reach, locked, a side without tasks, really none', async () => {

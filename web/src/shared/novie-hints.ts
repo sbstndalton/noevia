@@ -57,14 +57,18 @@ const TASKS = 'noevia.v2.novieTasks.';
 const taskKeys = (): string[] => safeLocal.keys().filter((k) => k.startsWith(TASKS));
 export const keptTasks = (user: string, tab: string): string | null => safeLocal.get(`${TASKS}${user}:${tab}`);
 export function keepTasks(user: string, tab: string, value: string | null): void { if (value === null) safeLocal.remove(`${TASKS}${user}:${tab}`); else if (!blocked()) safeLocal.set(`${TASKS}${user}:${tab}`, value); }
-/** What tabs have left that are gone, a phone's app that was shut among them. A tab that is open keeps its own. */
+/** What tabs have left that are gone, a phone's app that was shut among them. A tab that is open keeps its own: which ones are, the browser's locks say. Without them nobody can tell, and
+ *  nothing is taken. One page at a time, so that of two that open together only one takes it. */
 export async function leftTasks(user: string, tab: string, still: () => boolean): Promise<string[]> {
-  const mine = `${TASKS}${user}:`, others = taskKeys().filter((k) => k.startsWith(mine) && k !== mine + tab);
-  if (!others.length) return [];
-  let open: (string | undefined)[] = [];
-  try { open = (await globalThis.navigator.locks?.query())?.held?.map((l) => l.name) ?? []; } catch { /* as without locks: there is only this tab */ }
-  if (blocked() || !still()) return [];
-  return others.filter((k) => !open.includes(DRAFT + k.slice(mine.length))).flatMap((k) => { const was = safeLocal.get(k); safeLocal.remove(k); return was === null ? [] : [was]; });
+  const mine = `${TASKS}${user}:`, others = () => taskKeys().filter((k) => k.startsWith(mine) && k !== mine + tab), locks = globalThis.navigator.locks;
+  if (!others().length || !locks?.query) return [];
+  try {
+    return await locks.request(`${TASKS}take`, async () => {
+      const open = (await locks.query()).held?.map((l) => l.name) ?? [];
+      if (blocked() || !still()) return [];
+      return others().filter((k) => !open.includes(DRAFT + k.slice(mine.length))).flatMap((k) => { const was = safeLocal.get(k); safeLocal.remove(k); return was === null ? [] : [was]; });
+    });
+  } catch { return []; }
 }
 function dropTasks(but?: string): void {
   for (const key of taskKeys()) if (but === undefined || !key.startsWith(`${TASKS}${but}:`)) safeLocal.remove(key);
