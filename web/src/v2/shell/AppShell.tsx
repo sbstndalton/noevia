@@ -19,7 +19,7 @@ import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
-import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
+import { go, hashIsUnknownSurface, useHashParts, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -44,6 +44,8 @@ import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth }
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
 import { watchOpening } from './novie-opening';
+import { TASKS_SUB } from './nav-tasks';
+import { useTrying } from '../data/try-new';
 import { useHer } from '../data/novie-mood';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -57,6 +59,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -98,10 +101,14 @@ function AgentsRoute() {
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
+  const tasks = useTrying('tasks'), parts = useHashParts();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
   if (novie.on && plain) return <NovieChat />;
+  if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;
+  // Not said yet: the old page doesn't flash first.
+  if (parts[0] === TASKS_SUB && tasks.wanted && (!novie.known || tasks.offered === null) && !novie.failed && !tasks.failed) return null;
   // The old page is not drawn first and then taken away again.
   if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
@@ -315,12 +322,14 @@ function Shell() {
     if (!activeApp) lastNoevia.current = window.location.hash.startsWith('#/') ? window.location.hash : '#/chat';
     window.location.hash = workspaceHash(id);
   }, [activeApp]);
+  // An old link to her page while there is none: its own place says so, with the way back to the talk.
+  const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp]) return;
+    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, t]);
+  }, [activeApp, healthSettled, health, noPage, t]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -540,7 +549,7 @@ function Shell() {
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
               : activeApp
-              ? (healthSettled && health[activeApp] ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

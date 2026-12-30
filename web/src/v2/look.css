@@ -68,6 +68,7 @@
   --look-task-pad-search: 1rem;
   --look-task-pad-his: .75rem 1rem;
   --look-task-pad-question: 1.125rem;
+  --look-task-pad-asks: .5rem .75rem;
   --look-task-pad-foot: .25rem .75rem calc(.75rem + var(--bar-bottom, 0px));
   --look-task-pad-box: .25rem;
   --look-task-pad-words: .625rem .5rem .625rem .875rem;

@@ -379,6 +379,43 @@ async fn pages_of_the_record_and_of_what_is_over() {
 
 /// Stop without an unlock: it stops, and not one field of the task is told or asked for.
 #[tokio::test]
+async fn s1_the_switch_for_what_is_new_opens_nothing() {
+    let (data, door, mut him) = with_tasks().await;
+    let task = him.does("add", json!({"text": "x"})).await["task"].clone();
+    // The one account whose door it is needs no switch: nothing here asks for one.
+    assert_eq!(him.get("/tasks").await.status, 200);
+    // Another administrator is named as one who may try, and he isn't.
+    let mut env = environment(data.path(), Some(&door));
+    let other = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+    env.insert("NOEVIA_TRY_NEW_ACCOUNTS", other.into());
+    him.at = front_of(env).await;
+    him.unlock(&door).await;
+    assert_eq!(him.get("/tasks").await.status, 200);
+    let one = format!("/task?task={}", task.as_str().unwrap());
+    let before = asked_of_tasks(&door);
+    let locked = Him::new(him.at);
+    let not_his = Him {
+        at: him.at,
+        cookie: him.cookie.replace(ADMIN, OTHER_ADMIN),
+    };
+    for (who, name) in [(&locked, "locked"), (&not_his, "another account")] {
+        for path in ["/tasks", "/tasks?tryNew=true", &one] {
+            let said = who.get(path).await;
+            assert_ne!(said.status, 200, "{name} {path}: {}", said.text);
+        }
+        for mut body in [
+            act("add", json!({"text": "y"})),
+            act("done", json!({"task": task})),
+        ] {
+            assert_ne!(who.post("/task", body.clone()).await.status, 200, "{name}");
+            body["tryNew"] = json!(true);
+            assert_ne!(who.post("/task", body).await.status, 200, "{name}");
+        }
+    }
+    assert_eq!(asked_of_tasks(&door), before, "her door was not even asked");
+}
+
+#[tokio::test]
 async fn c1_a_stop_without_an_unlock_tells_nothing_of_the_task() {
     let (_data, door, him) = with_tasks().await;
     let new = him.does("add", json!({"text": MARKER})).await;

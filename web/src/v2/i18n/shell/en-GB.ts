@@ -48,8 +48,8 @@ export const EN_GB_SHELL = {
   "shell.workspaces.noviesPlace.captionLabel": "Latest visit",
   "shell.workspaces.noviesPlace.captionFallback": "No title",
   "shell.workspaces.noviesPlace.loading": "Loading snapshot…",
-  "shell.workspaces.noviesPlace.empty": "No snapshot yet. The next visit will appear here.",
-  "shell.workspaces.noviesPlace.invalid": "The latest snapshot could not be shown safely.",
+  "shell.workspaces.noviesPlace.empty": "There is no page of hers here yet.",
+  "shell.workspaces.noviesPlace.invalid": "Her newest page can’t be shown safely.",
   "shell.workspaces.noviesPlace.stale": "Snapshot is {age} old",
   "shell.workspaces.noviesPlace.ageJustNow": "just now",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "{count}m ago",
@@ -341,5 +341,6 @@ export const EN_GB_SHELL = {
   "settingsPage.mail": "Mail",
   "rail.hers.keys": "What opens her",
   "rail.hers.newKey": "New key",
+  "rail.hers.tasks": "Our tasks",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

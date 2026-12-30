@@ -12,6 +12,7 @@ import { useColorSource } from './color-source';
 import type { ThemeModTokens, useMods } from './mods';
 import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
+import { TryNew } from './TryNew';
 import {
   contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
   type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme, isLightPage,
@@ -246,6 +247,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
           </section>
         ))}
       </div>
+      <TryNew />
     </div>
   );
 }

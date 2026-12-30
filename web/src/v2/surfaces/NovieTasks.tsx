@@ -1,17 +1,17 @@
 // Tasks on Novie's page: the list, one task, and what a task leaves in the talk (its name above her answer; a question or a result that comes back). Everything that is said here
 // comes from her door by way of data/novie-tasks.ts; this file works out nothing: no state, no count, no order inside a group. The order of a row and of the page follows OpenDuet's
-// `task-card` and `task-sheet` (CopilotKit/OpenDuet, MIT licence, (c) CopilotKit; see THIRD_PARTY_NOTICES.md); the code is ours. The two parts draw no bar, no head and no menu; `OurTasks`
+// `task-card` and `task-sheet` (CopilotKit/OpenDuet, MIT licence, (c) CopilotKit; see THIRD_PARTY_NOTICES.md); the code is ours. The two parts draw no bar, no head and no menu; OurTasks.tsx
 // puts them into today's page.
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, Check, ChevronRight, CircleCheck, ListChecks, MessageCircle, Square } from 'lucide-react';
+import { ArrowUp, Check, ChevronRight, CircleCheck, ListChecks, Square } from 'lucide-react';
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { useSeen } from '../components/use-seen';
 import { SessionContext } from '../data/session';
 import { findTasks, FOLDED, groupOf, groupTasks, nextOf, useTasksOf, type NamedTask, type NovieTasksStore, type Task, type TaskBack, type TaskEntry, type TaskRow, type TasksState, type TaskState, type TaskStep } from '../data/novie-tasks';
-import { useNovieTab, type NovieTab } from '../data/novie-tab';
+import { useNovieTab, type NovieState, type NovieTab } from '../data/novie-tab';
 import { goPath } from '../shell/routes';
-import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { TASKS_SUB } from '../shell/nav-tasks';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT, type Translate } from '../i18n';
@@ -21,11 +21,10 @@ import '../i18n/common';
 import '../i18n/novie';
 import './novie-tasks.css';
 
-const PLACE = 'our-tasks';
 /** The task he has just opened himself: only then the focus goes to its title. A page that opens by itself takes no words from under his hands. */
 let opening: string | null = null;
-export const openTask = (id: string): void => { opening = id; goPath('agents', PLACE, id); };
-export const openTasks = (): void => goPath('agents', PLACE);
+export const openTask = (id: string): void => { opening = id; goPath('agents', TASKS_SUB, id); };
+export const openTasks = (): void => goPath('agents', TASKS_SUB);
 
 /** Filled signs, each beside a word that says the same: ? needs him, a tick is ready, ! failed, a disc that fills up works, everything that rests or waits is a small dot. */
 const TONE: Partial<Record<TaskState, string>> = { needs_you: 'asks', ready: 'good', failed: 'bad', working: 'runs' };
@@ -55,9 +54,9 @@ function standing(r: TaskRow, now: number | null, t: Translate): string {
 const plain = (words: string): string => showDirectionControls(words);
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
-function useHers(given?: NovieTab): { tab: NovieTab; open: boolean; store: NovieTasksStore; state: TasksState } {
-  const user = useContext(SessionContext)?.user, [{ at }, tab] = useNovieTab(user?.id ?? '', given), state = useTasksOf(tab.tasks);
-  return { tab, open: at === 'open' || at === 'unreachable', store: tab.tasks, state };
+export function useHers(given?: NovieTab): { tab: NovieTab; her: NovieState; open: boolean; store: NovieTasksStore; state: TasksState } {
+  const user = useContext(SessionContext)?.user, [her, tab] = useNovieTab(user?.id ?? '', given), state = useTasksOf(tab.tasks);
+  return { tab, her, open: her.at === 'open' || her.at === 'unreachable', store: tab.tasks, state };
 }
 
 /** Where he was in the list when he opened a task: the way back leads there. It lives as long as the page. */
@@ -286,22 +285,6 @@ function Way({ task, store, why }: { task: string; store: NovieTasksStore; why: 
       {lost && <div className="nk-acts"><HerButton kind="pill" data-task-again="" onClick={() => store.again(lost.write)}>{t('common.tryAgain')}</HerButton><HerButton kind="pill" data-task-drop="" onClick={() => store.drop(lost.write)}>{t('novie.task.leave')}</HerButton></div>}
       <p role="alert" className="nt-note" data-task-why={why}>{why && t(`novie.task.why.${why}`)}</p>
     </>
-  );
-}
-
-// ── The page, in today's look ─────────────────────────────────────────────────────────────
-
-/** `#/agents/our-tasks` and `#/agents/our-tasks/<id>`. It stands in the place of the talk and never over it: nothing of the talk is drawn then, so nothing there counts as seen and no
- *  question of hers can be allowed from here. Locked, out of reach for the first time, or a door without tasks: `closed` is drawn, which is the talk with its lock. */
-export function OurTasks({ id, tab: given, closed }: { id?: string; tab?: NovieTab; closed: ReactNode }) {
-  const t = useT(), { tab, open, state } = useHers(given), back = id ? tab.tasks.wayBack(id) : null;
-  if (!open || !state.on) return closed;
-  const home = id ? { label: t('novie.task.list'), onClick: openTasks } : { label: 'Novie', onClick: () => goPath('agents') };
-  return (
-    <SurfaceLayout bare runs calm title={id ? '' : t('novie.task.list')} back={home}
-      actions={back && <HerButton kind="round" icon={<MessageCircle />} label={t('novie.task.back')} data-task-from="" onClick={back} />}>
-      {id ? <NovieTask key={id} id={id} tab={given} /> : <NovieTasks tab={given} />}
-    </SurfaceLayout>
   );
 }
 

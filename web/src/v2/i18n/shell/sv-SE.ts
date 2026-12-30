@@ -249,8 +249,8 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.captionLabel": "Senaste besöket",
   "shell.workspaces.noviesPlace.captionFallback": "Utan titel",
   "shell.workspaces.noviesPlace.loading": "Läser in ögonblicksbild…",
-  "shell.workspaces.noviesPlace.empty": "Ingen ögonblicksbild ännu. Nästa besök visas här.",
-  "shell.workspaces.noviesPlace.invalid": "Den senaste ögonblicksbilden kunde inte visas säkert.",
+  "shell.workspaces.noviesPlace.empty": "Det finns ingen sida från henne här än.",
+  "shell.workspaces.noviesPlace.invalid": "Hennes senaste sida kan inte visas säkert.",
   "shell.workspaces.noviesPlace.stale": "Ögonblicksbilden är {age} gammal",
   "shell.workspaces.noviesPlace.ageJustNow": "nyss",
   "shell.workspaces.noviesPlace.ageMinutesAgo": "för {count} min sedan",
@@ -342,4 +342,5 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-post",
   "rail.hers.keys": "Vad som öppnar henne",
   "rail.hers.newKey": "Ny nyckel",
+  "rail.hers.tasks": "Våra uppgifter",
 };

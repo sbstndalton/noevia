@@ -63,6 +63,9 @@ async function show(d, m, part, props = {}, tab = null) {
   await d.mount(d.React.createElement(all[part], { tab: its, ...props })); await settle(d);
   return its;
 }
+/** The names of tasks in the talk are only for who tries them (data/try-new.ts). */
+const TRIES = { handler: (p) => (p === '/api/features' ? { flags: { tryNew: true }, features: [] } : undefined) };
+const tryThem = async (d) => { d.w.localStorage.setItem('noevia.v2.tryNew.tasks.u1', 'true'); (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); };
 const press = async (d, el) => { await d.click(el); await settle(d); };
 /** One task of every kind. */
 const every = (m) => {
@@ -177,8 +180,8 @@ test('C2: an answer to a task is an answer: never the way of an "Allow", with no
 });
 
 test('C3: a task comes back into the talk once for each question and result, only by the door\'s own field, and what lies in the talk or the list is not opened', async () => {
-  await withDom(server, {}, async (d) => {
-    const { onceEach, backOf } = await d.ssr('/src/v2/data/novie-tasks.ts');
+  await withDom(server, TRIES, async (d) => {
+    await tryThem(d); const { onceEach, backOf } = await d.ssr('/src/v2/data/novie-tasks.ts');
     const m = madeUp(); await m.open(); const { chat } = m.door;
     m.door.set({ begins: JSON.stringify({ back: { task: 'k_q7m2x9k4ta', turn: 1, kind: 'result', outcome: 1 } }) });
     m.hers({ do: 'start', title: TITLE, whose: 'both', chat }, { do: 'asks', task: TITLE, question: 'Which one first?', choices: ['Lemon', 'Basil'] });
@@ -202,6 +205,38 @@ test('C3: a task comes back into the talk once for each question and result, onl
   });
 });
 
+test('for who doesn\'t try them nothing in the talk speaks of tasks: her question is a message of hers', async () => {
+  for (const [on, handler, tries] of [[true, TRIES.handler, true], [false, TRIES.handler, false], [false, undefined, true]]) await withDom(server, { handler }, async (d) => {
+    if (tries) await tryThem(d); else (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both', chat: m.door.chat }, { do: 'asks', task: TITLE, question: 'Which one first?', choices: ['Lemon', 'Basil'] });
+    const tab = await hersTab(d, m), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    await d.mount(d.React.createElement(NovieChat, { tab })); await settle(d, 80);
+    assert.equal(d.qa('[data-task-back], [data-task-link], [data-task-question]').length > 0, on); assert.match(d.q('[data-novie-tab]').textContent, /Which one first\?/); tab.close();
+  });
+});
+
+test('C2 S4: while she asks for permission his tasks only say so: no "Allow" there, one press leads to the talk', async () => {
+  await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }); const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx'), id = m.tasks()[0].task;
+    for (const which of [undefined, id]) {
+      await d.mount(d.React.createElement(OurTasks, { key: which ?? 'all', tab, id: which })); await settle(d); assert.equal(d.q('[data-novie-behind]'), null, 'nobody asks');
+      const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: null, choices: ['once', 'deny'], expires: new Date(Date.now() + 60_000).toISOString() };
+      await d.act(async () => { tab.set({ card, cardEnds: Date.now() + 60_000 }); }); assert.equal(d.q('[data-novie-behind]').dataset.novieBehind, 'question'); assert.equal(d.qa('[data-novie-allow], [data-novie-ask]').length, 0);
+      await press(d, d.q('[data-novie-behind]')); assert.equal(d.w.location.hash, '#/agents');
+      await d.act(async () => { tab.set({ card: null, cardEnds: 0 }); }); d.w.location.hash = '#/agents/our-tasks';
+    }
+    assert.equal(m.posts.some((x) => x.p === '/approval'), false); tab.close();
+  });
+});
+
+test('S1: the switch only shows the page: with it on and her side off the page says so, and nothing is asked of tasks', async () => {
+  await withDom(server, { ...TRIES, hash: '#/agents/our-tasks' }, async (d) => {
+    await tryThem(d); const m = madeUp({ withTasks: false }); await m.open(); const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx');
+    for (const id of [undefined, 'k_q7m2x9k4ta']) { await d.mount(d.React.createElement(OurTasks, { key: id ?? 'all', tab, id })); await settle(d); assert.match(d.q('[data-task-off]').textContent, /doesn’t keep tasks yet/); assert.equal(d.q('.nk, [data-novie-tab], [data-task-from]'), null); }
+    assert.equal(m.door.heard.some((h) => String(h.do).startsWith('task')), false); assert.equal(JSON.stringify([m.posts, m.door.heard]).includes('tryNew'), false); tab.close();
+  });
+});
+
 test('C1 C6: a lock forgets everything her door has said of tasks; his own unsent words stay, and a sign-out takes those too', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); every(m); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTasks');
@@ -222,7 +257,7 @@ test('C4: what she made for a task are the same cards as under her messages, and
   });
 });
 
-test('C4: a picture of a task is only an id: nothing draws or fetches it by itself, and a drawing that calls itself a PNG is never drawn', async () => {
+test('C4 S3: a picture of a task is only an id: nothing draws or fetches it by itself, and a drawing that calls itself a PNG is never drawn', async () => {
   const evil = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.__bad=1"><script>window.__bad=1</script></svg>';
   for (const [part, props] of [['NovieTasks', () => ({})], ['NovieTask', (id) => ({ id })]]) await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'result', task: TITLE, files: [{ name: 'lemon.png', data: evil }] });
@@ -244,9 +279,9 @@ test('the page in today\'s look: the talk is not under it, locked it is her lock
     const m = madeUp(); await m.open(); const { chat } = m.door;
     for (let i = 0; i < 130; i += 1) m.door.history.push({ message: `m_${i}`, at: new Date(Date.now() - (200 - i) * 60_000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `line ${i}`, cut: false, pictures: 0 });
     m.hers({ do: 'start', title: TITLE, whose: 'both', chat, message: 'm_3' }, { do: 'start', title: 'Elsewhere', whose: 'him', chat: 't_other', message: 'm_1' }, { do: 'start', title: 'Gone', whose: 'him', chat, message: 'm_nowhere' });
-    const { OurTasks } = await d.ssr('/src/v2/surfaces/NovieTasks.tsx'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx'), tab = await hersTab(d, m), E = d.React.createElement;
+    const { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx'), tab = await hersTab(d, m), E = d.React.createElement;
     const id = (title) => m.tasks().find((x) => x.title === title).task, shell = { isMobile: true, isTablet: false, inspectorOpen: false, setInspectorOpen() {} };
-    const page = async (which) => { await d.mount(E(ShellContext.Provider, { value: shell }, which === 'talk' ? E(NovieChat, { key: 'talk', tab }) : E(OurTasks, { key: 'tasks', tab, id: which, closed: E('p', { 'data-lock': '' }) }))); await settle(d); };
+    const page = async (which) => { await d.mount(E(ShellContext.Provider, { value: shell }, which === 'talk' ? E(NovieChat, { key: 'talk', tab }) : E(OurTasks, { key: 'tasks', tab, id: which }))); await settle(d); };
     await page(); assert.ok(d.q('[data-novie-tasks]')); assert.equal(d.qa('[data-novie-tab], [data-novie-ask], [data-line]').length, 0, 'nothing of the talk is drawn');
     await page(id(TITLE)); assert.equal(d.qa('[data-novie-tab], [data-line]').length, 0); assert.ok(d.q('[data-task-from]'));
     await press(d, d.q('.back-btn')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
@@ -254,7 +289,7 @@ test('the page in today\'s look: the talk is not under it, locked it is her lock
     assert.equal(d.w.location.hash, '#/agents'); assert.equal(tab.has('m_3'), true); await page('talk'); assert.equal(d.w.document.activeElement.dataset.line, 'm_3'); assert.equal(tab.wanted, null);
     await page(id('Elsewhere')); assert.equal(d.q('[data-task-from]'), null, 'another talk is not opened for it: that would change it on every device');
     await page(id('Gone')); await press(d, d.q('[data-task-from]')); await settle(d, 80); await page('talk'); assert.match(d.q('[data-novie-not-there]').textContent, /can’t be found in this talk/);
-    m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); await page(id(TITLE)); assert.ok(d.q('[data-lock]')); assert.equal(d.q('.nk'), null);
+    m.forget(); await d.act(async () => { await tab.open(); await tick(30); }); await page(id(TITLE)); assert.ok(d.q('[data-novie-tab=locked] [data-novie-unlock]'), 'her lock'); assert.equal(d.q('.nk'), null);
     tab.close();
   });
 });

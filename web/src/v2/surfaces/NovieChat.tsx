@@ -11,6 +11,7 @@ import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
 import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
+import { useTrying } from '../data/try-new';
 import { useHeldPlace } from '../lib/held-place';
 import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
@@ -73,6 +74,19 @@ function awayInBar(iso: string, nowMs: number): string {
   return at.getTime() - nowMs < 12 * 3600_000 ? formatTime(at) : both === formatTime(at) ? both : formatMonthDay(at);
 }
 
+/** Who asks him something that waits five minutes at most, for a window or a page that lies where the talk would be. */
+export function useWhoAsks(state: NovieState, tab: NovieTab): 'question' | 'device' | null {
+  const asking = useKeys(tab.keys).asking !== null;
+  // Her question waits until its time is over; from then on nothing in a window says that she asks, also before her door has been asked again.
+  const ends = state.card ? state.cardEnds : 0, [ended, setEnded] = useState(0), over = !!state.card && (ended === ends || ends <= Date.now());
+  useEffect(() => {
+    if (!ends) return undefined;
+    const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [ends]);
+  return state.at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null;
+}
+
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const t = useT();
   const user = useContext(SessionContext)?.user;
@@ -97,19 +111,12 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
   const covered = useNovieThings(tab.things).openId !== null && !side;
-  const asking = useKeys(tab.keys).asking !== null;
-  // Her question waits until its time is over; from then on nothing in a window says that she asks, also before her door has been asked again.
-  const ends = state.card ? state.cardEnds : 0, [ended, setEnded] = useState(0), over = !!state.card && (ended === ends || ends <= Date.now());
-  useEffect(() => {
-    if (!ends) return undefined;
-    const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [ends]);
+  const behind = useWhoAsks(state, tab);
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
-      <BehindContext.Provider value={at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null}>
+      <BehindContext.Provider value={behind}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
@@ -229,6 +236,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const followed = useRef(state.sent);
   const top = useRef(0);
   const { live, card, waiting, sent, told, unread } = state;
+  // Not everybody's yet: without it no name of a task is drawn, and what comes back from one is a message of hers like any other, which he answers in the talk.
+  const trying = useTrying('tasks').on;
   // A question or a result of a task is one card, however often it comes.
   const lines = useMemo(() => onceEach(state.lines, (l) => (l.kind === 'said' ? l.back : undefined)), [state.lines]);
   const saw = useCallback((id: string) => tab.saw(id), [tab]);
@@ -474,14 +483,14 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
           {state.notThere && <p role="alert" className="nt-under" data-novie-not-there="">{t('novie.task.notThere')}</p>}
-          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} made={tab.made} tasks={tab.tasks} things={tab.things} side={side} tapped={tapped} />)}
+          {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} made={tab.made} tasks={trying ? tab.tasks : null} things={tab.things} side={side} tapped={tapped} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
             <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
               {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
-              <Doing state={state} />
+              <Doing state={state} tab={tab} />
             </article>
           )}
           {told.map((h) => (
@@ -490,6 +499,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
               <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
+          <DoingSaid state={state} tab={tab} />
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
           {card && !covered && <Ask key={card.request} card={card} state={state} tab={tab} />}
@@ -531,18 +541,57 @@ function Hello({ name }: { name: string }) {
   );
 }
 
-/** What she is doing while there are no new words. */
-function Doing({ state }: { state: NovieState }) {
+/** For so long nothing new has to come before the page says that she is still at it. */
+const STILL_MS = 5_000;
+/** 0:40, 12:05, 1:02:05. */
+const running = (ms: number): string => {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = (n: number) => String(n).padStart(2, '0');
+  return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+};
+/** What she is doing while there are no new words, and since when. Only what her door says: a step it names, that she answers, or that no sign of her has come.
+ *  A step the page has no word for, like one in his Diary, is not named. */
+function doingNow(state: NovieState, now: number, t: ReturnType<typeof useT>): { words: string; since?: number | null; /** The step as her door tells a page that has not read her line. How long that one runs it does not say, so the time stays with the answer. */ at?: string; still?: boolean } | null {
+  const live = state.live;
+  if (!live) return null;
+  if (live.stopping) return { words: t('novie.stopping') };
+  if (live.lost) return { words: t('novie.lostAnswer'), still: true };
+  if (live.asleepUntil) return { words: t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) }), still: true };
+  if (state.card) return { words: t('novie.waitsForYou'), still: true };
+  if (!live.run) return live.left !== null && now - live.left >= STILL_MS ? { words: t('novie.doing.noSign'), since: live.left } : { words: t('novie.sending') };
+  if (state.mood === 'away') return { words: t('novie.away'), still: true };
+  // Another message can be before it, from another device too: until her first sign only this is known.
+  if (live.began === false) return { words: t('novie.thinking'), since: live.since };
+  const step = live.steps.at(-1);
+  if (step && STEPS.has(step.kind)) return { words: upper(t(`novie.doing.${step.kind as NonNullable<Doing['step']>}`)), since: step.since };
+  if (live.attached && !step && live.text && now - live.quiet < STILL_MS) return null;
+  const told = !live.attached && state.doing?.kind === 'here' && state.doing.step;
+  const doing = told && STEPS.has(told) ? t(`novie.doing.${told}`) : undefined;
+  if (!live.attached && live.since === null) return { words: doing ? upper(doing) : t('novie.stillAnswering') };
+  return { words: t('novie.doing.answering'), since: live.since, at: doing };
+}
+const upper = (words: string): string => words.charAt(0).toLocaleUpperCase() + words.slice(1);
+/** The same by the clock, every second as long as there is something to count. */
+function useDoingNow(state: NovieState, tab: NovieTab) {
   const t = useT();
-  const live = state.live!;
-  const words = live.stopping ? t('novie.stopping')
-    : live.lost ? t('novie.lostAnswer')
-    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) })
-    : state.card ? t('novie.waitsForYou')
-    : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
-    : live.run && !live.attached ? t('novie.stillAnswering')
-    : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
-  return words ? <p className="nt-doing">{!live.asleepUntil && !live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
+  const [, tick] = useState(0);
+  const counts = !!state.live && !state.live.stopping && !state.live.lost && !state.live.asleepUntil && !state.card;
+  useEffect(() => {
+    if (!counts) return undefined;
+    const every = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(every);
+  }, [counts]);
+  const now = tab.clock();
+  return { now, what: doingNow(state, now, t) };
+}
+function Doing({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const { now, what } = useDoingNow(state, tab);
+  if (!what) return null;
+  return <p className="nt-doing" data-novie-now="">{!what.still && <i aria-hidden />}<span>{what.words}{typeof what.since === 'number' && <span aria-hidden className="nt-clock"> · {running(now - what.since)}</span>}{what.at && ` · ${what.at}`}</span></p>;
+}
+/** The same for a screen reader: each step once, and never the seconds. Outside the answer, which is busy and so not read out. */
+function DoingSaid({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const { what } = useDoingNow(state, tab);
+  return <p role="status" className="sr-only" data-novie-now-said="">{what && !what.still ? [what.words, what.at].filter(Boolean).join(', ') : ''}</p>;
 }
 
 /** "2 messages wait"; on a narrow phone "2 wait", so that his words keep their room. */
@@ -660,14 +709,14 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, tasks, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; tasks: NovieTasksStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
+const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, tasks, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; /** Null: he isn't trying them. */ tasks: NovieTasksStore | null; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;
-  const named = line.who === 'novie' && line.tasks && <TaskLinks tasks={line.tasks} />, inTask = (what: ReactNode) => (line.back ? <TaskCameBack back={line.back} words={line.text} store={tasks}>{what}</TaskCameBack> : what);
+  const named = tasks && line.who === 'novie' && line.tasks && <TaskLinks tasks={line.tasks} />, inTask = (what: ReactNode) => (tasks && line.back ? <TaskCameBack back={line.back} words={line.text} store={tasks}>{what}</TaskCameBack> : what);
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
