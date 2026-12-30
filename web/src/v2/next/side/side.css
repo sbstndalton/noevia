@@ -439,10 +439,10 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   font-weight: 500;
 }
 
-/* Phone foot: three compact icon+label actions in one row so the list keeps maximum room. */
+/* Phone foot: three compact icon+label actions in one row at 100%, stacking cleanly at 200% text size. */
 [data-shell="phone"] .nx-side-foot {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
   gap: 4px;
   padding-top: 8px;
 }
@@ -460,14 +460,14 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   width: 20px;
   min-height: 20px;
 }
-[data-shell="phone"] .nx-side-foot :is(.nx-side-label, .nx-side-account-name) {
+[data-shell="phone"] .nx-side-shell .nx-side-foot :is(span.nx-side-label, .nx-side-account-name) {
   flex: 0 0 auto;
   font-size: 0.75rem;
   line-height: 1.15;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
+  white-space: normal;
+  text-overflow: clip;
 }
 
 /* Solid fallback: less see-through, reduced transparency, unmeasured custom colours, forced colours.
