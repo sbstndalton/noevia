@@ -30,6 +30,8 @@ export class Words {
   look(): void { this.at = this.scrolled(); }
   private inView(y: number): boolean { return y >= this.view.top - UP && y <= this.view.bottom + UP; }
   behind(x: number, y: number): boolean { return this.still.at(x, y) || (this.inView(y) && this.talk.at(x, y + this.at)); }
+  /** Whether a word stands anywhere in this row. */
+  inLine(y: number): boolean { return !!this.still.row(y) || (this.inView(y) && !!this.talk.row(y + this.at)); }
   /** x where no word is near; else left of all that stands there. */
   beside(x: number, y: number): number {
     let left = Infinity, near = false;
