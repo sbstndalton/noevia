@@ -116,6 +116,8 @@ address reach the port (`IPAddressDeny=any`, `IPAddressAllow=` in the unit). `id
 `counter` are the columns of the app's `passkeys` table; copy them by hand and let the person
 recognise their devices. A passkey removed in Noevia has to be removed here, too.
 
+**Without a passkey:** the program also takes a voucher of Novie's door, once the door's public key stands in its settings as `"vouchKey"` (43 characters of base64url). `password.py vouch-key` at her door prints it; put it there by hand, never through the app. Without it nothing changes. The person's password is checked by the door alone and never comes to this computer. A voucher is good for one challenge, once, for two minutes; while the door is away there is only the passkey. `novie-hand check settings.json` says whether vouchers are taken.
+
 On the web server, `NOEVIA_NOVIE_SCREEN_HAND_PORT` is the port. Empty: watching only, no button.
 
 ### Trying it
