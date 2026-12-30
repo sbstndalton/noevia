@@ -81,7 +81,10 @@ test('Off is how the page is drawn; the choice never touches a place, a size, a 
   const chosen = rules().filter((r) => /data-transparency/.test(r.sel)); assert.ok(chosen.length > 20, `${chosen.length} rules`);
   for (const { sel, decls } of chosen) for (const [k, v] of Object.entries(decls)) {
     assert.doesNotMatch(k, /^(?:margin|padding|(?:min-|max-)?(?:width|height|inline-size|block-size)|inset|top|bottom|left|right|border(?!-color)|display|position|font|line-height|transform|gap)/, `${sel} ${k}`);
-    if (k === 'box-shadow') assert.match(`${sel.split(' ').pop()} ${v}`, /^\.nv-float inset 0 0 0 1px color-mix\([^;]*\), var\(--shadow-overlay\)$/);
+    if (k === 'box-shadow') {
+      if (/data-transparency="tinted"/.test(sel)) assert.match(v, /^(?:var\(--tint-edge\)(?:, var\(--tint-drop\))?|none)$/, `${sel} ${v}`);
+      else assert.match(`${sel.split(' ').pop()} ${v}`, /^\.nv-float inset 0 0 0 1px color-mix\([^;]*\), var\(--shadow-overlay\)$/);
+    }
   }
   for (const m of css.matchAll(/([^{}]*)\{[^{}]*--bar-(?:top|bottom):/g)) assert.doesNotMatch(m[1], /data-transparency|data-glass/, m[1].trim());
   assert.match(css, /prefers-reduced-transparency: reduce\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: var\(--see\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
@@ -90,17 +93,33 @@ test('Off is how the page is drawn; the choice never touches a place, a size, a 
 
 const page = (marks, html) => new JSDOM(`<html ${marks}><body>${html}</body></html>`).window.document;
 const clear = (v) => /transparent|#0000\b|rgba?\([^)]*[/,]\s*0?\.\d+\)/.test(v ?? '');
-const LOOKS = ['data-theme="dark" data-oled="on"', 'data-theme="dark"', 'data-theme="light"', 'data-theme="dark" data-custom="on" data-own-glass="on"'].flatMap((l) => ['little', 'more'].map((c) => `${l} data-transparency="${c}"`));
+const LOOKS = ['data-theme="dark" data-oled="on"', 'data-theme="dark"', 'data-theme="light"', 'data-theme="dark" data-custom="on" data-own-glass="on"'].flatMap((l) => ['little', 'more', 'tinted'].map((c) => `${l} data-transparency="${c}"`));
 const FLOAT_PARTS = '<h2 data-slot="sheet-title">a</h2><div data-slot="dialog-header">b</div><div data-slot="dialog-close-pin"><button data-slot="dialog-close">x</button></div>';
 const PARTS = ['[data-slot="sheet-title"]', '[data-slot="dialog-header"]', '[data-slot="dialog-close-pin"] > *'];
 
 test('less transparency and forced colours win over the choice, for the message box and every part of a window as well', () => {
   for (const look of LOOKS) {
-    const d = page(look, `<div class="top"></div><div class="tabbar"></div><div class="run-foot"><div class="composer"></div></div><div class="nv-float">${FLOAT_PARTS}</div><div class="nv-drawer nv-glass"></div>`);
-    for (const sel of ['.composer', '.nv-float', '.nv-glass']) assert.ok(clear(winner(d.querySelector(sel), 'background-color').value), `${look} ${sel}: see-through as chosen`);
-    for (const media of ['(prefers-reduced-transparency: reduce)', '(forced-colors: active)']) for (const sel of ['.top', '.tabbar', '.run-foot', '.composer', '.nv-float', '.nv-glass', ...PARTS]) {
+    const tinted = look.includes('data-transparency="tinted"');
+    const d = page(look, `<div class="top"></div><div class="tabbar"></div><div class="run-foot"><div class="composer"></div></div><div class="nv-float">${FLOAT_PARTS}</div><div class="nv-drawer nv-glass"></div><div class="feed-card"></div><div class="msg-u"></div><div class="code-said"><div></div></div><button class="btn"></button>`);
+    for (const sel of ['.composer', '.nv-float', '.nv-glass']) {
+      const val = winner(d.querySelector(sel), 'background-color').value;
+      assert.ok(tinted ? /var\(--tint-/.test(val) : clear(val), `${look} ${sel}: see-through as chosen (${val})`);
+    }
+    if (tinted) {
+      for (const sel of ['.feed-card', '.msg-u', '.code-said > div']) {
+        const blur = winner(d.querySelector(sel), 'backdrop-filter');
+        assert.ok(!blur || blur.value === 'none', `${look} ${sel}: cards and bubbles never blur (${blur?.value})`);
+      }
+      for (const sel of ['.top', '.tabbar', '.composer', '.nv-float', '.nv-glass']) {
+        const blur = winner(d.querySelector(sel), 'backdrop-filter');
+        assert.ok(blur && blur.value !== 'none', `${look} ${sel}: panels and menus blur`);
+      }
+    }
+    const extra = tinted ? ['.feed-card', '.msg-u', '.code-said > div', '.btn'] : [];
+    for (const media of ['(prefers-reduced-transparency: reduce)', '(forced-colors: active)']) for (const sel of ['.top', '.tabbar', '.run-foot', '.composer', '.nv-float', '.nv-glass', ...PARTS, ...extra]) {
       const el = d.querySelector(sel); const bg = winner(el, 'background-color', [media]); const blur = winner(el, 'backdrop-filter', [media]);
-      assert.ok(bg && !clear(bg.value), `${look} ${media} ${sel}: ${bg?.value}`); assert.ok(!blur || blur.value === 'none', `${look} ${media} ${sel}: ${blur?.value}`);
+      assert.ok(bg && !clear(bg.value) && !/var\(--tint-/.test(bg.value), `${look} ${media} ${sel}: ${bg?.value}`); assert.ok(!blur || blur.value === 'none', `${look} ${media} ${sel}: ${blur?.value}`);
+      if (tinted) { const img = winner(el, 'background-image', [media]); assert.ok(!img || img.value === 'none', `${look} ${media} ${sel} bg-image: ${img?.value}`); }
     }
   }
 });
@@ -110,8 +129,90 @@ test('while something asks, the window it stands in is solid, its head and its c
     const d = page(look, `<div class="nv-float">${FLOAT_PARTS}<p ${asks}></p></div><div class="nv-drawer nv-glass"><p ${asks}></p></div>`);
     for (const sel of ['.nv-float', '.nv-glass', ...PARTS]) {
       const el = d.querySelector(sel); const bg = winner(el, 'background-color'); const blur = winner(el, 'backdrop-filter');
-      assert.ok(bg && !clear(bg.value), `${look} ${asks} ${sel}: ${bg?.value}`); assert.ok(!blur || blur.value === 'none', `${look} ${asks} ${sel}: ${blur?.value}`);
+      assert.ok(bg && !clear(bg.value) && !/var\(--tint-/.test(bg.value), `${look} ${asks} ${sel}: ${bg?.value}`); assert.ok(!blur || blur.value === 'none', `${look} ${asks} ${sel}: ${blur?.value}`);
+      if (look.includes('data-transparency="tinted"')) { const img = winner(el, 'background-image'); assert.ok(!img || img.value === 'none', `${look} ${asks} ${sel} bg-image: ${img?.value}`); }
     }
+  }
+});
+
+test('Tinted: every word is AA over white, yellow and dotted grounds on all ten presets (dark, true black, light), cards never blur, no burgundy literal, and Off matches no tinted rule', () => {
+  const c1 = num(/:root\[data-transparency="tinted"\] \{[^}]*--tint-c1-pct: (\d+)%;/);
+  const c2 = num(/:root\[data-transparency="tinted"\] \{[^}]*--tint-c2-pct: (\d+)%;/);
+  const c3 = num(/:root\[data-transparency="tinted"\] \{[^}]*--tint-c3-pct: (\d+)%;/);
+  const tintBlock = css.slice(css.indexOf(':root[data-transparency="tinted"]'), css.indexOf('\n.run {'));
+  assert.doesNotMatch(tintBlock, /#68132d|#df7b90|#290c13|#34131a|96\s*,\s*24\s*,\s*44/i, 'no burgundy written into tinted glass');
+  assert.doesNotMatch(tintBlock, /--halo|--r1|--r2/, 'no glow in this round');
+
+  const tintStop = (col, pct, back) => over(resolve(`color-mix(in oklab, ${col} ${pct}%, transparent)`, {}), back);
+  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of PRESETS) {
+    const vars = rootVars({ mode, oled, preset });
+    const dark = mode === 'dark';
+    for (const k of ['danger', 'warning', 'success']) vars[`--${k}-lift`] = hex(resolve(`var(--${k}-lift)`, vars));
+    const surface = hex(resolve('var(--surface)', vars));
+    const elevated = hex(resolve('var(--elevated)', vars));
+    const bubble = hex(resolve('var(--bubble)', vars));
+    const accent = hex(resolve('var(--accent)', vars));
+    const base = dark ? (oled ? '#000000' : hex(resolve(`color-mix(in oklab, ${surface} 46%, #000000)`, vars))) : '#ffffff';
+    const text = hex(resolve('var(--text)', vars));
+    const inside = {
+      ...vars,
+      '--text-muted': hex(resolve(`color-mix(in oklab, ${text} 94%, ${base})`, {})),
+      '--text-subtle': hex(resolve(`color-mix(in oklab, ${text} 90%, ${base})`, {})),
+      '--danger': vars['--danger-lift'],
+      '--warning': vars['--warning-lift'],
+      '--success': vars['--success-lift'],
+    };
+    const grounds = dark
+      ? { white: [255, 255, 255], yellow: [255, 255, 0], dotted: [220, 220, 220] }
+      : { white: [255, 255, 255], yellow: [255, 255, 0], dotted: [30, 30, 30], black: [0, 0, 0] };
+    const midPane = hex(resolve(`color-mix(in oklab, ${bubble} 45%, ${elevated})`, {}));
+    const midTop = hex(resolve(`color-mix(in oklab, ${bubble} 50%, ${elevated})`, {}));
+    const layers = dark ? [
+      ['card', c1, bubble, 26, ''],
+      ['card bottom', c1, surface, 34, ''],
+      ['pane', c2, midPane, 44, 'brightness(2)'],
+      ['top', c3, midTop, 56, 'brightness(1.4)'],
+    ] : [
+      ['card', c1, surface, 44, ''],
+      ['pane', c2, surface, 72, 'contrast(0.5) brightness(1.333)'],
+      ['top', c3, surface, 74, 'contrast(0.5) brightness(1.333)'],
+    ];
+    for (const [pic, rgb] of Object.entries(grounds)) {
+      for (const [what, bodyPct, topCol, topPct, flt] of layers) {
+        const behind = flt ? filtered({ rgb, alpha: 1 }, flt) : { rgb, alpha: 1 };
+        const ground = tintStop(topCol, topPct, tintStop(base, bodyPct, behind));
+        for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
+          const got = contrastOf(resolve(`var(${role})`, inside), ground);
+          assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} tinted ${what} over ${pic}: ${role} is ${got.toFixed(2)}:1`);
+        }
+      }
+      // His bubble and primary tinted button stay readable on the text colour.
+      const behind = { rgb, alpha: 1 };
+      if (dark) {
+        const meBase = hex(resolve(`color-mix(in oklab, ${bubble} 62%, ${base})`, {}));
+        const me = tintStop(accent, 15, tintStop(meBase, 84, tintStop(base, c3, behind)));
+        assert.ok(contrastOf(resolve(text, {}), me) >= 4.5, `${oled ? 'true black' : mode}/${preset} tinted bubble over ${pic}`);
+        const go = hex(resolve(`color-mix(in oklab, ${accent} 46%, #000000)`, {}));
+        const btn = tintStop(go, 62, tintStop(base, c3, behind));
+        assert.ok(contrastOf(resolve(text, {}), btn) >= 4.5, `${oled ? 'true black' : mode}/${preset} tinted button over ${pic}`);
+      } else {
+        const me = tintStop(bubble, 88, behind);
+        assert.ok(contrastOf(resolve(text, {}), me) >= 4.5, `${mode}/${preset} tinted bubble over ${pic}`);
+        const go = hex(resolve(`color-mix(in oklab, ${accent} 50%, #ffffff)`, {}));
+        const btn = tintStop(go, 62, tintStop(base, c3, behind));
+        assert.ok(contrastOf(resolve(text, {}), btn) >= 4.5, `${mode}/${preset} tinted button over ${pic}`);
+      }
+    }
+  }
+
+  // Off matches zero tinted rules: every tinted rule is strictly gated on [data-transparency="tinted"].
+  const offDoc = page('data-theme="dark" data-oled="on" data-transparency="off"', '<div class="top"></div><div class="tabbar"></div><div class="composer"></div><div class="feed-card"></div><div class="msg-u"></div><div class="nv-float"></div><div class="nv-glass"></div><button class="btn"></button>');
+  for (const sel of ['.top', '.tabbar', '.composer', '.feed-card', '.msg-u', '.nv-float', '.nv-glass', '.btn']) {
+    const el = offDoc.querySelector(sel);
+    const bg = winner(el, 'background-color');
+    const blur = winner(el, 'backdrop-filter');
+    assert.ok(!bg || !/var\(--tint-/.test(bg.value), `off ${sel} must not pick up tinted background: ${bg?.value}`);
+    assert.ok(!blur || blur.value === 'none', `off ${sel} must not blur: ${blur?.value}`);
   }
 });
 

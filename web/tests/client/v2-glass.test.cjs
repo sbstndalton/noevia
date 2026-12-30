@@ -77,6 +77,7 @@ test('A little is far from More, the same on a phone and a computer', () => {
 test('what is behind is seen: its colour and shape through a blur no word can be read through, and no edge or rim of its own (owner, 2026-12-24)', () => {
   const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
   assert.equal(px.length, 2, 'A little, and More'); assert.ok(px.every((x) => x >= 10 && x <= 28), String(px));
+  assert.match(css, /\.glass-mini\[data-t="tinted"\] em \{/);
   assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(1\.4\) var\(--see-tame\)/); assert.doesNotMatch(css, /--glass-(?:edge|rim)/);
 });
 
@@ -141,6 +142,25 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
       assert.equal(glass(), undefined, 'not after a few frames');
       await frames(30, 80);
       assert.equal(glass(), 'solid');
+    } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
+  });
+});
+
+test('the frames are counted for Tinted as well: slow frames turn it solid', async () => {
+  await withDom(server, {}, async (d) => {
+    const { Drawer, DrawerContent, DrawerTitle } = await d.ssr('/src/v2/components/ui/drawer.tsx');
+    const queue = new Map(); let id = 0; let now = 0;
+    const real = [global.requestAnimationFrame, global.cancelAnimationFrame];
+    global.requestAnimationFrame = (f) => { queue.set(++id, f); return id; };
+    global.cancelAnimationFrame = (n) => { queue.delete(n); };
+    const frames = (count, ms) => d.act(async () => { for (let i = 0; i < count; i++) { now += ms; const due = [...queue.values()]; queue.clear(); for (const f of due) f(now); } });
+    const h = d.React.createElement;
+    const root = d.w.document.documentElement;
+    try {
+      await d.mount(h(Drawer, { open: true, onOpenChange() {} }, h(DrawerContent, null, h(DrawerTitle, null, 'More'), 'Hello')));
+      await d.act(async () => { root.dataset.transparency = 'tinted'; await new Promise((r) => setTimeout(r, 0)); });
+      await frames(40, 80);
+      assert.equal(root.dataset.glass, 'solid');
     } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
   });
 });

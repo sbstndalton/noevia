@@ -2354,6 +2354,142 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 @media (forced-colors: active) {
   :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float), :root:root:root:root:root:root .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *), :root:root:root:root:root:root .nv-glass:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+/* Tinted glass (Settings > Transparency > Tinted): frosted, tinted in the active preset's or person's own tokens, only a little see-through.
+   Each layer sits on a body in the base colour: cards (no blur), panels (light blur), menus (deeper blur). No glow here; approvals and open questions stay solid.
+   Dark card, panel and bubble bodies keep every text role at 4.5:1 over white, yellow and dotted grounds (tests/client/v2-see-through.test.cjs). */
+:root[data-transparency="tinted"] {
+  --tint-base: color-mix(in oklab, var(--surface) 46%, #000000);
+  --tint-bubble: var(--bubble);
+  --tint-c1-pct: 78%;
+  --tint-c2-pct: 68%;
+  --tint-c3-pct: 82%;
+  --tint-c1: color-mix(in oklab, var(--tint-base) var(--tint-c1-pct), transparent);
+  --tint-c2: color-mix(in oklab, var(--tint-base) var(--tint-c2-pct), transparent);
+  --tint-c3: color-mix(in oklab, var(--tint-base) var(--tint-c3-pct), transparent);
+  --tint-hi: color-mix(in oklab, #ffffff 30%, transparent);
+  --tint-rim: color-mix(in oklab, color-mix(in oklab, var(--accent) 45%, #ffffff) 13%, transparent);
+  --tint-on: color-mix(in oklab, #ffffff 10%, transparent);
+  --tint-on2: color-mix(in oklab, #ffffff 16%, transparent);
+  --tint-on-pane: color-mix(in oklab, #ffffff 4.5%, transparent);
+  --tint-on2-pane: color-mix(in oklab, #ffffff 12%, transparent);
+  --tint-line: color-mix(in oklab, #ffffff 11%, transparent);
+  --tint-shade: #000000bf;
+  --tint-edge: inset 0 1px 0 var(--tint-hi), inset 0 0 0 1px var(--tint-rim);
+  --tint-drop: 0 16px 30px -18px #000000;
+  --tint-go: color-mix(in oklab, var(--accent) 46%, #000000);
+  --tint-blur-pane: 9px;
+  --tint-blur-top: 26px;
+  --tint-filter-pane: blur(var(--tint-blur-pane)) saturate(2.4) brightness(2);
+  --tint-filter-top: blur(var(--tint-blur-top)) saturate(2.2) brightness(1.4);
+  --tint-card: linear-gradient(180deg, color-mix(in oklab, var(--tint-bubble) 26%, transparent), color-mix(in oklab, var(--surface) 34%, transparent)), linear-gradient(var(--tint-c1), var(--tint-c1));
+  --tint-pane: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--tint-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in oklab, var(--elevated) 52%, transparent)), linear-gradient(var(--tint-c2), var(--tint-c2));
+  --tint-top: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--tint-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in oklab, var(--elevated) 66%, transparent)), linear-gradient(var(--tint-c3), var(--tint-c3));
+  --tint-me: linear-gradient(160deg, color-mix(in oklab, var(--accent) 15%, transparent), transparent), linear-gradient(color-mix(in oklab, color-mix(in oklab, var(--tint-bubble) 62%, var(--tint-base)) 84%, transparent), color-mix(in oklab, color-mix(in oklab, var(--tint-bubble) 62%, var(--tint-base)) 84%, transparent)), linear-gradient(var(--tint-c3), var(--tint-c3));
+  --tint-btn-main: linear-gradient(180deg, color-mix(in oklab, var(--tint-go) 62%, transparent), color-mix(in oklab, var(--tint-go) 46%, transparent)), linear-gradient(var(--tint-c3), var(--tint-c3));
+}
+:root[data-transparency="tinted"][data-custom] { --tint-bubble: var(--elevated); }
+:root[data-transparency="tinted"][data-theme="dark"][data-oled] { --tint-base: #000000; }
+:root[data-transparency="tinted"][data-theme="light"] {
+  --tint-base: #ffffff;
+  --tint-hi: #ffffff;
+  --tint-rim: color-mix(in oklab, var(--accent) 16%, transparent);
+  --tint-on: #ffffff9e;
+  --tint-on2: #ffffff;
+  --tint-on-pane: #ffffff9e;
+  --tint-on2-pane: #ffffff;
+  --tint-line: color-mix(in oklab, var(--accent) 14%, transparent);
+  --tint-shade: color-mix(in oklab, var(--accent) 28%, transparent);
+  --tint-drop: 0 14px 30px -18px var(--tint-shade);
+  --tint-go: color-mix(in oklab, var(--accent) 50%, #ffffff);
+  --tint-blur-pane: 13px;
+  --tint-blur-top: 13px;
+  --tint-filter-pane: blur(var(--tint-blur-pane)) saturate(1.8) contrast(0.5) brightness(1.333);
+  --tint-filter-top: blur(var(--tint-blur-top)) saturate(1.8) contrast(0.5) brightness(1.333);
+  --tint-card: linear-gradient(180deg, #ffffffa8, color-mix(in oklab, var(--surface) 44%, transparent)), linear-gradient(var(--tint-c1), var(--tint-c1));
+  --tint-pane: linear-gradient(180deg, #ffffffb3, color-mix(in oklab, var(--surface) 72%, transparent)), linear-gradient(var(--tint-c2), var(--tint-c2));
+  --tint-top: linear-gradient(180deg, #ffffffb8, color-mix(in oklab, var(--surface) 74%, transparent)), linear-gradient(var(--tint-c3), var(--tint-c3));
+  --tint-me: color-mix(in oklab, var(--tint-bubble) 88%, transparent);
+}
+:root[data-transparency="tinted"][data-theme="light"][data-custom] { --tint-bubble: var(--surface); }
+:root[data-transparency="tinted"][data-custom][data-own-glass] {
+  --tint-c1-pct: var(--glass-strength);
+  --tint-c2-pct: var(--see-strength);
+  --tint-c3-pct: var(--see-float);
+}
+/* Preview thumbnail and four-column Transparency selector (overrides appearance.css .ap-three). */
+.glass-mini[data-t="tinted"] em { background: linear-gradient(180deg, color-mix(in oklab, var(--elevated) 55%, transparent), color-mix(in oklab, var(--surface) 68%, transparent)); -webkit-backdrop-filter: blur(5px) saturate(1.8); backdrop-filter: blur(5px) saturate(1.8); }
+[data-theme="light"] .glass-mini[data-t="tinted"] em { background: linear-gradient(180deg, #ffffffb3, color-mix(in oklab, var(--surface) 72%, transparent)); }
+[data-ap="transparency"] .ap-three { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 22rem) { [data-ap="transparency"] .ap-three { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root[data-transparency="tinted"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) {
+    & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float, .nv-glass, .feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"], .msg-u, .code-said > div) {
+      --text-muted: color-mix(in oklab, var(--text) 94%, var(--tint-base));
+      --text-subtle: color-mix(in oklab, var(--text) 90%, var(--tint-base));
+      --danger: var(--danger-lift);
+      --warning: var(--warning-lift);
+      --success: var(--success-lift);
+    }
+    /* Panels: blur only here. */
+    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .composer) {
+      background: var(--tint-pane);
+      box-shadow: var(--tint-edge), var(--tint-drop);
+      -webkit-backdrop-filter: var(--tint-filter-pane);
+      backdrop-filter: var(--tint-filter-pane);
+    }
+    & :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
+      background: var(--tint-top);
+      box-shadow: var(--tint-edge), var(--tint-drop);
+      -webkit-backdrop-filter: var(--tint-filter-top);
+      backdrop-filter: var(--tint-filter-top);
+    }
+    & :is(.side-scroll .side-label, .side-archive) { background: transparent; -webkit-backdrop-filter: blur(var(--tint-blur-top)); backdrop-filter: blur(var(--tint-blur-top)); }
+    /* Cards: body + tint, never blurred. */
+    & :is(.feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"]) {
+      background: var(--tint-card);
+      box-shadow: var(--tint-edge), var(--tint-drop);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    & .list > * + * { border-color: var(--tint-line); }
+    /* His bubbles: tinted bubble over body, never blurred. */
+    & :is(.msg-u, .code-said > div) {
+      background: var(--tint-me);
+      box-shadow: var(--tint-edge), var(--tint-drop);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    /* Buttons: translucent glass chips, keeping approvals and open questions untouched below. */
+    & .btn:not(.ink, .ghost, .danger), & .chip-btn { background: var(--tint-on); box-shadow: var(--tint-edge); }
+    & :is(.chip-btn.on, .chip-btn[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-checked="true"]) { background: var(--tint-on2); box-shadow: var(--tint-edge); }
+    & .btn.ink { background: var(--tint-btn-main); color: var(--text); box-shadow: var(--tint-edge); }
+    & .composer .chip-btn { background: var(--tint-on-pane); }
+    & .composer :is(.chip-btn.on, .chip-btn[aria-pressed="true"]) { background: var(--tint-on2-pane); }
+    & .composer :is(p, textarea::placeholder) { color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); }
+    & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
+    & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; }
+    & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+    & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--tint-blur-top)); backdrop-filter: blur(var(--tint-blur-top)); }
+    & .top .back-btn { color: var(--text); }
+    & .top::after { background: none; }
+    & :is(.nv-approval, .nv-question) .btn:not(.ink, .ghost, .danger) { background: var(--field); box-shadow: none; }
+    & :is(.nv-approval, .nv-question) .btn.ink { background: var(--text); color: var(--bg); box-shadow: none; }
+  }
+}
+/* Solid guards for Tinted: clear background-image gradients as well as background-color and blur. */
+:root:root:root:root:root .nv-float:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]),
+:root:root:root:root:root .nv-float:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { background-color: var(--see); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root:root:root:root:root .nv-glass:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) { background-color: var(--glass-base); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+@media (prefers-reduced-transparency: reduce) {
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: var(--see); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"] .nv-glass { background-color: var(--glass-base); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"]) { background-color: var(--surface); background-image: none; box-shadow: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.msg-u, .code-said > div) { background-color: var(--tint-bubble); background-image: none; box-shadow: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.btn, .chip-btn) { background-color: var(--field); background-image: none; box-shadow: none; }
+}
+@media (forced-colors: active) {
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float, .nv-glass, .feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"], .msg-u, .code-said > div, .btn, .chip-btn) { background-color: Canvas; background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+}
 
 /* A page runs on beneath its head, and on a phone beneath the bottom bar and the message box: the scroller is as tall as the screen and keeps what they cover free inside
    itself, so everything stands where it stood. With an approval on the page it doesn't: what has to be read before Allow is never under anything (use-seen.ts). */
@@ -2660,4 +2796,188 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   details > summary { flex-wrap: wrap }
   [data-engine-unified] > header > .flex-1 { flex-basis: 100% }
   [data-slot="button"]:not([aria-label]) { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal }
+}
+
+/* Next front end (html[data-front="next"]): Tinted glass and Subtle glow are the defaults. Without data-front="next", nothing here applies.
+   Glow is drawn once behind the picture (.nx-glow) with fine noise to prevent banding on OLED; none on light themes, and black stays #000000 away from it. */
+html[data-front="next"] {
+  --nx-radius-card: 20px;
+  --nx-radius-code: 16px;
+  --nx-radius-chip: 14px;
+  --nx-radius-seg: 11px;
+  --nx-radius-bubble: 20px 20px 6px 20px;
+  --nx-radius-pane: 24px;
+  --nx-radius-box-chip: 17px;
+  --nx-radius-bar-item: 20px;
+  --nx-radius-top: 26px;
+  --nx-base: color-mix(in oklab, var(--surface) 46%, #000000);
+  --nx-bubble: var(--bubble);
+  --nx-c1: color-mix(in oklab, var(--nx-base) 78%, transparent);
+  --nx-c2: color-mix(in oklab, var(--nx-base) 68%, transparent);
+  --nx-c3: color-mix(in oklab, var(--nx-base) 82%, transparent);
+  --nx-hi: color-mix(in oklab, #ffffff 30%, transparent);
+  --nx-rim: color-mix(in oklab, color-mix(in oklab, var(--accent) 45%, #ffffff) 13%, transparent);
+  --nx-on: color-mix(in oklab, #ffffff 10%, transparent);
+  --nx-on2: color-mix(in oklab, #ffffff 16%, transparent);
+  --nx-on-pane: color-mix(in oklab, #ffffff 4.5%, transparent);
+  --nx-on2-pane: color-mix(in oklab, #ffffff 12%, transparent);
+  --nx-line: color-mix(in oklab, #ffffff 11%, transparent);
+  --nx-shade: #000000bf;
+  --nx-veil: #000000;
+  --nx-veil-on: 0.42;
+  --nx-edge: inset 0 1px 0 var(--nx-hi), inset 0 0 0 1px var(--nx-rim);
+  --nx-drop: 0 0 var(--nx-glow-r1) var(--nx-glow-halo), 0 16px 30px -18px #000000;
+  --nx-drop-menu: 0 30px 80px -10px var(--nx-shade);
+  --nx-drop-tray: 0 -10px 60px -10px var(--nx-shade);
+  --nx-focus-ring: inset 0 0 0 1px color-mix(in oklab, var(--accent) 60%, transparent);
+  --nx-go: color-mix(in oklab, var(--accent) 46%, #000000);
+  --nx-card: linear-gradient(180deg, color-mix(in oklab, var(--nx-bubble) 26%, transparent), color-mix(in oklab, var(--surface) 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in oklab, var(--elevated) 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in oklab, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in oklab, var(--accent) 15%, transparent), transparent), linear-gradient(color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 62%, var(--nx-base)) 84%, transparent), color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 62%, var(--nx-base)) 84%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-btn-main: linear-gradient(180deg, color-mix(in oklab, var(--nx-go) 62%, transparent), color-mix(in oklab, var(--nx-go) 46%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-state-colour: var(--warning);
+  --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--nx-state-colour) 20%, transparent), transparent 78%);
+  --nx-placeholder: color-mix(in oklab, var(--text) 90%, var(--text-muted));
+  /* Subtle glow is the default in the next face on dark themes. */
+  --nx-glow-peak: 11.5%;
+  --nx-glow-mid: 6%;
+  --nx-glow-far: 1.6%;
+  --nx-glow-halo: color-mix(in oklab, var(--accent) 15%, transparent);
+  --nx-glow-ink: color-mix(in oklab, var(--accent) 30%, transparent);
+  --nx-glow-r1: 44px;
+  --nx-glow-r2: 22px;
+  --nx-text-glow: 0 0 var(--nx-glow-r2) var(--nx-glow-ink);
+  --nx-btn-glow: 0 0 var(--nx-glow-r2) var(--nx-glow-halo);
+  --nx-mark-glow-needs: 0 0 12px 1px color-mix(in oklab, var(--warning) 60%, transparent);
+  --nx-mark-glow-ready: 0 0 12px 1px color-mix(in oklab, var(--success) 60%, transparent);
+  --nx-glow-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
+  --nx-filter-pane: blur(9px) saturate(2.4) brightness(2);
+  --nx-filter-top: blur(26px) saturate(2.2) brightness(1.4);
+}
+html[data-front="next"][data-custom] { --nx-bubble: var(--elevated); }
+html[data-front="next"][data-theme="dark"][data-oled] { --nx-base: #000000; }
+html[data-front="next"][data-glow="more"] {
+  --nx-glow-peak: 20%;
+  --nx-glow-mid: 10.4%;
+  --nx-glow-far: 2.8%;
+  --nx-glow-halo: color-mix(in oklab, var(--accent) 28%, transparent);
+  --nx-glow-ink: color-mix(in oklab, var(--accent) 55%, transparent);
+  --nx-glow-r1: 56px;
+  --nx-glow-r2: 28px;
+}
+html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) {
+  --nx-glow-peak: 0%;
+  --nx-glow-mid: 0%;
+  --nx-glow-far: 0%;
+  --nx-glow-halo: transparent;
+  --nx-glow-ink: transparent;
+  --nx-glow-r1: 0px;
+  --nx-glow-r2: 0px;
+  --nx-text-glow: none;
+  --nx-btn-glow: none;
+  --nx-mark-glow-needs: none;
+  --nx-mark-glow-ready: none;
+}
+html[data-front="next"][data-theme="light"] {
+  --nx-base: #ffffff;
+  --nx-hi: #ffffff;
+  --nx-rim: color-mix(in oklab, var(--accent) 16%, transparent);
+  --nx-on: #ffffff9e;
+  --nx-on2: #ffffff;
+  --nx-on-pane: #ffffff9e;
+  --nx-on2-pane: #ffffff;
+  --nx-line: color-mix(in oklab, var(--accent) 14%, transparent);
+  --nx-shade: color-mix(in oklab, var(--accent) 28%, transparent);
+  --nx-veil-on: 0.2;
+  --nx-drop: 0 14px 30px -18px var(--nx-shade);
+  --nx-go: color-mix(in oklab, var(--accent) 50%, #ffffff);
+  --nx-card: linear-gradient(180deg, #ffffffa8, color-mix(in oklab, var(--surface) 44%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, #ffffffb3, color-mix(in oklab, var(--surface) 72%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, #ffffffb8, color-mix(in oklab, var(--surface) 74%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: color-mix(in oklab, var(--nx-bubble) 88%, transparent);
+  --nx-filter-pane: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
+  --nx-filter-top: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
+}
+html[data-front="next"][data-theme="light"][data-custom] { --nx-bubble: var(--surface); }
+html[data-front="next"][data-custom][data-own-glass] {
+  --nx-c1: color-mix(in oklab, var(--nx-base) var(--glass-strength), transparent);
+  --nx-c2: color-mix(in oklab, var(--nx-base) var(--see-strength), transparent);
+  --nx-c3: color-mix(in oklab, var(--nx-base) var(--see-float), transparent);
+}
+/* Readability lift on all next surfaces. */
+html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray) {
+  --text-muted: color-mix(in oklab, var(--text) 94%, var(--nx-base));
+  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--nx-base));
+  --danger: var(--danger-lift);
+  --warning: var(--warning-lift);
+  --success: var(--success-lift);
+}
+/* Fixed glow canvas/layer behind the picture, drawn once with fine noise; hidden on light themes and when off. */
+html[data-front="next"] .nx-glow {
+  position: fixed;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: min(62dvh, 520px);
+  pointer-events: none;
+  background-image:
+    var(--nx-glow-noise),
+    radial-gradient(ellipse 68% 72% at 50% 24%, color-mix(in oklab, var(--accent) var(--nx-glow-peak), transparent) 0%, color-mix(in oklab, var(--accent) var(--nx-glow-mid), transparent) 38%, color-mix(in oklab, var(--accent) var(--nx-glow-far), transparent) 68%, transparent 100%);
+}
+html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) .nx-glow { display: none; }
+/* Positioning and stacking for menu and tray live here so next/look.css stays clean of fixed and z-index. */
+html[data-front="next"] .nx-menu { position: fixed; z-index: var(--z-overlay); inset: 0; }
+html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); inset: auto 10px max(10px, env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 900px) {
+  html[data-front="next"] .nx-tray { inset: auto 10px 10px auto; width: 420px; }
+}
+/* Blur only on panels and menus (never on cards, bubbles or buttons). */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
+    & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
+    & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+  }
+}
+/* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */
+html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) {
+  --nx-card: var(--surface);
+  --nx-pane: var(--elevated);
+  --nx-top: var(--elevated);
+  --nx-me: var(--nx-bubble);
+  --nx-btn-main: var(--surface);
+  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) {
+  background: var(--elevated);
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-front="next"] {
+    --nx-card: var(--surface);
+    --nx-pane: var(--elevated);
+    --nx-top: var(--elevated);
+    --nx-me: var(--nx-bubble);
+    --nx-btn-main: var(--surface);
+    --nx-glow-peak: 0%;
+    --nx-text-glow: none;
+    --nx-btn-glow: none;
+    --nx-mark-glow-needs: none;
+    --nx-mark-glow-ready: none;
+  }
+  html[data-front="next"] .nx-glow { display: none; }
+  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
+  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  html[data-front="next"] .nx-glow { display: none; }
+  html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
+  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip) {
+    background-color: Canvas;
+    background-image: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
 }
