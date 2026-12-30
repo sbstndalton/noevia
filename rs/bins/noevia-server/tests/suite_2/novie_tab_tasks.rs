@@ -1177,6 +1177,30 @@ async fn what_the_door_says_late_of_a_stop_is_not_about_his_next_message() {
     assert_eq!(sent(&door, "stop").len(), 2);
 }
 
+/// She reached her step limit, and her last line says "not now": that puts nothing off, and it isn't lost either, also when
+/// the answer is read from her talk again.
+#[tokio::test]
+async fn a_not_now_that_puts_nothing_off_stays_a_part_of_her_answer() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"says": [{"text": "TASK-NOT-NOW: LINEword later."}]}));
+    let task = him.add("#fail-limit Check the roof").await;
+    let now = him.until(&task, "ready").await;
+    assert_eq!((&now["why"], &now["put_off"]), (&json!("limit"), &Value::Null));
+    let result = json!("TASK-NOT-NOW: LINEword later.");
+    assert_eq!(now["result"], result);
+    let _app = app.again(data.path(), &door, &mut him);
+    let mut again = Value::Null;
+    for _ in 0..100 {
+        him.get("/status").await;
+        again = him.task(&task).await;
+        if !again["result"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((&again["result"], &again["state"]), (&result, &json!("ready")));
+}
+
 /// Without that first word nothing was taken: he hears that it didn't get through, and nothing says that it stops.
 #[tokio::test]
 async fn a_stop_the_door_has_not_taken_leaves_the_task_as_it_was() {

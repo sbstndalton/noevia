@@ -396,7 +396,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (run.read.length) answer = `Thanks, that helped: ${run.read.join(' ')}`;
     if (has('foreign')) answer = FOREIGN;
     if (has('slow')) answer = Array.from({ length: 400 }, (_, i) => `word${i + 1}`).join(' ');
-    if (has('fail')) { answer = 'I was about to say'; result = 'failed'; code = (/#fail-([a-z_]+)/.exec(his) || [])[1] || 'failed'; if (/#fail-\S+ #quiet/.test(his)) answer = ''; }
+    if (has('fail')) { answer = told ? told.text : 'I was about to say'; result = 'failed'; code = (/#fail-([a-z_]+)/.exec(his) || [])[1] || 'failed'; if (/#fail-\S+ #quiet/.test(his)) answer = ''; }
     if (has('command') || has('long') || has('unreadable')) {
       await words('I want to clear out a folder. ');
       const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);

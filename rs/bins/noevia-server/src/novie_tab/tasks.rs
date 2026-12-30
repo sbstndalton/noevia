@@ -1312,11 +1312,11 @@ impl Drop for Followed {
     }
 }
 
-/// Like [`read`], except an unresolved Allow card open when her reply arrives keeps a `TASK-NOT-NOW:` line intact
-/// as part of her plain answer instead of hiding it or dropping her words.
-fn reply_said(text: &str, cut: bool, his: &[String], open_card: bool) -> Said {
+/// Like [`read`]. `stays`: this answer puts nothing off (a command was still open when it came, or she had reached her step
+/// limit). Then her `TASK-NOT-NOW:` line is a part of what she said, and nothing of it is left out.
+fn reply_said(text: &str, cut: bool, his: &[String], stays: bool) -> Said {
     let said = read(text, cut, his);
-    if open_card && said.put_off.is_some() {
+    if stays && said.put_off.is_some() {
         Said {
             text: text.trim().to_owned(),
             question: None,
@@ -1425,7 +1425,8 @@ async fn follow(
             } => {
                 let open_card = tasks.live(id, |l| l.card.take().is_some());
                 diary |= said != Some(false);
-                let said = reply_said(&text, cut, &tasks.his(id).await, open_card);
+                let stays = open_card || code == Some(Why::Limit);
+                let said = reply_said(&text, cut, &tasks.his(id).await, stays);
                 let now = helped(helpers, ended(&result, code, said, cut, diary));
                 if now.state == "stopped" && now.why.is_some() {
                     tasks.live(id, |l| l.helps = Some(Instant::now()));
@@ -1633,7 +1634,9 @@ async fn remember(
         Err(Refusal::Odd) => (None, Vec::new()),
         read => read?,
     };
-    let said = hers.map(|(text, cut)| (read(&text, cut, &his), cut));
+    // What isn't put off keeps that line of hers as a part of the answer, also when it is read again.
+    let stays = t.state != "put_off";
+    let said = hers.map(|(text, cut)| (reply_said(&text, cut, &his, stays), cut));
     tasks.live(&t.id, |l| {
         l.looked = Some(t.n);
         // What was heard since is newer.
@@ -1738,7 +1741,7 @@ async fn settle(
                 Became::Answered => (Ending::Completed, None),
                 _ => (Ending::Failed, code),
             };
-            let said = read(&text, cut, &his);
+            let said = reply_said(&text, cut, &his, code == Some(Why::Limit));
             helped(helpers, ended(&how, code, said, cut, touched))
         }
         // After these she may still finish: then it becomes an answer by itself.
