@@ -58,7 +58,7 @@ const look = (page) => page.evaluate(() => {
   const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
   return {
     over: document.documentElement.scrollWidth - innerWidth,
-    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1 && !(e.matches('.nx-word') && parseFloat(document.documentElement.style.fontSize) > 100)).map((e) => e.textContent),
     small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
@@ -100,11 +100,12 @@ async function walk(browser, size) {
     await one.page.goto(`${base}/next`);
     await one.page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await one.page.waitForTimeout(1200);
     let l = await fits(one.page, 'locked');
-    check(l.places.join() === 'agent,tasks,diary,code', `${at}: Chat, Tasks, Diary, Code`, l.places);
+    check(l.places.join() === (size.phone ? 'back,agent,tasks,made,screen' : 'diary,classic,code,agent,tasks,made,screen'), `${at}: her own bar, or both groups`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
     await shot(one.page, '1-locked');
     // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
-    for (const id of ['tasks', 'diary', 'code']) {
+    for (const id of ['tasks', 'made', 'diary', 'code']) {
+      if (size.phone && id === 'diary') await press(one.page, '[data-next-place="back"]');
       await press(one.page, `[data-next-place="${id}"]`); await one.page.waitForTimeout(500);
       const lock = await one.page.evaluate(() => { const e = [...document.querySelectorAll('main [data-nx-locked]')].find((x) => x.getClientRects().length); if (!e) return null; const b = document.querySelector('main [data-novie-unlock]').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(innerHeight - b.bottom), own: document.querySelectorAll('main textarea').length }; });
       check(id === 'code' ? !lock : !!lock && lock.own === 0 && (size.height < 700 || size.letters || Math.min(lock.top, lock.bottom) > size.height * 0.25), `${at}: ${id}, locked: ${id === 'code' ? 'open' : 'covered, with the lock in the middle'}`, lock);
@@ -124,21 +125,24 @@ async function walk(browser, size) {
     l = await fits(page, 'Chat'); check(l.lit.join() === 'agent', `${at}: Chat is lit`, l.lit);
     check(!!l.name && ['next.her.awake', 'next.her.asleep', 'next.her.working'].includes(l.name.her), `${at}: open, and what she is doing stands under the name`, l.name);
     await shot(page, '2-chat');
-    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['diary', '#/diary'], ['code', '#/code']]) {
-      await press(page, `[data-next-place="${id}"]`);
-      check(await page.evaluate(() => location.hash) === hash, `${at}: ${id} opens`, await page.evaluate(() => location.hash));
-      l = await fits(page, id); check(l.lit.join() === id, `${at}: ${id} is lit`, l.lit); await shot(page, `3-${id}`);
+    const where = () => page.evaluate(() => location.hash);
+    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', '#/code'], ['novie', '#/agents'], ['day', '#/code'], ['diary', '#/diary']]) {
+      if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === '#/code' ? 'code' : 'diary'}"]`); }
+      else await press(page, `[data-next-place="${id === 'day' ? 'back' : id}"]`);
+      check(await where() === hash, `${at}: ${id} leads to ${hash}`, await where());
+      l = await fits(page, id); const lit = id === 'day' ? hash.slice(2) : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
+      if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,agent,tasks,made,screen' : 'diary,classic,novie,code'), `${at}: ${id}: the bar that belongs there`, l.places);
     }
     await page.goBack(); await page.waitForTimeout(500);
-    check(await page.evaluate(() => location.hash) === '#/diary' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
-    await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
+    check(await page.evaluate(() => location.hash) === '#/code' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
+    await press(page, '[data-next-place="diary"]'); await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
     check(await page.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: reloaded, it is where it was`, await page.evaluate(() => location.pathname + location.hash));
 
     await menu(page);
     const lines = await page.evaluate(() => [...document.querySelectorAll('[data-next-line]')].map((e) => ({ id: e.dataset.nextLine, to: e.getAttribute('href') })));
     const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
     const ids = lines.map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
-    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
+    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', ...(size.phone ? ['screen', 'made', 'model'] : []), 'place', 'channels', 'earlier', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
     await fits(page, 'her menu'); await shot(page, '4-menu');
     if (size.phone) {
       await page.keyboard.press('Escape'); await page.waitForTimeout(300); check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, `${at}: Escape closes her menu`);

@@ -59,5 +59,7 @@ html[data-front="next"]:root .nt .nt-docked .nt-foot [data-novie-allow] { backgr
 /* Where everything scrolls together, "Deny" stays over what he reads: it has a ground nobody sees through, and so has the strip around it. And in the smallest room nothing is wasted. */
 html[data-front="next"]:root .nt .nt-docked[data-room="low"] .nt-foot [data-novie-deny] { background: var(--elevated); box-shadow: 0 0 0 var(--sp-2) var(--surface) }
 html[data-front="next"]:root .nt .nt-docked.nv-approval[data-room="compact"] { padding-block: 8px 0 }
+/* A question that ends by itself moves nothing under his finger: the row under the box goes with her answer, and its room stays until the question goes too. */
+html[data-front="next"] .nt-foot-run > .nt-docked[data-ended] + .nt-box.nx-box:not(:has(> .nxc-tools)) { padding-bottom: 57px }
 /* High contrast keeps the edge of an approval (tokens.css). */
 @media (forced-colors: active) { html[data-front="next"]:root .nt .nt-docked.nv-approval { border: 1px solid CanvasText; border-left-width: 4px } }

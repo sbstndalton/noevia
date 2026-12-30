@@ -66,23 +66,25 @@ test('the mark is read when it is asked for, and only this one counts', async ()
   });
 });
 
-test('Chat, Tasks, Diary, Code: always these, in this order, on a phone in the bar and on a wide screen at the side; without Novie no Tasks', () => {
-  const WHO = { novie: true, novieKnown: true, agents: true, agentsKnown: true, agentsFailed: false, code: true, diary: true, screen: false, tasks: false, count: 3, last: 'novie' };
+test('two bars: every day Diary, Chat, Novie, Code; at one of her places Back, Chat, Tasks, Made, Screen; the address alone says which', () => {
+  const WHO = { novie: true, novieKnown: true, agents: true, agentsKnown: true, agentsFailed: false, code: true, diary: true, screen: true, tasks: false, count: 3, last: 'novie' };
   const AT = { wide: false, page: 'agents', sub: [], app: null, routed: 'agent', intent: null, locked: false, closed: false };
   const see = (who, at) => navigation('next', { ...WHO, ...who }, { ...AT, ...at });
-  const ids = (l) => l.map((x) => x.id), lit = (n) => [...(n.bar ?? n.menu.first)].filter((x) => x.lit).map((x) => x.id);
-  for (const wide of [false, true]) {
-    const of = (n) => (wide ? n.menu.first : n.bar);
-    assert.deepEqual(ids(of(see({}, { wide }))), ['agent', 'tasks', 'diary', 'code']);
-    assert.deepEqual(ids(of(see({ novie: false }, { wide, page: 'chat' }))), ['classic', 'diary', 'code']);
-    assert.deepEqual(ids(of(see({ code: false, diary: false }, { wide }))), ['agent', 'tasks']);
-    for (const [at, is] of [[{}, ['agent']], [{ sub: ['our-tasks', 't1'] }, ['tasks']], [{ page: 'diary' }, ['diary']], [{ page: 'code', sub: ['x'] }, ['code']], [{ sub: ['more', 'made'] }, []], [{ page: 'settings' }, []], [{ page: null, app: 'novie-computer' }, []], [{ page: 'chat' }, []]]) {
-      const n = see({}, { wide, ...at });
-      assert.deepEqual(lit(n), is, JSON.stringify(at)); assert.equal(n.menu.on, true); assert.equal(n.round, null); assert.deepEqual(n.header, { menu: !wide, end: null, back: 'agent' });
-    }
-    assert.equal(of(see({}, { wide })).find((x) => x.id === 'tasks').count, 3);
-    assert.equal(of(see({}, { wide, locked: true })).find((x) => x.id === 'tasks').count, undefined, 'locked: nobody knows, so no number');
+  const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'code'], HERS = ['back', 'agent', 'tasks', 'made', 'screen'];
+  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
+    [{ sub: ['more', 'search'] }, DAY, null], [{ sub: ['more', 'earlier'] }, DAY, null], [{ sub: ['more', 'opens'] }, DAY, null], [{ sub: ['more', 'channels'] }, DAY, null],
+    [{}, HERS, 'agent'], [{ sub: ['channels', 'ops'] }, HERS, 'agent'], [{ sub: ['our-tasks'] }, HERS, 'tasks'], [{ sub: ['our-tasks', 't1'] }, HERS, 'tasks'], [{ sub: ['more', 'made'] }, HERS, 'made'], [{ page: null, app: 'novie-computer' }, HERS, 'screen'], [{ page: null, app: 'novies-place' }, HERS, null]]) {
+    const n = see({}, at);
+    assert.deepEqual([ids(n.bar), n.bar.find((x) => x.lit)?.id ?? null, n.hers], [bar, lit, bar === HERS], JSON.stringify(at));
+    assert.equal(n.round, null); assert.equal(n.menu.on, true); assert.deepEqual(n.header, { menu: true, end: null, back: 'agent' });
+    // The number of what needs him stands at her sign, and in her own bar at the tasks; locked nobody knows it.
+    assert.deepEqual(n.bar.filter((x) => x.count).map((x) => [x.id, x.count]), [[bar === HERS ? 'tasks' : 'novie', 3]]); assert.equal(see({}, { ...at, locked: true }).bar.some((x) => x.count), false);
+    // A wide screen has both as two groups, on every page.
+    const w = see({}, { ...at, wide: true }); assert.equal(w.bar, null); assert.deepEqual([ids(w.menu.first), ids(w.menu.second)], [['diary', 'classic', 'code'], ['agent', 'tasks', 'made', 'screen']]); assert.equal([...w.menu.first, ...w.menu.second].filter((x) => x.lit).length, lit ? 1 : 0); assert.equal(w.header.menu, false);
   }
+  assert.deepEqual(ids(see({ novie: false }, { page: 'chat' }).bar), ['diary', 'classic', 'code'], 'without her there is no way to her');
+  assert.deepEqual(ids(see({ novie: false }, { page: 'chat', wide: true }).menu.second), []);
+  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie']); assert.deepEqual(ids(see({ screen: false }, {}).bar), ['back', 'agent', 'tasks', 'made']);
   const unknown = see({ novie: false, novieKnown: false }, {});
   assert.deepEqual([unknown.bar, unknown.menu.on], [[], true], 'the place is kept, and the menu has the way to Settings');
 });
@@ -91,7 +93,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
   for (const phone of [true, false]) {
     await app({ phone }, async (d) => {
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), ['agent', 'tasks', 'diary', 'code']);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'agent', 'tasks', 'made', 'screen'] : ['diary', 'classic', 'code', 'agent', 'tasks', 'made', 'screen']);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
@@ -101,7 +103,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
       assert.deepEqual(lines.slice(0, 1), ['search']);
       const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
       assert.deepEqual(lines, order.filter((x) => lines.includes(x)), 'the owner\'s order');
-      for (const must of ['made', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
+      for (const must of ['channels', 'earlier', ...(phone ? ['screen', 'made', 'model'] : []), 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
       assert.equal(d.q('[data-next-line="today"]').getAttribute('href'), '/');
     });
@@ -232,7 +234,7 @@ test('locked, the four pages show the lock and nothing of theirs; Code, Settings
     await d.settle(500);
     assert.equal(d.qa('.run > [data-nx-locked]').length, 1, hash);
     assert.equal(d.qa('main textarea, main iframe, main canvas').length, 0, `${hash}: nothing of the page`);
-    assert.equal(d.qa('[data-next-bar] [data-next-place]').length, 4);
+    assert.equal(d.qa('[data-next-bar] [data-next-place]').length, hash === '#/diary' ? 4 : 5);
   });
   for (const hash of ['#/code', '#/settings', '#/agents/more/earlier']) await app({ hash, open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-nx-locked], [data-next-checking]').length, 0, hash); });
   await app({ next: false, hash: '#/diary', open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-checking], [data-nx-locked]').length, 0, 'today\'s Diary has no cover'); });
@@ -246,7 +248,8 @@ test('open again, the page is there again; locked while he is on it, it is gone 
     const door = doorStandIn('open', novieTabOf('u1')), E = d.React.createElement, load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name];
     const Home = await load('shell/novie-home.ts', 'NovieHomeContext'), Shell = await load('shell/shell-context.tsx', 'ShellContext'), Cover = await load('next/Cover.tsx', 'Cover');
     const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openSettings() {}, layout: {}, setLayout() {}, one: { end: null, back: 'agent', onEnd() {} } };
-    await d.mount(E(Home.Provider, { value: { on: true, known: true } }, E(Shell.Provider, { value: shell }, E(Cover, { title: 'Tasks', tab: door.tab }, E('p', { id: 'inside' }, 'Made-up words')))));
+    const Tasks = await load('data/active-tasks.tsx', 'ActiveTasksProvider');
+    await d.mount(E(Tasks, null, E(Home.Provider, { value: { on: true, known: true } }, E(Shell.Provider, { value: shell }, E(Cover, { title: 'Tasks', tab: door.tab }, E('p', { id: 'inside' }, 'Made-up words'))))));
     const there = () => [d.qa('#inside').length, d.q('[data-nx-locked]') ? 'locked' : d.q('[data-next-checking]') ? 'checking' : null];
     const to = (at) => d.act(async () => door.to(at));
     assert.deepEqual(there(), [1, null]);
@@ -266,4 +269,42 @@ test('an address her menu has no page for leads to the talk, and leaves no step 
   });
   const files = ['src/v2/next/HerMenu.tsx', 'src/v2/next/menu/index.tsx', 'src/v2/next/menu/pages.ts', 'src/v2/i18n/next/en-GB.ts'];
   for (const f of files) assert.doesNotMatch(read(...f.split('/')), /dream/i, `${f}: no word of what isn't there`);
+});
+
+test('Back leads to the everyday page he came from, and so does the phone\'s own; her places are one step; a task is one of its own; after a reload as before', async () => {
+  const at = (d) => d.w.location.hash, press = async (d, id) => { await d.click(d.q(`[data-next-bar] [data-next-place="${id}"]`)); await d.settle(150); };
+  const has = (d) => names(d, '[data-next-bar]', 'place')[0] === 'back';
+  for (const how of ['bar', 'phone']) for (const from of ['#/code', '#/diary', '#/chat']) await app({ hash: from }, async (d) => {
+    const back = async () => { if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); } };
+    assert.equal(has(d), false);
+    await press(d, 'novie'); assert.deepEqual([at(d), has(d)], ['#/agents', true]);
+    await press(d, 'tasks'); await press(d, 'made'); await press(d, 'agent'); await press(d, 'tasks'); assert.equal(at(d), '#/agents/our-tasks');
+    await back(); assert.deepEqual([at(d), has(d)], [from, false], `${how}: from ${from}`);
+    // Into a task: the phone's own back is the list first, the bar's leads out at once.
+    await press(d, 'novie'); await press(d, 'tasks'); d.w.location.hash = '#/agents/our-tasks/t1'; await d.settle(150);
+    if (how === 'phone') { await back(); assert.equal(at(d), '#/agents/our-tasks'); } await back(); assert.equal(at(d), from, `${how}: out of a task`);
+    // Out of a task to another of her places: the task doesn't stay behind him.
+    await press(d, 'novie'); await press(d, 'tasks'); d.w.location.hash = '#/agents/our-tasks/t1'; await d.settle(150); await press(d, 'made'); await d.settle(150); assert.equal(at(d), '#/agents/more/made'); await back(); assert.equal(at(d), from);
+  });
+  // Straight to her, by a link or a notice: never to nothing.
+  for (const how of ['bar', 'phone']) for (const hash of ['#/agents', '#/agents/our-tasks/t1', '#/workspace/novie-computer']) await app({ hash }, async (d) => {
+    assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); }
+    assert.deepEqual([at(d), has(d)], ['#/diary', false], `${how}: ${hash}`);
+  });
+  // The mark stands in the step itself, so a reload (the watching begins anew) changes nothing.
+  await app({ hash: '#/code' }, async (d) => {
+    await press(d, 'novie'); await press(d, 'tasks'); const { watchSteps } = await d.ssr('/src/v2/next/steps.ts'), steps = d.w.history.length; watchSteps('#/diary', d.w)(); assert.equal(d.w.history.length, steps);
+    await press(d, 'back'); assert.equal(at(d), '#/code');
+  });
+});
+
+test('the bar changes in its place, hers in from the right and his back from the left; the focus stays on something that is there', async () => {
+  await app({ hash: '#/diary' }, async (d) => {
+    const bar = () => d.q('[data-next-bar]'), focus = () => d.w.document.activeElement?.dataset?.nextPlace ?? null, go = async (id) => { const b = d.q(`[data-next-place="${id}"]`); await d.act(async () => b.focus()); await d.click(b); await d.settle(200); };
+    assert.equal(bar().dataset.swap, undefined, 'nothing moves at the first look'); const same = bar();
+    await go('novie'); assert.deepEqual([bar() === same, bar().dataset.swap, bar().getAttribute('aria-label'), focus()], [true, 'in', 'Novie', 'agent']);
+    await go('tasks'); assert.deepEqual([bar().dataset.swap, focus()], ['in', 'tasks']); assert.equal(bar().style.getPropertyValue('--at'), '1'); assert.equal(bar().style.getPropertyValue('--n'), '4');
+    await go('back'); assert.deepEqual([bar() === same, bar().dataset.swap, bar().getAttribute('aria-label'), focus()], [true, 'out', 'Noevia', 'novie']);
+  });
+  const css = read('src', 'v2', 'next', 'frame.css'), moves = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)')); assert.match(moves, /data-swap="in"/); assert.equal(css.match(/data-swap=/g).length, 2, 'only there, so nothing travels with reduced motion');
 });

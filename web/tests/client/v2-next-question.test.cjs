@@ -78,7 +78,8 @@ async function page(d, m) {
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
   const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
   const tab = new NovieTab('u1', m.deps);
-  await d.mount(d.React.createElement(NovieChat, { tab }));
+  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'); // the header of the new front end counts what waits
+  await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(NovieChat, { tab })));
   await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab !== 'checking', { what: 'an answer' });
   const ends = () => seen.filter((o) => o.el?.hasAttribute('data-novie-end'));
   return { tab, ends };

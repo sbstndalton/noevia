@@ -13,6 +13,7 @@ html[data-front="next"] .nt[data-asks] > .nt-scroll > .nt-col { padding-bottom: 
 html[data-front="next"] .nt .msg-u { width: fit-content; max-width: 82%; padding: 10px 14px; border: 0; border-radius: var(--nx-radius-bubble); font-size: 1rem; line-height: 1.45 }
 html[data-front="next"] .nt-msg > .msg-u { max-width: 82% }
 html[data-front="next"] .nt-her { gap: 14px; text-shadow: var(--nx-text-glow) }
+html[data-front="next"] .nt-her [data-novie-words] { line-height: 1.45 }
 html[data-front="next"] .nt-day, html[data-front="next"] .nt-under { color: var(--text-muted); font-size: 0.875rem }
 html[data-front="next"] .nt-under { margin-top: -8px }
 /* Round means a dot of the picture, so nothing round stands in a row: what she is doing is said in words. */
@@ -36,14 +37,18 @@ html[data-front="next"] .nxc-went img { max-height: 96px; border-radius: var(--r
 html[data-front="next"] .nt-foot-run > .nt-box.nx-box { width: calc(100% - 20px); max-width: 700px; margin: 0 auto; padding: 7px }
 @media (min-width: 900px) { html[data-front="next"] .nt-foot-run > .nt-box.nx-box { margin-bottom: 14px } }
 /* #say */
-html[data-front="next"] .nx-box .composer { align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0 }
+/* Where there is no room for a few words beside the buttons (German on a small phone), the buttons stand below them. */
+html[data-front="next"] .nx-box .composer { flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0 }
+html[data-front="next"] .nx-box .composer:not([data-tall]) > textarea { flex: 1 1 8.5rem; min-width: 8.5rem }
 html[data-front="next"] .nx-box .composer > textarea { padding: 10px; line-height: 1.5 }
-html[data-front="next"] .nx-box .composer > textarea::placeholder { color: var(--nx-placeholder); opacity: 1 }
+html[data-front="next"] .nx-box .composer > textarea::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap }
+html[data-front="next"] .nx-box .composer > .comp-row { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto }
+html[data-front="next"] .nx-box .nx-chip-main { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
+html[data-front="next"] .nx-box .nx-chip-quiet { background: none; box-shadow: none }
 html[data-front="next"] .nx-box .nt-plus { display: grid; flex: none; place-content: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; color: var(--nx-placeholder); font-size: 1.5rem; font-weight: 400; line-height: 1 }
-html[data-front="next"] .nx-box .comp-row .nxc-end { flex: 1; flex-wrap: nowrap; justify-content: flex-end; gap: 6px }
+html[data-front="next"] .nx-box .comp-row .nxc-end { flex: 1; flex-wrap: wrap; justify-content: flex-end; gap: 6px }
 html[data-front="next"] .nx-box .nxc-end .nx-chip { min-width: 44px; padding: 0 12px }
 html[data-front="next"] .nxc-told { color: var(--text-muted); font-size: 0.875rem }
-html[data-front="next"] .nx-box .nxc-end:has(> .nxc-told) { flex-wrap: wrap }
 html[data-front="next"] .nx-box .nxc-end > .nxc-told { flex: 1 1 100%; text-align: end }
 /* #files */
 html[data-front="next"] .nx-box .nt-files { display: flex; flex-flow: row wrap; gap: 6px; padding: 6px 6px 2px }

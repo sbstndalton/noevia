@@ -32,7 +32,8 @@ async function chat(d, { next = true, runs = [], waiting = [], steer = true, tas
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), tab = new NovieTab('u1', deps);
   const added = [], did = [];
   if (tasks) { const was = tab.tasks.snapshot(); tab.tasks.snapshot = () => tab.tasks.fake ?? (tab.tasks.fake = { ...was, on: true }); tab.tasks.add = (text) => { added.push(text); }; }
-  await d.mount(d.React.createElement(NovieChat, { tab })); await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab === at, { what: 'the talk' });
+  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'); // the header of the new front end counts what waits
+  await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(NovieChat, { tab }))); await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab === at, { what: 'the talk' });
   for (const name of ['send', 'tellNow', 'stop', 'takeBack', 'allow', 'deny']) tab[name] = async (...a) => { did.push([name, ...a]); };
   const type = (words) => d.act(async () => { tab.type(words); await tick(2); }), enter = () => d.act(async () => { d.q('[data-novie-box]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
   const click = (el) => d.act(async () => { for (const name of ['pointerdown', 'click']) { const e = new d.w.Event(name, { bubbles: true, cancelable: true }); Object.assign(e, { pointerType: 'mouse' }); el.dispatchEvent(e); } await tick(2); });
