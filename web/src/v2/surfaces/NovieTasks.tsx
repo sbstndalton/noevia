@@ -265,7 +265,7 @@ export function TaskBox({ store, state, name, placeholder, asks = null, busy, se
   const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > MOST, box = useRef<HTMLTextAreaElement>(null);
   const go = () => { if (draft.trim() && !busy && !long && !state.lost) { send(draft); if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) box.current?.focus(); } };
   return (
-    <div className="nk-box" data-task-box={name || 'new'}>
+    <div className="nk-box" data-sky-floor="" data-task-box={name || 'new'}>
       <Way task={name} store={store} why={long ? 'too_large' : state.why[name]} />
       <Meant writing={!!draft.trim()} asks={asks} />
       <LeftOpen store={store} state={state} />
