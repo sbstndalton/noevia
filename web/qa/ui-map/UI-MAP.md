@@ -10,7 +10,7 @@ with the code. This page is the readable version. noevia.html shows the places. 
 ## The frame
 | Place | What sits there |
 |---|---|
-| Bar | Chat, Tasks (with the count that needs me), Diary, Code. Nothing else. |
+| Bar | Two, see "The new front end" below. |
 | Header | The logo opens her menu. Then the page's name and what she is doing. Inside a task or a code thread: Back. The strip for Pro, the engine and "something is waiting" stays, only when it has something to say. |
 | Her menu | In this order: Search, Her screen, What she made, Her dreams, Her place. Then Channels, Earlier, Workspace, You, and Stop everything. |
 
@@ -61,14 +61,14 @@ until part 5, and nothing of it is dropped without my answer.
 | Channels | Each channel, New channel, filter, delete, and its specialty |
 | Earlier | Older talks: search by tag, pin, rename, export, move to a project, archive, delete |
 | Projects, Spaces, Assistants | As today |
-| Chat with a model | The older chat, as today: model picker, tools, queue, versions, context meter |
+| Chat with a model (now "Chat" in the everyday bar) | The older chat, as today: model picker, tools, queue, versions, context meter |
 | What opens her | Passkeys, new devices, password, close all others |
 | Models | Models, Get one, Who answers what, Live, the engine and its tuning, as today |
-| Settings and account | The same six groups as today, with search. Sign out is at the bottom. |
+| Settings and account (in the menu behind the logo) | The same six groups as today, with search. Sign out is at the bottom. |
 | Stop everything | Only while something runs |
 
 ## Decided on 30 December 2026
-1. **Chat with a model** stays, in her menu under Workspace.
+1. **Chat with a model** stays. Since the two bars it is "Chat" in the everyday bar.
 2. **Everything,** the feed of all channels, goes. Our talk and Tasks take its place: every
    control it has must work in one of them first.
 3. **Stop everything** stands at the end of her menu, only while something runs.
@@ -83,10 +83,10 @@ until part 5, and nothing of it is dropped without my answer.
 
 | Where | What sits there |
 |---|---|
-| Everyday bar | Diary, Chat (the chat with a model), Novie, Code |
-| Novie's own bar, on her pages | Back, Chat (with her), Tasks, Made, Screen |
+| Everyday bar | Diary, Chat (the chat with a model), Novie, Tasks (with the number of what needs me), Code. Novie and Tasks lead to her own bar |
+| Novie's own bar, on her pages | Back, Made, Chat (with her), Tasks, Screen |
 | On a computer | Both at the side: Diary, Chat, Code, and under "Novie" Chat, Tasks, Made, Screen. The menu below leaves out Her screen, What she made and Chat with a model |
-| Settings | No place in the bar: "Settings and account" in the menu, under You |
+| Settings | No place in the bar: "Settings and account" in the menu behind the logo, under You |
 | "2 things wait for you" | A small button, "2 waiting", at the end of the header. It leads to the same places as the line did |
 | Her dreams | Not there yet, so no line for it |
 
@@ -100,7 +100,7 @@ Its files have their places in `ui-map.json`, too. Asked on 30 December 2026; un
 5. **Make** stays one page, a line under Workspace. Or: split up.
 6. **The groups in Settings** are three taps away. Or: all six in her menu.
 
-Moved on the map, because the first place was wrong: letting in a new app (Settings > System), the page that passes on to Code (Code), saving a page (on the question), the line "things wait for you" (the header), how full a chat is (Chat with a model), Make (Workspace).
+Moved on the map, because the first place was wrong: letting in a new app (Menu > Settings > System), the page that passes on to Code (Code), saving a page (on the question), the line "things wait for you" (the header), how full a chat is (Chat in the everyday bar), Make (Workspace).
 
 The 258 controls without words have names in `ui-map.json` now. The scan gives places to whole files: a new button in a file it knows passes by itself, so new ones are listed by hand in each pull request.
 

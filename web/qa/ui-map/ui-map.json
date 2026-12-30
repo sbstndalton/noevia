@@ -22,7 +22,7 @@
    "place": "Header"
   },
   "components/ContextMeter.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/EngineLine.tsx": {
    "place": "Header"
@@ -79,7 +79,7 @@
    "place": "Menu > What she made"
   },
   "components/PageSaveCard.tsx": {
-   "place": "Chat with a model, on the question"
+   "place": "Everyday bar > Chat (with a model), on the question"
   },
   "surfaces/NovieThings.tsx": {
    "place": "Menu > Her place"
@@ -97,7 +97,7 @@
    "place": "Code"
   },
   "shell/DeviceApprovalPage.tsx": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "surfaces/EverythingFeed.tsx": {
    "place": "Chat > channels"
@@ -253,52 +253,52 @@
    "place": "Menu > Workspace > Assistants"
   },
   "surfaces/Chat.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/Composer.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/ToolsSheet.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelMenu.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelPicker.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelSources.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelTierRows.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/QueueStrip.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/QuickToggles.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/LoopDepthSwitch.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/ChatLinks.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/RouteFallbackNote.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/AccountEarlier.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/AttachmentChips.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "components/UploadList.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "surfaces/OldChatGpt.tsx": {
-   "place": "Menu > Workspace > Chat with a model"
+   "place": "Everyday bar > Chat (with a model)"
   },
   "surfaces/Ai.tsx": {
    "place": "Menu > Models"
@@ -364,154 +364,154 @@
    "place": "Menu > Models"
   },
   "shell/AccountsAiPane.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/AddProviderWizard.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/ChatGptSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/ConnectorsSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/MailPane.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/ProvidersModelsPane.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/ProvidersSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/ServiceTokensPane.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/KeyExpiry.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/AllowedRoutingModesSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/AutoRolesEditor.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/DecisionServiceSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/EmbeddingAdminSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/RerankerAdminSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/MfaSection.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "components/SecretInput.tsx": {
-   "place": "Settings > Accounts and AI"
+   "place": "Menu > Settings > Accounts and AI"
   },
   "shell/AssistantPane.tsx": {
-   "place": "Settings > Chat and assistant"
+   "place": "Menu > Settings > Chat and assistant"
   },
   "shell/MemoryPane.tsx": {
-   "place": "Settings > Chat and assistant"
+   "place": "Menu > Settings > Chat and assistant"
   },
   "shell/BrainMemorySection.tsx": {
-   "place": "Settings > Chat and assistant"
+   "place": "Menu > Settings > Chat and assistant"
   },
   "shell/MorePanes.tsx": {
-   "place": "Settings > Chat and assistant"
+   "place": "Menu > Settings > Chat and assistant"
   },
   "shell/AppearancePage.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/ThemePicker.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/SafeColors.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/LayoutEditor.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/ModsPane.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/ModsPreview.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/DescribeChange.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/MovingBackgroundRow.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/TryNew.tsx": {
-   "place": "Settings > Appearance"
+   "place": "Menu > Settings > Appearance"
   },
   "shell/AgentPane.tsx": {
-   "place": "Settings > Agents and automation"
+   "place": "Menu > Settings > Agents and automation"
   },
   "shell/AgentProvidersCard.tsx": {
-   "place": "Settings > Agents and automation"
+   "place": "Menu > Settings > Agents and automation"
   },
   "shell/EnvironmentsPane.tsx": {
-   "place": "Settings > Agents and automation"
+   "place": "Menu > Settings > Agents and automation"
   },
   "shell/HermesAppCard.tsx": {
-   "place": "Settings > Agents and automation"
+   "place": "Menu > Settings > Agents and automation"
   },
   "surfaces/AgentHarnesses.tsx": {
-   "place": "Settings > Agents and automation"
+   "place": "Menu > Settings > Agents and automation"
   },
   "shell/ConstitutionPane.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/DataPane.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/BackupsPane.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/StorageSection.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/StorageFolder.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/DiaryTaintStatus.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/NovieDiarySwitch.tsx": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/DevicesPane.tsx": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "shell/SignedInDevices.tsx": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "shell/AdminPanes.tsx": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "shell/WebAddressPane.tsx": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "shell/FeatureRows.tsx": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "shell/SettingsPage.tsx": {
-   "place": "Settings"
+   "place": "Menu > Settings"
   },
   "shell/SettingsDialog.tsx": {
-   "place": "Settings"
+   "place": "Menu > Settings"
   },
   "shell/SettingsPanes.tsx": {
-   "place": "Settings"
+   "place": "Menu > Settings"
   },
   "shell/settings-ui.tsx": {
-   "place": "Settings"
+   "place": "Menu > Settings"
   },
   "shell/SignIn.tsx": {
    "place": "Sign in and first setup"
@@ -654,10 +654,10 @@
    "place": "Menu > Search"
   },
   "shell/Rail.tsx#ProfileButton": {
-   "place": "Settings"
+   "place": "Menu > Settings"
   },
   "shell/PhoneMenu.tsx#PhoneSettingsLinks": {
-   "place": "Settings"
+   "place": "Menu > Settings"
   },
   "surfaces/NovieChat.tsx#Box": {
    "place": "Chat > the box"
@@ -690,10 +690,10 @@
    "place": "Diary, tap a message"
   },
   "shell/MorePanes.tsx#ArchivePane": {
-   "place": "Settings > Privacy and data"
+   "place": "Menu > Settings > Privacy and data"
   },
   "shell/MorePanes.tsx#AboutPane": {
-   "place": "Settings > System"
+   "place": "Menu > Settings > System"
   },
   "surfaces/AgentHome.tsx#ApprovalHomeRow": {
    "place": "Inside a task"
@@ -728,7 +728,7 @@
  },
  "controls": {
   "components/AccountEarlier.tsx#AccountEarlier#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "One earlier chat with that account"
   },
   "components/ApprovalCard.tsx#Around#data-allow-around": {
@@ -736,27 +736,27 @@
    "name": "Allow or Approve (the button inside a question)"
   },
   "components/AttachmentChips.tsx#ComposerChips#Button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Remove a file waiting in the box"
   },
   "components/AttachmentChips.tsx#ComposerChips#Button~2": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Remove a file waiting in the box"
   },
   "components/ChatLinks.tsx#ChatLinksGraph#data-graph-node": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A linked chat in the links picture"
   },
   "components/ChatLinks.tsx#ChatLinksGraph#data-graph-node~2": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A linked chat in the links picture"
   },
   "components/ChatLinks.tsx#ChatLinks#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A tag of this chat"
   },
   "components/Composer.tsx#LoopDepthRow#LoopDepthSwitch": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "How long it may go on by itself"
   },
   "components/EngineLine.tsx#EngineLine#button": {
@@ -776,47 +776,47 @@
    "name": "The steps of an answer: open or close"
   },
   "components/ModelMenu.tsx#ModelMenu#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Which model answers"
   },
   "components/ModelPicker.tsx#StarToggle#data-tap": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Mark a model as favourite"
   },
   "components/ModelPicker.tsx#StarToggle#data-tap~2": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Mark a model as favourite"
   },
   "components/ModelPicker.tsx#PickerList#data-accounts-note": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Which models an account sees"
   },
   "components/ModelPicker.tsx#PickerList#data-rail-item": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Models of one service: open or close"
   },
   "components/ModelSources.tsx#AccountModels#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "One model of an account"
   },
   "components/ModelSources.tsx#ContextChoice#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "How much it may hold in mind"
   },
   "components/ModelTierRows.tsx#TierGroups#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Models of one kind: open or close"
   },
   "components/PageSaveCard.tsx#PageSaveCard#ApproveButton": {
-   "place": "Chat with a model, on the question",
+   "place": "Everyday bar > Chat (with a model), on the question",
    "name": "Save this page (yes)"
   },
   "components/PageSaveCard.tsx#PageSaveCard#DenyButton": {
-   "place": "Chat with a model, on the question",
+   "place": "Everyday bar > Chat (with a model), on the question",
    "name": "Save this page (no)"
   },
   "components/PageSaveCard.tsx#StoppedPageSaveNote#a": {
-   "place": "Chat with a model, on the question",
+   "place": "Everyday bar > Chat (with a model), on the question",
    "name": "Open the Space"
   },
   "components/Question.tsx#AnswerButton#data-answer-around": {
@@ -844,15 +844,15 @@
    "name": "One folder in storage"
   },
   "components/ToolsSheet.tsx#Choice#data-choice": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A choice for tools, such as Auto or On"
   },
   "components/ToolsSheet.tsx#ToolsSheet#data-tool": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "One tool on or off"
   },
   "components/ToolsSheet.tsx#ToolsSheet#data-tool~2": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "One set of tools: open or close"
   },
   "components/WaitingLine.tsx#WaitingLine#data-waiting-line": {
@@ -884,35 +884,35 @@
    "name": "A field on a card"
   },
   "shell/AccountsAiPane.tsx#CollapsibleSection#data-section-toggle": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "A part of Accounts and AI: open or close"
   },
   "shell/AddProviderWizard.tsx#AddProviderWizard#Input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Name of a new service"
   },
   "shell/AddProviderWizard.tsx#AddProviderWizard#input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Share a new service with everyone"
   },
   "shell/AddProviderWizard.tsx#AddProviderWizard#Input~2": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Address of a new service"
   },
   "shell/AddProviderWizard.tsx#AddProviderWizard#Input~3": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Model of a new service"
   },
   "shell/AddProviderWizard.tsx#AddProviderWizard#Input~4": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Memory size of a new service"
   },
   "shell/AdminPanes.tsx#Members#Input": {
-   "place": "Settings > System",
+   "place": "Menu > Settings > System",
    "name": "Type the name to remove a person"
   },
   "shell/AllowedRoutingModesSection.tsx#AllowedRoutingModesBody#input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Allow one way of choosing models"
   },
   "shell/AppShell.tsx#Shell#data-open": {
@@ -920,27 +920,27 @@
    "name": "Close the menu by tapping beside it"
   },
   "shell/AppearancePage.tsx#AppearancePage#data-theme-choice": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "Light, dark or as the device"
   },
   "shell/AppearancePage.tsx#AppearancePage#button": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "How round the corners are"
   },
   "shell/AppearancePage.tsx#AppearancePage#button~2": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "A part of Appearance: open or close"
   },
   "shell/AssistantPane.tsx#AssistantPane#button": {
-   "place": "Settings > Chat and assistant",
+   "place": "Menu > Settings > Chat and assistant",
    "name": "Style of the answers"
   },
   "shell/BackupsPane.tsx#DriveSection#a": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "The sign-in page for the backup"
   },
   "shell/BrainMemorySection.tsx#BrainMemory#data-brain-flag": {
-   "place": "Settings > Chat and assistant",
+   "place": "Menu > Settings > Chat and assistant",
    "name": "A switch for what it remembers"
   },
   "shell/CodeList.tsx#CodeList#data-only": {
@@ -952,7 +952,7 @@
    "name": "One result of the search"
   },
   "shell/ConnectorsSection.tsx#ModeControl#button": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "What a connection may do"
   },
   "shell/ContinuePage.tsx#ContinuePage#a": {
@@ -960,11 +960,11 @@
    "name": "The way on, or back, when passing on to Code didn't work"
   },
   "shell/DecisionServiceSection.tsx#DecisionServiceBody#data-decision-timeout": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Time limit of the deciding service"
   },
   "shell/FeatureRows.tsx#FeatureRows#data-feature-switch": {
-   "place": "Settings > System",
+   "place": "Menu > Settings > System",
    "name": "One feature of the server on or off"
   },
   "shell/GetIn.tsx#PasswordInput#Input": {
@@ -980,43 +980,43 @@
    "name": "Your name (invitation)"
   },
   "shell/KeyExpiry.tsx#SwitchLine#Switch": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "A key that never ends"
   },
   "shell/LayoutEditor.tsx#LayoutPresetTiles#data-layout-preset": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "A ready-made layout"
   },
   "shell/LayoutEditor.tsx#LayoutImportExportSection#data-layout-export": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "The layout as text"
   },
   "shell/MailPane.tsx#MailCard#data-mail-connect": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Connect or repair a mail account"
   },
   "shell/MfaSection.tsx#MfaSection#input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "I have saved the codes"
   },
   "shell/MfaSection.tsx#MfaSection#Input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Code from the app"
   },
   "shell/MfaSection.tsx#MfaSection#Input~2": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Code to switch it off"
   },
   "shell/ModsPane.tsx#ModsPane#data-mods-import-input": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "A mod as text"
   },
   "shell/ModsPreview.tsx#ModsChooser#data-mods-choice": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "One ready-made mod"
   },
   "shell/NovieDiarySwitch.tsx#NovieDiaryRow#Switch": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "Novie can use the Diary"
   },
   "shell/PhoneMenu.tsx#PhoneMenu#RailRow": {
@@ -1040,39 +1040,39 @@
    "name": "Assistants"
   },
   "shell/PhoneMenu.tsx#PhoneSettingsLinks#data-phone-link": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "Another app, such as Hermes"
   },
   "shell/ProvidersModelsPane.tsx#ListRow#button": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "One service, machine or account in the list"
   },
   "shell/ProvidersModelsPane.tsx#ProvidersModelsPane#ListRow": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "One service in the list"
   },
   "shell/ProvidersModelsPane.tsx#ProvidersModelsPane#ListRow~2": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "One machine in the list"
   },
   "shell/ProvidersSection.tsx#ProviderForm#Input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Name of a service"
   },
   "shell/ProvidersSection.tsx#ProviderForm#Input~2": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Address of a service"
   },
   "shell/ProvidersSection.tsx#ProviderForm#Input~3": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Model of a service"
   },
   "shell/ProvidersSection.tsx#ProviderForm#Input~4": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Memory size of a service"
   },
   "shell/ProvidersSection.tsx#ProviderForm#input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "Share a service with everyone"
   },
   "shell/Rail.tsx#RailRow#button": {
@@ -1132,31 +1132,31 @@
    "name": "The Diary's pages: Files, Extras"
   },
   "shell/ServiceTokensPane.tsx#ServiceTokens#input": {
-   "place": "Settings > Accounts and AI",
+   "place": "Menu > Settings > Accounts and AI",
    "name": "What a service token may do"
   },
   "shell/SettingsPage.tsx#Segmented#button": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "A choice in Layout"
   },
   "shell/SettingsPage.tsx#SettingsPageBody#data-settings-group-btn": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "One group of Settings"
   },
   "shell/SettingsPanes.tsx#PreferencesSection#button": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "Which key sends"
   },
   "shell/SettingsPanes.tsx#PreferencesSection#Switch": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "One kind of notice on this device"
   },
   "shell/SettingsPanes.tsx#PasskeysSection#Input": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "New name for a passkey"
   },
   "shell/SettingsPanes.tsx#AccountPane#Input": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "Your name"
   },
   "shell/SetupSteps.tsx#ProviderStep#Input": {
@@ -1204,35 +1204,35 @@
    "name": "A place in the slim menu"
   },
   "shell/StorageFolder.tsx#StorageFolder#Input": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "Folder for the Diary"
   },
   "shell/StorageSection.tsx#StorageEditor#Input": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "Folder for the Diary"
   },
   "shell/StorageSection.tsx#StorageEditor#Input~2": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "Storage address"
   },
   "shell/StorageSection.tsx#StorageEditor#Input~3": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "Storage bucket"
   },
   "shell/StorageSection.tsx#StorageEditor#Input~4": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "Folder for Noevia's files"
   },
   "shell/StorageSection.tsx#StorageEditor#Input~5": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "User name for the storage"
   },
   "shell/StorageSection.tsx#StorageEditor#Input~6": {
-   "place": "Settings > Privacy and data",
+   "place": "Menu > Settings > Privacy and data",
    "name": "App password for the storage"
   },
   "shell/ThemePicker.tsx#ThemePicker#data-held": {
-   "place": "Settings > Appearance",
+   "place": "Menu > Settings > Appearance",
    "name": "One theme"
   },
   "shell/WorkspaceBar.tsx#SandboxedWorkspaceFrame#data-novies-place-caption-toggle": {
@@ -1240,7 +1240,7 @@
    "name": "The caption under her picture: open or close"
   },
   "shell/settings-ui.tsx#Choice#button": {
-   "place": "Settings",
+   "place": "Menu > Settings",
    "name": "A choice in Settings"
   },
   "surfaces/AddProviderDialog.tsx#AddProviderDialog#data-driver-option": {
@@ -1332,23 +1332,23 @@
    "name": "One Space of an assistant"
   },
   "surfaces/Chat.tsx#LinkedText#data-tool-link": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A link in a tool's answer"
   },
   "surfaces/Chat.tsx#ToolResult#data-tool-page": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A page a tool found"
   },
   "surfaces/Chat.tsx#AssistantMessage#data-web-source": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A source from the web"
   },
   "surfaces/Chat.tsx#AssistantMessage#data-reply-line": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Which model answered, and how fast"
   },
   "surfaces/Chat.tsx#ChatScreen#button": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "A suggestion to start with"
   },
   "surfaces/Code.tsx#StartPage#data-task-id": {
@@ -1648,7 +1648,7 @@
    "name": "One message"
   },
   "surfaces/OldChatGpt.tsx#OldChatGpt#data-old-move": {
-   "place": "Menu > Workspace > Chat with a model",
+   "place": "Everyday bar > Chat (with a model)",
    "name": "Move the old projects over"
   },
   "surfaces/ProjectCodeLine.tsx#ProjectCodeLine#data-project-code": {

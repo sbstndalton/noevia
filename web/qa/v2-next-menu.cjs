@@ -10,6 +10,7 @@ const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'next-menu'));
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const DOOR = 'https://code.example';
 let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); return ok; };
 const PAGES = [
@@ -49,6 +50,19 @@ async function walk(browser, at, phone) {
       check(says.test(l.text), `${at}: ${name}: says what it is`, l.text.slice(0, 200)); check(l.over <= 0 && l.out.length === 0, `${at}: ${name}: nothing is wider than the window`, l);
       if (phone) check(l.small.length === 0, `${at}: ${name}: big enough for a thumb`, l.small);
       if (['search', 'made', 'earlier'].includes(name)) check(l.marks.length === 0, `${at}: ${name}: no colour that would mean a task`, l.marks);
+    }
+    // Code's first row, both ways: with the door open it leads there in this tab and Back returns; with it shut it says so and is nothing to press.
+    let open = true; const left = [];
+    await ctx.route(`${DOOR}/**`, (r) => { left.push(r.request().url()); return r.fulfill({ contentType: 'text/html', body: '<h1>The coding app</h1>' }); });
+    await ctx.route(/\/api\/features(\?|$)/, async (r) => { const res = await r.fetch(), body = await res.json(); if (open) body.continue = { origin: DOOR }; else delete body.continue; await r.fulfill({ response: res, json: body }); });
+    for (const state of ['on', 'off']) {
+      open = state === 'on'; await page.goto(`${base}/next#/agents/more/code`); await page.reload(); const row = page.locator(`[data-next-code-door="${state}"]`);
+      if (!check(await row.waitFor({ timeout: 10000 }).then(() => true, () => false), `${at}: code: the door is ${state}, and the row says so`, await page.locator('[data-next-code-door]').evaluateAll((e) => e.map((x) => x.dataset.nextCodeDoor)))) continue;
+      await page.waitForTimeout(500); await page.screenshot({ path: path.join(OUT, `code-door-${state}-${at}.png`) });
+      if (!open) { check(await row.locator('a, button').count() === 0 && await row.evaluate((e) => !e.closest('a, button')), `${at}: code: the shut door is nothing to press`); continue; }
+      const h = (await row.boundingBox())?.height ?? 0; check(h >= 43.5, `${at}: code: the open door is big enough for a thumb`, h);
+      await row.click(); await page.waitForURL(`${DOOR}/**`, { timeout: 8000 }).catch(() => {}); check(page.url() === `${DOOR}/_door/start` && ctx.pages().length === 1, `${at}: code: a press leads to the coding app, in this tab`, [page.url(), left, ctx.pages().length]);
+      await page.goBack(); check(await row.waitFor({ timeout: 10000 }).then(() => true, () => false), `${at}: code: and Back leads to the Code page`, page.url());
     }
     // Search: the arrows show where they are, and a word of the Diary leads nowhere.
     await page.evaluate(() => { location.hash = '#/agents/more/search'; }); const field = page.locator('[data-next-search-input]'); await field.waitFor(); await field.fill('grocery'); await page.locator('[data-next-search-hit]').first().waitFor({ timeout: 5000 });
