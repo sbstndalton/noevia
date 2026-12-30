@@ -830,7 +830,7 @@ export function Ask({ card, state, tab, locked = false, docked = false, ended = 
     const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
     return () => window.clearInterval(timer);
   }, [state.cardEnds]);
-  const over = left === 0 || ended;
+  const over = left === 0 || ended, stopped = tab.halts(card);
   // A press on "Allow once" always says something, also when it allowed nothing.
   const [missed, setMissed] = useState<Missed | null>(null), phone = usePhoneKey(), why = state.cardWhy, noKey = !state.byTap && typeof window.PublicKeyCredential !== 'function';
   useEffect(() => setMissed(null), [questionOf(card)]); // other words under the same number: nobody has pressed on these yet
@@ -854,7 +854,7 @@ export function Ask({ card, state, tab, locked = false, docked = false, ended = 
         </button>
       )}
       <div className="nt-acts">
-        {may(card) && !locked && !byPassword && !(docked && room === 'compact') && <ApproveButton data-novie-allow="" disabled={over || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+        {may(card) && !locked && !byPassword && !(docked && room === 'compact') && <ApproveButton data-novie-allow="" disabled={over || stopped || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
         <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
         {docked && (room === 'alone' || room === 'low') && <StopSign state={state} tab={tab} />}
         <span className="nt-left" role="timer" aria-live="off">{ended && left > 0 ? t('novie.ask.ended') : over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
@@ -862,8 +862,8 @@ export function Ask({ card, state, tab, locked = false, docked = false, ended = 
       {docked && <p role="status" className="nt-reason empty:sr-only" data-novie-ask-shut={shut ?? undefined}>{over || !may(card) || byPassword ? '' : shut === 'zoom' ? t('novie.ask.zoomOut') : shut === 'covered' ? t('novie.ask.covered') : shut === 'room' && room !== 'compact' ? t('novie.ask.room') : ''}</p>}
       <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
       <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
-      {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over} />}
-      {stuck && !noKey && !locked && !byPassword && may(card) && (
+      {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over && !stopped} />}
+      {stuck && !stopped && !noKey && !locked && !byPassword && may(card) && (
         <div className="nt-key" data-novie-key="">
           <p>{t('novie.ask.elsewhere')}</p>
           {phone && <ApproveButton quiet data-novie-phone="" unread={says !== 'seen'} onClick={() => void tab.allow(true)}><Smartphone aria-hidden /> {t('novie.key.button')}</ApproveButton>}
