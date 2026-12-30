@@ -251,6 +251,10 @@ test('C2 S4: no "Allow" on his tasks: a new device is said here and leads to the
   });
 });
 
+/** One write that has arrived, and nobody here heard it. */
+async function halfSent(d, m, tab, words) { m.line.cut = 'after'; await d.act(async () => { tab.tasks.add(words, null); await tick(30); }); m.line.cut = null; assert.equal(m.tasks().length, 1); }
+const ids = (m, act) => new Set(m.writes(act).map((b) => b.write));
+
 test('A1: it arrived, its answer was lost, and the next try is refused as busy or locked before her door looks: the words don\'t come back under a new id, and it counts once', async () => {
   for (const no of [{ code: 'too_many', retry_after: 5 }, { code: 'busy', retry_after: 2 }, 'locked']) await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); let tab = await show(d, m, 'NovieTasks'); await halfSent(d, m, tab, 'Will it freeze?');
