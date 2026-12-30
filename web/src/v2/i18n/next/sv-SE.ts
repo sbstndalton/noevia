@@ -20,6 +20,7 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.notYet": "Finns inte än: {what}",
   "next.unknown": "Går inte att säga just nu",
   "next.starting": "Startar …",
+  "next.screen.back": "Tillbaka till vårt samtal",
   "next.her.locked": "Låst",
   "next.her.away": "Går inte att nå just nu",
   "next.her.asks": "Frågar dig något",

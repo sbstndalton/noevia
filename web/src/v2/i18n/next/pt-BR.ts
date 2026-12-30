@@ -20,6 +20,7 @@ export const PT_BR_NEXT: Record<NextKey, string> = {
   "next.notYet": "Ainda não disponível: {what}",
   "next.unknown": "Não dá para saber agora",
   "next.starting": "Iniciando…",
+  "next.screen.back": "Voltar à nossa conversa",
   "next.her.locked": "Bloqueada",
   "next.her.away": "Indisponível no momento",
   "next.her.asks": "Pergunta algo a você",

@@ -48,7 +48,7 @@ test('made page: notice with Open Chat link; old agents results shown separately
   await withDom(server, { role: 'admin', hash: '#/agents/more/made', handler }, async (d) => {
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made-output="o1"]'), { what: 'agent result card' });
-    assert.match(d.q('[data-next-made-not-yet]').textContent, /Not there yet: a list of everything Novie made\. Her files are on her messages in your talk with her\./);
+    assert.match(d.q('[data-next-made-not-yet]').textContent, /^Her files are on her messages in your talk with her\./);
     assert.equal(d.q('[data-next-made-open-chat]').getAttribute('href'), '#/agents');
     assert.match(d.q('[data-next-made-old-agents]').textContent, /From the old agents, not Novie’s/);
     assert.equal(d.q('[data-next-made-inspect="o1"]').getAttribute('href'), '#/agents/tasks/r1');

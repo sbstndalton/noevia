@@ -33,7 +33,7 @@ const HINT_MS = 12_000;
 const firstTime = () => { if (safeLocal.get(HINT_KEY)) return false; safeLocal.set(HINT_KEY, '1'); return true; };
 
 /** `framed`: a header stands above it already, with the page's name and the way to the menu. */
-export function NovieComputer({ tools, handTools, framed = false }: { tools?: ScreenTools; handTools?: HandTools; framed?: boolean }) {
+export function NovieComputer({ tools, handTools, framed = false, back = '' }: { tools?: ScreenTools; handTools?: HandTools; framed?: boolean; /** The words of the way back to the talk with her, beside the button while she has it. */ back?: string }) {
   const t = useT();
   const canTakeOver = useFeature('workspaceNovieHand').on;
   const [able] = useState(() => (handTools ?? TOOLS).able());
@@ -138,7 +138,7 @@ export function NovieComputer({ tools, handTools, framed = false }: { tools?: Sc
 
   return (
     <section className="her-screen" data-novie-computer={state.at} data-has-it={who.at === 'hers' ? 'novie' : who.at} data-soon={soon ? '' : undefined} data-typing={typing ? '' : undefined}
-      data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} aria-labelledby="her-screen-title"
+      data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} data-framed={framed ? '' : undefined} aria-labelledby="her-screen-title"
       onKeyDown={(e) => { if (full && !mine && e.key === 'Escape') setFull(false); }}>
       <header className="her-screen-head">
         {!framed && <MenuButton />}
@@ -178,12 +178,13 @@ export function NovieComputer({ tools, handTools, framed = false }: { tools?: Sc
           <span className="her-screen-tip" aria-live="polite" data-shown={tip && live && !mine ? '' : undefined}>{tip && live && !mine ? t('shell.novieComputer.onlyWatching') : ''}</span>
         </div>
       </div>
-      {buttons && (
+      {(buttons || (back && !mine && !full)) && (
         <div className="her-screen-act">
-          <Button ref={main} variant={mine ? 'brand' : 'default'} className="her-screen-go" aria-disabled={who.at === 'asking' || undefined}
+          {buttons && <Button ref={main} variant={mine ? 'brand' : 'default'} className="her-screen-go" aria-disabled={who.at === 'asking' || undefined}
             onClick={() => { if (who.at === 'hers') take(); else if (mine) giveBack(); }}>
             {t(mine ? 'shell.novieComputer.giveBack' : who.at === 'asking' ? 'shell.novieComputer.asking' : 'shell.novieComputer.takeOver')}
-          </Button>
+          </Button>}
+          {back && !mine && !full && <a href="#/agents" className="nx-chip her-screen-back" data-next-screen-back="">{back}</a>}
           {mine && <>
             <Button variant="secondary" className="her-screen-touch" aria-pressed={typing} onPointerDown={(e) => e.preventDefault()} onClick={() => { if (typing) keys.current?.blur(); else keys.current?.focus(); }}><Keyboard /> <span className="her-screen-word">{t('shell.novieComputer.keyboard')}</span></Button>
             <Button variant="secondary" aria-disabled={!live || undefined} onPointerDown={(e) => { if (typing) e.preventDefault(); }} onClick={() => void paste()}><ClipboardPaste /> <span className="her-screen-word">{t('shell.novieComputer.paste')}</span></Button>

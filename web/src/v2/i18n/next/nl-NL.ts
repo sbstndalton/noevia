@@ -20,6 +20,7 @@ export const NL_NL_NEXT: Record<NextKey, string> = {
   "next.notYet": "Nog niet beschikbaar: {what}",
   "next.unknown": "Nu niet te zeggen",
   "next.starting": "Wordt gestart…",
+  "next.screen.back": "Terug naar ons gesprek",
   "next.her.locked": "Vergrendeld",
   "next.her.away": "Nu niet bereikbaar",
   "next.her.asks": "Vraagt je iets",

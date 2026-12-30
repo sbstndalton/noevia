@@ -91,14 +91,16 @@ export function NextMadePage() {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (!outputsState.loading && !outputsState.allowed && agentsAvailable);
   const outputs = outputsState.outputs;
+  // Nothing of theirs is no news: then the page is hers alone. What can't be told is said.
+  const nothing = !agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0;
 
   return (
     <SurfaceLayout title={t('nextMenu.made.title')} ownHeading>
       <div className="nx-page" data-next-page="made">
         <h1 className="nx-title">{t('nextMenu.made.title')}</h1>
 
-        <div className="nx-not-yet" data-next-made-not-yet="">
-          <p className="m-0">{t('nextMenu.made.notYet')}</p>
+        <div data-next-made-not-yet="">
+          <p className="nx-prose m-0">{t('nextMenu.made.notYet')}</p>
           <div className="nx-actions">
             <a
               href="#/agents"
@@ -117,7 +119,7 @@ export function NextMadePage() {
 
         {/* NovieMadeCards / NovieMadeOpen plug in here once the server can list Novie's files. */}
 
-        <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
+        {!nothing && <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
           <h2 className="nx-heading">{t('nextMenu.made.oldAgentsTitle')}</h2>
 
           {facts.spacesAvailable && spacesState.error && (
@@ -200,12 +202,6 @@ export function NextMadePage() {
                 </button>
               </div>
             </div>
-          )}
-
-          {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0 && (
-            <p className="nx-empty" data-next-made="empty">
-              {t('nextMenu.made.empty')}
-            </p>
           )}
 
           {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length > 0 && (
@@ -291,7 +287,7 @@ export function NextMadePage() {
               )}
             </>
           )}
-        </section>
+        </section>}
       </div>
     </SurfaceLayout>
   );

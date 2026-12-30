@@ -381,7 +381,7 @@ test('her place has the header of every page: her name for it, what she is doing
 
 test('her screen that can\'t be shown says so, with the way back to her', async () => {
   await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
-    await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Our talk']);
+    await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
     assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
   });
 });
@@ -402,4 +402,12 @@ test('the dots have a switch of their own in each front end; Settings has no emp
     d.w.localStorage.removeItem(`noevia.v2.${own}`); d.w.localStorage.removeItem(`noevia.v2.${other}`); setMovingBackground(false); assert.deepEqual([kept(own), kept(other)], ['false', null]); setMovingBackground(true); assert.deepEqual([kept(own), kept(other)], ['true', null]); d.w.localStorage.removeItem(`noevia.v2.${own}`);
   });
   await app({ phone: false, hash: '#/settings' }, async (d) => { await d.waitFor(() => d.q('.snav-group'), { what: 'Settings' }); assert.deepEqual(d.qa('.snav-group').filter((g) => !g.textContent.trim()).length, 0); });
+});
+
+test('her screen while he watches: under her picture stand the two ways on, to take over and back to the talk', async () => {
+  const css = read('src', 'v2', 'next', 'menu', 'hers.css'); assert.match(css, /\.her-screen\[data-framed\]:not\(\[data-full\]\) \.her-screen-room \{ order: -1 \}/);
+  await app({ hash: '#/workspace/novie-computer' }, async (d) => {
+    const back = await d.waitFor(() => d.q('.her-screen[data-framed] [data-next-screen-back]'), { what: 'the way back' }); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
+  });
+  await app({ next: false, hash: '#/workspace/novie-computer' }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-screen-back], [data-framed]').length, 0, 'today\'s page has neither'); });
 });
