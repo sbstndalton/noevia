@@ -45,14 +45,18 @@
   color: var(--text);
   font: inherit;
 }
-.nxt-search::placeholder { color: var(--text-muted); opacity: 1; }
+.nxt-search::placeholder { color: var(--nx-placeholder); opacity: 1; }
+.nxt-search:focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+@media (forced-colors: active) {
+  .nxt-search:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .nxt-plan { margin-top: 8px; }
 
 /* Concept .board .cols */
 .nxt-cols { display: block; }
 .nxt-col { min-width: 0; }
 html[data-front="next"] .nxt-h2 {
-  margin: 20px 0 4px;
+  margin: 18px 0 4px;
   font-family: var(--display-font);
   font-size: 1rem;
   font-weight: 600;
@@ -181,8 +185,6 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   text-shadow: var(--nx-text-halo);
 }
 .nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
-.nxt-em[data-state="needs_you"] { color: var(--warning); }
-.nxt-em[data-state="ready"] { color: var(--success); }
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }
@@ -194,7 +196,7 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   gap: 8px;
   margin: 8px 0 12px;
 }
-html[data-front="next"] .nxt-ask {
+html[data-front="next"] .nx-group.nxt-ask {
   padding: 10px 14px 12px;
   margin-bottom: 14px;
 }
@@ -233,11 +235,14 @@ html[data-front="next"] .nxt-one .nk-entry[data-who="him"] {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: 82%;
+  justify-self: stretch;
+  max-width: 100%;
 }
+/* No visible "You" label above his bubble; the article's aria-label keeps who spoke and when for screen readers. */
+html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-whose { display: none; }
 html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words {
   width: fit-content;
-  max-width: 100%;
+  max-width: 82%;
   padding: 10px 14px;
   border: 0;
   border-radius: var(--nx-radius-bubble);
@@ -257,15 +262,62 @@ html[data-front="next"] .nxt-one .nk-whose {
   color: var(--text-muted);
   font-size: 0.84375rem;
 }
+/* Files inside a task match the concept's 20 px .shot card with a bottom frosted caption bar (no blur outside tokens.css). */
+html[data-front="next"] .nxt-one .nt-made {
+  max-width: 520px;
+  gap: 12px;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] .nxt-one .nt-made { max-width: 380px; }
+}
 html[data-front="next"] .nxt-one .nt-made > li {
-  border-color: transparent;
-  border-radius: var(--nx-radius-chip);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  min-height: 84px;
+  padding: 8px;
+  gap: 0 8px;
+  border: 0;
+  border-radius: var(--nx-radius-shot);
   background: var(--nx-card);
+  box-shadow: var(--nx-drop);
+}
+html[data-front="next"] .nxt-one .nt-made > li::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   box-shadow: var(--nx-edge);
+  pointer-events: none;
+}
+html[data-front="next"] .nxt-one .nt-made-look {
+  min-height: var(--tap);
+  padding: 8px 14px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-cap-bg);
+  box-shadow: var(--nx-cap-edge);
+  color: var(--nx-cap-fg);
+}
+html[data-front="next"] .nxt-one .nt-made-look > svg { color: var(--nx-cap-fg); }
+html[data-front="next"] .nxt-one .nt-made-what small { color: var(--nx-cap-muted); }
+html[data-front="next"] .nxt-one .nt-made-save {
+  align-self: end;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-cap-bg);
+  box-shadow: var(--nx-cap-edge);
+  color: var(--nx-cap-fg);
+}
+html[data-front="next"] .nxt-one .nt-made-says {
+  padding: 6px 6px 0;
+  color: var(--text-muted);
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words,
-  html[data-front="next"] .nxt-one .nt-made > li { border: 1px solid CanvasText; }
+  html[data-front="next"] .nxt-one .nt-made > li,
+  html[data-front="next"] .nxt-one :is(.nt-made-look, .nt-made-save) { border: 1px solid CanvasText; }
 }
 
 /* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
@@ -296,10 +348,9 @@ html[data-front="next"] .nxt-one .nt-made > li {
   /* The list begins as far down as the task beside it: the picture is over both. */
   [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
   html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
-  /* The cards reach 4 px over the edge of their words on both sides. */
-  .nxt[data-inside] .nxt-list { margin-inline: -4px; }
-  .nxt[data-inside] .nxt-board-page { padding-inline: 4px; }
-  .nxt[data-inside] .nxt-tv { padding-inline: 4px; }
+  /* Keep the workspace's flat 24 px page padding; .nx-group owns its own 4 px card overhang. */
+  .nxt[data-inside] .nxt-board-page,
+  .nxt[data-inside] .nxt-tv { padding-inline: 0; }
   .nxt[data-inside] .nxt-big,
   .nxt[data-inside] .nxt-sub { display: none; }
 }

@@ -138,7 +138,7 @@ test('code way-in: glass card, aligned nx-mark on door off and error rows, no ne
 test('search page: result cards carry data-sky-glass, subtitle uses halo, focus keeps glass edge', async () => {
   const searchCss = read('src/v2/next/menu/search/search.css');
   assert.match(searchCss, /\[data-next-page="search"\] > \.nx-subtitle\s*\{\s*text-shadow:\s*var\(--nx-text-halo\)/);
-  assert.match(searchCss, /\.nxm-find-input:focus-visible\s*\{\s*box-shadow:\s*var\(--nx-edge\),\s*var\(--nx-focus-ring\)/);
+  assert.match(searchCss, /\.nxm-find-input:focus-visible\s*\{\s*outline:\s*none;\s*box-shadow:\s*var\(--nx-focus-ring\)/);
   assert.match(searchCss, /a\.nx-row\s*\{\s*text-decoration:\s*none/);
 
   const handler = (rel) => {

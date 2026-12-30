@@ -223,7 +223,6 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
           {says && <p className="nxt-line" data-task-line="">{says}</p>}
           {it.state === 'put_off' && it.putOff && <p className="nx-prose nxt-line" dir="auto" data-task-put-off="">{plain(it.putOff)}</p>}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
-          {it.state === 'ready' && !it.result && it.why !== 'no_words' && <p className="nx-reply nxt-line">{t('nextTasks.belowInTalk')}</p>}
           {(stops || it.can.retry || it.can.done) && (
             <div className="nx-actions nxt-acts">
               {it.can.done && <Chip kind="main" data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</Chip>}
@@ -233,9 +232,9 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
               {stops && <Chip data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</Chip>}
             </div>
           )}
-          {works && it.can.stop && <p className="nxt-later" data-task-later="">{t('nextTasks.later')}</p>}
-          {works && it.why !== 'helpers' && <p className="nxt-later" data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
           <Talk task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} />
+          {works && it.can.stop && !it.can.reply && !asks && <p className="nxt-later" data-task-later="">{t('nextTasks.later')}</p>}
+          {works && it.why !== 'helpers' && <p className="nxt-later" data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
           <Along lines={it.talk ?? []} />
         </div>
       </div>
