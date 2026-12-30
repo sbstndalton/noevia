@@ -3,11 +3,15 @@
 import { Component, lazy, Suspense, type ReactNode } from 'react';
 import { useMovingBackground } from '../lib/moving-background';
 import type { TaskItem } from '../lib/dots/engine';
+import type { SceneName } from '../lib/dots/pictures';
 
-export type SkyPicture = 'planet' | 'moon' | 'code' | 'last';
+/** `moon`: the Diary's alone. `last`: whatever stood on the page before. */
+export type SkyPicture = SceneName | 'moon' | 'last';
 export interface SkyProps {
   picture: SkyPicture;
   works?: boolean;
+  /** It hardly moves: she writes. */
+  calm?: boolean;
   tasks?: readonly TaskItem[];
   done?: readonly string[];
   known?: boolean;

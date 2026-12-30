@@ -148,7 +148,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   };
 }
 
-export default function SkyBehind({ picture, works = false, tasks, done, known = true, asks = false }: SkyProps) {
+export default function SkyBehind({ picture, works = false, calm = false, tasks, done, known = true, asks = false }: SkyProps) {
   const it = useRef<MovingBackgroundRef>(null);
   const talk = useRef<HTMLElement | null>(null);
   const asksRef = useRef(asks);
@@ -254,6 +254,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
       ref={it}
       picture={shownPic}
       works={shownWorks}
+      calm={calm}
       asks={null}
       words={words}
       tasks={shownTasks}
