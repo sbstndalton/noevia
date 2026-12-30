@@ -144,7 +144,10 @@ export class NoeviaDots {
   }
 
   /** Frosted glass boxes on the page: dots inside them (5 px inset) draw soft instead of grey. */
-  through(list: readonly GlassBox[]): void { this.lens = list; this.wake(); }
+  through(list: readonly GlassBox[]): void {
+    if (list.length === this.lens.length && list.every((b, i) => { const p = this.lens[i]!; return p.x === b.x && p.y === b.y && p.w === b.w && p.h === b.h && !!p.thick === !!b.thick; })) return;
+    this.lens = list; this.wake();
+  }
 
   /** The page's size, the part of it the picture lies in, and where the message box begins (no dot goes behind it). */
   place(w: number, h: number, stage: Rect, floor = h): void {
