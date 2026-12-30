@@ -536,6 +536,8 @@ export class NoeviaDots {
     }
     st.frames++; st.min = Math.min(st.min, drawn); st.max = Math.max(st.max, drawn);
   }
+  /** Current picture geometry so the glow canvas sits on the exact center and radius of the picture. */
+  geometry(): { W: number; H: number; cx: number; cy: number; R: number } { return { W: this.W, H: this.H, cx: this.cx, cy: this.cy, R: this.R }; }
   /** Counted while drawing, not assumed. pass = the picture had all its dots in every drawing since the page opened, and none was off the page. */
   check(): Counted & { pass: boolean } { const s = this.stats; return { ...s, pass: s.min === COUNT && s.max === COUNT && s.outside === 0 }; }
 }
