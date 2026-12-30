@@ -15,6 +15,7 @@ export const SV_SE_PASSWORD: Record<PasswordKey, string> = {
   "password.now": "Du kan försöka igen nu.",
   "password.shut": "Hennes dörr tittade inte på det: för många försök. När en passnyckel har öppnat Novie kan lösenordet fungera igen.",
   "password.code": "Novies dörr ber om ett andra steg som det här Noevia inte känner till än. Använd en passnyckel.",
+  "password.https": "Öppna Noevia med https-adressen för att använda ett lösenord här.",
   "password.show": "Visa lösenordet",
   "password.hide": "Dölj lösenordet",
   "password.set.title": "Lösenord",

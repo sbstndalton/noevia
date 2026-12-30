@@ -15,6 +15,7 @@ export const NL_NL_PASSWORD: Record<PasswordKey, string> = {
   "password.now": "Je kunt het nu opnieuw proberen.",
   "password.shut": "Haar deur heeft er niet naar gekeken: te veel pogingen. Als een toegangssleutel Novie heeft geopend, kan het wachtwoord weer werken.",
   "password.code": "Novies deur vraagt om een tweede stap die deze Noevia nog niet kent. Gebruik een toegangssleutel.",
+  "password.https": "Open Noevia via het https-adres om hier een wachtwoord te gebruiken.",
   "password.show": "Wachtwoord tonen",
   "password.hide": "Wachtwoord verbergen",
   "password.set.title": "Wachtwoord",

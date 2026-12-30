@@ -4,11 +4,11 @@ import { contrast, mix, normalizeColor, toHex, type CustomColors } from '../shel
 // are worked out: as clear as the choice allows, and as solid as it takes for every word on the glass to stay readable over the worst page there can be, a white one
 // behind a dark sheet and a black one behind a light sheet. tests/client/v2-own-glass.test.cjs measures the result against the stylesheet's own colours.
 
-export type GlassChoice = 'little' | 'more';
+export type GlassChoice = 'little' | 'more' | 'tinted';
 /** What the choice lets through at most: the strengths of the themes. */
-export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 48, light: 60 }, more: { dark: 30, light: 42 } };
-export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 75 }, more: { dark: 68, light: 62 } };
-export const CLEAREST_FLOAT: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 50, light: 62 }, more: { dark: 28, light: 40 } };
+export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 48, light: 60 }, more: { dark: 30, light: 42 }, tinted: { dark: 78, light: 78 } };
+export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 75 }, more: { dark: 68, light: 62 }, tinted: { dark: 68, light: 68 } };
+export const CLEAREST_FLOAT: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 50, light: 62 }, more: { dark: 28, light: 40 }, tinted: { dark: 82, light: 82 } };
 /** Above this there is nothing to see through any more: then it is solid, and Settings says so. */
 export const STILL_GLASS = 90;
 
@@ -42,8 +42,30 @@ function least(base: string, words: readonly string[], behind: string, clearest:
   return null;
 }
 
-/** How solid a sheet has to be, in percent, or null when only solid will do. */
+/** Least body opacity in percent for a tinted layer (`tint` over `body`-over-`behind`), or null when only solid will do. */
+function leastTinted(base: string, body: string, tint: string, tintAlpha: number, words: readonly string[], behind: string, clearest: number): number | null {
+  const floor = words.map((w) => Math.min(AA, contrast(w, base)));
+  for (let s = clearest; s <= STILL_GLASS; s += 1) {
+    const overBody = mix(body, behind, s / 100);
+    const glass = mix(tint, overBody, tintAlpha);
+    if (words.every((w, i) => contrast(w, glass) >= floor[i])) return s;
+  }
+  return null;
+}
+
+function tintedLayer(c: CustomColors, dark: boolean, signals: Signals, tintAlphaDark: number, tintAlphaLight: number, blurBehind: boolean, clearest: typeof CLEAREST): number | null {
+  const base = dark ? c.surface : c.bg;
+  const body = dark ? mix(c.surface, grey(0), 0.46) : grey(255);
+  const elevated = normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface;
+  const tint = dark ? elevated : c.surface;
+  const tintAlpha = dark ? tintAlphaDark : tintAlphaLight;
+  const behind = dark ? grey(255) : grey(blurBehind ? tamed(0, false) : 0);
+  return leastTinted(base, body, tint, tintAlpha, wordsOn(base, c, 'tinted', signals, { danger: 20, warning: 20, success: 14 }), behind, clearest.tinted[dark ? 'dark' : 'light']);
+}
+
+/** How solid a sheet (or, for Tinted, a card) has to be, in percent, or null when only solid will do. */
 export function ownGlassStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
+  if (choice === 'tinted') return tintedLayer(c, dark, signals, 0.26, 0.44, false, CLEAREST);
   const base = dark ? normalizeColor(`color-mix(in oklab, ${c.bg} 25%, color-mix(in oklab, ${grey(0)} 71%, ${c.text}))`) ?? c.text : c.bg;
   const behind = grey(tamed(dark ? 255 * (1 - SCRIM.dark) : 0, dark)); // the shade over the page comes first; over a black one it changes nothing
   return least(base, wordsOn(base, c, choice, signals, { danger: 65, warning: 48, success: 48 }), behind, CLEAREST[choice][dark ? 'dark' : 'light']);
@@ -57,8 +79,12 @@ const over = (c: CustomColors, dark: boolean, choice: GlassChoice, signals: Sign
 /** The same for the bars and the menus, which stand in the page's and the cards' colour, with nothing that tames what is behind them. The message box lies on a bar's
  *  ground, so what is behind it is covered already: its share is fixed (tokens.css, --see-box). */
 export const ownBarStrength = (c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null =>
-  over(c, dark, choice, signals, [c.bg, c.surface], dark ? grey(255) : grey(0), CLEAREST_BAR);
+  choice === 'tinted'
+    ? tintedLayer(c, dark, signals, 0.44, 0.72, true, CLEAREST_BAR)
+    : over(c, dark, choice, signals, [c.bg, c.surface], dark ? grey(255) : grey(0), CLEAREST_BAR);
 
 /** And for what floats over the page, in the raised cards' colour or, a side sheet, the cards'. */
 export const ownFloatStrength = (c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null =>
-  over(c, dark, choice, signals, [c.surface, normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface], grey(tamed(dark ? 255 : 0, dark)), CLEAREST_FLOAT);
+  choice === 'tinted'
+    ? tintedLayer(c, dark, signals, 0.56, 0.74, true, CLEAREST_FLOAT)
+    : over(c, dark, choice, signals, [c.surface, normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface], grey(tamed(dark ? 255 : 0, dark)), CLEAREST_FLOAT);

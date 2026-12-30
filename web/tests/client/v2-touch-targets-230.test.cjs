@@ -39,7 +39,7 @@ test('the baseline and the tap area exist only under the phone variant', () => {
   assert.equal(blocks.length, 2, 'two phone blocks: the controls and the text fields');
   assert.match(blocks[0], /min-height: 44px; min-width: 44px/);
   assert.match(blocks[1], /min-height: 44px/);
-  const outside = layer.replace(/@variant phone \{[^}]*\}/g, '');
+  const outside = layer.replace(/@variant phone \{[^}]*\}/g, '').replace(/@(?:media|container)[^{]*\{/g, '{'); // how wide a window is asked to be is no size of a control
   assert.ok(!/min-(height|width):\s*\d/.test(outside), 'no size rule in the baseline outside @variant phone');
   // The baseline names the control kinds, and leaves the ones that grow their own hit area alone.
   for (const sel of ['button', '[role="tab"]', '[role="menuitem"]', 'summary', 'select', 'a[href]']) assert.ok(layer.includes(sel), `baseline covers ${sel}`);

@@ -1,0 +1,20 @@
+/* The five buttons of Novie's pages (HerButton.tsx). No outline: they are told from the page by tone, and a sign alone stands bare, as today's do. All values are in look.css. */
+.hb { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--look-button-gap); min-width: var(--look-press); min-height: var(--look-press); padding: var(--look-button-pad); border-radius: var(--radius-look-button); background: var(--look-button); color: var(--text); font-size: var(--look-button-letters); font-weight: var(--look-button-weight); line-height: var(--look-button-line); text-align: center; text-decoration: none; overflow-wrap: anywhere; -webkit-tap-highlight-color: transparent }
+.hb-alone { width: var(--look-press); height: var(--look-press); padding: 0; border-radius: var(--radius-look-button-alone) }
+.hb-sign { display: grid; flex: none; place-items: center }
+.hb-sign > svg { width: var(--look-sign); height: var(--look-sign) }
+.hb[data-kind="round"] { background: var(--look-button-round); color: var(--look-button-round-fg) }
+.hb[data-kind="go"] { background: var(--look-button-go); color: var(--look-button-go-fg) }
+.hb[data-kind="text"] { padding-inline: 0; background: none; color: var(--look-button-text); text-align: start }
+.hb[data-kind="end"] { background: var(--look-button-end) }
+.hb[data-wide] { width: 100% }
+.hb:is(:disabled, [aria-disabled="true"]) { opacity: var(--look-button-off); cursor: default }
+.hb:focus-visible { outline: var(--look-focus) solid var(--accent); outline-offset: var(--look-focus) }
+@media (hover: hover) and (pointer: fine) {
+  .hb:is([data-kind="round"], [data-kind="pill"]):not(:disabled, [aria-disabled="true"]):hover { background: var(--look-button-over) }
+  .hb:is([data-kind="go"], [data-kind="end"]):not(:disabled, [aria-disabled="true"]):hover { opacity: var(--look-button-over-go) }
+  .hb[data-kind="text"]:not(:disabled, [aria-disabled="true"]):hover { text-decoration: underline; text-underline-offset: var(--look-button-under) }
+}
+/* Only a device that asks for more contrast, or draws in its own colours, gets a line. In the latter the filled one is told by a thicker one. */
+@media (prefers-contrast: more) { .hb:not([data-kind="text"]) { box-shadow: inset 0 0 0 1px var(--text-muted) } }
+@media (forced-colors: active) { .hb:not([data-kind="text"]) { border: 1px solid ButtonBorder } .hb[data-kind="go"] { border-width: 3px } }

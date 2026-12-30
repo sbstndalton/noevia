@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react';
-import { Bot, FolderKanban, LayoutGrid, Monitor, Search, Users, Waves, Workflow } from 'lucide-react';
+import { Bot, FolderKanban, LayoutGrid, Monitor, Search, SquareCode, Users, Waves, Workflow } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
 import { useEngineStats } from '../data/engine-status';
@@ -13,6 +13,8 @@ import { AGENTS_MAKE_LABEL, MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailMode } from './rail-mode';
 import { go, type Surface } from './routes';
+import { TryNext } from './TryNext';
+import { useNextAddress } from './use-next-address';
 import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/shell';
@@ -36,14 +38,17 @@ export interface PhonePlaces {
  * The phone's menu for the tab you are in, under the page (use-phone-menu.ts moves both). Its content is the computer's second menu for the same entry (Rail.tsx),
  * plus what a phone has nowhere else: Assistants, Make, Novie's Place and Stop all agents.
  */
-export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav, places, homeHref, onHome, onClose }: {
+export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav, places, homeHref, onHome, onClose, noList, below, line }: {
   panel: RefObject<HTMLDivElement | null>; mode: RailMode; surface: Surface | null; open: boolean; mounted: boolean;
   rail: RailEntry[]; agentNav: AgentNav; places: PhonePlaces; homeHref: string;
   /** A plain tap on the logo: true when it was dealt with here (an open app goes back to the page before it). */
   onHome: () => boolean; onClose: () => void;
+  /** The one navigation: no list while she is locked, and what stands under the list and at the foot. */
+  noList?: boolean; below?: ReactNode; line?: ReactNode;
 }) {
   const t = useT();
   const agentLabel = useAgentLabel();
+  const next = useNextAddress();
   const title = mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(mode === 'agents' ? agentLabel : MODE_LABEL.classic);
   const to = (s: Surface) => { go(s); onClose(); };
   const make = <RailRow icon={LayoutGrid} label={t(AGENTS_MAKE_LABEL)} collapsed={false} active={surface === 'make'} onClick={() => to('make')} />;
@@ -83,14 +88,21 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
       </div>
       {mounted && (
         <>
+          {!noList && (
           <div className="phone-menu-top">
             {mode === 'chat' && <RailSearch onOpen={onClose} />}
             <RailPrimary mode={mode} collapsed={false} onNavigate={onClose} />
+            {/* The bar below holds places of this page. The new Chat and Code is another address, so its link is in here. */}
+            {next && mode === 'code' && <a href={next} className="nav-i" data-next-link=""><SquareCode className="i" strokeWidth={1.6} aria-hidden /><span>{t('shell.nav.next')}</span></a>}
           </div>
+          )}
           <div className="phone-menu-scroll">
-            <RailList {...(hers ? { place, computer } : {})} mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />
+            {!noList && <RailList {...(hers ? { place, computer } : {})} mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />}
+            {below}
+            <TryNext />
           </div>
-          {mode === 'agents' && <AgentStopSection collapsed={false} />}
+          {mode === 'agents' && !noList && <AgentStopSection collapsed={false} />}
+          {line}
         </>
       )}
       {/* For a screen reader and a keyboard: the page beside the menu, which a finger taps, is out of their reach while the menu is open. */}
@@ -128,6 +140,7 @@ export function PhoneSettingsLinks({ apps, onAccount, onEngine, onApp }: {
             </button>
           );
         })}
+        <TryNext />
       </div>
     </nav>
   );

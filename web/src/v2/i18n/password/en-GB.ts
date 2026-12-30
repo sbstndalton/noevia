@@ -14,6 +14,7 @@ export const EN_GB_PASSWORD = {
   "password.now": "You can try again now.",
   "password.shut": "Her door didn’t look at it: too many tries. Once a passkey has opened Novie, the password can work again.",
   "password.code": "Novie’s door asks for a second step that this Noevia doesn’t know yet. Use a passkey.",
+  "password.https": "Open Noevia by its https address to use a password here.",
   "password.show": "Show the password",
   "password.hide": "Hide the password",
   "password.set.title": "Password",

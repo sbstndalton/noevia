@@ -19,11 +19,13 @@ import './novie-password.css';
 export const usePassword = (password: NoviePassword): PasswordState => useSyncExternalStore(password.subscribe, password.snapshot, password.snapshot);
 /** Whether this browser knows passkeys at all. */
 export const canPasskey = (): boolean => typeof window.PublicKeyCredential === 'function';
+/** Whether a password may be typed on this page: it came over https, or from this very computer. */
+export const mayType = (): boolean => window.isSecureContext !== false;
 type T = ReturnType<typeof useT>;
 const TOUCH = 'pointer-coarse:min-h-touch';
 
 const WHY: Partial<Record<Code, Parameters<T>[0]>> = {
-  wrong: 'password.wrong', need_passkey: 'password.need.this', code_needed: 'password.code', away: 'novie.why.away', lost: 'novie.why.lost', update: 'novie.why.update', locked: 'novie.why.locked',
+  wrong: 'password.wrong', need_passkey: 'password.need.this', code_needed: 'password.code', need_https: 'password.https', away: 'novie.why.away', lost: 'novie.why.lost', update: 'novie.why.update', locked: 'novie.why.locked',
   cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late',
 };
 /** Why it didn't work. A wrong password and none at all are the same words: her door doesn't say which. */
@@ -99,6 +101,7 @@ export function UsePassword({ password, first }: { password: NoviePassword; firs
     return () => { window.removeEventListener('pagehide', password.away); password.left(); };
   }, [password]);
   if (!can) return null;
+  if (!mayType()) return <p className="nt-one" role="status" data-novie-password-https="">{t('password.https')}</p>;
   const about = removed ? <p role="status" className="np-ended" data-novie-password-taken="">{t('password.lock.removed')}</p> : ended && <p className="np-ended" data-novie-password-ended="">{t('password.lock.ended')}</p>;
   if ((!first || removed) && !asked) return <>{about}<Button type="button" variant="secondary" className={TOUCH} data-novie-password="" onClick={() => password.show()}>{t(removed ? 'password.lock.renewed' : 'password.lock.button')}</Button></>;
   const enter = (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); taken(password, e.currentTarget); void password.enter(); };
@@ -323,7 +326,7 @@ function Setting({ tab, state }: { tab: NovieTab; state: PasswordState }) {
       <h3 id={title}>{t('password.set.title')}</h3>
       <p role="status" className="np-said" data-novie-password-said={said ?? undefined}>{said ? t(said === 'closed' ? 'password.new.closed' : said === 'set' ? 'password.set.done' : 'password.set.removed') : ''}</p>
       {!form && <p>{t(set ? 'password.set.is' : 'password.set.none')}</p>}
-      {how !== 'passkey' ? <><NeedsPasskey tab={tab} what="all" />{set && password.mayRemove() && <Remove password={password} state={state} asks={asks} setAsks={setAsks} left={ends > 0} />}</> : form ? <NewPassword password={password} state={state} left={left} /> : (
+      {how !== 'passkey' ? <><NeedsPasskey tab={tab} what="all" />{set && password.mayRemove() && <Remove password={password} state={state} asks={asks} setAsks={setAsks} left={ends > 0} />}</> : form && !mayType() ? <p>{t('password.https')}</p> : form ? <NewPassword password={password} state={state} left={left} /> : (
         <>
           {asks && <p role="status">{t('password.set.removeAsk')}</p>}
           <div className="np-acts">
