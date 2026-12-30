@@ -13,7 +13,6 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Search,
   Trash2,
 } from 'lucide-react';
 import { searchChatText } from '../../../../shared/api';
@@ -54,6 +53,7 @@ import { useT } from '../../../i18n';
 import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
+import '../menu.css';
 
 function ChatActionsMenu({
   chat,
@@ -335,7 +335,7 @@ export function NextEarlierPage() {
         key={c.id}
         data-chat-row={c.id}
         data-restored={restoredShown && restored === c.id ? '' : undefined}
-        className="flex items-center gap-1"
+        className="nxm-row-wrap"
       >
         {renaming === c.id ? (
           <div className="nx-row flex-1 min-w-0">
@@ -344,7 +344,7 @@ export function NextEarlierPage() {
               autoFocus
               defaultValue={c.title}
               aria-label={t('rail.chatName')}
-              className="nx-box-input w-full"
+              className="nx-box-input nxm-find-input w-full"
               onFocus={(e) => e.currentTarget.select()}
               onBlur={(e) => {
                 const title = e.currentTarget.value.trim();
@@ -372,12 +372,12 @@ export function NextEarlierPage() {
             className="nx-row flex-1 min-w-0 no-underline"
           >
             <span className="nx-mark" aria-hidden />
-            <span className="nx-row-title inline-flex items-center gap-1.5 min-w-0">
+            <b className="nx-row-title inline-flex items-center gap-1.5 min-w-0">
               {c.pinned && <Pin className="size-3.5 shrink-0 opacity-70" strokeWidth={1.75} aria-hidden />}
               {c.mode === WIRE_CODE_TASK_MODE && <Code2 className="size-3.5 shrink-0 opacity-70" strokeWidth={1.75} aria-hidden />}
               <span className="truncate">{c.title || t('rail.untitledChat')}</span>
-            </span>
-            <span className="nx-row-meta">{metaParts.join(' · ')}</span>
+            </b>
+            <small className="nx-row-meta">{metaParts.join(' · ')}</small>
           </a>
         )}
         <ChatActionsMenu
@@ -407,23 +407,20 @@ export function NextEarlierPage() {
           {t('nextMenu.earlier.notYet')}
         </p>
 
-        <div className="nx-box" role="search">
-          <div className="nx-box-row">
-            <Search className="size-4 shrink-0 opacity-60" strokeWidth={1.75} aria-hidden />
-            <input
-              type="search"
-              className="nx-box-input flex-1 min-w-0"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Escape' && query) setQuery('');
-              }}
-              placeholder={framing ? t('nextMenu.earlier.searchPlaceholderTags') : t('nextMenu.earlier.searchPlaceholder')}
-              aria-label={framing ? t('nextMenu.earlier.searchPlaceholderTags') : t('nextMenu.earlier.searchPlaceholder')}
-              data-earlier-search=""
-            />
-          </div>
+        <div className="nxm-find" role="search">
+          <input
+            type="search"
+            className="nx-box-input nxm-find-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Escape' && query) setQuery('');
+            }}
+            placeholder={framing ? t('nextMenu.earlier.searchPlaceholderTags') : t('nextMenu.earlier.searchPlaceholder')}
+            aria-label={framing ? t('nextMenu.earlier.searchPlaceholderTags') : t('nextMenu.earlier.searchPlaceholder')}
+            data-earlier-search=""
+          />
         </div>
 
         <div className="nx-actions">
@@ -506,8 +503,8 @@ export function NextEarlierPage() {
         {/* The lists count as loaded after a failed read, too (data/workspace.tsx): with no chat here nobody knows whether there is one. */}
         {error && (
           <div className="nx-unknown" role="alert" data-next-earlier={rows.length === 0 ? 'error' : undefined} data-earlier-save-error="">
-            {rows.length === 0 && <p className="nx-row-title">{t('nextMenu.earlier.unknown')}</p>}
-            <p className="nx-row-meta">{error}</p>
+            {rows.length === 0 && <p className="nx-row-title m-0">{t('nextMenu.earlier.unknown')}</p>}
+            <p className="nx-row-meta m-0">{error}</p>
             {again && (
               <div className="nx-actions">
                 <button type="button" className="nx-btn" data-earlier-retry="" onClick={again}>{t('nextMenu.earlier.retry')}</button>
@@ -544,7 +541,7 @@ export function NextEarlierPage() {
                       onClick={() => setRestLimit((n) => n + MORE_STEP)}
                     >
                       <span className="nx-mark" aria-hidden />
-                      <span className="nx-row-title">{t.plural('rail.moreChats', hiddenRestCount)}</span>
+                      <b className="nx-row-title">{t.plural('rail.moreChats', hiddenRestCount)}</b>
                     </button>
                   )}
                 </div>
