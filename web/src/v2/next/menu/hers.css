@@ -1,0 +1,9 @@
+/* Her screen and her place in the next front end: today's parts, under the frame's own header and without a bar of their own. */
+/* The header has the notch already; full, the picture has the whole window and nothing of the frame lies over it. */
+html[data-front="next"] .her-screen:not([data-full]) { --edge-top: 0px; padding-block-start: var(--sp-3) }
+:root[data-front="next"]:has(.her-screen[data-full]) :is([data-next-head], .nx-bar, .nx-side) { visibility: hidden }
+html[data-front="next"] .her-screen-act .her-screen-go { border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow); color: var(--text) }
+/* Her place: what is said about her page stands on the page's own ground, and her page is one card. */
+html[data-front="next"] [data-workspace-sandbox="novies-place"] { padding: 0 var(--sp-4) var(--sp-2); background: none }
+html[data-front="next"] [data-workspace-sandbox="novies-place"] > :is(header, footer, [data-novies-place-notes]) { padding-inline: 0; border: 0; background: none }
+html[data-front="next"] [data-workspace-frame="novies-place"] { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge) }

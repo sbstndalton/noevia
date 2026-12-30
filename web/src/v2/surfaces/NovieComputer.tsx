@@ -32,7 +32,8 @@ const HINT_KEY = 'noevia.v2.her-screen-hint';
 const HINT_MS = 12_000;
 const firstTime = () => { if (safeLocal.get(HINT_KEY)) return false; safeLocal.set(HINT_KEY, '1'); return true; };
 
-export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handTools?: HandTools }) {
+/** `framed`: a header stands above it already, with the page's name and the way to the menu. */
+export function NovieComputer({ tools, handTools, framed = false }: { tools?: ScreenTools; handTools?: HandTools; framed?: boolean }) {
   const t = useT();
   const canTakeOver = useFeature('workspaceNovieHand').on;
   const [able] = useState(() => (handTools ?? TOOLS).able());
@@ -140,9 +141,9 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
       data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} aria-labelledby="her-screen-title"
       onKeyDown={(e) => { if (full && !mine && e.key === 'Escape') setFull(false); }}>
       <header className="her-screen-head">
-        <MenuButton />
+        {!framed && <MenuButton />}
         <div className="min-w-0 flex-1">
-          <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>
+          {framed ? <h2 id="her-screen-title" className="sr-only">Novie&#39;s computer</h2> : <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>}
           <p role="status" className="her-screen-line"><span aria-hidden className="contents"><StatusDot state={soon ? 'waiting' : live ? 'connected' : state.at === 'off' ? 'waiting' : 'idle'} /></span><span className="her-screen-long">{line}</span>{short && <span className="her-screen-short">{short}</span>}</p>
         </div>
         {touch && (
@@ -155,7 +156,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
             {near ? <ZoomOut /> : <ZoomIn />} <span className="her-screen-word">{t(near ? 'shell.novieComputer.showAll' : 'shell.novieComputer.zoomIn')}</span>
           </Button>
         )}
-        <HeaderEnd />
+        {!framed && <HeaderEnd />}
       </header>
       <div ref={room} className="her-screen-room" style={shape} data-own-swipe="">
         <div className="her-screen-frame" style={frame} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
