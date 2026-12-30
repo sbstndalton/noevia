@@ -71,6 +71,8 @@ function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
 /** How much of the yellow is in each step of a wave of it. */
 const FLOW = Array.from({ length: 12 }, (_, n) => 0.08 + (0.8 * n) / 11);
 
+/** Light round a light only in the dark: on paper there is none. */
+const haloOf = (glow: number): number => (document.documentElement.getAttribute('data-theme') === 'light' ? 0 : glow);
 /** Nothing has been placed on this page yet. Not the same as `no room`, which has to be carried out. */
 const NOT_YET = '-';
 /** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
@@ -149,7 +151,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     it.dots.broken = (error) => { made = null; setBroken({ error }); };
     it.dots.words = words;
     it.dots.concept = concept;
-    it.dots.glow = glow;
+    it.dots.glow = haloOf(glow);
     const g0 = ground();
     const whole = !!g0?.whole;
     if (whole && g0) {
@@ -163,7 +165,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
       const c = pageColours(), key = JSON.stringify(c);
       if (!c || key === had) return;
       had = key;
-      accentRef.current = c.accent;
+      accentRef.current = c.accent; it.dots.glow = haloOf(glow);
       it.dots.paint({ ink: c.ink, accent: c.accent, yellow: c.yellow, green: c.green, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), greenFlow: FLOW.map((k) => mix(c.green, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
       syncGlow(true);
     };
@@ -184,7 +186,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     const d = it.dots, next = typeof picture === 'string' ? PICTURES[picture] : picture;
     const conceptChanged = prevConcept.current !== concept;
     prevConcept.current = concept;
-    it.lastPic = next; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.concept = concept; d.glow = glow; d.show(next); d.go();
+    it.lastPic = next; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.concept = concept; d.glow = haloOf(glow); d.show(next); d.go();
     if (conceptChanged && last.current) { was.current = NOT_YET; place(last.current); }
     syncGlow();
   }, [reduced, works, still, calm, concept, glow, picture]);

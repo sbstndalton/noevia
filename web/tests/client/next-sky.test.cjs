@@ -508,7 +508,7 @@ test('drawGlow draws cosine^1.2 dithered ellipse at 2.5 R by 1.85 R with peak 0.
 
 test('MovingBackground sets concept and glow before first place() and re-places when concept changes', () => {
   const mbSrc = read('components/ui/moving-background.tsx');
-  assert.match(mbSrc, /it\.dots\.concept = concept;\s*it\.dots\.glow = glow;[\s\S]*if \(last\.current\) place\(last\.current\);/);
+  assert.match(mbSrc, /it\.dots\.concept = concept;\s*it\.dots\.glow = haloOf\(glow\);[\s\S]*if \(last\.current\) place\(last\.current\);/);
   assert.match(mbSrc, /if \(conceptChanged && last\.current\) \{ was\.current = NOT_YET; place\(last\.current\); \}/);
   assert.match(mbSrc, /setTimeout\(run, 150\)/);
 });
@@ -734,4 +734,27 @@ test('no free place in the whole sky (a small phone, the talk at its end, her qu
     const at = e.taskList.map((k) => [e.x[k.crew[0]], e.y[k.crew[0]]]); assert.ok(at.every(([x, y]) => x < 16 && x > 2 && y > 54 && y < 616), JSON.stringify(at));
     for (let a = 0; a < at.length; a++) for (let b = 0; b < a; b++) assert.ok(Math.abs(at[a][1] - at[b][1]) > 24, JSON.stringify(at));
   }
+});
+
+test('every light has a place of its own, whatever the words leave: yellow first, then green, and a swarm without a place is none', () => {
+  const lines = (W, from, step, to) => Array.from({ length: Math.floor((to - from) / step) }, (_, i) => [W * 0.04, from + i * step, W * 0.96, from + i * step + 18]);
+  const VIEWS = {
+    'a phone, a little sky': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, [[80, 118, 374, 183], ...lines(390, 200, 23, 430)]], 'a phone, hardly any': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, lines(390, 58, 23, 800)],
+    'a small phone': [320, 640, { x: 0, y: 54, w: 320, h: 250 }, lines(320, 58, 22, 560)], 'a computer': [1440, 900, { x: 236, y: 54, w: 884, h: 432 }, [[600, 360, 1100, 400], [260, 430, 900, 450]]], 'no words': [390, 844, { x: 0, y: 54, w: 390, h: 329 }, []],
+  };
+  for (const [name, [W, H, stage, talk]] of Object.entries(VIEWS)) for (const picture of ['rest', 'look']) for (const asks of [null, 'q']) {
+    const e = new engine.NoeviaDots({ back: canvas() }); let now = 1000; made.raf = null; e.concept = true; e.words = new words.Words(() => 0); e.words.set([], talk, { top: 54, bottom: H - 80 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES[picture]); e.place(W, H, stage, H);
+    e.tasks([['w1', 'working'], ['w2', 'working'], ['r1', 'ready'], ['w3', 'working'], ['n1', 'needs'], ['w4', 'working']].map(([id, state]) => ({ id, state }))); if (asks) e.asks(asks);
+    let seen = 0;
+    for (let i = 0; i < 1400; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 34); assert.equal(made.drawn.length, engine.COUNT); if (i < 60 || i % 7) continue; seen++;
+      const there = e.taskList.filter((k) => !k.hidden).map((k) => [...k.spot, k.state]); if (e.waits) there.push([e.tx[e.waits.crew[0]], e.ty[e.waits.crew[0]], 'needs']);
+      assert.ok(e.taskList.every((k) => k.state === 'working' || !k.hidden), `${name}: what needs him or is ready is always there`);
+      for (let a = 0; a < there.length; a++) for (let b = 0; b < a; b++) { const far = Math.hypot(there[a][0] - there[b][0], there[a][1] - there[b][1]); assert.ok(far >= (there[a][2] === 'working' || there[b][2] === 'working' ? 36 : 26.9), `${name}, ${picture}, ${asks}: ${JSON.stringify([there[a], there[b]])} are ${Math.round(far)} px apart`); }
+      for (const [x, y] of there) assert.ok(x > 2 && x < W - 2 && y > 40 && y < H - 20, `${name}: ${x}, ${y}`);
+    }
+    assert.ok(seen > 100, `${name}: ${seen}`); if (name === 'no words') assert.ok(e.taskList.every((k) => !k.hidden), 'with a whole sky each has its place');
+  }
+});
+test('light round a light only in the dark: on paper there is none', () => {
+  const src = read('components/ui/moving-background.tsx'); assert.match(src, /haloOf = \(glow: number\): number => \(document\.documentElement\.getAttribute\('data-theme'\) === 'light' \? 0 : glow\)/); assert.equal(src.match(/haloOf\(glow\)/g).length, 3); assert.doesNotMatch(src, /glow = glow;/);
 });
