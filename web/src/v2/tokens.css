@@ -3019,7 +3019,7 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
    box itself is glass. A page must end above such a foot, since nothing covers it there. (!important, because every solid rule of the glass is meant to win over a choice, and there is no choice here.)
    High contrast keeps its plain grounds. */
 @media not (forced-colors: active) {
-  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nxt .run-foot, .nx-box .composer) {
+  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nxt .run-foot, .nx-foot, .nx-box .composer) {
     border-color: transparent !important;
     background: none !important;
     box-shadow: none !important;

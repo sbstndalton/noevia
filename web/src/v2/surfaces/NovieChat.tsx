@@ -913,7 +913,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, covered = false, waits: list, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, covered = false, waits: list, deps, away }: { state: NovieState; tab: NovieTab; /** On another page than the talk (next/chat/HerFoot.tsx): her questions keep to theirs, and it is told of each message that goes. */ away?: () => void; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note, files } = state;
@@ -938,7 +938,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const long = now && tooLongForNow(draft);
   // The new front end: under the box he chooses when she gets it, and Send does that.
   const next = front() === 'next', [when, setWhen] = useState<When>('after');
-  const send = () => void (next && when === 'now' && now && !notNow(state, long) ? tab.tellNow() : tab.send());
+  const send = () => { if (something) away?.(); void (next && when === 'now' && now && !notNow(state, long) ? tab.tellNow() : tab.send()); };
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   const { hearing, at, seconds, why } = useHearing(tab, box, deps);
   const mayHear = useFeature('novieHears').on || !!deps;
@@ -955,7 +955,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   // What stands beside his words takes width from them.
   const none = useRef<HTMLFormElement>(null); // today's box keeps its height
   // A question about a task, never beside one for a permission.
-  const asked = useTaskAsk(tab), taskAsk = next && !state.card && !covered ? asked : null;
+  const asked = useTaskAsk(tab), taskAsk = next && !away && !state.card && !covered ? asked : null;
   useTallBox(next ? form : none, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
     <div className={next ? cn('nt-box nx-box', taskAsk && 'nx-box-asks') : 'nt-box'} data-sky-floor={next ? '' : undefined} data-sky-glass={next && !state.card && !taskAsk ? 'thick' : undefined} data-novie-hears={at}>

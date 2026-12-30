@@ -9,6 +9,7 @@ import { formatOutputMarkdown, outputDownloadName, type MakeOutputItem } from '.
 import { useNavFacts } from '../../../shell/nav-facts';
 import { useNovieHome } from '../../../shell/novie-home';
 import { goPath } from '../../../shell/routes';
+import { HerFoot } from '../../chat/HerFoot';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { activeLocale, useT } from '../../../i18n';
 import '../../../i18n/common';
@@ -97,7 +98,8 @@ export function NextMadePage() {
   const nothing = !agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0;
 
   return (
-    <SurfaceLayout title={t('nextMenu.made.title')} ownHeading>
+    <SurfaceLayout bare runs title={t('nextMenu.made.title')}>
+      <div className="nx-scroll run-scroll" data-sky-scroll=""><div data-sky-stage="" aria-hidden="true" />
       <div className="nx-page" data-next-page="made">
         <h1 className="nx-title">{t('nextMenu.made.title')}</h1>
 
@@ -272,7 +274,8 @@ export function NextMadePage() {
             </>
           )}
         </section>}
-      </div>
+      </div></div>
+      <HerFoot runs />
     </SurfaceLayout>
   );
 }
