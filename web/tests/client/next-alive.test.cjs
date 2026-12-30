@@ -36,10 +36,11 @@ async function loadTs(relPath) {
   return mod.exports;
 }
 
-let motion, glide;
+let motion, glide, keepPage;
 test.before(async () => {
   motion = await loadTs('next/alive/motion.ts');
   glide = await loadTs('next/alive/glide.ts');
+  keepPage = await loadTs('next/alive/keep-page.ts');
 });
 
 test('diffTaskWashes: never fires on initial load or unchanged states', () => {
@@ -218,4 +219,21 @@ test('NextLogo passes ready light, alive.css respects reduced motion and guards'
   assert.match(cssCode, /\[data-novie-ask\]/);
   assert.match(cssCode, /\[data-armed\]/);
   assert.doesNotMatch(cssCode, /!important|backdrop-filter|filter:\s*blur|z-index|transition:\s*all/);
+});
+
+test('prefetchNextPages invokes all loaders safely without throwing on failures', () => {
+  let called = 0;
+  keepPage.prefetchNextPages([
+    () => { called += 1; return Promise.resolve('ok'); },
+    () => { called += 1; return Promise.reject(new Error('offline')); },
+    () => { called += 1; throw new Error('sync'); },
+  ]);
+  assert.equal(called, 3);
+  assert.ok(keepPage.NEXT_PAGE_LOADERS.length >= 10, 'prefetches all /next routes ahead of time');
+  assert.equal(keepPage.sameRoute({ pageKey: 'a', pageSurface: 'agents', hash: '#/agents' }, { pageKey: 'a', pageSurface: 'agents', hash: '#/agents' }), true);
+  assert.equal(keepPage.sameRoute({ pageKey: 'a', pageSurface: 'agents', hash: '#/agents' }, { pageKey: 'b', pageSurface: 'diary', hash: '#/diary' }), false);
+  const shell = fs.readFileSync(path.join(V2, 'shell/AppShell.tsx'), 'utf8');
+  assert.match(shell, /useNextPrefetch\(next\)/);
+  assert.match(shell, /useSettledRoute\(/);
+  assert.match(shell, /<Later fallback=\{next \? null : undefined\}>/);
 });
