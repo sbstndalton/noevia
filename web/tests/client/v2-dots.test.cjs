@@ -250,8 +250,8 @@ test('the letters of the code picture never stand in one line with a word of the
   assert.ok(beside.length < 25, `${beside.length} bright dots beside the words`); assert.equal(last.length, 2400); LINES.at = 0;
 });
 test('under words the horizon falls apart into dust, softly, and never behind the message box', () => {
-  LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 270); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
-  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 271), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
+  LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 256); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
+  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 257), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
 });
 test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
   let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));
