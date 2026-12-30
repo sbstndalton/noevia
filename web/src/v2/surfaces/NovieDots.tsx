@@ -59,6 +59,8 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0);
       const words = before && Math.abs(scroll.scrollTop - before.at) < 1 ? before.words : scroll.scrollTop - was;
       reads.current = first || atEnd.current ? null : { words, at: Math.max(0, words + h), due: true };
+      // For two frames: the page puts his place right by itself meanwhile, more than once.
+      const mine = reads.current; if (mine) requestAnimationFrame(() => { requestAnimationFrame(() => { mine.due = false; mine.at = scroll.scrollTop; }); });
       g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0);
     };
     window.clearTimeout(timer.current);
@@ -95,7 +97,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       stood.current = standing();
     };
     // The free top has gone or come: the same words at the same height again, as far as there is room above them. After the page's own way to hold his place, which can't know of it.
-    const holds = () => { const r = reads.current; if (!r?.due) return; r.due = false; if (Math.abs(scroll.scrollTop - r.at) >= 1) scroll.scrollTop = r.at; r.at = scroll.scrollTop; };
+    const holds = () => { const r = reads.current; if (r?.due && Math.abs(scroll.scrollTop - r.at) >= 1) scroll.scrollTop = r.at; };
     let sizes: ResizeObserver | null = null;
     const changes = new MutationObserver(again);
     const first = requestAnimationFrame(() => {
