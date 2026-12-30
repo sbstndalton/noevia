@@ -509,7 +509,7 @@ test('drawGlow draws cosine^1.2 dithered ellipse at 2.5 R by 1.85 R with peak 0.
 test('MovingBackground sets concept and glow before first place() and re-places when concept changes', () => {
   const mbSrc = read('components/ui/moving-background.tsx');
   assert.match(mbSrc, /it\.dots\.concept = concept;\s*it\.dots\.glow = glow;[\s\S]*if \(last\.current\) place\(last\.current\);/);
-  assert.match(mbSrc, /if \(conceptChanged && last\.current\) \{ was\.current = ''; place\(last\.current\); \}/);
+  assert.match(mbSrc, /if \(conceptChanged && last\.current\) \{ was\.current = NOT_YET; place\(last\.current\); \}/);
   assert.match(mbSrc, /setTimeout\(run, 150\)/);
 });
 
