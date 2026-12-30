@@ -2,7 +2,7 @@
 // Browser check and pictures of the moving background behind Novie's talk (src/v2/surfaces/NovieDots.tsx), on the stub server with the made-up Novie.
 // - each step has its picture, within two seconds of the words; it lies behind the talk, without a box or an edge, and behind every word the dots are as faint as they have to be
 // - the picture moves only while she works: a minute without one drawing is counted in every state, and on a hidden page
-// - her question: a small yellow dot where there is room, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
+// - her question: one yellow light with a short tail, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
 // - ten quick changes of the page, reduced motion, and "Count the dots": 2,400 and 2,400
 // - switched off, nothing of it is on the page and nothing of it is fetched
 // - switched on or off in Settings it comes and goes without a reload; without a canvas, with an error or without its file her page works as without it
@@ -147,7 +147,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
           if (on) {
             const l = await it.look(), tops = [...new Set((await page.evaluate(() => window.seen)).slice(3))];
             got.moves = tops; check(l.free === 0 && l.drawn, `${at}: nothing is kept free for the picture, and it is there`, l);
-            check(l.yellow > 4 && l.yellow < 60, `${at}: a small yellow dot`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
+            check(l.yellow > 30 && l.yellow < 1200, `${at}: one yellow light`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
             const solid = await page.locator('[data-novie-ask]').evaluate((e) => getComputedStyle(e).backgroundColor); check(/^rgb\(/.test(solid), `${at}: her card has a solid ground`, solid);
             await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`);
           }
@@ -285,6 +285,50 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     }
     console.log(`     writes: in each second ${cost[true].ms} ms of frames with the dots, ${cost[false].ms} without; the longest ${cost[true].most} ms; ${cost[true].letters} and ${cost[false].letters} letters came in`); console.log(`     writes: where the words stand is measured ${cost[true].times} times a second, ${cost[true].words.toFixed(1)} ms each in the middle`); check(cost[true].words <= 4, 'writes: measuring the words takes no more than 4 ms', cost[true].words); check(cost[true].letters > 20 && cost[true].ms < 300, 'writes: the dots leave most of the processor to the answer', cost);
   };
+  /** His finger: the dots make way where there is only ground. It presses nothing, holds nothing back, and two fingers zoom as ever. */
+  const finger = (size) => async () => {
+    const it = await open(size, { set: { history: Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it, at = `finger/${size.name}`;
+    // What is drawn in a circle around a place.
+    const near = (x, y) => page.evaluate(([px, py]) => { const c = document.querySelector('[data-dots="back"]'), b = c.getBoundingClientRect(), k = c.width / b.width, d = c.getContext('2d').getImageData(Math.round((px - b.left - 18) * k), Math.round((py - b.top - 18) * k), Math.round(36 * k), Math.round(36 * k)).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return Math.round(n / 255); }, [x, y]);
+    // A touch as the page hears it, in every engine; what a real one does on the glass comes below, in Chromium.
+    const touch = (type, points, x, y) => page.evaluate(([t, ps, cx, cy]) => { const on = document.elementFromPoint(cx, cy), e = new Event(t, { bubbles: true, cancelable: true }), make = ([a, b]) => ({ clientX: a, clientY: b, identifier: 0, target: on }); Object.defineProperty(e, 'touches', { value: ps.map(make) }); Object.defineProperty(e, 'changedTouches', { value: [make([cx, cy])] }); on.dispatchEvent(e); return e.defaultPrevented; }, [type, points, x, y]);
+    try {
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; window.pressed = 0; document.addEventListener('click', () => { window.pressed += 1; }, true); }); await wait(1500); await settled(page);
+      const spot = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'), b = c.getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(document.querySelector('.nt-scroll').getBoundingClientRect().top + 150)]; }), [x, y] = spot, before = await near(x, y);
+      let held = await touch('touchstart', [[x, y]], x, y); for (let i = 0; i < 14; i += 1) { held = await touch('touchmove', [[x + (i % 3), y]], x, y) || held; await wait(40); }
+      const under = await near(x, y); check(before > 60 && under < before / 2, `${at}: the dots make way, ${before} then ${under}`); check(!held, `${at}: nothing is held back`); await it.shot('finger'); await touch('touchend', [], x, y); check(await settled(page), `${at}: they come back and it stops`); const after = await near(x, y); check(Math.abs(after - before) < before * 0.2, `${at}: as before, ${after}`);
+      // On a message of his, a link and the strip at the top: nothing.
+      const count = () => page.evaluate(() => window.qa.pictures); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; }); await settled(page);
+      for (const [what, q] of [['a message of his', '.nt-col .msg-u'], ['a link', '.nt-col a'], ['the message box', '.nt-box textarea'], ['a button', '.nt-foot-run button']]) { const b = await page.locator(q).first().boundingBox(), n = await count(); await touch('touchstart', [[b.x + b.width / 2, b.y + b.height / 2]], b.x + b.width / 2, b.y + b.height / 2); await wait(250); check(await count() === n, `${at}: on ${what} nothing stirs`); await touch('touchend', [], b.x + b.width / 2, b.y + b.height / 2); await wait(100); }
+      const top = await page.evaluate(() => document.querySelector('.nt-scroll').getBoundingClientRect().top + 10), n = await count(); await touch('touchstart', [[x, top]], x, top); await wait(250); check(await count() === n, `${at}: in the fade nothing stirs`); await touch('touchend', [], x, top); await wait(100);
+      const two = await count(); await touch('touchstart', [[x, y], [x + 60, y + 60]], x, y); await wait(250); check(await count() === two, `${at}: two fingers move no dots`); await touch('touchend', [], x, y); await wait(400);
+      if (!WEBKIT && size.phone) {
+        const cdp = await it.ctx.newCDPSession(page), send = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([px, py]) => ({ x: px, y: py })) });
+        // On the glass, sideways from free ground over a button and off it again.
+        await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 900; }); await page.locator('[data-novie-jump="end"]').waitFor({ timeout: 8000 }); await wait(500); const b = await page.locator('[data-novie-jump="end"]').boundingBox(), by = b.y + b.height / 2; await page.evaluate(() => { window.pressed = 0; }); const was = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop);
+        await send('touchStart', [[20, by]]); for (let px = 20; px <= size.w - 8; px += 14) { await send('touchMove', [[px, by]]); await wait(12); } await send('touchMove', [[b.x + b.width / 2, by]]); await send('touchEnd', []); await wait(700);
+        check(await page.evaluate(() => window.pressed) === 0 && Math.abs(await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop) - was) < 3, `${at}: a stroke from free ground over a button presses nothing`);
+        // Up and down it scrolls, as ever, and the dots go along.
+        const from = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop); await send('touchStart', [[x, 500]]); for (let py = 500; py >= 260; py -= 16) { await send('touchMove', [[x, py]]); await wait(12); } await send('touchEnd', []); await wait(900); const moved = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop) - from; check(moved > 150, `${at}: scrolling goes on under it, ${moved} px`);
+        const wide = () => page.evaluate(() => window.visualViewport.scale); await cdp.send('Input.synthesizePinchGesture', { x, y: 400, scaleFactor: 1.8, gestureSourceType: 'touch' }).catch(() => {}); await wait(600); check(await wide() > 1.3, `${at}: two fingers zoom, ${(await wide()).toFixed(2)}`); await cdp.send('Input.synthesizePinchGesture', { x, y: 400, scaleFactor: 0.4, gestureSourceType: 'touch' }).catch(() => {}); await wait(600);
+      }
+      check(await settled(page), `${at}: no loop is left`);
+      // While her question stands there is no finger, not even beside the card.
+      await page.evaluate(() => { const e = document.querySelector('.nt-scroll'); e.scrollTop = e.scrollHeight; }); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(3500);
+      const free = await page.evaluate(() => { const s = document.querySelector('.nt-scroll').getBoundingClientRect(); for (let py = s.top + 60; py < s.bottom - 40; py += 12) for (let px = 60; px < s.right - 60; px += 20) { const e = document.elementFromPoint(px, py); if (e && e.closest('.nt') && !e.closest('button, a, .msg-u, [data-approval], .nt-foot-run')) return [px, py]; } return null; });
+      if (free) { const a = await near(...free); await touch('touchstart', [free], ...free); for (let i = 0; i < 12; i += 1) { await touch('touchmove', [[free[0] + i % 2, free[1]]], ...free); await wait(50); } const z = await near(...free); check(z >= a * 0.7 - 6, `${at}: beside her question the dots stay where they are, ${a} then ${z}`); await touch('touchend', [], ...free); }
+      check(await page.locator('[data-novie-ask]').count() === 1 && await page.locator('[data-novie-answered]').count() === 0, `${at}: and nothing is answered`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
+  /** For him to look at: every picture, large, dark and light. */
+  const gallery = (scheme) => async () => {
+    const it = await open({ name: '390-v60', w: 390, h: 844, phone: true, dpr: 3 }, { scheme }), { page } = it;
+    try {
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; }); await settled(page); await it.shot('sun');
+      for (const [step, picture] of [['reading', 'read'], ['writing', 'write'], ['planning', 'weigh'], ['searching', 'look'], ['terminal', 'code'], ['listening', 'voice']]) { await it.says(doing(step)); await page.locator(`[data-moving-background="${picture}"]`).waitFor({ state: 'attached', timeout: 25_000 }); await wait(3200); await it.shot(picture); }
+      await it.says({ doing: null, novie: 'asleep', wakes: Date.now() + 3_600_000 }); await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(2500); await it.shot('boat'); check(!it.wrong.length, `gallery/${scheme}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
   // The most important one: at rest nothing is drawn, for a whole minute, in every state.
   const rest = (what, before, more) => async () => {
     const it = await open(PHONE, more), { page } = it;
@@ -326,7 +370,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       for (let i = 0; i < 10; i += 1) { await page.evaluate((h) => { window.location.hash = h; }, i % 2 ? '#/agents' : '#/diary'); await wait(120 + (i % 3) * 130); }
       await page.locator('[data-moving-background]').waitFor({ state: 'attached', timeout: 10_000 }); await it.say('#search the balcony'); await wait(2500); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 20_000 }); await wait(1500);
       const settings = async () => { await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const r = page.locator('[data-ap-dots]'); await r.waitFor({ timeout: 15_000 }); if (!(await r.locator('[data-dots-counted]').count())) await r.locator('[data-count-dots]').click(); return r.locator('[data-dots-counted]').innerText(); };
-      const asked = await settings(); check(/2,400.*2,400.*one yellow dot/s.test(asked), `${at}: while she asks: ${asked}`); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-deny]').waitFor({ timeout: 15_000 }); await wait(900);
+      const asked = await settings(); check(/2,400.*2,400/.test(asked) && !/yellow/.test(asked), `${at}: while she asks: ${asked}`); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-deny]').waitFor({ timeout: 15_000 }); await wait(900);
       await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 }); await wait(2500);
       await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const row = page.locator('[data-ap-dots]'); await row.waitFor({ timeout: 15_000 });
       await row.locator('[data-count-dots]').click(); const says = await row.locator('[data-dots-counted]').innerText(); check(/2,400.*2,400/.test(says) && !/yellow/.test(says), `${at}: ${says}`); await row.scrollIntoViewIfNeeded(); await it.shot(`count${reduced ? '-reduced' : ''}`);
@@ -443,8 +487,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [long('dark'), long('light'), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, ...BROKEN()]
-    : [long('dark'), long('light'), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
+    ? [gallery('dark'), gallery('light'), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, ...BROKEN()]
+    : [gallery('dark'), gallery('light'), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];

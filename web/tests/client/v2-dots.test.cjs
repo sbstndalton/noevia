@@ -11,9 +11,9 @@ const { rootVars, resolve } = require('./css-color-eval.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
 let server, engine, parts, words, steps, room, dust, theme;
-const PAINT = { ink: 'ink', dust: 'dust', yellow: 'yellow' };
+const PAINT = { ink: 'ink', dust: 'dust', yellow: 'yellow', flow: Array.from({ length: 12 }, (_, i) => `flow${i}`) };
 const made = { drawn: [], stroke: [], raf: null, turned: null, hidden: false };
-const canvas = () => { const c = { style: {}, paint: '' }; const p = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); }, fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); }, drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); }, globalAlpha: 1, fillStyle: '' }; c.getContext = () => p; return c; };
+const canvas = () => { const c = { style: {}, paint: '' }; const p = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); }, rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); }, fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); }, drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); }, globalAlpha: 1, fillStyle: '' }; c.getContext = () => p; return c; };
 const had = {};
 test.before(async () => {
   server = await startServer();
@@ -50,7 +50,7 @@ function start(more = {}, paint = PAINT) {
   return it;
 }
 
-test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and with a question one more', () => {
+test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and while a question stands: its light is lent from the dust', () => {
   const { COUNT } = engine, all = Object.values(parts.PICTURES);
   assert.equal(COUNT, 2400); assert.equal(all.length, 8);
   let frames = 0, asked = 0;
@@ -58,15 +58,16 @@ test('there are 2,400 dots, and in every drawing of every change of the picture 
     const { e, run, size } = start({ reduced }); e.working = true;
     const see = (what) => (drawn, _stage, h) => {
       frames++;
-      const own = drawn.length - COUNT; assert.ok(own === 0 || own === 1, `${what}: ${drawn.length}`); asked += own; assert.equal(own, e.stats.extra);
+      assert.equal(drawn.length, COUNT, what); asked += e.waits ? 1 : 0; const faint = drawn.filter((d) => d.a < 0.12 - 1e-6).length; assert.ok(faint <= engine.LIGHT * e.going.length, `${what}: ${faint} too faint`);
+      assert.ok([...e.lent].every((v, i) => !v || i >= parts.PICTURE + parts.HORIZON), 'only dust is lent');
       for (const d of drawn) {
-        if (!(d.x >= 0 && d.y >= 0 && d.x <= 1280 && d.y <= h && d.a <= 1 && (d.paint === 'yellow' || d.a >= 0.12 - 1e-6))) assert.fail(`${what}: ${JSON.stringify(d)}`);
+        if (!(d.x >= 0 && d.y >= 0 && d.x <= 1280 && d.y <= h && d.a <= 1)) assert.fail(`${what}: ${JSON.stringify(d)}`);
         // Right behind a word it is dust and nothing else, whatever brought it there.
         if (word(d.x, d.y) && (d.paint !== 'dust' || d.a > 0.12 + 1e-6 || d.s > 1.76)) assert.fail(`${what}: too bright behind words: ${JSON.stringify(d)}`);
       }
     };
     all.forEach((p, i) => { e.show(p); e.asks(i % 3 ? null : `q${i}`); LINES.at = (i * 37) % 160; e.over(); run(i % 3 ? 160 : 900, fps, see(String(i))); if (i === 3) size(1280, 800); if (i === 6) size(390, 720); });
-    LINES.at = 0; e.over(); e.asks(null); run(1500, fps, see('answered')); assert.equal(e.stats.extra, 0);
+    LINES.at = 0; e.over(); e.asks(null); run(3000, fps, see('answered')); assert.ok(![...e.lent].some(Boolean), 'all of it is dust again');
     const c = e.check(); assert.ok(c.pass, JSON.stringify(c)); assert.ok([...e.x, ...e.y].every(Number.isFinite), 'every dot has a place');
   }
   assert.ok(frames > 500 && asked > 100, `${frames} ${asked}`);
@@ -105,7 +106,7 @@ test('a device that can\'t hold 24 pictures a second gets two points instead of 
   try {
     const at = (fps, ms) => { const it = start(); it.e.show(parts.PICTURES.read); it.e.working = true; it.e.go(); it.run(ms, fps); return it; }, wide = (e) => e.back.width / 390;
     assert.equal(wide(at(60, 20000).e), 3); assert.equal(wide(at(18, 2500).e), 3, 'a short while says nothing');
-    const slow = at(18, 9000); assert.equal(wide(slow.e), 2); const was = [...slow.e.x]; slow.run(20000, 60); assert.equal(wide(slow.e), 2, 'and it stays so'); assert.equal(was.length, 2401); assert.ok(slow.e.check().pass);
+    const slow = at(18, 9000); assert.equal(wide(slow.e), 2); const was = [...slow.e.x]; slow.run(20000, 60); assert.equal(wide(slow.e), 2, 'and it stays so'); assert.equal(was.length, 2400); assert.ok(slow.e.check().pass);
   } finally { global.window.devicePixelRatio = 2; }
 });
 
@@ -117,19 +118,34 @@ test('with reduced motion no dot travels: between two pictures none is anywhere 
   for (const frame of seen) frame.forEach(([x, y], i) => { if (Math.hypot(x - to[i][0], y - to[i][1]) > 0.5) assert.fail(`dot ${i} is on its way`); });
 });
 
-test('her question brings one yellow dot of its own, and it goes out within a second when it is answered; a new one brings the next', () => {
+test('her question is one yellow light with a short tail, lent from the dust, and it goes out within a second when it is answered; a new one brings the next', () => {
   for (const reduced of [false, true]) {
-    const { e, run } = start({ reduced }); let last; const see = (d) => { last = d; }, yellow = () => last.filter((d) => d.paint === 'yellow');
-    run(3000, 60, see); assert.equal(last.length, 2400); assert.equal(yellow().length, 0); assert.equal(made.raf, null);
-    e.asks('q'); run(6000, 60, see); assert.equal(last.length, 2401); assert.equal(yellow().length, 1, 'and its neighbours take no colour'); assert.ok(!word(yellow()[0].x, yellow()[0].y)); assert.ok(Math.abs(yellow()[0].s - 3) < 0.1, `a small one: ${yellow()[0].s}`); assert.equal(e.check().extra, 1);
-    LINES.at = 110; e.over(); run(4000, 60, see); assert.ok(word(80, yellow()[0].y, 4), 'the talk has come over its place'); assert.ok(!word(yellow()[0].x, yellow()[0].y), 'and it can be seen beside the words'); LINES.at = 0;
-    e.asks('q'); assert.equal(e.stats.extra, 1); e.asks(null); run(1100, 60, see); assert.equal(last.length, 2400, 'gone'); run(3000, 60, see); assert.equal(yellow().length, 0); assert.equal(made.raf, null, 'and all is still again');
-    e.asks('r'); run(200, 60, see); e.asks(null); run(100, 60, see); e.asks('s'); run(3000, 60, see); assert.equal(last.length, 2401, 'the next came while the last one was going'); e.asks(null); run(4000, 60, see); assert.equal(last.length, 2400);
+    const { e, run } = start({ reduced }); let last; const see = (d) => { last = d; assert.equal(d.length, 2400); }, yellow = () => last.filter((d) => d.paint === 'yellow').sort((a, b) => b.s - a.s), lent = () => [...e.lent].filter(Boolean).length;
+    run(3000, 60, see); assert.equal(yellow().length, 0); assert.equal(made.raf, null);
+    e.asks('q'); run(6000, 60, see); assert.equal(lent(), 9); const [head] = yellow(); assert.ok(yellow().length > 6 && yellow().length <= 9, String(yellow().length)); assert.ok(Math.abs(head.s - 4.8) < 0.1, `one light: ${head.s}`); assert.ok(yellow().slice(1).every((d) => d.s < 4 && d.x > head.x && d.y < head.y), 'its tail runs to the upper right');
+    LINES.at = 110; e.over(); run(4000, 60, see); const now = yellow(); assert.ok(word(80, now[0].y, 4), 'the talk has come over its place'); assert.ok(!word(now[0].x, now[0].y), 'and it can be seen beside the words'); assert.equal(now.length, 9); assert.ok(now.every((d) => Math.abs(d.x - now[0].x) < 3), 'with its tail straight up beside them'); LINES.at = 0;
+    e.asks('q'); assert.equal(lent(), 9, 'asked again it is the same one'); e.asks(null); if (!reduced) { run(100, 60, see); assert.equal(yellow().length > 0, true, 'it goes out, it is not cut off'); } run(900, 60, see); assert.equal(yellow().length, 0, 'gone'); assert.equal(lent(), 0); run(6000, 60, see); assert.equal(made.raf, null, 'and all is still again');
+    e.asks('r'); run(200, 60, see); e.asks('s'); run(100, 60, see); e.asks(null); e.asks('t'); run(4000, 60, see); assert.equal(lent(), 9, 'one after the other, and only the last is there'); e.asks(null); run(4000, 60, see); assert.equal(lent(), 0); assert.ok(e.check().pass);
   }
 });
-test('counting is not enough: over twelve seconds in which nothing happens the dot travels, in small steps, and with reduced motion it doesn\'t', () => {
+test('the colour that runs out from it: each dot takes it as the front comes and lets go of it as soon as that is past; with reduced motion the near ones take it once', () => {
+  LINES.at = -1000; const { e, run } = start(); run(3000); e.asks('q'); const w = e.waves[0]; assert.ok(w.flow); let seen = 0;
+  run(1650, 60, (drawn) => { const front = w.t * 170; for (const d of drawn) if (/^flow/.test(d.paint)) { seen++; const far = Math.hypot(d.x - w.x, d.y - w.y); assert.ok(far <= front + 6 && far >= front - 96, `a dot ${Math.round(far)} px away has colour while the front is at ${Math.round(front)}`); } });
+  assert.ok(seen > 200, String(seen)); run(1000); assert.equal(e.waves.length, 0);
+  const calm = start({ reduced: true }); calm.run(1000); calm.e.asks('q'); const from = [...calm.e.x]; let near = 0; calm.run(3000, 60, (drawn) => { near += drawn.filter((d) => /^flow/.test(d.paint)).length; }); assert.ok(near > 20); assert.ok([...calm.e.x].every((x, i) => calm.e.lent[i] || Math.abs(x - from[i]) < 0.01)); assert.equal(made.raf, null); LINES.at = 0;
+});
+test('his finger: the dots around it make way and come back by themselves, and then the loop stops; a tap sends a ring without colour; with reduced motion nothing of it', () => {
+  LINES.at = -1000; const { e, run } = start(); run(3000); assert.equal(made.raf, null); const home = [[...e.x], [...e.y]], at = [195, 160], near = () => [...e.x].filter((x, i) => i < 1600 && Math.hypot(x - at[0], e.y[i] - at[1]) < 20).length, before = near();
+  assert.ok(before > 20, String(before)); for (let i = 0; i < 12; i++) { e.touch(at[0] + (i % 2), at[1]); run(50, 60, (d) => assert.equal(d.length, 2400)); }
+  assert.ok(near() < before / 3, `${near()} of ${before}`); assert.ok([...e.x].some((x, i) => Math.hypot(x - home[0][i], e.y[i] - home[1][i]) > 15)); assert.ok([...e.x].every((x, i) => Math.hypot(home[0][i] - at[0], home[1][i] - at[1]) < 130 || Math.hypot(x - home[0][i], e.y[i] - home[1][i]) < 1), 'far away nothing stirs');
+  e.lift(); assert.ok(run(6000) > 5); assert.equal(made.raf, null, 'no loop is left'); assert.ok([...e.x].every((x, i) => Math.hypot(x - home[0][i], e.y[i] - home[1][i]) < 1.6), 'all of them are back');
+  e.touch(at[0], at[1]); run(100); e.finger.at -= 2000; run(6000); assert.equal(made.raf, null, 'a finger that only rests there ends by itself');
+  let paints = new Set(); e.touch(100, 150, true); run(6000, 60, (d) => { for (const x of d) paints.add(x.paint); }); assert.deepEqual([...paints], ['ink']); assert.equal(made.raf, null); assert.ok(e.check().pass);
+  const calm = start({ reduced: true }); calm.run(1000); calm.e.touch(...at); calm.e.touch(...at, true); assert.equal(made.raf, null); assert.equal(calm.e.waves.length, 0); LINES.at = 0;
+});
+test('counting is not enough: over twelve seconds in which nothing happens the light travels, in small steps, and with reduced motion it doesn\'t', () => {
   for (const [reduced, scene] of [[false, 'rest'], [false, 'look'], [false, 'code'], [true, 'rest'], [true, 'look']]) {
-    const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}`, at = () => [e.x[2400], e.y[2400]];
+    const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}`, at = () => [e.x[e.waits.crew[0]], e.y[e.waits.crew[0]]];
     LINES.at = -1000; e.show(parts.PICTURES[scene]); e.asks('q'); run(3000); let way = 0, was = at(), step = 0;
     for (let i = 0; i < 120; i++) { run(100); const now = at(), d = Math.hypot(now[0] - was[0], now[1] - was[1]); way += d; step = Math.max(step, d); was = now; }
     assert.ok(reduced ? way < 1 : way > 8, `${what}: ${Math.round(way)} px`); assert.ok(step < 6, `${what}: ${step} px in a tenth of a second`); LINES.at = 0;
@@ -139,7 +155,7 @@ test('while a question waits the sky turns: over five seconds its dot and the du
   const { FIELD, HORIZON, PICTURE } = parts, far = (e, from, i) => Math.hypot(e.tx[i] - from.x[i], e.ty[i] - from.y[i]) > 0.2, many = (e, from, first, n) => Array.from({ length: n }, (_, i) => first + i).filter((i) => far(e, from, i)).length;
   for (const scene of ['rest', 'code', 'sleep']) for (const [reduced, asks] of [[false, true], [false, false], [true, true], [true, false]]) {
     const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}${asks ? ', a question' : ''}`; e.show(parts.PICTURES[scene]); if (asks) e.asks('q');
-    run(4000); const from = { x: e.tx.slice(), y: e.ty.slice() }, drawn = run(5000), picture = many(e, from, 0, PICTURE), dust = many(e, from, PICTURE + HORIZON, FIELD), star = far(e, from, 2400);
+    run(4000); const from = { x: e.tx.slice(), y: e.ty.slice() }, drawn = run(5000), picture = many(e, from, 0, PICTURE), dust = many(e, from, PICTURE + HORIZON, FIELD), star = asks ? far(e, from, e.waits.crew[0]) : false;
     assert.equal(picture, 0, `${what}: she isn't working, so the picture stands still`);
     if (asks && !reduced) { assert.ok(star && dust > FIELD / 2, `${what}: ${star} ${dust}`); assert.ok(made.raf); assert.ok(drawn > 50 && drawn <= 5 * 16, `${what}: fifteen pictures in a second at most, ${drawn} in five`); }
     else { assert.deepEqual([dust, star, drawn], [0, false, 0], what); assert.equal(made.raf, null, `${what}: the loop has stopped`); }
@@ -213,6 +229,10 @@ test('where words lie over it there are fewer bright dots, by number; above them
   run(4000, 60, see); const alone = bright(); assert.ok(alone > 40, String(alone)); assert.equal(made.raf, null);
   LINES.at = 60; e.over(); const n = run(4000, 60, see), under = bright(); assert.ok(n > 1 && n < 60, `${n} drawings for one step of the talk`); assert.equal(made.raf, null); assert.ok(under < alone * 0.75, `${under} of ${alone}`); assert.equal(last.length, 2400);
   let was = e.cover; LINES.at = 0; e.over(); run(1000, 60, () => { assert.ok(Math.abs(e.cover - was) < 40, 'step by step'); was = e.cover; }); LINES.at = 0;
+});
+test('under words the horizon falls apart into dust, softly, and never behind the message box', () => {
+  LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 270); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
+  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 271), `${Math.max(...last.map((d) => d.y))}`); const rows = new Set(line.map((d) => Math.round(d.y / 4))); assert.ok(rows.size > 8, 'no line runs through the words');
 });
 test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
   let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));
