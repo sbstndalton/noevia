@@ -8,6 +8,8 @@ html[data-front="next"] .her-screen-act .her-screen-go { border: 0; border-radiu
 html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-room { order: -1 }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { border-radius: var(--radius-md); box-shadow: var(--nx-edge), var(--nx-drop) }
 html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: stretch }
+/* What he should know before he takes over stands before the button, also with letters so large that the page scrolls. */
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) :is(.her-screen-act, .her-screen-note) { order: 1 }
 html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 0.9375rem }
 /* What stands under her picture stands in its middle, also where the picture is narrower than the page. */
 @media (min-width: 768px) and (min-height: 480.16px) { html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-head { width: fit-content; max-width: 100%; margin-inline: auto; gap: var(--sp-4) } }
