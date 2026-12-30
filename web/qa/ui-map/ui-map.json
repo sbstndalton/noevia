@@ -618,6 +618,9 @@
   "next/tasks/Chip.tsx": {
    "place": "Tasks"
   },
+  "next/diary/DiaryBox.tsx": {
+   "place": "Diary > the box"
+  },
   "next/WaitingChip.tsx": {
    "place": "Header, at its end"
   }
