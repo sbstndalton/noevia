@@ -4,7 +4,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { lastPicture, lastTaskList, MovingBackground, type MovingBackgroundRef } from '../components/ui/moving-background';
 import { moonPicture, PICTURES, type Picture } from '../lib/dots/pictures';
 import type { TaskItem } from '../lib/dots/engine';
-import { pictureHeight, share } from '../lib/dots/room';
+import { pictureHeight, sky as skyHeight, start as wordStart } from '../lib/dots/room';
+import { collectGlass } from '../lib/dots/glass';
+import { useTaskLights } from '../lib/dots/task-lights';
 import { measure, Words } from '../lib/dots/words';
 import { listenFinger } from '../lib/dots/finger';
 import type { SkyPicture, SkyProps } from './Sky';
@@ -44,6 +46,7 @@ export interface SkyWatchDeps {
   ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null;
   place: () => void;
   over: () => void;
+  onGlass?: (el: HTMLElement, x: number, y: number, height: number) => void;
   onScrollAt: (t: number) => void;
   onScroller?: (sc: HTMLElement | null) => void;
 }
@@ -92,6 +95,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
       if (!at) return;
       if (syncTargets()) deps.place();
       from = scroll?.scrollTop ?? 0;
+      deps.onGlass?.(el, at.x, at.y, at.height);
       if (deps.measureWords(deps.words, el, scroll ?? el, at.x, at.y)) deps.over();
     });
   };
@@ -111,7 +115,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
     if (!current || e.target !== current) return;
     deps.onScrollAt(performance.now());
     deps.over();
-    if (Math.abs(current.scrollTop - from) > current.clientHeight / 2) again();
+    again();
   };
 
   el.addEventListener('scroll', scrolls, { capture: true, passive: true });
@@ -136,19 +140,22 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
   const wasDiary = useRef(false);
   const wasKnown = useRef(known);
   const scrolledAt = useRef(-Infinity);
+  const storeLights = useTaskLights();
   asksRef.current = asks;
 
   const isDiary = picture === 'moon';
+  const effectiveTasks = tasks !== undefined ? tasks : storeLights.tasks;
+  const effectiveKnown = tasks !== undefined ? known : known && storeLights.known;
   const shownPic = resolveSkyPicture(picture, lastPicture(), known);
-  const shownTasks = resolveSkyTasks(picture, tasks, lastTaskList(), known);
+  const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
   const shownWorks = known && !isDiary && picture !== 'last' && works;
-  const quiet = isDiary || wasDiary.current || (!wasKnown.current && known) || tasks === undefined;
-  const shownDone = quiet || !known ? EMPTY_DONE : done ?? EMPTY_DONE;
+  const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
+  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? EMPTY_DONE;
 
   useEffect(() => {
     wasDiary.current = isDiary;
-    wasKnown.current = known;
-  }, [isDiary, known]);
+    wasKnown.current = effectiveKnown;
+  }, [isDiary, effectiveKnown]);
 
   const look = useRef(() => {
     const g = it.current?.ground();
@@ -160,18 +167,25 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const { innerWidth: width, innerHeight: height } = window;
     const letter = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const low = document.documentElement.hasAttribute('data-short-viewport');
-    const skyH = low || height <= 620 || letter > 20 ? 0 : share(width, height);
-    g.el.style.setProperty('--sky-h', `${skyH}px`);
+    const skyH = low || letter > 20 ? 0 : skyHeight(width, height);
+    const startH = low || letter > 20 ? 0 : wordStart(width, height);
+    g.el.style.setProperty('--sky', `${skyH}px`);
+    g.el.style.setProperty('--start', `${startH}px`);
+    g.el.style.setProperty('--sky-h', `${startH}px`);
+    const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect();
+    const sx = col ? col.left - g.x : 0;
+    const sw = col ? col.width : g.width;
     const edge = scroll ? scroll.getBoundingClientRect().top - g.y : 0;
-    const floor = floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
+    const isWhole = g.el.hasAttribute('data-sky-ground');
+    const floor = isWhole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
     if (stageEl) {
       const sr = stageEl.getBoundingClientRect();
       const top = Math.max(0, sr.top + (scroll?.scrollTop ?? 0) - g.y);
-      const h = Math.max(0, Math.min(floor - top, sr.height || skyH));
-      it.current?.place({ top, height: h, floor, edge });
+      const h = Math.max(0, Math.min(floor - top, skyH || sr.height));
+      it.current?.place({ x: sx, width: sw, top, height: h, floor, edge });
     } else {
-      it.current?.place({ top: edge, height: pictureHeight(width, height, free), floor, edge });
+      it.current?.place({ x: sx, width: sw, top: edge, height: skyH || pictureHeight(width, height, free), floor, edge });
     }
   });
 
@@ -189,6 +203,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
       ground: () => it.current?.ground() ?? null,
       place: () => look.current(),
       over: () => it.current?.over(),
+      onGlass: (root, ox, oy, h) => it.current?.through(collectGlass(root, ox, oy, oy, oy + h)),
       onScrollAt: (t) => { scrolledAt.current = t; },
       onScroller: (sc) => { talk.current = sc; },
     });
@@ -207,6 +222,8 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     });
     return () => {
       unwatch();
+      el.style.removeProperty('--sky');
+      el.style.removeProperty('--start');
       el.style.removeProperty('--sky-h');
       unlistenFinger();
     };
@@ -223,6 +240,8 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
       done={shownDone}
       still={!known}
       quietTasks={quiet}
+      concept
+      glow={1}
     />
   );
 }
