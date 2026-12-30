@@ -82,7 +82,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     last.current = { top: el.scrollTop, height: el.scrollHeight };
     setBelow(!end.current);
   };
-  useLayoutEffect(() => { end.current = true; setBelow(false); pin(); }, [day, pin]);
+  useLayoutEffect(() => { end.current = true; setBelow(false); if (blank.current && view.current) view.current.scrollTop = 0; pin(); }, [day, pin]);
   useLayoutEffect(pin, [state.turns, pin]);
   // In the new front the moon behind the page has to know what scrolls (next/Sky).
   const over = !!top;
