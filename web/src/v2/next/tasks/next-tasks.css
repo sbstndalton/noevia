@@ -45,14 +45,18 @@
   color: var(--text);
   font: inherit;
 }
-.nxt-search::placeholder { color: var(--text-muted); opacity: 1; }
+.nxt-search::placeholder { color: var(--nx-placeholder); opacity: 1; }
+.nxt-search:focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+@media (forced-colors: active) {
+  .nxt-search:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .nxt-plan { margin-top: 8px; }
 
 /* Concept .board .cols */
 .nxt-cols { display: block; }
 .nxt-col { min-width: 0; }
 html[data-front="next"] .nxt-h2 {
-  margin: 20px 0 4px;
+  margin: 18px 0 4px;
   font-family: var(--display-font);
   font-size: 1rem;
   font-weight: 600;
@@ -181,8 +185,6 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   text-shadow: var(--nx-text-halo);
 }
 .nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
-.nxt-em[data-state="needs_you"] { color: var(--warning); }
-.nxt-em[data-state="ready"] { color: var(--success); }
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }
@@ -194,7 +196,7 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   gap: 8px;
   margin: 8px 0 12px;
 }
-html[data-front="next"] .nxt-ask {
+html[data-front="next"] .nx-group.nxt-ask {
   padding: 10px 14px 12px;
   margin-bottom: 14px;
 }
@@ -296,10 +298,9 @@ html[data-front="next"] .nxt-one .nt-made > li {
   /* The list begins as far down as the task beside it: the picture is over both. */
   [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
   html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
-  /* The cards reach 4 px over the edge of their words on both sides. */
-  .nxt[data-inside] .nxt-list { margin-inline: -4px; }
-  .nxt[data-inside] .nxt-board-page { padding-inline: 4px; }
-  .nxt[data-inside] .nxt-tv { padding-inline: 4px; }
+  /* Keep the workspace's flat 24 px page padding; .nx-group owns its own 4 px card overhang. */
+  .nxt[data-inside] .nxt-board-page,
+  .nxt[data-inside] .nxt-tv { padding-inline: 0; }
   .nxt[data-inside] .nxt-big,
   .nxt[data-inside] .nxt-sub { display: none; }
 }
