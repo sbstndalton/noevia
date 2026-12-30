@@ -200,6 +200,8 @@ export class NoeviaDots {
     if (active) { this.clock += dt; this.pace(gap); }
     this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
+    // With reduced motion too the dot of her question is never under words that have come over it: it is simply elsewhere then.
+    else if (this.waits) { this.aim(); this.x[STAR] = this.tx[STAR]; this.y[STAR] = this.ty[STAR]; }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
     if (live || busy || this.waves.length || this.waits?.gone != null || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
   }

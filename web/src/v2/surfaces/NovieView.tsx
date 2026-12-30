@@ -10,13 +10,10 @@ import { useT } from '../i18n';
 export type Behind = 'question' | 'device' | null;
 export const BehindContext = createContext<Behind>(null);
 
-/** Where the talk stands when a question is met at its beginning. With the moving background the talk begins higher up (`--dots-above`): the question stands where it does without. */
-export const metAtTop = (talk: HTMLElement, ask: HTMLElement): number => ask.offsetTop - 24 - (parseFloat(getComputedStyle(talk).getPropertyValue('--dots-above')) || 0);
-
 /** Where the question or the card stands: in view, and with the focus, for a keyboard and a screen reader. false: it is gone meanwhile. */
 function lead(): boolean {
   const el = document.querySelector<HTMLElement>('[data-novie-ask]') ?? document.querySelector<HTMLElement>('[data-novie-new-device], [data-novie-needs="device"]'), talk = el?.closest<HTMLElement>('.nt-scroll');
-  if (el && talk) talk.scrollTop = metAtTop(talk, el);
+  if (el && talk) talk.scrollTop = el.offsetTop - 24;
   el?.focus({ preventScroll: true });
   return !!el;
 }

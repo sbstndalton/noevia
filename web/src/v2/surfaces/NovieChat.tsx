@@ -31,7 +31,7 @@ import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLa
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
 import type { NovieMadeStore } from '../data/novie-made';
 import { previewTool } from './NoviePreview';
-import { BehindContext, metAtTop } from './NovieView';
+import { BehindContext } from './NovieView';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
@@ -335,7 +335,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       if (ask) metAt.current = null; // that was another question
       asked.current = card.request;
       if (ask && atEnd.current) {
-        el.scrollTop = Math.min(metAtTop(el, ask), el.scrollHeight);
+        el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight);
         wholeRow(el);
         atEnd.current = false;
         remember();
@@ -419,7 +419,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     if (!el) return;
     byHim();
     const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
-    el.scrollTo({ top: ask ? metAtTop(el, ask) : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
   const toHis = () => {
     const el = scroll.current, his = el && hisBefore(el);

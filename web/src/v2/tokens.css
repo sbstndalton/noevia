@@ -2365,7 +2365,12 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 [data-dots-top] > .nt-scroll > .nt-col { padding-top: var(--dots-top); }
 /* Over a picture an edge would show: the talk begins right under the lines of the header (nothing is kept free for a step that isn't there) and fades over one line. While her question
    stands an empty strip lies over the fade, so that what stands in it doesn't count as seen (components/use-seen.ts: something is drawn over it). */
-[data-dots-on] > .nt-sky { min-height: 0; }
+[data-dots-on]:not([data-asks]) > .nt-sky { min-height: 0; }
+/* Her question stands where it does without the dots: the room above stays, and the talk only shows itself there. Where that room isn't kept (novie-chat.css), nothing is added. */
+[data-dots-on][data-asks] > .nt-scroll { margin-top: -40px; padding-top: 40px; }
+:root[data-short-viewport] [data-dots-on][data-asks] > .nt-scroll { margin-top: 0; padding-top: 0; }
+@media (max-height: 480px) { [data-dots-on][data-asks] > .nt-scroll { margin-top: 0; padding-top: 0; } }
+@media (max-height: 43.75rem) { [data-dots-on][data-asks]:has(.nt-digits) > .nt-scroll { margin-top: 0; padding-top: 0; } }
 [data-dots-fade] { position: absolute; height: 24px; z-index: var(--z-raise); pointer-events: none; }
 [data-dots-on][data-asks] > [data-dots-fade] { pointer-events: auto; }
 @media (min-height: 480.02px) { [data-dots-on] > .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 24px); } }

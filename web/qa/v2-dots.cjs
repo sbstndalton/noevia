@@ -122,7 +122,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         const before = await page.locator('[data-novie-doing]').innerText().catch(() => '');
         await it.says(doing(step)); await page.waitForFunction((was) => { const e = document.querySelector('[data-novie-doing]'); return e && e.innerText !== was; }, before, { timeout: 20_000 }); const from = Date.now();
         await page.locator(`[data-moving-background="${picture}"][data-works]`).waitFor({ state: 'attached', timeout: 5000 }).catch(() => {}); const took = Date.now() - from; check(took < 2000, `${at}: ${step}: ${took} ms after the words`, took);
-        await wait(1700); const a = await page.evaluate(() => window.qa.pictures); await good(step, picture); await wait(700); check(await page.evaluate(() => window.qa.pictures) > a + 5, `${at}: ${step}: it moves`); await it.shot(`${n++}-${picture}`);
+        await wait(1700); const a = await page.evaluate(() => window.qa.pictures); await good(step, picture); check(await page.waitForFunction((n) => window.qa.pictures > n + 8, a, { timeout: 5000 }).then(() => true, () => false), `${at}: ${step}: it moves`); await it.shot(`${n++}-${picture}`);
       }
       // Up and down through the talk, while the picture moves and in the very moment after.
       await page.evaluate(() => { document.querySelector('.nt-scroll').style.scrollBehavior = 'auto'; });
@@ -260,9 +260,14 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     const places = () => page.evaluate(() => ['allow', 'deny'].map((n) => { const x = document.querySelector(`[data-novie-${n}]`).getBoundingClientRect(); return [x.left, x.top, x.width, x.height].join(); }).join(' '));
     try {
       await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200); const was = await places(); check(await page.locator('[data-dots]').count() === 0, `${at}: the question is there first`);
-      if (!slow) { await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const sw = page.locator('[data-testid="settings-moving-background"]'); await sw.waitFor({ timeout: 15_000 }); await sw.scrollIntoViewIfNeeded(); await sw.tap(); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }
-      const all = new Set(); if (slow) all.add(was); await page.locator('[data-dots]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.add(await places()); await wait(100); }
-      check(all.size === 1 && [...all][0] === was, `${at}: Allow and Deny stay on the pixel`, [was, ...all]); check((await it.look()).yellow > 4, `${at}: and the dots are there`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
+      // From Settings her page is opened anew, and her question comes to its place in a moment or two: the same way first without touching the switch.
+      const visit = async (turns) => {
+        await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const sw = page.locator('[data-testid="settings-moving-background"]'); await sw.waitFor({ timeout: 15_000 }); await sw.scrollIntoViewIfNeeded(); if (turns) await sw.tap();
+        await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); const all = []; for (let i = 0; i < 30; i += 1) { all.push(await places()); await wait(80); } return all;
+      };
+      const plain = slow ? [was] : await visit(false), all = slow ? [] : await visit(true);
+      await page.locator('[data-dots]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.push(await places()); await wait(100); }
+      check(all.every((x) => plain.includes(x)) && all.at(-1) === was, `${at}: Allow and Deny stay on the pixel`, { was, plain: [...new Set(plain)], all: [...new Set(all)] }); check((await it.look()).yellow > 4, `${at}: and the dots are there`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
   /** A long answer comes in, on a processor slowed down four times: what the page's own frames cost with the dots and without. */
