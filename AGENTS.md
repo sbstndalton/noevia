@@ -1,10 +1,10 @@
 # noevia agent entry point
 
-Read [docs/roadmap.md](docs/roadmap.md) for current direction and next priorities, and
-[docs/agent-brief.md](docs/agent-brief.md) for architecture notes and hard "do not" rules
-(older docs may still refer to pre-consolidation paths). For shipped changes and active
-work, check [docs/changelog.md](docs/changelog.md), git/PR history, and GitHub issues;
-private operator plans and deployment records live outside this public repository.
+Read [docs/agent-brief.md](docs/agent-brief.md) before changing code (older docs may still
+refer to pre-consolidation paths), and [docs/roadmap.md](docs/roadmap.md) for current
+direction and next priorities. For shipped changes and active work, check
+[docs/changelog.md](docs/changelog.md), git/PR history, and GitHub issues; private
+operator plans and deployment records live outside this public repository.
 
 ## Where the code lives
 

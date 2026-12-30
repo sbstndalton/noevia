@@ -34,9 +34,8 @@ Only the macOS client remains in a separate repository (`sbstndalton/noevia-maco
   and retrieval, private Markdown Diary (including conversation mode), MCP plugins and
   skills with per-write approval gates, local model management and routing, and Rust server
   and service components.
-- **Novie's section:** An opt-in dedicated section inside Noevia for Novie — a passkey-gated
-  personal assistant chat with status visibility and proactive messages she can initiate
-  first.
+- **Novie's section:** An opt-in dedicated section inside Noevia for Novie — a personal
+  assistant chat with status visibility and proactive messages she can initiate first.
 - **Owner's live and next instances:** The current app remains live for everyday use with
   targeted repairs and UI refinements designed to carry forward, while the next-generation
   workspace is being brought up as a self-hosted instance for the owner before any cutover.
@@ -47,12 +46,9 @@ Only the macOS client remains in a separate repository (`sbstndalton/noevia-maco
 
 1. **T3-based code mode and workspace backbone:** Fork and adapt T3 Code (with attribution)
    as the new backbone, keeping Noevia's core features and Rust components where they fit,
-   and run it on a self-hosted instance for the owner ahead of cutover. Contribute upstream
-   fixes back as pull requests where appropriate.
-2. **Novie across modes:** Bring one continuous Novie experience across chat, code, general
-   assistant, and the Diary — including proactive outreach, expanded searchable memory,
-   optional mail reading (with human confirmation before sending), and integration into the
-   T3-based chat and workspace.
+   and run it on a self-hosted instance for the owner ahead of cutover.
+2. **Novie across modes:** Bring one continuous Novie experience across the app and the
+   new T3-based backbone.
 3. **Current app repairs and polish:** Keep the live app reliable with focused bug fixes and
    UI polish that carries over cleanly to the new backbone.
 4. **Monorepo cleanup and Rust progress:** Finish porting remaining inactive split-repo
