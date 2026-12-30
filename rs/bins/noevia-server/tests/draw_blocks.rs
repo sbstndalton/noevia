@@ -192,7 +192,7 @@ async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) 
     // we pass a fixed list after setup OR insert it directly — so we complete setup against a
     // temporary config, read the user id, then restart the listener with try_new set accordingly!
     let mut env: HashMap<&str, String> = HashMap::new();
-    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://127.0.0.1:9"));
+    env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string());
     env.insert("UI_PORT", "1".into());
     env.insert("UI_DATA_DIR", data.display().to_string());
     env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
