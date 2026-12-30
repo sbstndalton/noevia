@@ -94,6 +94,12 @@ const BETWEEN: Duration = Duration::from_secs(25);
 const LONGEST_FILE: Duration = Duration::from_secs(10 * 60);
 /// Events held for a page that is slow. A page further behind than this has gone (a phone asleep in a pocket).
 const PAGE_BEHIND: usize = 1024;
+/// So many requests may go on by themselves at once, and each for so long: a place, her door, and who he is. The page
+/// asks what became of a write only after more than that (`LEFT_MS` in web/src/v2/data/novie-tasks.ts).
+const GOING: usize = 16;
+const GOES_ON: Duration = Duration::from_secs(50);
+/// How long such a request may take to arrive. It is a few lines of text.
+const ARRIVES: Duration = Duration::from_secs(10);
 
 /// Everything the operator set.
 #[derive(Clone)]
@@ -112,6 +118,8 @@ pub struct Settings {
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
     made: Arc<Semaphore>,
+    /// Writes to tasks that go on when his app is shut.
+    going: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -163,6 +171,7 @@ impl Settings {
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
             made: Arc::new(Semaphore::new(MADE)),
+            going: Arc::new(Semaphore::new(GOING)),
         }))
     }
 
@@ -294,6 +303,85 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
         .strip_prefix(PREFIX)
         .is_some_and(|rest| rest.starts_with('/'));
     asks.then(|| creds(req.method(), req.headers()))
+}
+
+/// The longest a write to a task can be, with its ids.
+const WRITE: usize = 64 * 1024;
+
+/// A write to a task, and the places for such. Once it is with this server it is done, also when his app is
+/// shut in that moment: a request that is given up would otherwise end while this server is still asking who he is.
+/// Whoever sends it, and whether they may, is found out as ever. One that says it is too long takes the ordinary way,
+/// which ends with its sender.
+pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
+    let settings = app.config.novie_tab.as_ref()?;
+    settings.tasks.as_ref()?;
+    // Without a length it comes in pieces; how much that is shows when it is read.
+    let short = match req.headers().get(header::CONTENT_LENGTH) {
+        Some(long) => long
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|long| long <= WRITE),
+        None => true,
+    };
+    let is_write =
+        req.method() == Method::POST && req.uri().path().strip_prefix(PREFIX) == Some("/task");
+    (is_write && short).then(|| Arc::clone(&settings.going))
+}
+
+/// Everything about such a request happens in a task of its own from the very first moment, the reading too: hyper drops a
+/// request's future with its connection, also in the moment between the last byte and the next step. Only his is read
+/// here, and it must come within [`ARRIVES`]. Then it takes a place, so a sender who dawdles keeps nobody else's, and ends
+/// with its answer or after [`GOES_ON`]. A stranger gets the refusal and none of this.
+pub async fn on_its_own<F, A>(
+    app: Arc<App>,
+    places: Arc<Semaphore>,
+    req: Request<Body>,
+    answer: F,
+) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A + std::marker::Send + 'static,
+    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
+{
+    let (creds, path) = (creds(req.method(), req.headers()), req.uri().path().to_owned());
+    let his = async move { who(&app, &creds, &path).await.is_some() };
+    goes_on_for(ARRIVES, GOES_ON, places, his, req, answer).await
+}
+
+async fn goes_on_for<F, A>(
+    arrives: Duration,
+    most: Duration,
+    places: Arc<Semaphore>,
+    his: impl std::future::Future<Output = bool> + std::marker::Send + 'static,
+    req: Request<Body>,
+    answer: F,
+) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A + std::marker::Send + 'static,
+    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
+{
+    let whole = async move {
+        if !his.await {
+            return tokio::time::timeout(most, answer(req)).await;
+        }
+        let (parts, body) = req.into_parts();
+        let read = crate::account_routes::read_body(body, WRITE);
+        let read = match tokio::time::timeout(arrives, read).await {
+            Ok(Ok(read)) if !read.over => read,
+            Ok(Ok(_)) => return Ok(refuse(&Refusal::code(Code::TooLarge))),
+            _ => return Ok(refuse(&bad_request())),
+        };
+        let _place = match place(&places).await {
+            Ok(place) => place,
+            Err(why) => return Ok(refuse(&why)),
+        };
+        let req = Request::from_parts(parts, Body::from(read.bytes));
+        tokio::time::timeout(most, answer(req)).await
+    };
+    match tokio::spawn(whole).await {
+        Ok(Ok(answer)) => answer,
+        _ => refuse(&Refusal::Lost),
+    }
 }
 
 pub fn creds(method: &Method, headers: &HeaderMap) -> Creds {
@@ -479,6 +567,8 @@ struct Approval {
     choice: Choice,
     challenge_id: Option<Id>,
     credential: Option<Credentials>,
+    /// The task in whose talk she asks. Without it, it is his open talk.
+    task: Option<String>,
 }
 
 /// What the browser's passkey window gave back. The app looks at its shape and passes it on; the door checks it.
@@ -535,8 +625,11 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
     let (parts, body) = req.into_parts();
     let route = parts.uri.path().strip_prefix(PREFIX).unwrap_or_default();
     let since = Instant::now();
+    // Two switches: the server keeps tasks at all, and this account may try what is new.
+    let kept = settings.tasks.clone();
+    let kept = kept.filter(|_| app.config.try_new.has(&settings.account));
     let (what, answer) = match (parts.method.as_str(), route) {
-        ("GET", "/status") => ("status", status(&settings, pass).await),
+        ("GET", "/status") => ("status", status(&settings, kept.as_ref(), pass).await),
         ("GET", "/history") => (
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -599,30 +692,32 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                 }
             }
         }
-        (method @ ("GET" | "POST"), "/tasks" | "/task")
-            if settings.tasks.is_some() && (method, route) != ("GET", "/task") =>
-        {
-            let Some(kept) = settings.tasks.clone() else {
-                return reply::error(StatusCode::NOT_FOUND, "Not found", true);
-            };
-            let (what, answer) = match (method, route) {
-                ("GET", _) => ("tasks", tasks::list(&settings, &kept, pass).await),
-                (_, "/tasks") => ("task-new", tasks::add(&settings, &kept, pass, body).await),
-                _ => ("task-press", tasks::press(&settings, &kept, pass, body).await),
-            };
-            return match answer {
-                Ok(v) => {
-                    // The page looks every few seconds: a line for each would bury the others.
-                    if what != "tasks" {
-                        note(what, "ok", since);
-                    }
-                    reply::json(StatusCode::OK, &v, true)
+        (method, "/tasks" | "/task" | "/task-write") => {
+            let query = parts.uri.query().unwrap_or_default();
+            let (what, answer) = match (kept, method, route) {
+                (Some(kept), "GET", "/tasks") => {
+                    ("tasks", tasks::list(&settings, &kept, pass).await)
                 }
-                Err(why) => {
-                    note(what, why.word(), since);
-                    why.for_page()
-                }
+                (Some(kept), "GET", "/task") => (
+                    "task-one",
+                    tasks::whole(&settings, &kept, pass, query).await,
+                ),
+                (Some(kept), "GET", "/task-write") => (
+                    "task-write",
+                    tasks::arrived(&settings, &kept, pass, query).await,
+                ),
+                (Some(kept), "POST", "/task") => (
+                    "task-act",
+                    tasks::act(&settings, &kept, pass, body).await,
+                ),
+                _ => return reply::error(StatusCode::NOT_FOUND, "Not found", true),
             };
+            let (how, res) = match answer {
+                Ok(v) => ("ok", reply::json(StatusCode::OK, &v, true)),
+                Err(why) => (why.word(), why.for_page()),
+            };
+            note(what, how, since);
+            return res;
         }
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
@@ -758,8 +853,13 @@ async fn challenge(app: &Arc<App>, event: Event, pressed: Purpose) -> Reply {
     }
 }
 
-async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
+async fn status(
+    settings: &Settings,
+    tasks: Option<&Arc<tasks::Tasks>>,
+    pass: Option<Pass>,
+) -> Reply {
     let _place = place(&settings.shorts).await?;
+    let with_pass = pass.clone();
     let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
@@ -783,6 +883,8 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         with,
         session,
         signins,
+        own,
+        own_busy,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -790,12 +892,20 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if !unlocked {
         return ok(json!({"unlocked": false}));
     }
-    let mut waiting = waiting;
-    if settings.tasks.is_some() {
-        waiting.iter_mut().flatten().for_each(door::Waits::unframe);
+    let mut approval = approval.map(|card| json!(card));
+    let tasks = tasks.filter(|_| own == Some(true));
+    if let (Some(tasks), Some(pass)) = (tasks, &with_pass) {
+        tasks::settle_soon(settings, tasks, pass);
+        if approval.is_none() {
+            approval = tasks.card(&settings.account).await;
+        }
     }
     let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
         "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval});
+    if let (Some(tasks), Some(state)) = (tasks, state.as_object_mut()) {
+        state.insert("tasks".into(), json!(tasks.number()));
+        state.insert("task_busy".into(), json!(own_busy == Some(true)));
+    }
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
@@ -852,9 +962,26 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         return Err(bad_request());
     }
     let _place = place(&settings.shorts).await?;
+    let (messages, older) = lines(settings, &pass, None, before, limit).await?;
+    ok(json!({"messages": messages, "older": older}))
+}
+
+/// The messages of a talk, oldest first, and the way to earlier ones. `own`: the talk of one task; without it, his open one.
+async fn lines(
+    settings: &Settings,
+    pass: &Pass,
+    own: Option<&str>,
+    before: Option<Id>,
+    limit: u64,
+) -> Result<(Vec<Value>, Option<Id>), Refusal> {
     let mut fields = json!({"pass": pass.secret(), "limit": limit});
-    if let (Some(before), Some(o)) = (before, fields.as_object_mut()) {
-        o.insert("before".into(), json!(before));
+    if let Some(o) = fields.as_object_mut() {
+        if let Some(before) = before {
+            o.insert("before".into(), json!(before));
+        }
+        if let Some(own) = own {
+            o.insert("own".into(), json!(own));
+        }
     }
     let (mut messages, mut end) = (Vec::new(), None);
     for event in door::once(settings, Ask::new("history", fields)).await? {
@@ -871,13 +998,8 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 things,
                 made,
                 began,
+                ..
             } if end.is_none() => {
-                // A task went with a few words for her around his: the talk shows his alone.
-                let text = match who {
-                    _ if settings.tasks.is_none() => text,
-                    door::Who::Him => tasks::unframed(&text, cut).map(str::to_owned).unwrap_or(text),
-                    door::Who::Novie => tasks::for_talk(text, cut),
-                };
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {
@@ -898,7 +1020,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         }
     }
     let older = end.ok_or(Refusal::Odd)?;
-    ok(json!({"messages": messages, "older": older}))
+    Ok((messages, older))
 }
 
 /// What the page says about a file before it sends it.
@@ -1262,12 +1384,25 @@ async fn approval(
         choice,
         challenge_id,
         credential,
+        task,
     } = body_of(body).await?;
+    // An answer counts in the talk she asks in and nowhere else: her door is told which, and it checks that once more.
+    let own = match &settings.tasks {
+        Some(tasks) => {
+            let talk = tasks.talk_of(&settings.account, task.as_deref(), &run);
+            talk.await?
+        }
+        None if task.is_some() => return Err(bad_request()),
+        None => None,
+    };
     let mut fields = json!({"step": match step { Step::Begin => "begin", Step::Answer => "answer" }, "run": run,
         "request": request, "generation": generation, "choice": choice});
     let Some(o) = fields.as_object_mut() else {
         return Err(Refusal::Odd);
     };
+    if let Some(own) = own {
+        o.insert("own".into(), json!(own));
+    }
     let lane = match (step, choice, challenge_id, credential) {
         (Step::Answer, Choice::Deny, None, None) => &settings.urgent,
         (Step::Begin, Choice::Once, None, None) => {

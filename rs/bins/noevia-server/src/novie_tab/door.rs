@@ -195,6 +195,23 @@ pub enum Ending {
     Failed,
 }
 
+/// What became of a message. A word this version doesn't know says nothing about it.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Became {
+    Waiting,
+    Running,
+    Answered,
+    Stopped,
+    /// He stopped it before she read it.
+    TakenBack,
+    Failed,
+    /// Her door noted it, and it never reached her.
+    NeverCame,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Why an answer of hers failed. The page has the words; what it may offer depends on it.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -581,23 +598,6 @@ pub struct Waits {
     files: Option<Vec<Kept>>,
 }
 
-impl Waits {
-    pub fn is(&self, message_id: &str) -> bool {
-        self.message_id.0 == message_id
-    }
-
-    pub fn run(&self) -> &Id {
-        &self.run
-    }
-
-    /// Only his own words of a message that went as a task.
-    pub fn unframe(&mut self) {
-        if let Some(words) = super::tasks::unframed(&self.text, self.cut).map(str::to_owned) {
-            self.text = words;
-        }
-    }
-}
-
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -675,12 +675,6 @@ pub struct Card {
     reason: String,
     choices: Vec<Choice>,
     expires: Time,
-}
-
-impl Card {
-    pub fn run(&self) -> &Id {
-        &self.run
-    }
 }
 
 /// Why the door says no. Codes only; the page has the words.
@@ -859,6 +853,21 @@ pub enum Event {
         steps: Option<u32>,
         #[serde(default, deserialize_with = "if_good")]
         seconds: Option<u32>,
+        /// Whether the Diary has been touched in this talk so far. Only a clear `false` says that it hasn't.
+        #[serde(default, deserialize_with = "if_good")]
+        diary: Option<bool>,
+    },
+    /// What became of one message of a task's own talk.
+    Answer {
+        state: Became,
+        #[serde(default, deserialize_with = "if_good")]
+        run: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        why: Option<NotYet>,
+        #[serde(default, deserialize_with = "if_good")]
+        code: Option<Why>,
+        #[serde(default, deserialize_with = "if_good")]
+        diary: Option<bool>,
     },
     Alive,
     Stopping {
@@ -889,6 +898,12 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        /// The number he sent it with.
+        #[serde(default, deserialize_with = "if_good")]
+        message_id: Option<Id>,
+        /// Small words of hers before a tool, and not her answer.
+        #[serde(default, deserialize_with = "if_good")]
+        note: Option<bool>,
     },
     /// A live thing fetched, listed, or updated at her door; checked in `things.rs` (Section 15).
     Thing {
@@ -974,6 +989,12 @@ pub enum Event {
         /// Rises with each device that opens her with the password for the first time.
         #[serde(default, deserialize_with = "if_good")]
         signins: Option<u32>,
+        /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
+        #[serde(default, deserialize_with = "if_good")]
+        own: Option<bool>,
+        /// She is busy in one of them.
+        #[serde(default, deserialize_with = "if_good")]
+        own_busy: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -1062,6 +1083,7 @@ impl Event {
                 code,
                 steps,
                 seconds,
+                diary: _,
             } => {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
@@ -1111,6 +1133,7 @@ impl Event {
             | Event::KeyAdded { .. }
             | Event::KeyRefused { .. }
             | Event::KeyNoted { .. }
+            | Event::Answer { .. }
             | Event::Unknown => return None,
         })
     }
