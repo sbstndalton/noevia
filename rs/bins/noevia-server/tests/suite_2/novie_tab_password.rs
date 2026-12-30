@@ -204,8 +204,12 @@ async fn allow_by_a_tap_is_the_same_with_the_password() {
     assert_eq!(code(&said), (423, "locked".into()));
     let said = there.post("/approval", once.clone()).await;
     assert_eq!(said.json(), json!({"choice": "once"}), "{}", said.text);
-    let again = there.post("/approval", once).await;
-    assert_eq!(code(&again), (409, "approval_over".into()));
+    // Once her answer has ended, her door doesn't know the question any more.
+    let again = code(&there.post("/approval", once).await);
+    assert!(
+        again.0 == 409 && ["approval_over", "not_found"].contains(&again.1.as_str()),
+        "{again:?}"
+    );
     // The rest needs a passkey as before.
     let said = there
         .post("/password", set("another one, long enough"))
@@ -633,14 +637,15 @@ async fn a_recovery_code_is_made_with_a_touch_or_with_the_old_one() {
     let said = there.post("/password", begin.clone()).await;
     assert_eq!(code(&said), (403, "need_passkey".into()));
     let asked = him.post("/password", begin.clone()).await.json();
-    let with = |asked: &Value| {
-        json!({"step": "code", "challenge_id": asked["challenge_id"], "credential": door.touch(asked)})
-    };
+    let with = |asked: &Value| json!({"step": "code", "challenge_id": asked["challenge_id"], "credential": door.touch(asked)});
     let made = him.post("/password", with(&asked)).await;
     assert_eq!(made.status, 200, "{}", made.text);
     let first = made.json()["code"].as_str().unwrap().to_owned();
     assert_eq!(made.json().as_object().unwrap().len(), 1);
-    assert!(made.headers.iter().any(|(k, v)| k == "cache-control" && v.contains("no-store")));
+    assert!(made
+        .headers
+        .iter()
+        .any(|(k, v)| k == "cache-control" && v.contains("no-store")));
     // A touch that was for something else.
     let unlock = him.post("/unlock", json!({"step": "begin"})).await.json();
     assert_ne!(him.post("/password", with(&unlock)).await.status, 200);
@@ -649,7 +654,10 @@ async fn a_recovery_code_is_made_with_a_touch_or_with_the_old_one() {
     let by = |code: &str| json!({"step": "code", "recovery": code});
     let second = new.post("/password", by(&first)).await.json()["code"].clone();
     assert!(second.is_string() && second != json!(first));
-    assert_eq!(code(&new.post("/password", by(&first)).await), (403, "wrong".into()));
+    assert_eq!(
+        code(&new.post("/password", by(&first)).await),
+        (403, "wrong".into())
+    );
     // Not a code: nobody writes that down.
     door.set(json!({"falsely": {"recovery": {"code": "<b>none</b>"}}}));
     let odd = new.post("/password", by(second.as_str().unwrap())).await;

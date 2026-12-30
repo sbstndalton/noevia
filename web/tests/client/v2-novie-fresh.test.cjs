@@ -43,14 +43,14 @@ test('all: one press opens the box in the same place, with the focus in it and t
   const p = await place(d);
   assert.equal(d.q('[data-novie-fresh-open]').textContent, 'Use a password instead');
   await p.open();
-  assert.equal(d.w.document.activeElement, p.box());
+  assert.ok(d.w.document.activeElement === p.box());
   assert.equal(d.w.document.querySelector(`label[for="${p.box().id}"]`).textContent, 'Password for Novie, to allow this once');
   assert.equal(d.q('[data-novie-fresh-send]').textContent, 'Allow once');
   assert.match(d.w.document.getElementById(p.box().getAttribute('aria-describedby')).textContent, /Only for this, once/);
   assert.deepEqual([p.box().type, p.box().autocomplete, d.q('[autocomplete="username"]').value, d.q('form').method], ['password', 'current-password', 'Novie', 'post']);
   await d.act(async () => { p.box().dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
   assert.deepEqual([!!p.box(), p.it.window], [false, undefined], 'the window around it stays');
-  assert.equal(d.w.document.activeElement, d.q('[data-novie-fresh-open]'), 'back where he came from');
+  assert.ok(d.w.document.activeElement === d.q('[data-novie-fresh-open]'), 'back where he came from');
 }));
 
 test('3: one entry is one action: the word goes with it, is gone at once, and a second press has nothing to send', () => withDom(server, {}, async (d) => {

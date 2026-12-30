@@ -179,7 +179,10 @@ pub async fn serve(
     match (step, password, old, recovery, device, name) {
         (Step::CodeBegin, None, None, None, None, None) => {
             let _place = place(&settings.shorts).await?;
-            let ask = Ask::new("password", json!({"step": "code_begin", "pass": need(pass)?.secret()}));
+            let ask = Ask::new(
+                "password",
+                json!({"step": "code_begin", "pass": need(pass)?.secret()}),
+            );
             let event = only(door::once(settings, ask).await?)?;
             challenge(app, event, Purpose::Recovery).await
         }
@@ -409,7 +412,11 @@ async fn set(
         o.extend(sender.map(|v| ("sender".into(), json!(v))));
     }
     let mut secrets = vec![("password", secret.0.as_str())];
-    secrets.extend(proof.as_ref().map(|(name, typed)| (*name, typed.0.as_str())));
+    secrets.extend(
+        proof
+            .as_ref()
+            .map(|(name, typed)| (*name, typed.0.as_str())),
+    );
     let ask = Ask::with_secrets("password", fields, &secrets).ok_or(Refusal::Odd)?;
     drop(secrets);
     drop((secret, proof));
