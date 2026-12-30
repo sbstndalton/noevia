@@ -7,6 +7,7 @@ import { MAIL_RETURN_KEY, accountChangedElsewhere, beginSignIn, bindTabAccount, 
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { claimNewChatFiles, clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
+import { dropContinue } from './continue-hold';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
@@ -149,6 +150,8 @@ export function onDeviceCleared(run: () => void): void { whenCleared.add(run); }
 export function clearDeviceState({ keepDiary = false }: { keepDiary?: boolean } = {}): void {
   for (const run of whenCleared) run();
   releaseTabAccount();
+  // Also when the Diary's words may wait. Not through `onDeviceCleared`: that runs for somebody else's old words too, when what this visit brought is still to be used.
+  dropContinue();
   clearAllDrafts();
   clearNewChatFiles();
   clearAllPageDrafts();

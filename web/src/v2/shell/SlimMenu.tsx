@@ -1,5 +1,5 @@
-import type { MouseEvent, ReactNode } from 'react';
-import { BookOpen, Bot, Code2, Hourglass, LayoutGrid, MessageCircle, Settings, type LucideIcon } from 'lucide-react';
+import { Fragment, type MouseEvent, type ReactNode } from 'react';
+import { BookOpen, Bot, Code2, Hourglass, LayoutGrid, MessageCircle, Settings, SquareCode, type LucideIcon } from 'lucide-react';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { useEngineStats } from '../data/engine-status';
 import { useQueueSize } from '../data/inference-queue';
@@ -9,6 +9,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import type { ModeIntent } from './mode-intent';
 import { useNovieHome } from './novie-home';
+import { useNextAddress } from './use-next-address';
 import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/shell';
@@ -61,6 +62,9 @@ export function SlimMenu({ modes, pending, current, onPage, menuOpen, needsYou, 
   const t = useT();
   const agentLabel = useAgentLabel();
   const stats = useEngineStats();
+  const next = useNextAddress();
+  // After Code, or where Code would be: the Diary comes last.
+  const nextAfter = modes.filter((m) => m !== 'diary').at(-1);
   const waiting = useQueueSize()?.waiting ?? 0;
   const label = (e: MenuEntry) => (e === 'make' ? t('shell.make.title') : e === 'settings' ? t('common.settings') : e === 'diary' || e === 'code' ? surfaceLabel(t, e) : t(e === 'agent' ? agentLabel : MODE_LABEL[e]));
   const item = (entry: MenuEntry, children?: ReactNode) => (
@@ -71,7 +75,13 @@ export function SlimMenu({ modes, pending, current, onPage, menuOpen, needsYou, 
     <nav className="slim-menu print:hidden" aria-label={t('shell.mode.label')} data-slim-menu="">
       {/* Until the server says whether Agents is on for this person its place is kept, empty, so the others do not move. */}
       {pending && !modes.includes('agent') && <span className="slim-item" data-waiting="" aria-hidden="true" />}
-      {modes.map((m) => item(m, m === 'code' && needsYou > 0 ? <span className="sr-only">{t('rail.waiting', { count: needsYou })}</span> : undefined))}
+      {modes.map((m) => (
+        <Fragment key={m}>
+          {item(m, m === 'code' && needsYou > 0 ? <span className="sr-only">{t('rail.waiting', { count: needsYou })}</span> : undefined)}
+          {/* Another address: a plain link that leaves this page. */}
+          {next && m === nextAfter && <a href={next} className="slim-item" data-next-link=""><SquareCode className="i" strokeWidth={1.6} aria-hidden /><span>{t('shell.nav.next')}</span></a>}
+        </Fragment>
+      ))}
       {item('make')}
       <span className="sp" />
       {waiting > 0 && (

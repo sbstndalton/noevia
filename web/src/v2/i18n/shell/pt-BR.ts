@@ -4,6 +4,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.nav.chat": "Chat",
   "shell.nav.projects": "Projetos",
   "shell.nav.diary": "Diário",
+  "shell.nav.next": "Novo Chat e Código",
   "shell.nav.engine": "Modelos",
   "shell.nav.spaces": "Espaços",
   "shell.nav.assistants": "Assistentes",
