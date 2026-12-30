@@ -30,6 +30,7 @@ async function one(browser, name, how) {
     ctx = await browser.newContext({ viewport: { width: how.w, height: how.h }, isMobile: !!how.phone, hasTouch: !!how.phone, colorScheme: how.light ? 'light' : 'dark', locale: how.locale, reducedMotion: 'reduce', deviceScaleFactor: 2, acceptDownloads: true });
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
+    const { user } = await (await ctx.request.get(`${base}/api/auth/session`)).json(); await ctx.addInitScript((id) => { try { localStorage.setItem(`noevia.v2.tryNew.tasks.${id}`, 'true'); } catch { /* no storage */ } }, user.id);
     await ctx.addInitScript(({ light, letters }) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(light ? 'light' : 'dark')); } catch { /* no storage */ } if (letters) { const set = () => { document.documentElement.style.fontSize = `${letters}%`; }; if (document.documentElement) set(); else document.addEventListener('DOMContentLoaded', set); } }, how);
     page = await ctx.newPage(); page.setDefaultTimeout(10000); const errors = [], asked = []; page.on('pageerror', (e) => errors.push(e.message)); page.on('request', (r) => { if (/novie-tab\/made/.test(r.url())) asked.push(r.url().split('/novie-tab/')[1]); });
     const cdp = await ctx.newCDPSession(page), { key } = await door(); await cdp.send('WebAuthn.enable');
@@ -50,10 +51,10 @@ async function one(browser, name, how) {
     // One from a task leads to that task.
     if (name === '390-en' || name === '320-de') {
       await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); const box = page.locator('[data-task-box="new"] textarea');
-      if (await box.waitFor({ timeout: 8000 }).then(() => true, () => false)) {
+      await box.waitFor(); {
         await box.fill('#files for the balcony'); await page.locator('[data-task-send]').click(); let mine; for (let i = 0; i < 80 && !(mine = (await door()).tasks.find((x) => /#files/.test(x.title) && x.state === 'ready')?.task); i += 1) await wait(150);
         await page.evaluate(() => { location.hash = '#/agents/more/made'; }); const way = page.locator('[data-next-made-task]').first(); await way.waitFor(); check(says.task.test(await way.innerText()) && (await names())[0] === 'seeds.bin', `${name}: what came from a task says which`); await fits('with a task'); await shot('4-task'); await way.click(); await wait(400); check(new URL(page.url()).hash === `#/agents/our-tasks/${mine}`, `${name}: and leads there`, page.url());
-      } else check(true, `${name}: no tasks on this server`);
+      }
     }
     // Her door can't be reached: that is said, and nothing else.
     await door({ away: true, gone: true }); await page.goto('about:blank'); await page.goto(`${base}/ui-next.html#/agents/more/made`); await wait(2500); check(!/hasn.t given|noch keine Datei/.test(await page.locator('body').innerText()), `${name}: out of reach it never says "nothing yet"`); await shot('5-away');
