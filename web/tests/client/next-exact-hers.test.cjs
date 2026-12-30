@@ -80,6 +80,24 @@ test('her screen: matches concept column padding, 14px button radius, left align
     });
   });
   assert.equal(wideScreenPadding, 'max(24px, calc((100% - 860px) / 2))');
+  const frame = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame');
+  assert.equal(frame['border-radius'], 'var(--nx-radius-shot)');
+  assert.equal(frame.padding, '8px');
+  assert.equal(frame.background, 'var(--bg)');
+  assert.equal(frame['box-shadow'], 'var(--nx-drop)');
+  const edge = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame::after');
+  assert.equal(edge['box-shadow'], 'var(--nx-edge)');
+  assert.equal(edge['pointer-events'], 'none');
+  let phoneLineHeight = null;
+  css.walkAtRules('media', (at) => {
+    if (!/max-width:\s*767px/.test(at.params)) return;
+    at.walkRules((r) => {
+      if (r.selector === 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-line') {
+        r.walkDecls('min-height', (d) => { phoneLineHeight = d.value.trim(); });
+      }
+    });
+  });
+  assert.equal(phoneLineHeight, '0');
 });
 
 test('made & menu pages: subtitle uses dark-bg halo token; tile art matches concept 18px radius, drop shadow, min-height 0 and 1.45 line height', () => {
