@@ -1447,7 +1447,8 @@ export class NovieTab {
     this.set({ live: { ...live, stopping: true }, note: null });
     try { await this.ask('POST', '/stop', { run }); this.stopped = run; if (!this.now?.stream) await this.refresh(false); return true; } catch (e) {
       const { code, retryAfter } = codeOf(e);
-      if (!this.state.live) return true;
+      // Locked here meanwhile, or she was through with it: what became of his press counts for the question all the same.
+      if (!this.state.live) { if (code !== 'not_found') this.stopFailed(null, UNKNOWN.has(code)); return true; }
       if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.now?.stream) await this.refresh(true); return true; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
       this.stopFailed(null, UNKNOWN.has(code));
