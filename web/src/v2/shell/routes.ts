@@ -8,6 +8,8 @@ import { cameFromApp } from './came-from-app';
 // legacy client router and of the server's SPA fallback.
 export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'waiting'] as const;
 export type Surface = (typeof SURFACES)[number];
+/** His tasks for Novie: `#/agents/novie-tasks`. (`#/agents/tasks` are those of Noevia's own agents.) */
+export const NOVIE_TASKS = 'novie-tasks';
 
 /** Optional in-page section fragment after a second `#` (`#/settings/accounts-ai#engine` → `engine`). */
 export function parseHashFragment(hash: string): string {

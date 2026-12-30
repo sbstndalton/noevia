@@ -371,9 +371,16 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
     if (has('dozes')) { await words('Let me think. '); say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 40); }
+    // `set({ says: [{ steps: [[kind, title, detail]], text }] })`: her next answers, word for word. `#asks` ends with a question for the app's tasks, once.
+    const told = /^\[Noevia task /.test(his) ? door.says?.shift() : null;
+    for (const [kind, title, detail] of told?.steps ?? []) if (!run.stopped) await uses(kind, kind, title, detail ?? null, told.ms);
     let answer = 'All good here. Nothing on fire, nothing waiting on you. What\u2019s up with you?';
     let result = 'completed', code = null;
     if (/lemon/i.test(his)) answer = 'Bertha, of course.';
+    if (has('diary')) await uses('diary', 'diary', 'Diary', null);
+    if (has('asks')) answer = 'I can do that two ways.\n\nTASK-QUESTION: Which one do you want?\n- The short one\n- The long one';
+    if (has('badask')) answer = 'TASK-QUESTION: Which one?\n- a\nand then more words';
+    if (told) answer = told.text;
     if (run.read.length) answer = `Thanks, that helped: ${run.read.join(' ')}`;
     if (has('foreign')) answer = FOREIGN;
     if (has('slow')) answer = Array.from({ length: 400 }, (_, i) => `word${i + 1}`).join(' ');
@@ -770,7 +777,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if ('misses' in what) misses = what.misses;

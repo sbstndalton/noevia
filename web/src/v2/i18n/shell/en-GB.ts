@@ -343,5 +343,6 @@ export const EN_GB_SHELL = {
   "settingsPage.mail": "Mail",
   "rail.hers.keys": "What opens her",
   "rail.hers.newKey": "New key",
+  "rail.hers.tasks": "Tasks",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

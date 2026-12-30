@@ -10,7 +10,8 @@
 //!   can say, and a field that is not in them is refused before the door is asked.
 //! - The unlock lives in an HttpOnly cookie of that browser, tied to the session it was made in, and is given back to
 //!   the door at sign-out. The app stores it nowhere.
-//! - Nothing said here is kept: no database, no chat list, no title, no search index, no notification. Log lines are
+//! - Nothing said here is kept, except what he adds as a task ([`tasks`], a switch of its own): no database,
+//!   no chat list, no title, no search index, no notification. Log lines are
 //!   the kind of request, one word for how it went, and milliseconds. Every answer is `no-store`.
 //! - The answer is read to its end by a task of its own ([`follow`]). A page that goes away (a locked phone) changes
 //!   nothing for her. A page that comes back asks `status` and then `history`; the app keeps no copy to hand out.
@@ -20,6 +21,7 @@ pub mod hear;
 mod key;
 pub mod made;
 mod password;
+pub mod tasks;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -100,6 +102,8 @@ pub struct Settings {
     line: door::Line,
     /// The listening service, when he may speak into the box.
     hear: Option<hear::Hear>,
+    /// His tasks for her, when they may be kept.
+    tasks: Option<Arc<tasks::Tasks>>,
     silence: Duration,
     talks: Arc<Semaphore>,
     pub(super) shorts: Arc<Semaphore>,
@@ -138,6 +142,7 @@ impl Settings {
             get("PATH"),
         )?;
         let hear = hear::Hear::read(&value, &line, get("PATH"))?;
+        let tasks = tasks::Tasks::read(&value, get("UI_DATA_DIR"))?;
         let silence = match value(SILENCE_ENV).as_str() {
             "" => door::SILENCE,
             v => match v.parse::<u64>() {
@@ -149,6 +154,7 @@ impl Settings {
             account,
             line,
             hear,
+            tasks,
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
@@ -168,6 +174,11 @@ impl Settings {
     /// Whether there is somewhere to send his voice.
     pub fn hears(&self) -> bool {
         self.hear.is_some()
+    }
+
+    /// His tasks for her, when they may be kept.
+    pub fn tasks(&self) -> Option<&Arc<tasks::Tasks>> {
+        self.tasks.as_ref()
     }
 }
 
@@ -578,6 +589,31 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                 }
             }
         }
+        (method @ ("GET" | "POST"), "/tasks" | "/task")
+            if settings.tasks.is_some() && (method, route) != ("GET", "/task") =>
+        {
+            let Some(kept) = settings.tasks.clone() else {
+                return reply::error(StatusCode::NOT_FOUND, "Not found", true);
+            };
+            let (what, answer) = match (method, route) {
+                ("GET", _) => ("tasks", tasks::list(&settings, &kept, pass).await),
+                (_, "/tasks") => ("task-new", tasks::add(&settings, &kept, pass, body).await),
+                _ => ("task-press", tasks::press(&settings, &kept, pass, body).await),
+            };
+            return match answer {
+                Ok(v) => {
+                    // The page looks every few seconds: a line for each would bury the others.
+                    if what != "tasks" {
+                        note(what, "ok", since);
+                    }
+                    reply::json(StatusCode::OK, &v, true)
+                }
+                Err(why) => {
+                    note(what, why.word(), since);
+                    why.for_page()
+                }
+            };
+        }
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
             Err(why) => ("send", Err(why)),
@@ -744,6 +780,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if !unlocked {
         return ok(json!({"unlocked": false}));
     }
+    let mut waiting = waiting;
+    if settings.tasks.is_some() {
+        waiting.iter_mut().flatten().for_each(door::Waits::unframe);
+    }
     let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
         "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval});
     // Null says that there is none. Without the field nobody knows.
@@ -822,6 +862,12 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 made,
                 began,
             } if end.is_none() => {
+                // A task went with a few words for her around his: the talk shows his alone.
+                let text = match who {
+                    _ if settings.tasks.is_none() => text,
+                    door::Who::Him => tasks::unframed(&text, cut).map(str::to_owned).unwrap_or(text),
+                    door::Who::Novie => tasks::for_talk(text, cut),
+                };
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {

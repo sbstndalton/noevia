@@ -581,6 +581,23 @@ pub struct Waits {
     files: Option<Vec<Kept>>,
 }
 
+impl Waits {
+    pub fn is(&self, message_id: &str) -> bool {
+        self.message_id.0 == message_id
+    }
+
+    pub fn run(&self) -> &Id {
+        &self.run
+    }
+
+    /// Only his own words of a message that went as a task.
+    pub fn unframe(&mut self) {
+        if let Some(words) = super::tasks::unframed(&self.text, self.cut).map(str::to_owned) {
+            self.text = words;
+        }
+    }
+}
+
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -658,6 +675,12 @@ pub struct Card {
     reason: String,
     choices: Vec<Choice>,
     expires: Time,
+}
+
+impl Card {
+    pub fn run(&self) -> &Id {
+        &self.run
+    }
 }
 
 /// Why the door says no. Codes only; the page has the words.

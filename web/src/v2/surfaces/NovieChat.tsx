@@ -160,7 +160,7 @@ function usePhoneKey(): boolean {
   return can;
 }
 
-function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
+export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
   const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
@@ -197,7 +197,7 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   );
 }
 
-function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
+export function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   return (

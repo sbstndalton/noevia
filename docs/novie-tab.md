@@ -266,9 +266,34 @@ comes from the page in a header, because her door gives only the bytes here and 
 The name decides nothing. When her door's word and what the server found in the bytes don't agree, the file can only be saved. `not_found` means that the
 file is gone: her door keeps the newest ones, and an older message goes on naming those it no longer has. An older door has no `made`, and then there are no cards.
 
+## Her tasks
+
+Off by default (`NOEVIA_NOVIE_TASKS=1`, `novieTasks` in `GET /api/features`). A row "Tasks" in her menu opens `#/agents/novie-tasks`: one box, and
+what became of each task. Only that box makes one. An ordinary message is never looked at for it.
+
+| Route under `/api/novie-tab` | Does |
+|---|---|
+| `GET /tasks` | All open tasks and the last fifty that are done; asks her door first where nobody read along |
+| `POST /tasks` | A new one: `message_id`, `text` |
+| `POST /task` | `answer` (with `message_id`, `text`), `again`, `stop`, `done` |
+
+- **Saved, then sent.** The task and the number of its message are written down first. If that fails, nothing is sent (`not_kept`). The same number twice is
+  the same task, and her door takes a number once.
+- **Her question.** She gets his words with the task's number and one instruction. An answer that ends with exactly this block is a question, anything else
+  is her answer: a line `TASK-QUESTION: <question>`, then up to three lines that begin with `- `. The talk shows both without the marks.
+- **The state is the server's.** `working`, `needs_you` (`question`, or `approval`: that one is answered in the talk), `ready`, `failed`, `stopped`, `done`.
+  Only he makes it `done`. One task is with her at a time; a second is refused (`task_working`) and stays in the box.
+- **When nobody read along.** After a broken line or a restart of the app the state is `checking` until her door was asked: what runs, what waits, then the
+  history, by the task's number. That takes his unlock, which is stored nowhere, so it waits until he opens the page. What her door doesn't know either becomes
+  `failed` with `unknown`, never `ready`.
+
 ## What is kept
 
-Nothing of what is said: no database, chat list, title, search index, notification or export. Every
+Of the talk, nothing. Of a task that he adds: his words and answers, the state, the runs, the times, her question with its choices and the first 500 letters of
+her answer, in `novie-tasks.db` in the data folder (`0600`, in its backups, gone with the account). When she looked into the Diary for it, or when nobody read along
+and so nobody knows, only the state is kept; her words are read from her door each time. No unlock, and no word of a task in a log or in the browser's storage.
+
+Of everything else that is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
 the passkey was read, when unlocking last came to nothing, a random id for this browser and until when the password had opened her (above),
@@ -298,6 +323,7 @@ if you use one.
 | `NOEVIA_NOVIE_TAB_DOOR` | `<user>@<private address>:<port>`; a name or a public address is refused |
 | `NOEVIA_NOVIE_TAB_KEY_FILE` | The private key in the container, for example `/run/novie-door/key` |
 | `NOEVIA_NOVIE_TAB_HOST_KEY_FILE` | A file with one line: `novie-door ssh-ed25519 <host key>` |
+| `NOEVIA_NOVIE_TASKS` | `1` keeps the tasks he gives her. Unset, empty or `0` is off. Needs `UI_DATA_DIR` |
 
 The key belongs to the app's user (`10001`) with mode `0400`; the host key file must not be writable
 by others. Mount both read-only:

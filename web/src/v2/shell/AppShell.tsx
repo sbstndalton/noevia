@@ -19,7 +19,8 @@ import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
-import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
+import { useFeature } from '../data/features';
+import { go, NOVIE_TASKS, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -56,6 +57,7 @@ const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface'
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
+const NovieTasks = lazyNamed(() => import('../surfaces/NovieTasks'), 'NovieTasks');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
@@ -96,12 +98,15 @@ function NotLoaded() {
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
   const available = useAgentsAvailable();
+  const keepsTasks = useFeature('novieTasks'), itsTasks = useSubroute() === NOVIE_TASKS;
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
   if (novie.on && plain) return <NovieChat />;
+  // His tasks for her. Where the server keeps none, the address means what it always did.
+  if (itsTasks && (!novie.known || (novie.on && (keepsTasks.on || !keepsTasks.known)))) return novie.on && keepsTasks.on ? <NovieTasks /> : null;
   // The old page is not drawn first and then taken away again.
   if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;

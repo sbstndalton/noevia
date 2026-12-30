@@ -281,6 +281,16 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
         }
         false
     };
+    let (dir, user) = (data_dir.to_path_buf(), id.to_owned());
+    let novie_tasks = async move {
+        let gone =
+            tokio::task::spawn_blocking(move || crate::novie_tab::tasks::forget(&dir, &user)).await;
+        if !gone.unwrap_or(false) {
+            eprintln!(
+                "noevia-server: warning: the tasks for Novie of a deleted account were not removed"
+            );
+        }
+    };
     let drive = async {
         if let Some(drive) = app.drive.as_ref() {
             drive.forget(id).await;
@@ -351,8 +361,8 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
         }
         unconfirmed
     };
-    let (folder, (), (), (), (), cli_revoke_unconfirmed) =
-        tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
+    let (folder, (), (), (), (), cli_revoke_unconfirmed, ()) =
+        tokio::join!(folder, drive, mcp, chatgpt, diary, cli, novie_tasks);
     Left {
         folder: !folder,
         cli_revoke_unconfirmed,
