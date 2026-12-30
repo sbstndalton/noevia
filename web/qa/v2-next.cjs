@@ -53,7 +53,7 @@ const look = (page) => page.evaluate(() => {
   const rect = (e) => e.getBoundingClientRect(), text = (e) => (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30);
   const parts = [...document.querySelectorAll('[data-next-place], [data-next-line], [data-menu-button]')].filter(seen);
   const scrolls = (e) => !!e.closest('.nx-menu-panel, .nx-side');
-  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only), .nx-name-page')].filter(seen);
+  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only), .nx-word')].filter(seen);
   const bar = document.querySelector('[data-next-bar], [data-next-side]'), name = document.querySelector('main .nx-name');
   const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
   return {
@@ -62,7 +62,7 @@ const look = (page) => page.evaluate(() => {
     small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
-    bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-name-page, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-name-page').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
+    bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
     // Every button of the side stands on a line of its own, and the page has the rest of the window.
     side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
     band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
@@ -137,7 +137,7 @@ async function walk(browser, size) {
     await menu(page);
     const lines = await page.evaluate(() => [...document.querySelectorAll('[data-next-line]')].map((e) => ({ id: e.dataset.nextLine, to: e.getAttribute('href') })));
     const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
-    const ids = lines.map((x) => x.id).filter((x) => !x.startsWith('channel:'));
+    const ids = lines.map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
     check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
     await fits(page, 'her menu'); await shot(page, '4-menu');
     if (size.phone) {
@@ -159,7 +159,7 @@ async function walk(browser, size) {
     check(await page.locator('[data-try-next]').count() === 0, `${at}: no way to the new page on the new page`);
     if (!size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
     // A link into a page, in a new tab.
-    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/earlier`); await two.locator('main .nx-name-page').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
+    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/earlier`); await two.locator('main .nx-word').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
     check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/earlier', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');

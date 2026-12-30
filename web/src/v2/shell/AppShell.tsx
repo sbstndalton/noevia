@@ -288,6 +288,9 @@ function Shell() {
   /** On the talk with her itself, not on the earlier tasks beside it. */
   const withHer = novie.on && !activeApp && surface === 'agents' && !pageSub;
   const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
+  // There, Chat, Tasks and the pages of her menu are pages of their own: each comes in as one. What lies under the Settings dialog stays.
+  const pageParts = overlaid ? parseHash(beneath).rest : hashParts;
+  const pageKey = next && pageSurface === 'agents' ? `agents/${pageParts[0] === MORE_SUB ? pageParts.slice(0, 2).join('/') : pageParts[0] ?? ''}` : pageSurface;
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
@@ -591,8 +594,7 @@ function Shell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
-          {next && <div className="nx-glow" aria-hidden="true" />}
+        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} data-sky-ground={next ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
           {phoneMenuOn && next && <HerMenu menu={phoneMenu} lines={herLines(() => showPhoneMenu(false))} />}
           {phoneMenuOn && !next && (
             <PhoneMenu
@@ -614,7 +616,7 @@ function Shell() {
           )}
           <div ref={phoneMenu.page} data-no-bar={one && barHere && !nav.bar ? '' : undefined} data-menu-open={!isMobile && menuOpen ? '' : undefined} className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? 'phone-page' : 'shell-row md:flex-row')}>
           {/* A phone has its bottom bar and the menu above instead. */}
-          {!isMobile && next && <NextSide nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} lines={herLines()} />}
+          {!isMobile && next && <NextSide nav={nav} onPick={pickPlace} lines={herLines()} />}
           {!isMobile && one && !next && <OneSide nav={nav} surface={navSurface} codeWaits={activeTasks.needsYou} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} place={railPlace('novies-place')} onPick={pickPlace} />}
           {!isMobile && !one && <SlimMenu places={nav.menu.first} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
             menuOpen={hasMenu && currentEntry !== 'settings' ? menuOpen : undefined} needsYou={activeTasks.needsYou} onPick={pickEntry} />}
@@ -642,7 +644,8 @@ function Shell() {
               </div>
             )}
             {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
-            <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>
+            {/* The next front end says it in the header of its pages (next/WaitingChip.tsx); an app inside the shell has no such header. */}
+            {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later>{next ? <Cover title={t('next.menu.screen')}><NovieComputer /></Cover> : <NovieComputer />}</Later> : null)
@@ -651,7 +654,7 @@ function Shell() {
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <div key={pageSurface} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
+                    <div key={pageKey} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
                   )}
                   {surface === 'settings' && (
                     <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
@@ -700,7 +703,7 @@ function Shell() {
               <EngineDrawer open={engineDrawerOpen} onOpenChange={setEngineDrawerOpen} />
             </Later>
           )}
-          {barHere && next && <NextBar nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} inert={phoneMenu.open} />}
+          {barHere && next && <NextBar nav={nav} onPick={pickPlace} inert={phoneMenu.open} />}
           {barHere && one && !next && <OneBar nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} inert={phoneMenu.open} />}
           {barHere && !one && (
             // The same bar in every mode and every preset: Diary, Chat, Novie, Code (without her Agents, Chat, Code, Diary), then Settings, under the names of the computer's slim menu. The tab you are on opens

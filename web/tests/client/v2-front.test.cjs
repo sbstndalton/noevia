@@ -97,7 +97,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
       assert.equal(d.qa('[data-menu-button]').length, phone ? 1 : 0, 'the logo opens her menu where there is a drawer');
       if (phone) await d.click(d.q('[data-menu-button]'));
-      const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line');
+      const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line').filter((x) => !/^(channel|talk):/.test(x));
       assert.deepEqual(lines.slice(0, 1), ['search']);
       const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
       assert.deepEqual(lines, order.filter((x) => lines.includes(x)), 'the owner\'s order');
@@ -125,14 +125,14 @@ test('the drawer: a line leads to its page and closes it, Escape closes it, and 
     await d.click(d.q('[data-next-line="made"]')); await d.settle(50);
     if (!d.w.location.hash.includes('made')) { d.w.location.hash = '#/agents/more/made'; await d.settle(50); }
     assert.equal(isOpen(), false);
-    assert.equal(d.q('.nx-name-page').textContent, 'What she made');
+    assert.equal(d.q('.nx-word').textContent, 'What she made');
   });
 });
 
 test('without the mark nothing of it is there, whatever the server offers; the way to it is one plain row, only where the server says so', async () => {
   for (const phone of [true, false]) for (const nextPage of [true, false, undefined]) {
     await app({ next: false, phone, flags: { ...BOTH, nextPage }, hash: '#/chat' }, async (d) => {
-      assert.equal(d.qa('[data-nav="next"], .nx-glow, .nx-bar, .nx-menu, .nx-name, [data-next-line]').length, 0);
+      assert.equal(d.qa('[data-nav="next"], [data-sky-ground], .nx-bar, .nx-menu, .nx-name, .nx-waits, [data-next-line]').length, 0);
       assert.equal(d.qa(phone ? 'nav.tabbar' : '[data-slim-menu]').length, 1, 'today\'s navigation');
       if (phone) { await d.click(d.q('[data-menu-button]')); await d.settle(50); }
       const ways = d.qa('[data-try-next]');

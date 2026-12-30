@@ -10,7 +10,7 @@ import { useT } from '../i18n';
 import './waiting.css';
 
 /** The very page where her question stands: her talk, or that of the task she asks in. */
-const withHer = (hash: string, task: string | null): boolean => { const { known, surface, rest } = parseHash(hash); return known && surface === 'agents' && (task ? rest[0] === TASKS_SUB && rest[1] === task : !rest[0]); };
+export const withHer = (hash: string, task: string | null): boolean => { const { known, surface, rest } = parseHash(hash); return known && surface === 'agents' && (task ? rest[0] === TASKS_SUB && rest[1] === task : !rest[0]); };
 
 /** The line above every page while something waits for his answer. It only leads there; nothing is asked or answered here, and nothing of a question is told.
  *  A question of Novie's comes first, because it waits five minutes at most: the line then leads to where she asks, and says beside it how much else there is.
