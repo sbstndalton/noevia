@@ -821,7 +821,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     // Her door remembers a message for some days only.
     if (what.forgetMessages) became.clear();
     // The talk of every task goes on under this name, and is empty: what she said in it is gone.
-    if (what.moved) { for (const it of became.values()) if (it.own) it.own = what.moved; owns.clear(); }
+    // A task's talk under another name, without her answers: his words and her small notes are all that is left of it.
+    if (what.moved) { for (const it of became.values()) if (it.own) it.own = what.moved; const [was] = owns.values(); owns.clear(); if (was) owns.set(what.moved, { ...was, history: was.history.filter((m) => m.who === 'him' || m.note) }); }
     if (what.forgetFiles) files.clear();
     if (what.forgetPictures) pictures.clear();
     if (what.attach) door.attach.push(...what.attach);

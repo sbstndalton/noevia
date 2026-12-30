@@ -715,14 +715,14 @@ async fn an_answer_whose_words_cant_be_found_is_said_to_be_that() {
     for there in [true, false] {
         let (data, door, app, mut him) = begin().await;
         door.set(json!({"noMessage": true, "says": [{"text": "A coat."}]}));
-        // A small note of hers stands there, too, before the answer: that is none.
+        // A small note of hers stands there, too, before the answer: that is none, also when nothing else is left there.
         let task = him.add("#notes Plan the shelf").await;
         him.until(&task, "ready").await;
         let c = Connection::open(data.path().join(FILE)).unwrap();
         c.execute("UPDATE tasks SET state='working',result=NULL", [])
             .unwrap();
         if !there {
-            // Her talk has lost it.
+            // Her talk has lost the answer. His words and her note are still there.
             c.execute("UPDATE tasks SET own=?1", ["k".repeat(43)])
                 .unwrap();
             door.set(json!({"moved": "k".repeat(43)}));
