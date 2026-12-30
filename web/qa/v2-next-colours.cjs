@@ -104,11 +104,11 @@ async function stitch(browser, title, items, outFile) {
         { message: 'm_2', at, who: 'novie', text: 'I am checking both against the disks you already have. One clear pick shortly.', cut: false, pictures: 0 },
       ],
       tasks: [
-        ['add', 'Compare two backup plans', 't_plan'],
-        ['add', 'Photos for the first listing', 't_pic'],
-        ['asks', 't_pic', 'Which picture should come first?', ['The dark one', 'The bright one']],
-        ['add', 'Reading list for the course', 't_list'],
-        ['ends', 't_list', 'Five short texts, easiest first.'],
+        ['add', 'Compare two backup plans'],
+        ['add', 'Photos for the first listing'],
+        ['asks', 'Photos for the first listing', 'Which picture should come first?', ['The dark one', 'The bright one']],
+        ['add', 'Reading list for the course'],
+        ['ends', 'Reading list for the course', 'Five short texts, easiest first.'],
       ],
     });
     for (const c of COLOURS) {
