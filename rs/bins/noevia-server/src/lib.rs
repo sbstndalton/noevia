@@ -37,6 +37,7 @@ pub mod browser_routes;
 pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
+pub(crate) mod fixed_tool_list;
 pub mod gateway;
 pub mod gateway_chat;
 pub mod gateway_embed;

@@ -1976,3 +1976,124 @@ fn native_non_widening_round1_growth_trips_enforce_prefix_bounds_and_latches_bot
         "single-flag (system OFF, tools ON) must omit tool_choice on final_pass"
     );
 }
+
+// noevia A131: one tool list from turn to turn; the request's choice says what may run.
+
+fn llama(mut p: Prepared) -> Prepared {
+    p.provider.capabilities = js::obj([("jsonSchemaParam", JValue::Bool(true))]);
+    p
+}
+
+fn a131_turn(gate: Option<&str>) -> Prepared {
+    let mut p = base_prepared();
+    p.tools = vec![
+        mk_tool("get_current_time", &[("timezone", "string")]),
+        mk_tool("web_search", &[("q", "string")]),
+        mk_tool("save_note", &[("title", "string")]),
+    ];
+    p.writes = vec!["save_note".to_owned()];
+    p.gate_tool = gate.map(str::to_owned);
+    llama(p)
+}
+
+fn run_two_rounds(p: &Prepared, stable: bool, first: &str) -> TurnHost {
+    let host = TurnHost::new(
+        false,
+        stable,
+        vec![sse_tool_calls(&[(0, "id0", first, "{}")]), sse_text("DONE")],
+    );
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), p)),
+        Ended::Done
+    );
+    host
+}
+
+#[test]
+fn a131_forced_round_keeps_the_whole_list_and_names_the_tool() {
+    let host = run_two_rounds(
+        &a131_turn(Some("get_current_time")),
+        true,
+        "get_current_time",
+    );
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        js::stringify(reqs[0].get("tools")),
+        js::stringify(reqs[1].get("tools")),
+        "the forced round lists what the next one does"
+    );
+    assert_eq!(jval_to_arr(reqs[0].get("tools")).len(), 3);
+    assert_eq!(
+        js::stringify(reqs[0].get("tool_choice")),
+        r#"{"type":"function","function":{"name":"get_current_time"}}"#
+    );
+    assert_eq!(reqs[0].get("prompt_hints"), &JValue::Bool(true));
+    assert_eq!(reqs[0].get("parallel_tool_calls"), &JValue::Bool(false));
+    // The next round is free again.
+    assert_eq!(reqs[1].get("tool_choice"), &JValue::Undefined);
+    assert_eq!(reqs[1].get("prompt_hints"), &JValue::Undefined);
+    assert_eq!(
+        js::stringify(&jval_to_arr(reqs[0].get("messages"))[0]),
+        js::stringify(&jval_to_arr(reqs[1].get("messages"))[0]),
+    );
+}
+
+#[test]
+fn a131_forced_round_is_unchanged_for_another_provider_and_with_the_switch_off() {
+    let mut other = a131_turn(Some("get_current_time"));
+    other.provider.capabilities = JValue::Null;
+    for (p, stable) in [(other, true), (a131_turn(Some("get_current_time")), false)] {
+        let host = run_two_rounds(&p, stable, "get_current_time");
+        let first = &host.requests()[0];
+        assert_eq!(jval_to_arr(first.get("tools")).len(), 1, "stable {stable}");
+        assert_eq!(first.get("tool_choice").as_str(), Some("required"));
+        assert_eq!(first.get("prompt_hints"), &JValue::Undefined);
+    }
+}
+
+#[test]
+fn a131_a_closed_tool_is_listed_and_never_runs() {
+    let mut p = a131_turn(Some("web_search"));
+    p.closed = vec!["web_search".to_owned()];
+    let host = run_two_rounds(&p, true, "web_search");
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(jval_to_arr(reqs[0].get("tools")).len(), 3, "still listed");
+    assert_eq!(
+        reqs[0].get("tool_choice"),
+        &JValue::Undefined,
+        "a closed tool is never forced"
+    );
+    assert!(host.executed().is_empty(), "a closed tool never runs");
+    let last = jval_to_arr(reqs[1].get("messages")).last().unwrap().clone();
+    assert_eq!(last.get("role").as_str(), Some("tool"));
+    assert!(last
+        .get("content")
+        .as_str()
+        .unwrap()
+        .starts_with("Not run: this tool is not available for this message."));
+}
+
+#[test]
+fn a131_a_closed_tool_is_not_prefetched() {
+    let mut p = a131_turn(Some("web_search"));
+    p.closed = vec!["web_search".to_owned()];
+    p.gate_prefetch = Some(js::obj([("q", js::s("hello"))]));
+    let host = TurnHost::new(false, true, vec![sse_text("DONE")]);
+    block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert!(host.executed().is_empty());
+}
+
+#[test]
+fn a131_the_answer_round_after_a_search_keeps_the_list_and_is_told_tools_are_off() {
+    let mut p = a131_turn(Some("web_search"));
+    p.writes.clear();
+    p.gate_prefetch = Some(js::obj([("q", js::s("hello"))]));
+    let host = TurnHost::new(false, true, vec![sse_text("DONE")]);
+    block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    let reqs = host.requests();
+    assert_eq!(jval_to_arr(reqs[0].get("tools")).len(), 3);
+    assert_eq!(reqs[0].get("tool_choice").as_str(), Some("none"));
+    assert_eq!(reqs[0].get("prompt_hints"), &JValue::Bool(true));
+}

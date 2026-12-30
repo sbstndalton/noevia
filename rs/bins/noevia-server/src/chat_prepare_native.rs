@@ -3164,6 +3164,8 @@ async fn serve(
     // What the offer and the tool gate read as the chip: ON opens the search box, OFF (and an automatic "no")
     // is no web egress at all.
     let web_chip = web_decided.chip;
+    let diary_turn = wiring.policy.diary_context;
+    let web_off_by_person = wiring.plan.choice == web_need::WebChoice::Off;
     let tool_policy = wiring.policy;
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
@@ -3174,6 +3176,11 @@ async fn serve(
             || cat.writes.contains(name)
             || !cat.boxes.iter().any(|b| b.offers(name))
     };
+    let stable_tool_list = crate::chat_native::stable_tool_schema_cached();
+    let web_personal = web_decided
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.reason == "personal");
     // The turn's tool closures (ToolTurn, Writes) are not Send: they live only in this block, so the
     // decision call below holds none of them.
     // As a closure so the #1550 move can offer again for the moved model (chat.cjs `resolveFor(model)`).
@@ -3239,6 +3246,38 @@ async fn serve(
             Err(_) => return Err("offer"),
         };
 
+        // noevia A131: what this chat could be offered on some other message, to keep its tool list the same from
+        // turn to turn (`fixed_tool_list`). Only under the switch. Not on a Diary turn, a compaction or a message
+        // the web rules call personal; a person's own "web off" leaves the web out of it too.
+        let reserve = if stable_tool_list && !compact && !diary_turn && !web_personal {
+            let wide = ToolTurn {
+                web_chip: if web_off_by_person {
+                    web_chip
+                } else {
+                    Some(true)
+                },
+                policy: tool_policy.clone(),
+                ..tool_turn
+            };
+            let wide_sel = offer::select_every_public(&wide);
+            offer::offer(
+                &wide,
+                &wide_sel,
+                OfferInput {
+                    ranked: None,
+                    model,
+                    prefill: &no_prefill,
+                    machine_scope: None,
+                    policy_blocks: &policy_blocks,
+                    template_gate: false,
+                },
+            )
+            .ok()
+            .and_then(|wide| reserve_field(&offered, &wide, &is_write))
+        } else {
+            None
+        };
+
         // SECURITY/APPROVAL GUARD (port-6g): a turn offering a write or once-only tool runs natively only
         // with the turn fence core would have taken for it (rs#566, `turnFence` below, from core's own
         // registry); without a chat to fence it stays with core. Core keeps the grant registry and checks
@@ -3279,6 +3318,7 @@ async fn serve(
             write_turn,
             grounding,
             connector_ranks,
+            reserve,
         ))
     };
     let (
@@ -3288,6 +3328,7 @@ async fn serve(
         mut write_turn,
         mut grounding,
         connector_ranks,
+        mut reserve,
     ) = match offer_for(&model) {
         Ok(o) => o,
         Err(r) => return Outcome::Defer(r),
@@ -3410,6 +3451,7 @@ async fn serve(
                                 write_turn,
                                 grounding,
                                 _,
+                                reserve,
                             ) = match offer_for(&model) {
                                 Ok(o) => o,
                                 Err(r) => return Outcome::Defer(r),
@@ -3920,6 +3962,9 @@ async fn serve(
         }
         frame_fields.push((k.to_string(), v));
     }
+    if let Some(r) = reserve.filter(|_| stable_tool_schema) {
+        frame_fields.push(("reserve".to_string(), r));
+    }
     if cards {
         frame_fields.push(("genui".to_string(), JValue::Bool(true)));
     }
@@ -4318,6 +4363,42 @@ fn offer_card(tools: &mut Vec<JValue>, cards: bool) {
     if cards {
         tools.push(genui_spec::tool_definition());
     }
+}
+
+/// noevia A131: the frame's `reserve`: `tools` this turn does not offer but `wide` does, with their `routes`. Never a
+/// write. `None` when `wide` lost one of this turn's own tools (the cap or the budget), since it then does not contain
+/// this turn's list and keeping it would not keep the prompt the same.
+fn reserve_field(
+    offered: &offer::Offer,
+    wide: &offer::Offer,
+    is_write: &dyn Fn(&str) -> bool,
+) -> Option<JValue> {
+    let name = |t: &JValue| t.get("function").get("name").as_str().map(str::to_owned);
+    let today: Vec<String> = offered.resolved.tools.iter().filter_map(name).collect();
+    let widened: Vec<String> = wide.resolved.tools.iter().filter_map(name).collect();
+    if today.is_empty() || !today.iter().all(|n| widened.contains(n)) {
+        return None;
+    }
+    let extra = |n: &str| !today.iter().any(|t| t == n) && !is_write(n);
+    let tools = wide
+        .resolved
+        .tools
+        .iter()
+        .filter(|t| name(t).is_some_and(|n| extra(&n)));
+    let routes = wide.resolved.routes.iter().filter(|(n, _)| extra(n));
+    Some(JValue::obj([
+        ("tools", JValue::Arr(tools.cloned().collect())),
+        (
+            "routes",
+            JValue::Arr(
+                routes
+                    .map(|(n, s)| {
+                        JValue::Arr(vec![JValue::from(n.as_str()), JValue::from(s.as_str())])
+                    })
+                    .collect(),
+            ),
+        ),
+    ]))
 }
 
 /// The card tool on a turn core prepared (noevia#4719), by the rules of a turn prepared here: the switch (`on`), no

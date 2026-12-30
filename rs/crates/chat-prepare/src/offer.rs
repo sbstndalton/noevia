@@ -488,6 +488,17 @@ fn has_files(project: &JValue) -> bool {
 
 /// Step 1: the turn's boxes, Automatic's additions and the provider and route strips.
 pub fn select(t: &ToolTurn<'_>) -> Selection {
+    select_with(t, false)
+}
+
+/// noevia A131: [`select`] with every public box Automatic could add on some message of this chat, so what the
+/// chat lists does not hang on one message's wording. The same filters apply. The caller passes `web_chip`
+/// `Some(true)` unless the person turned web off, and lists what today's selection lacks as not runnable.
+pub fn select_every_public(t: &ToolTurn<'_>) -> Selection {
+    select_with(t, true)
+}
+
+fn select_with(t: &ToolTurn<'_>, every_public: bool) -> Selection {
     let automatic_tools =
         tools_mode::automatic(t.project) && outside_diary_extras(t.project, t.diary_extras_id);
     let is_write = |n: &str| t.writes.is_write(n);
@@ -510,6 +521,31 @@ pub fn select(t: &ToolTurn<'_>) -> Selection {
                 web_chip: chip_on(t),
             },
         );
+    }
+    if every_public && automatic_tools && !t.compact_only {
+        let base = request_toolboxes(t, &[]);
+        let &ToolTurn {
+            local: local_model, ..
+        } = t;
+        let additions = Additions {
+            base: &base,
+            boxes: t.boxes,
+            is_write: &is_write,
+            ready: t.automatic_ready,
+            private_data: local_model,
+            carried: &[],
+            web_chip: chip_on(t),
+        };
+        for id in tools_mode::PUBLIC_BOXES {
+            let taken = base.iter().chain(&added).any(|b| b == id);
+            let web_closed = id == tools_mode::WEB_SEARCH_BOX && !chip_on(t);
+            // The last box of an id is the one checked, as `automatic_additions` does.
+            let eligible = (t.boxes.iter().rev().find(|b| b.id == id))
+                .is_some_and(|b| tools_mode::automatic_eligible(b, &additions));
+            if !taken && !web_closed && eligible {
+                added.push(id.to_string());
+            }
+        }
     }
     let mut selected = request_toolboxes(t, &added);
     if t.strip_private {

@@ -477,7 +477,7 @@ impl<H: Host> Turn<'_, H> {
         cap: Option<u64>,
         tools: Option<&[JValue]>,
         tool_choice_none: bool,
-        forced: Option<&str>,
+        (forced, holds): (Option<&str>, bool),
         round: &mut Round,
     ) -> bool {
         let p = self.p;
@@ -508,6 +508,15 @@ impl<H: Host> Turn<'_, H> {
             if tool_choice_none {
                 js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
                 js::set(&mut request, "tool_choice", js::s("none"));
+                if holds {
+                    super::hold_choice(&mut request);
+                }
+            } else if holds {
+                js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
+                if forced.is_some_and(|tool| super::force_by_name(tools, tool, &mut request)) {
+                    super::hold_choice(&mut request);
+                    js::set(&mut request, "parallel_tool_calls", JValue::Bool(false));
+                }
             } else if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request))
             {
                 js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));

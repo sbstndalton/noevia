@@ -70,6 +70,10 @@ pub struct Prepared {
     /// Roadmap E: what the routed list's `more_tools` widens to, on a turn whose tools routing narrowed (`widen`,
     /// present only then; a core that narrowed hands the turn off only to a front naming `more-tools`).
     pub widen: Option<Widen>,
+    /// noevia A131: names in `tools` that are listed only so the prompt prefix stays the same from turn to turn and
+    /// cannot run on this turn (this server's `NOEVIA_STABLE_TOOL_SCHEMA` list; no frame carries it). A call to one
+    /// is answered as not run. A Diary or private turn lists none: what it may not use is removed from `tools`.
+    pub closed: Vec<String>,
     /// Step supervision is on (`supervise: true`, present only then; a core that has it on hands the turn off
     /// only to a front naming `supervise`).
     pub supervise: bool,
@@ -427,6 +431,7 @@ impl Prepared {
                 _ => return Err(Unreadable("prepared.genui is not true".into())),
             },
             widen: widen(frame.get("widen"))?,
+            closed: Vec::new(),
             gate_prefetch: match frame.get("gate").get("prefetch") {
                 JValue::Undefined => None,
                 a @ JValue::Obj(_) => Some(a.clone()),

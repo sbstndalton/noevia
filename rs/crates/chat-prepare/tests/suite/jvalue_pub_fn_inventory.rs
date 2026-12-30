@@ -855,6 +855,18 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
         "narrow_to_forced",
         EntryClass::PrePrLegacy,
     ),
+    // noevia A131: reads top-level tool names only (as `narrow_to_forced` does), never walks or clones a schema.
+    (
+        "chat-turn/src/native/mod.rs",
+        "force_by_name",
+        EntryClass::PrePrLegacy,
+    ),
+    // noevia A131: sets one boolean on the request body.
+    (
+        "chat-turn/src/native/mod.rs",
+        "hold_choice",
+        EntryClass::NonRequestScalarOrOutput,
+    ),
     (
         "chat-turn/src/native/mod.rs",
         "offers_any",
