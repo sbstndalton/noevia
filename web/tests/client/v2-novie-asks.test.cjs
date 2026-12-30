@@ -218,7 +218,7 @@ test('somebody who goes on tapping sees it all the same, and never in the very m
 });
 
 test('the longest wait ends while a finger is down: it comes when that is up, soon after, and not before', async () => {
-  await alone({ after: 60_000, most: 150, soon: 40, more: 60_000 }, async (d, { h, says, draw }) => {
+  await alone({ after: 60_000, most: 150, soon: 600, more: 60_000 }, async (d, { h, says, draw }) => {
     await draw(false); await h.finger(1); await draw(true); await d.settle(600); assert.equal(says(), 'not', 'the press is not over');
     await h.finger(0); assert.equal(says(), 'not', 'its click is still to come'); await d.waitFor(() => says() === 'here', { timeout: 4000, what: 'the line, soon after the finger is up' });
   });
