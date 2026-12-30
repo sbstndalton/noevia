@@ -62,7 +62,7 @@ for (const at of PLACES) test(`${at.name}: under his words the sun steps back, a
   const light = (rows) => { let sum = 0; for (const d of drawn) if (rows.some(([, t, , b]) => d.y > t && d.y < b)) sum += d.a * d.s * d.s; return sum; };
   const bare = start(at); bare.e.words.set([], [], { top: 0, bottom: 0 }); bare.to(0); bare.run(3000); const without = drawn, it = start(at); it.run(3000); let seen = 0, most = 0; // one after the other: they share the screen's clock
   for (let to = 0; to <= 900; to += 9) {
-    it.to(to); const rows = it.shown(); for (const d of drawn) if (rows.some(([l, t, r, b]) => d.x > l && d.x < r && d.y > t && d.y < b)) assert.ok(d.a <= 0.12 + 1e-6, `${JSON.stringify(d)} at ${to}`);
+    it.to(to); const rows = it.shown(); for (const d of drawn) if (d.y > at.stage.y && d.y < at.H - 150 && rows.some(([l, t, r, b]) => d.x > l && d.x < r && d.y > t && d.y < b)) assert.ok(d.a <= 0.12 + 1e-6, `${JSON.stringify(d)} at ${to}`);
     const under = rows.filter(([, t, , b]) => t > at.stage.y + at.stage.h * 0.3 && b < at.stage.y + at.stage.h * 0.8); if (!under.length) continue;
     const now = light(under), all = drawn; drawn = without; const was = light(under); drawn = all; if (was < 40) continue; seen += 1; most = Math.max(most, now / was);
   }

@@ -64,7 +64,7 @@ export function measure(words: Words, page: Element, talk: Element, x: number, y
   if (root && root !== page) {
     let cur: Element | null = page;
     while (cur && cur !== root) {
-      const parent = cur.parentElement;
+      const parent: Element | null = cur.parentElement;
       if (!parent) break;
       for (const e of parent.children) if (e !== cur && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
       cur = parent;
