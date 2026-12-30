@@ -204,12 +204,14 @@ fn a_voucher_of_novies_door_lets_in_where_its_key_is_known() {
     assert!(offer.vouchers);
     c.say(&voucher(&offer.challenge));
     c.ends(Over::NoScreen); // let in, and there is no screen in this test
-    // The same id once more, for a new challenge.
+                            // The same id once more, for a new challenge.
     let (mut c, offer) = h.call();
     c.say(&voucher(&offer.challenge));
     c.ends(Over::Refused);
     let out = h.once("check");
-    assert!(String::from_utf8(out.stdout).unwrap().contains("door taken"));
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("door taken"));
     // A hand that nobody has given the key.
     let h = hand();
     let (mut c, offer) = h.call();

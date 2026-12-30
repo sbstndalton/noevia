@@ -60,7 +60,9 @@ impl Vouchers {
         signed.extend_from_slice(&to_sign(challenge));
         signed.extend_from_slice(says);
         let signature = Signature::from_slice(signature).map_err(|_| No)?;
-        self.door.verify_strict(&signed, &signature).map_err(|_| No)?;
+        self.door
+            .verify_strict(&signed, &signature)
+            .map_err(|_| No)?;
         let (now, expires) = ((self.clock)(), u64::from_be_bytes(*expires));
         if expires <= now || expires > now.saturating_add(AHEAD_S) {
             return Err(No);
@@ -100,7 +102,13 @@ mod tests {
         Voucher(passkey::b64::to_buffer(PROOF).try_into().unwrap())
     }
 
-    fn signed(label: &[u8], bind: &[u8; 32], expires: u64, id: &[u8; 16], seed: &[u8; 32]) -> Voucher {
+    fn signed(
+        label: &[u8],
+        bind: &[u8; 32],
+        expires: u64,
+        id: &[u8; 16],
+        seed: &[u8; 32],
+    ) -> Voucher {
         let mut says = expires.to_be_bytes().to_vec();
         says.extend_from_slice(id);
         let signature = SigningKey::from_bytes(seed).sign(&[label, &bind[..], &says[..]].concat());
@@ -114,18 +122,37 @@ mod tests {
         let v = vouchers(just_before);
         assert_eq!(v.check(CHALLENGE, &proof()), Ok(()));
         assert_eq!(v.check(CHALLENGE, &proof()), Err(No), "the same one again");
-        let made = signed(LABEL, &to_sign(CHALLENGE), EXPIRES, b"made-up-id-00001", SEED);
-        assert_eq!(made.0, proof().0, "and the tests below sign as the door does");
+        let made = signed(
+            LABEL,
+            &to_sign(CHALLENGE),
+            EXPIRES,
+            b"made-up-id-00001",
+            SEED,
+        );
+        assert_eq!(
+            made.0,
+            proof().0,
+            "and the tests below sign as the door does"
+        );
     }
 
     #[test]
     fn only_for_this_challenge_this_purpose_this_door() {
         let v = vouchers(just_before);
         let (bind, id) = (to_sign(CHALLENGE), b"made-up-id-00002");
-        assert_eq!(v.check(b"made-up-challenge-00000000000007", &proof()), Err(No));
+        assert_eq!(
+            v.check(b"made-up-challenge-00000000000007", &proof()),
+            Err(No)
+        );
         for (what, voucher) in [
-            ("the bare challenge", signed(LABEL, CHALLENGE, EXPIRES, id, SEED)),
-            ("another purpose", signed(b"noevia/agents-door/unlock/v1\0", &bind, EXPIRES, id, SEED)),
+            (
+                "the bare challenge",
+                signed(LABEL, CHALLENGE, EXPIRES, id, SEED),
+            ),
+            (
+                "another purpose",
+                signed(b"noevia/agents-door/unlock/v1\0", &bind, EXPIRES, id, SEED),
+            ),
             ("another door", signed(LABEL, &bind, EXPIRES, id, &[7; 32])),
         ] {
             assert_eq!(v.check(CHALLENGE, &voucher), Err(No), "{what}");
@@ -137,20 +164,35 @@ mod tests {
             }
             assert_eq!(v.check(CHALLENGE, &one), Err(No), "byte {at}");
         }
-        assert_eq!(v.check(CHALLENGE, &proof()), Ok(()), "none of that has used it up");
+        assert_eq!(
+            v.check(CHALLENGE, &proof()),
+            Ok(()),
+            "none of that has used it up"
+        );
     }
 
     #[test]
     fn only_for_a_short_while() {
         assert_eq!(vouchers(|| EXPIRES).check(CHALLENGE, &proof()), Err(No));
         assert_eq!(vouchers(|| EXPIRES - 1).check(CHALLENGE, &proof()), Ok(()));
-        assert_eq!(vouchers(|| EXPIRES - 180).check(CHALLENGE, &proof()), Ok(()));
-        assert_eq!(vouchers(|| EXPIRES - 181).check(CHALLENGE, &proof()), Err(No));
+        assert_eq!(
+            vouchers(|| EXPIRES - 180).check(CHALLENGE, &proof()),
+            Ok(())
+        );
+        assert_eq!(
+            vouchers(|| EXPIRES - 181).check(CHALLENGE, &proof()),
+            Err(No)
+        );
     }
 
     #[test]
     fn a_key_that_is_none_is_said() {
-        for bad in ["", "AAAA", "not base64url!", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+        for bad in [
+            "",
+            "AAAA",
+            "not base64url!",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ] {
             assert!(Vouchers::new(bad, || 0).is_err(), "{bad}");
         }
     }

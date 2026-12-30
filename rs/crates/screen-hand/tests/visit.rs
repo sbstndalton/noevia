@@ -3,9 +3,9 @@
 
 mod phone;
 
+use ed25519_dalek::{Signer, SigningKey};
 use phone::{Phone, Says, CHALLENGE, ORIGIN, RIGHT, RP};
 use screen_hand::keyring::{Entry, Keyring};
-use ed25519_dalek::{Signer, SigningKey};
 use screen_hand::visit::{Do, Times, Visit};
 use screen_hand::voucher::Vouchers;
 use screen_hand::wire::{to_sign, Over, ToHand, Voucher};
@@ -308,9 +308,16 @@ fn a_voucher_of_the_door_opens_it_as_the_passkey_does() {
     assert_eq!(v.hear(voucher(&CHALLENGE, 1, 1100), now), Do::Begin);
     assert!(matches!(v.hear(TOUCH, now), Do::Pointer { .. }));
     // One more is out of turn, however good it is.
-    assert_eq!(v.hear(voucher(&CHALLENGE, 2, 1100), now), Do::End(Over::Bad));
+    assert_eq!(
+        v.hear(voucher(&CHALLENGE, 2, 1100), now),
+        Do::End(Over::Bad)
+    );
     // Used already, too old, or for another challenge.
-    for (id, challenge, expires) in [(1, CHALLENGE, 1100), (3, CHALLENGE, 1000), (4, [1; 32], 1100)] {
+    for (id, challenge, expires) in [
+        (1, CHALLENGE, 1100),
+        (3, CHALLENGE, 1000),
+        (4, [1; 32], 1100),
+    ] {
         let end = new().hear(voucher(&challenge, id, expires), now);
         assert_eq!(end, Do::End(Over::Refused), "{id}");
     }
@@ -324,9 +331,16 @@ fn a_wrong_voucher_uses_the_challenge_up() {
     let (phone, door, now) = (Phone::new(1), door(), Instant::now());
     let ring = ring(&[phone.entry(0)]);
     let mut v = Visit::new(&ring, Times::default(), CHALLENGE, now).with_vouchers(Some(&door));
-    assert_eq!(v.hear(voucher(&[1; 32], 1, 1100), now), Do::End(Over::Refused));
+    assert_eq!(
+        v.hear(voucher(&[1; 32], 1, 1100), now),
+        Do::End(Over::Refused)
+    );
     let answer = ToHand::Answer(phone.answer(&RIGHT));
-    assert_eq!(v.hear(answer, now), Do::End(Over::Bad), "not even the passkey now");
+    assert_eq!(
+        v.hear(answer, now),
+        Do::End(Over::Bad),
+        "not even the passkey now"
+    );
 }
 
 #[test]
@@ -336,7 +350,10 @@ fn without_the_doors_key_no_voucher_opens_anything() {
     let now = Instant::now();
     let mut v = Visit::new(&ring, Times::default(), CHALLENGE, now);
     assert!(!v.offer().vouchers);
-    assert_eq!(v.hear(voucher(&CHALLENGE, 1, 1100), now), Do::End(Over::Bad));
+    assert_eq!(
+        v.hear(voucher(&CHALLENGE, 1, 1100), now),
+        Do::End(Over::Bad)
+    );
 }
 
 #[test]

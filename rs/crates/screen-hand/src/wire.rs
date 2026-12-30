@@ -457,7 +457,7 @@ mod tests {
         };
         let bad: Vec<Vec<u8>> = vec![
             vec![0],
-            vec![7],
+            vec![8],
             vec![255],
             long(4, TEXT_MAX + 1), // refused by its length, before the text comes
             long(4, 0),
@@ -466,6 +466,8 @@ mod tests {
             long(3, 4),
             long(5, 1),
             long(6, 9),
+            long(7, 87), // a voucher has exactly one length
+            long(7, 89),
             vec![2, 0, 5, 0, 0, 0, 0, 0x80], // a button that doesn't exist
             vec![3, 0, 5, 0, 0, 0, 65, 2],   // neither down nor up
             vec![4, 0, 2, 0xc3, 0x28],       // no UTF-8
