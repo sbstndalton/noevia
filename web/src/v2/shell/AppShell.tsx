@@ -314,7 +314,7 @@ function Shell() {
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
   const modsState = useMods();
-  const themeState = useTheme(modsState.activeThemeOverrides);
+  const themeState = useTheme(next ? null : modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
   useEffect(() => { if (sessionUser && !next) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, next, setThemeChoice]);

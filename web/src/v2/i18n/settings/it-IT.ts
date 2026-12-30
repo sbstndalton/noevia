@@ -99,6 +99,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.short.matcha": "Matcha",
   "settings.mods.colorsOff": "Ora i colori li dà un tema.",
   "settings.mods.colorsOn": "Usa i suoi colori",
+  "settings.mods.onlyToday": "Solo nel Noevia di oggi.",
   "settings.preset.burgundy": "Noevia Bordeaux",
   "settings.preset.cobalt": "Cobalto di mezzanotte",
   "settings.preset.terracotta": "Terracotta calda",

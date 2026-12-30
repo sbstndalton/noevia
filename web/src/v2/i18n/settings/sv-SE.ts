@@ -99,6 +99,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.short.matcha": "Matcha",
   "settings.mods.colorsOff": "Nu bestämmer ett tema färgerna.",
   "settings.mods.colorsOn": "Använd dess färger",
+  "settings.mods.onlyToday": "Bara i dagens Noevia.",
   "settings.preset.burgundy": "Noevia Burgundy",
   "settings.preset.cobalt": "Midnattskobolt",
   "settings.preset.terracotta": "Varm terrakotta",

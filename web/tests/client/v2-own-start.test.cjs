@@ -283,6 +283,56 @@ test('before paint (v2-boot.js): /next reads themeNext and appearanceNext only, 
 test('AppShell skips account theme import on /next and AppearancePage skips server theme save on /next', () => {
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
   assert.match(shell, /if \(sessionUser && !next\) void importAccountAppearance\(/);
+  assert.match(shell, /useTheme\(next \? null : modsState\.activeThemeOverrides\)/);
   const ap = read('src', 'v2', 'shell', 'AppearancePage.tsx');
   assert.match(ap, /if \(!isNext\(\)\) void saveAccountTheme\(/);
+  assert.doesNotMatch(read('public', 'v2-boot.js'), /mods/i);
+});
+
+test('/next ignores active theme mods from today and Settings does not claim they are active', async () => {
+  const MOD_OVERRIDE = { bg: '#f5f0e8', surface: '#ffffff', text: '#111111', accent: '#00aaff', radius: 'soft', fontUi: 'technical' };
+  const MOD_LIST = [{ id: 'm-sea', name: 'Sea', version: '1.0.0', enabled: true, theme: MOD_OVERRIDE }];
+
+  // /next ignores the mod even if activeThemeOverrides is passed straight to useTheme.
+  await withDom(server, {}, async (d) => {
+    const mod = await d.ssr('/src/v2/shell/theme.ts');
+    const modsMod = await d.ssr('/src/v2/shell/mods.ts');
+    const { ModsPane } = await d.ssr('/src/v2/shell/ModsPane.tsx');
+    const m = d.w.document.createElement('meta');
+    m.setAttribute('name', 'noevia-front');
+    m.setAttribute('content', 'next');
+    d.w.document.head.append(m);
+    d.w.localStorage.setItem('noevia.v2.mods', JSON.stringify(MOD_LIST));
+    let modsState;
+    const Host = () => {
+      modsState = modsMod.useMods();
+      mod.useTheme(modsState.activeThemeOverrides);
+      return d.React.createElement(ModsPane, { modsState });
+    };
+    await d.mount(d.React.createElement(Host));
+    const root = d.w.document.documentElement;
+    assert.equal(root.dataset.theme, 'dark');
+    assert.equal(root.dataset.oled, 'on');
+    assert.equal(root.dataset.custom, undefined, 'old mod must not turn /next into custom palette');
+    assert.equal(root.dataset.preset, undefined, 'burgundy default stays');
+    assert.equal(root.dataset.radius, 'default', 'old mod radius must not apply on /next');
+    assert.equal(root.dataset.fontUi, 'onest', 'old mod font must not apply on /next');
+    for (const k of ['--bg', '--surface', '--text', '--accent', '--accent-fg', '--send-glow']) {
+      assert.equal(root.style.getPropertyValue(k), '', `old mod must not set ${k} on /next`);
+    }
+    const notice = d.q('[data-mods-today-only]');
+    assert.ok(notice, 'ModsPane says mods are only in today');
+    assert.match(notice.textContent, /today/i);
+  });
+
+  // Today's app still applies the active mod as before.
+  await withDom(server, {}, async (d) => {
+    const mod = await d.ssr('/src/v2/shell/theme.ts');
+    const Host = () => { mod.useTheme(MOD_OVERRIDE); return null; };
+    await d.mount(d.React.createElement(Host));
+    const root = d.w.document.documentElement;
+    assert.equal(root.style.getPropertyValue('--accent'), '#00aaff');
+    assert.equal(root.style.getPropertyValue('--send-glow'), 'transparent');
+    assert.equal(root.dataset.radius, 'soft');
+  });
 });
