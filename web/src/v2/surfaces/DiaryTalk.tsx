@@ -68,7 +68,10 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
   const view = useRef<HTMLDivElement>(null);
   const end = useRef(true), last = useRef({ top: 0, height: 0 });
   const [below, setBelow] = useState(false);
-  const pin = useCallback(() => { const el = view.current; if (el && end.current) { el.scrollTop = el.scrollHeight; last.current = { top: el.scrollTop, height: el.scrollHeight }; } }, []);
+  // The new front's top is the first thing to see on a day without a word; a talk is opened at its end.
+  const blank = useRef(false);
+  blank.current = !!top && !evening && state.turns.length === 0;
+  const pin = useCallback(() => { const el = view.current; if (el && end.current && !blank.current) { el.scrollTop = el.scrollHeight; last.current = { top: el.scrollTop, height: el.scrollHeight }; } }, []);
   const foot = useRunFoot(pin);
   const onScroll = () => {
     const el = view.current;

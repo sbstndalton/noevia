@@ -20,6 +20,7 @@
 [data-front="next"] .nd-box > .composer > textarea::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap }
 [data-front="next"] .nd-box > .composer[data-tall] > textarea { flex: 1 0 100% }
 [data-front="next"] .nd-box > .composer > .comp-row { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; margin: 0; margin-inline-start: auto }
-/* The whole moon is seen first: here the words begin under it, not over its lowest quarter (--start, ../frame.css). */
-@media (max-width: 899px) and (min-height: 621px) { [data-front="next"] .nd-ground { --start: clamp(170px, 35.5dvh, 370px) } }
+/* The whole moon is seen first: the words begin right under it. Counted from under the header, as --start is (../frame.css), and as in the concept: 300 from the top of an 844 px phone. */
+@media (max-width: 899px) and (min-height: 621px) { [data-front="next"] .nd-ground { --start: clamp(147px, calc(28.5dvh + 7px), 307px) } }
+@media (min-width: 900px) and (min-height: 621px) { [data-front="next"] .nd-ground { --start: clamp(172px, calc(35dvh - 18px), 362px) } }
 [data-front="next"] [data-diary-talk] .dt-hello { padding-block: 0 }
