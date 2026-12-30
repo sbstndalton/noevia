@@ -352,6 +352,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.legendInUse": "Em uso",
   "settings.env.count": "{count} máquinas",
   "settings.agent.hint": "O agente sempre ativo: se o laço está rodando, quando acordou pela última vez, a fila do modelo, o que guarda e o que fez recentemente. Só contagens, nunca conteúdo.",
+  "settings.agent.earlierHint": "Tarefas dos agentes do próprio Noevia, de antes da Novie. Não são dela.",
+  "settings.agent.earlierOpen": "Abrir",
   "settings.agent.adminOnly": "O status do agente é para administradores.",
   "settings.agent.unsupported": "Este servidor informa o status em um formato que esta versão não consegue ler.",
   "settings.agent.loadFailed": "Não foi possível ler o status do agente. Vamos tentar de novo.",

@@ -351,6 +351,8 @@ export const EN_GB_SETTINGS = {
   "settings.env.legendInUse": "In use",
   "settings.env.count": "{count} machines",
   "settings.agent.hint": "The always-online agent: whether its loop is running, when it last woke, the model line, what it holds and what it did lately. Counts only, never content.",
+  "settings.agent.earlierHint": "Tasks of Noevia’s own agents, from before Novie. They are not hers.",
+  "settings.agent.earlierOpen": "Open",
   "settings.agent.adminOnly": "The agent's status is for administrators.",
   "settings.agent.unsupported": "This server reports the agent's status in a form this version cannot read.",
   "settings.agent.loadFailed": "The agent's status could not be read. It will try again.",

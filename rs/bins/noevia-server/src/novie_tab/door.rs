@@ -525,12 +525,14 @@ pub struct Doing {
 }
 
 impl Doing {
-    /// Only what belongs to its kind, whatever her door says: nothing of a night, and no place and no thread for something of her own.
+    /// Only what belongs to its kind, whatever her door says: nothing of a night, no place and no thread for something of her own,
+    /// and of an answer to him only since when she is at it and the step, from the closed list.
     pub fn told(self) -> Self {
         let said = |w: Option<Words<60>>| w.filter(|w| !w.0.trim().is_empty());
-        let (hers, elsewhere) = (
+        let (hers, elsewhere, here) = (
             matches!(self.kind, UpTo::Own | UpTo::Elsewhere),
             self.kind == UpTo::Elsewhere,
+            self.kind == UpTo::Here,
         );
         let words = said(self.words).filter(|_| hers);
         let counted = words.is_some();
@@ -539,8 +541,8 @@ impl Doing {
             done: self.done.filter(|_| counted),
             of: self.of.filter(|_| counted),
             words,
-            since: self.since.filter(|_| hers),
-            step: self.step.filter(|_| hers),
+            since: self.since.filter(|_| hers || here),
+            step: self.step.filter(|_| hers || here),
             place: self.place.filter(|_| elsewhere),
             thread: said(self.thread).filter(|_| elsewhere),
         }
