@@ -39,7 +39,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
   /** Where her question was last, and the room above it (tokens.css). */
-  const stood = useRef<{ y: number; room: number; scrolled: number } | null>(null);
+  const stood = useRef<{ y: number; room: number } | null>(null);
   const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   stands.current = !!state.card;
   const look = useRef(() => {
@@ -59,9 +59,9 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
     it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
   });
-  const standing = (): { y: number; room: number; scrolled: number } | null => {
+  const standing = (): { y: number; room: number } | null => {
     const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
-    return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0, scrolled: talk.current!.scrollTop } : null;
+    return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
   };
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
@@ -77,7 +77,12 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     // page holds the question where it was: it goes the same way, once the page has done that. The page's own observer comes first, because this one is made a frame later.
     const follows = () => {
       const was = stood.current, now = standing();
-      if (was && now && was.room !== now.room && !atEnd.current && Math.abs(now.y - was.y) < 1 && Math.abs(now.scrolled - was.scrolled - (now.room - was.room)) < 1) scroll.scrollTop += was.room - now.room;
+      if (was && now && was.room !== now.room && !atEnd.current && Math.abs(now.y - was.y) < 1) {
+        scroll.scrollTop += was.room - now.room;
+        // Never so far down that "Deny" is under the edge.
+        const row = scroll.querySelector('[data-novie-ask] .nt-foot'), cut = row ? row.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom : 0;
+        if (now.room > was.room && cut > 0) scroll.scrollTop += Math.min(cut, now.room - was.room);
+      }
       stood.current = standing();
     };
     let sizes: ResizeObserver | null = null;
@@ -93,19 +98,21 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const writes = () => document.documentElement.hasAttribute('data-short-viewport') && !!document.activeElement?.matches('input, textarea, [contenteditable="true"]');
     const ground = (x: number, y: number): boolean => { if (stands.current || writes() || y < scroll.getBoundingClientRect().top + FADE) return false; const on = document.elementFromPoint(x, y); return !!on && el.contains(on) && !on.closest(NOT_THE_GROUND); };
     let began: { x: number; y: number; at: number } | null = null;
-    const moves = (x: number, y: number) => it.current?.finger(ground(x, y) ? { x, y } : null);
-    const ups = (x: number, y: number, at: number) => { const f = began; began = null; it.current?.finger(null); if (f && at - f.at < TAP.ms && Math.hypot(x - f.x, y - f.y) < TAP.px && ground(x, y)) it.current?.finger({ x, y, tap: true }); };
+    // The page is asked once for each frame, however many places the browser tells.
+    let next: { x: number; y: number } | null = null, soon = 0;
+    const moves = (x: number, y: number) => { next = { x, y }; soon ||= requestAnimationFrame(() => { soon = 0; const p = next; next = null; if (p) it.current?.finger(ground(p.x, p.y) ? p : null); }); };
+    const ups = (x: number, y: number, at: number) => { const f = began; began = null; next = null; it.current?.finger(null); if (f && at - f.at < TAP.ms && Math.hypot(x - f.x, y - f.y) < TAP.px && ground(x, y)) it.current?.finger({ x, y, tap: true }); };
     const touched = (e: TouchEvent) => {
       const one = e.touches.length === 1 ? e.touches[0] : null, last = e.changedTouches[0];
       if (e.type === 'touchend' && !e.touches.length && last) { ups(last.clientX, last.clientY, e.timeStamp); return; }
-      if (!one || e.type === 'touchcancel') { began = null; it.current?.finger(null); return; } // two fingers zoom
+      if (!one || e.type === 'touchcancel') { began = null; next = null; it.current?.finger(null); return; } // two fingers zoom
       if (e.type === 'touchstart') began = { x: one.clientX, y: one.clientY, at: e.timeStamp };
       moves(one.clientX, one.clientY);
     };
     const mouse = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return;
       if (e.type === 'pointerdown') began = { x: e.clientX, y: e.clientY, at: e.timeStamp };
-      if (e.type === 'pointerup') ups(e.clientX, e.clientY, e.timeStamp); else if (e.type === 'pointerleave') it.current?.finger(null); else moves(e.clientX, e.clientY);
+      if (e.type === 'pointerup') ups(e.clientX, e.clientY, e.timeStamp); else if (e.type === 'pointerleave') { next = null; it.current?.finger(null); } else moves(e.clientX, e.clientY);
     };
     const TOUCH = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const, MOUSE = ['pointerdown', 'pointermove', 'pointerup', 'pointerleave'] as const;
     for (const n of TOUCH) el.addEventListener(n, touched, { passive: true }); for (const n of MOUSE) el.addEventListener(n, mouse, { passive: true });
@@ -115,7 +122,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      cancelAnimationFrame(first); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       for (const n of TOUCH) el.removeEventListener(n, touched); for (const n of MOUSE) el.removeEventListener(n, mouse);
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
