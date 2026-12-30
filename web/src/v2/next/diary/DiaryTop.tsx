@@ -38,6 +38,7 @@ export function DiaryTop({ place, day, today, talks, onDay, onBack, onCalendar, 
     <div data-sky-stage="" aria-hidden="true" />
     <div className="nd-top" data-diary-top={place}>
       <h1 className="nx-title nd-title" data-diary-heading={place}>{title}</h1>
+      {place === 'talk' && day === today && <p className="nd-date">{formatLongDay(at(day), false, t.locale)}</p>}
       <p className="nx-subtitle">{t('nextDiary.private')}</p>
       {place === 'talk' ? <nav className="nx-actions" aria-label={t('diary.talk.days')}>
         <Button className="nx-btn" data-day-before="" disabled={day <= '0001-01-01'} onClick={() => onDay(shiftDay(day, -1))}><ChevronLeft /> {name(shiftDay(day, -1))}</Button>

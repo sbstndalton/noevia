@@ -15,6 +15,8 @@ const SIZES = [
   { name: '390-de-200', width: 390, height: 844, phone: true, locale: 'de-DE', letters: 200 }, { name: 'side', width: 740, height: 340, phone: true },
   { name: '820', width: 820, height: 1180 }, { name: '1280', width: 1280, height: 800 }, { name: '1280-light', width: 1280, height: 800, scheme: 'light' }, { name: '1440-de', width: 1440, height: 900, locale: 'de-DE' },
 ];
+/** Each part ends well within the time a script has in scripts/qa-ci. By itself this file does the phones; v2-next-small.cjs and v2-next-wide.cjs the rest. QA_SIZES=all: every one, by hand. */
+const PARTS = { phones: '390,390-light,320-de', small: '390-de-200,side,820', wide: '1280,1280-light,1440-de' };
 let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); return ok; };
 
@@ -47,6 +49,52 @@ async function open(browser, base, size, focus = true) {
   return { ctx, page };
 }
 
+/** The lights of tasks that need him, as anybody sees them: yellow in the dots, each with its tail as one. */
+const yellows = (page) => page.evaluate(() => {
+  const c = document.querySelector('canvas[data-dots="back"]'); if (!c || !c.width) return null;
+  const k = c.width / c.getBoundingClientRect().width, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, at = [];
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) at.push([(i / 4 % c.width) / k, Math.floor(i / 4 / c.width) / k]);
+  const groups = [];
+  for (const p of at) { const near = groups.filter((g) => g.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 14)); const one = [p, ...near.flat()]; for (const g of near) groups.splice(groups.indexOf(g), 1); groups.push(one); }
+  return groups.map((g) => ({ x: Math.round(g.reduce((s, p) => s + p[0], 0) / g.length), y: Math.round(g.reduce((s, p) => s + p[1], 0) / g.length), n: g.length }));
+});
+
+/** She asks to allow something, and in a task she asks a question, with everything joined: the page stays, here and on another page, and he can answer both. */
+async function sheAsks(page, base, at, size, shot) {
+  const hit = (l) => (size.phone ? l.tap({ timeout: 15000 }) : l.click({ timeout: 15000 })), go = async (hash) => { await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(1200); };
+  const frame = () => page.evaluate(() => { const seen = (e) => !!e && e.getClientRects().length > 0; return { bar: seen(document.querySelector('[data-next-bar]:not([data-next-bar="kept"]), [data-next-side]')), name: seen(document.querySelector('main .nx-word')), her: document.querySelector('main [data-next-her]')?.dataset.nextHer ?? null, lit: [...document.querySelectorAll('.nx-logo')].filter(seen).map((e) => e.dataset.lit ?? '') }; });
+  const stands = async (what, her) => { const f = await frame(); check(f.bar && f.name && f.lit.length > 0 && f.lit.every((x) => x.includes('needs')) && (!her || f.her === her), `${at}: ${what}: the page stays, and the logo has its light`, f); };
+  await go('#/agents'); await page.locator('[data-novie-box]').fill('#command'); await hit(page.locator('[data-novie-send]'));
+  const card = page.locator('[data-novie-ask]').first(); await card.waitFor({ timeout: 15000 }); await page.waitForTimeout(900);
+  const request = await card.getAttribute('data-novie-ask'); await stands('she asks for an Allow', 'next.her.asks'); await shot(page, '9-asks-allow');
+  await go('#/diary'); await stands('she asks, and he is in the Diary'); await go('#/agents/our-tasks'); await stands('she asks, and he is at Tasks', 'next.her.asks');
+  await go('#/agents'); await card.waitFor({ timeout: 8000 }); const allow = page.locator('[data-novie-allow]:visible').first();
+  check(await page.locator('[data-novie-deny]:visible').first().isEnabled(), `${at}: "Deny" can be pressed`);
+  // He reads it to its end; then "Allow" is there for him. It is earned as ever: nothing here helps it along.
+  for (let i = 0; i < 12 && !(await allow.isEnabled().catch(() => false)); i += 1) { await card.evaluate((e) => { for (const x of [e, ...e.querySelectorAll('*')]) if (x.scrollHeight > x.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(x).overflowY)) x.scrollBy(0, x.clientHeight * 0.8); }); await page.waitForTimeout(700); }
+  const from = (await door(base)).heard.length; await page.waitForTimeout(800); await hit(allow);
+  const gone = await card.waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false), said = (await door(base)).heard.slice(from).filter((x) => x.do === 'approval').map((x) => `${x.step} ${x.choice} ${x.request}`);
+  check(gone && said.join() === `begin once ${request},answer once ${request}`, `${at}: he allows it once, and she hears it once`, { gone, said }); await page.waitForTimeout(900); await stands('allowed');
+  // A question of hers in a task.
+  await go('#/agents/our-tasks'); await hit(page.locator('[data-task]', { hasText: 'Frost plan' }).first()); await page.locator('[data-task-question]').waitFor({ timeout: 8000 }); await page.waitForTimeout(700);
+  const f = await frame(); check(f.bar && f.lit.every((x) => x.includes('needs')), `${at}: she asks in a task: the page stays`, f); await shot(page, '9-asks-question');
+  await hit(page.locator('[data-task-choice="0"]')); const over = await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false);
+  check(over && (await page.locator('[data-next-task="here"]').getAttribute('data-state')) === 'working', `${at}: he answers it, and she works on it`); check((await frame()).bar, `${at}: answered: the page stays`); await shot(page, '9-asks-answered');
+  // She works at it, and he is in Chat: the picture and the line under her name say the same, and neither says "nothing for you". Stopped, both are as before.
+  const both = () => page.evaluate(() => { const p = document.querySelector('.nt [data-moving-background]'); return `${p?.dataset.movingBackground} ${p?.hasAttribute('data-works') ? 'moves' : 'still'}, ${document.querySelector('main [data-next-her]')?.dataset.nextHer}`; });
+  const becomes = async (want) => { let is = ''; for (let i = 0; i < 70; i += 1) { /* On a phone in Chat the page asks for the tasks every 20 seconds. */ is = await both(); if (is === want) break; await page.waitForTimeout(500); } return is; };
+  await go('#/agents'); const works = await becomes('planet moves, next.her.onTask'); check(works === 'planet moves, next.her.onTask', `${at}: she works at a task and he is in Chat: planet and line say so`, works); await shot(page, '9-works-at-a-task');
+  await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('rest still, next.her.awake'); check(rests === 'rest still, next.her.awake', `${at}: stopped: the sun, and "Here"`, rests);
+}
+
+/** The button that unlocks her, before anybody has scrolled: whole between the header and the bar, large enough for a finger, and a press on it lands there. Empty: all well. */
+const unlockInView = (page) => page.evaluate(() => {
+  const b = [...document.querySelectorAll('main [data-novie-unlock]')].filter((e) => e.getClientRects().length); if (b.length !== 1) return `there ${b.length} times`;
+  const r = b[0].getBoundingClientRect(), top = Math.max(0, ...[...document.querySelectorAll('main .top')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().bottom)), bar = [...document.querySelectorAll('[data-next-bar]:not([data-next-bar="kept"])')].find((e) => e.getClientRects().length), low = bar ? bar.getBoundingClientRect().top : innerHeight;
+  const moved = [...document.querySelectorAll('main *')].some((e) => e.scrollTop > 0), hits = [r.left + 12, (r.left + r.right) / 2, r.right - 12].every((x) => b[0].contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)));
+  return [moved && 'scrolled', (r.top < top - 1 || r.bottom > low + 1) && `at ${Math.round(r.top)} to ${Math.round(r.bottom)}, room ${Math.round(top)} to ${Math.round(low)}`, r.height < 43.5 && `${Math.round(r.height)} high`, !hits && 'under something'].filter(Boolean).join(', ');
+});
+
 /** The number on Tasks lies on no word, at any size of letters. */
 const covered = (page) => page.evaluate(() => [...document.querySelectorAll('.nx-place em')].filter((e) => e.getClientRects().length).flatMap((em) => {
   const a = em.getBoundingClientRect(), w = [...em.closest('.nx-place').querySelectorAll('span:not(.sr-only)')].flatMap((e) => { const r = document.createRange(); r.selectNodeContents(e); return e.children.length ? [] : [r.getBoundingClientRect()]; });
@@ -78,7 +126,7 @@ const look = (page) => page.evaluate(() => {
     side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
     band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
     // The page fades before the bar; the talk under the header as well.
-    fades: [...document.querySelectorAll('main .run [data-slot="scroll-area-viewport"], main .run .run-scroll')].filter(seen).map((e) => { const c = getComputedStyle(e); return { on: c.maskImage.startsWith('linear-gradient'), is: c.maskImage.slice(0, 60), bottom: c.getPropertyValue('--bar-bottom'), bar: getComputedStyle(document.querySelector('.phone-page') ?? document.body).getPropertyValue('--nx-bar'), asks: !!e.querySelector('[data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]') }; }),
+    fades: [...document.querySelectorAll('main .run [data-slot="scroll-area-viewport"], main .run .run-scroll')].filter(seen).map((e) => { const c = getComputedStyle(e); return { on: c.maskImage.startsWith('linear-gradient'), is: c.maskImage.slice(0, 60), bottom: c.getPropertyValue('--bar-bottom'), bar: getComputedStyle(document.querySelector('.phone-page') ?? document.body).getPropertyValue('--nx-bar'), asks: !!e.querySelector('[data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]') || /* The box of a new chat stands in what scrolls, at its end, and covers it itself. */ e.matches('[data-home-docked]') }; }),
     glass: document.documentElement.dataset.transparency, old: document.querySelectorAll('[data-slim-menu], .second-menu, .tabbar, .phone-menu, .one-side').length,
     stands: location.pathname,
   };
@@ -119,13 +167,15 @@ async function walk(browser, size) {
     check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'diary,classic,code,made,agent,tasks,screen'), `${at}: her own bar, or both groups`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
     await shot(one.page, '1-locked');
+    check(!size.phone || l.name.w >= size.width * 0.28, `${at}: the page's name has room beside what waits`, l.name);
+    { const no = await unlockInView(one.page); check(!no, `${at}: the first page he sees: the unlock button is in view without scrolling`, no); }
     // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
     for (const id of ['tasks', 'made', 'diary', 'code']) {
       if (size.phone && id === 'diary') await press(one.page, '[data-next-place="back"]');
       await press(one.page, `[data-next-place="${id}"]`); await one.page.waitForTimeout(500);
       const lock = await one.page.evaluate(() => { const e = [...document.querySelectorAll('main [data-nx-locked]')].find((x) => x.getClientRects().length); if (!e) return null; const b = document.querySelector('main [data-novie-unlock]').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(innerHeight - b.bottom), own: document.querySelectorAll('main textarea').length }; });
       check(id === 'code' ? !lock : !!lock && lock.own === 0 && (size.height < 700 || size.letters || Math.min(lock.top, lock.bottom) > size.height * 0.25), `${at}: ${id}, locked: ${id === 'code' ? 'open' : 'covered, with the lock in the middle'}`, lock);
-      if (id !== 'code') { await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
+      if (id !== 'code') { const no = await unlockInView(one.page); check(!no, `${at}: ${id}, locked: the unlock button is in view without scrolling`, no); await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
     }
     check(l.glass === 'tinted', `${at}: Tinted without a choice`, l.glass);
     await one.ctx.close();
@@ -145,16 +195,17 @@ async function walk(browser, size) {
     const col = await page.evaluate(() => { const r = (e) => { const b = e?.getBoundingClientRect(); return b && b.width > 0 ? { x: Math.round(b.left), y: Math.round(b.top), end: Math.round(b.right) } : null; }; return { side: r(document.querySelector('.nxc-side')), name: r(document.querySelector('.nxt-beside-name')), top: r(document.querySelector('main .top')), chip: r(document.querySelector('main .top [data-next-waiting-chip], main .top > :last-child')) }; });
     if (col.side) check(col.side.y <= 1 && col.name?.y >= 16 && col.name.y <= 44 && col.top.end <= col.side.x + 1, `${at}: the tasks stand beside the talk from the very top, and the header is as wide as the talk`, col); else check(size.width < 900, `${at}: no tasks beside the talk where there is no room`, col);
     const where = () => page.evaluate(() => location.hash);
-    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', '#/code'], ['novie', '#/agents'], ['day', '#/code'], ['diary', '#/diary']]) {
-      if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === '#/code' ? 'code' : 'diary'}"]`); }
+    const CODE = '#/agents/more/code'; // its small first page; today's Code stays at #/code
+    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', CODE], ['novie', '#/agents'], ['day', CODE], ['diary', '#/diary']]) {
+      if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === CODE ? 'code' : 'diary'}"]`); }
       else await press(page, `[data-next-place="${id === 'day' ? 'back' : id}"]`);
       check(await where() === hash, `${at}: ${id} leads to ${hash}`, await where());
-      l = await fits(page, id); const lit = id === 'day' ? hash.slice(2) : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
+      l = await fits(page, id); const lit = id === 'day' ? (hash === CODE ? 'code' : 'diary') : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
       if (size.phone) check(l.slots.length === 5 && l.slots.every((x, i) => Math.abs(x - (l.bar.x + 4 + i * (l.bar.w - 8) / 5)) <= 1), `${at}: ${id}: five equal places, the same in both bars`, l.slots);
       if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,made,agent,tasks,screen' : 'diary,classic,novie,tasks,code'), `${at}: ${id}: the bar that belongs there`, l.places);
     }
     await page.goBack(); await page.waitForTimeout(500);
-    check(await page.evaluate(() => location.hash) === '#/code' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
+    check(await page.evaluate(() => location.hash) === CODE && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
     await press(page, '[data-next-place="diary"]'); await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
     check(await page.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: reloaded, it is where it was`, await page.evaluate(() => location.pathname + location.hash));
 
@@ -191,12 +242,34 @@ async function walk(browser, size) {
       if (how === 'bar') await three.locator('[data-next-place="back"]').tap(); else await three.goBack(); await three.waitForTimeout(900);
       check(await three.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: straight to her screen, and ${how === 'bar' ? 'Back' : 'the phone\'s back'} leads to the Diary`, await three.evaluate(() => location.pathname + location.hash)); await three.close();
     }
+    // Two tasks need him: two yellow lights on Chat, though nobody has opened Tasks in this tab, and on what her menu opens. None in the Diary.
+    await door(base, { tasks: [['add', 'Frost plan'], ['asks', 'Frost plan', 'Which plant comes in first?', ['The lemon', 'The fig']], ['add', 'Old photos'], ['asks', 'Old photos', 'By year or by place?', ['By year', 'By place']]] });
+    await page.goto('about:blank'); await page.goto(`${base}/next#/agents`); await page.locator('[data-novie-said]').first().waitFor({ timeout: 20000 });
+    for (const [id, hash, n] of [['Chat', '#/agents', 2], ['What she made', '#/agents/more/made', 2], ['the Diary', '#/diary', 0], ['Chat again', '#/agents', 2], ['the Diary from Chat', '#/diary', 0], ['Search', '#/agents/more/search', 2], ['the Diary from Search', '#/diary', 0]]) {
+      await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(2600);
+      // With very large letters and on a phone on its side the picture has no room, and then there is none of it, nor a light.
+      const seen = await yellows(page), wants = size.letters || size.height <= 480 ? 0 : n;
+      const on = await covered(page); check(on.length === 0, `${at}: the number on Tasks covers no word: ${id}`, on);
+      check((seen?.length ?? 0) === wants, `${at}: two tasks need him, ${wants} yellow lights: ${id}`, seen);
+      // Apart from each other, in the page's own column and so not under the menu, and behind no word.
+      if (wants === 2 && seen?.length === 2) {
+        const at2 = await page.evaluate((two) => {
+          const e = [...document.querySelectorAll('main [data-sky-scroll], main .nt-scroll')].find((x) => x.getClientRects().length), c = e.getBoundingClientRect(), words = [], w = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) { if (!w.currentNode.data.trim() || w.currentNode.parentElement.closest('.sr-only')) continue; const r = document.createRange(); r.selectNodeContents(w.currentNode); words.push(...r.getClientRects()); }
+          return { apart: Math.round(Math.hypot(two[0].x - two[1].x, two[0].y - two[1].y)), col: [Math.round(c.left), Math.round(c.right)], under: two.filter((p) => words.some((b) => p.x > b.left && p.x < b.right && p.y > b.top && p.y < b.bottom)).length };
+        }, seen);
+        check(at2.apart >= 24 && seen.every((p) => p.x >= at2.col[0] && p.x <= at2.col[1]) && at2.under === 0, `${at}: the two lights stand apart, in the page's column and behind no word: ${id}`, { seen, ...at2 });
+      } await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
+    }
+    try { await sheAsks(page, base, at, size, shot); } catch (e) { check(false, `${at}: she asks: stopped: ${String(e.message).split('\n')[0]}`); await shot(page, '9-asks-stopped').catch(() => {}); }
     // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
     const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });
     await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); await page.waitForTimeout(1500);
-    const lies = await sky(); if (lies.n) check(lies.n === 1 && lies.root && Math.abs(lies.bottom) <= 1, `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
+    const lies = await sky(); const none = size.letters || size.height <= 480; if (lies.n) check(lies.n === 1 && lies.root && (none ? !(await page.locator('[data-sky-canvas]').isVisible()) : Math.abs(lies.bottom) <= 1), `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
     await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackground', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); }); await page.waitForTimeout(2600);
     check((await sky()).n === 0, `${at}: switched off, nothing of the dots is left`, await sky());
+    // And no empty room is left where the picture was.
+    const room = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-sky-stage]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)))); check(room === 0, `${at}: nor an empty room for the picture`, room); await shot(page, '9-tasks-no-dots');
     await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackground'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); });
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
@@ -214,7 +287,8 @@ async function walk(browser, size) {
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-  const only = process.env.QA_SIZES?.split(','), sizes = SIZES.filter((s) => !only || only.includes(s.name));
+  const only = (process.env.QA_SIZES || PARTS[process.env.QA_PART || 'phones']).split(','), sizes = SIZES.filter((s) => only.includes('all') || only.includes(s.name));
+  if (!sizes.length) throw new Error(`no such size: ${only}`);
   try { while (sizes.length) await Promise.all(sizes.splice(0, 3).map((s) => walk(browser, s))); } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();

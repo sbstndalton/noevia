@@ -41,7 +41,7 @@ test('two bars of five: every day Diary, Chat, Novie, Tasks, Code; at one of her
   const AT = { wide: false, page: 'agents', sub: [], app: null, routed: 'agent', intent: null, locked: false, closed: false };
   const see = (who, at) => navigation('next', { ...WHO, ...who }, { ...AT, ...at });
   const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'tasks', 'code'], HERS = ['back', 'made', 'agent', 'tasks', 'screen'];
-  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
+  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ sub: ['more', 'code'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
     [{ sub: ['more', 'search'] }, DAY, null], [{ sub: ['more', 'earlier'] }, DAY, null], [{ sub: ['more', 'opens'] }, DAY, null], [{ sub: ['more', 'channels'] }, DAY, null],
     [{}, HERS, 'agent'], [{ sub: ['channels', 'ops'] }, HERS, 'agent'], [{ sub: ['our-tasks'] }, HERS, 'tasks'], [{ sub: ['our-tasks', 't1'] }, HERS, 'tasks'], [{ sub: ['more', 'made'] }, HERS, 'made'], [{ page: null, app: 'novie-computer' }, HERS, 'screen'], [{ page: null, app: 'novies-place' }, HERS, null]]) {
     const n = see({}, at);
@@ -120,6 +120,10 @@ test('what it says she does is what is known, and "can\'t tell" where nothing is
     const her = (x) => herState({ at: 'open', asks: false, working: false, mood: 'awake', ...x });
     assert.deepEqual([her({}), her({ mood: 'asleep' }), her({ working: true }), her({ asks: true, working: true }), her({ at: 'locked', mood: null }), her({ at: 'unreachable', mood: null }), her({ mood: null }), her({ at: 'checking', mood: null })],
       ['next.her.awake', 'next.her.asleep', 'next.her.working', 'next.her.asks', 'next.her.locked', 'next.her.away', 'next.unknown', null]);
+    // She works at a task of his: said as the picture says it. Her question, a step and her sleep come first; a task that only waits changes nothing.
+    const on = (state, known = true) => ({ known, tasks: [{ id: 't1', state }] }), at = (x, lights) => herState({ at: 'open', asks: false, working: false, mood: 'awake', ...x }, lights);
+    assert.deepEqual([at({}, on('working')), at({}, on('working', false)), at({}, on('needs')), at({}, on('ready')), at({ asks: true }, on('working')), at({ step: 'reading' }, on('working')), at({ working: true }, on('working')), at({ mood: 'asleep' }, on('working')), at({ at: 'locked', mood: null }, on('working'))],
+      ['next.her.onTask', 'next.unknown', 'next.her.awake', 'next.her.awake', 'next.her.asks', 'next.step.reading', 'next.her.working', 'next.her.asleep', 'next.her.locked']);
   });
 });
 
@@ -288,7 +292,7 @@ test('the bar turns in its place: Tasks and every button stay, what changes mean
 });
 
 test('pressed again, an everyday place leads to its own beginning and opens no menu', async () => {
-  await app({ hash: '#/code/new' }, async (d) => { await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.equal(d.w.location.hash, '#/code'); await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.deepEqual([d.w.location.hash, d.qa('[data-next-menu][data-open="true"]').length], ['#/code', 0]); });
+  await app({ hash: '#/code/new' }, async (d) => { await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/code'); await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.deepEqual([d.w.location.hash, d.qa('[data-next-menu][data-open="true"]').length], ['#/agents/more/code', 0]); });
 });
 
 test('how high the bar is said to be is always a number, also when the one that kept its place is gone', async () => {

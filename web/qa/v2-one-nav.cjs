@@ -177,9 +177,6 @@ async function walk(browser, size) {
     const s = page.locator('main [data-one-settings]').first();
     if (size.phone) await s.tap(); else await s.click();
     await page.waitForTimeout(900); await fits(page, 'Settings'); await shot(page, '12-settings');
-    await page.evaluate(() => { location.hash = '#/settings/appearance'; }); await page.locator('[data-try-new="nav"]').waitFor({ timeout: 8000 });
-    await page.locator('[data-try-new="nav"]').scrollIntoViewIfNeeded(); await page.waitForTimeout(300); await shot(page, '13-switch');
-    if (!size.letters) { await page.locator('[data-try-new="nav"] [role="switch"]').click(); await page.waitForTimeout(500); check((await look(page)).old > 0 && await page.locator('[data-nav="one"]').count() === 0, `${at}: one press and today's navigation is back`); await shot(page, '14-back'); }
     // The end of the header is where it was on every page (the pages of a phone; a wide page has it at the corner).
     const settled = ends.filter((e) => !/menu|Settings/.test(e.what)), right = new Set(settled.map((e) => e.r)), mid = new Set(settled.map((e) => Math.round(e.y + e.h / 2)));
     check(settled.length >= 5 && right.size <= 2 && Math.max(...mid) - Math.min(...mid) <= (size.phone ? 12 : 20), `${at}: the header's end stands at one place`, settled);

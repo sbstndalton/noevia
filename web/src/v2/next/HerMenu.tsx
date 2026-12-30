@@ -63,7 +63,7 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, side, onG
   return (
     <div className="nx-lines" data-next-lines="">
       {/* Today's Code keeps its list here: a wide screen has no other place for it. */}
-      {page === 'code' && sub.length > 0 && <div data-next-code-list=""><RailPrimary mode="code" collapsed={false} onNavigate={onGo} /><RailList mode="code" surface={page} collapsed={false} rail={[]} agentNav={{ recent: 'hide' }} onNavigate={onGo} sheet /></div>}
+      {page === 'code' && <div data-next-code-list=""><RailPrimary mode="code" collapsed={false} onNavigate={onGo} /><RailList mode="code" surface={page} collapsed={false} rail={[]} agentNav={{ recent: 'hide' }} onNavigate={onGo} sheet /></div>}
       {hers && (
         <>
           <Line id="search" to={more('search')} lit={at === 'search'} onGo={onGo}>{t('next.menu.search')}</Line>

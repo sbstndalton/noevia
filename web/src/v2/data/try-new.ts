@@ -8,7 +8,8 @@ import { useFeature } from './features';
 import { SessionContext } from './session';
 
 export type NewThing = 'tasks' | 'nav';
-export const TRYABLE: readonly NewThing[] = ['tasks', 'nav'];
+/** `nav` has its code and no switch: the next front end (/next) came instead of it, and what its browser suite still finds stays red until somebody wants it again. */
+export const TRYABLE: readonly NewThing[] = ['tasks'];
 
 const readers = new Set<() => void>();
 const key = (thing: NewThing, userId: string): string => `tryNew.${thing}.${userId}`;

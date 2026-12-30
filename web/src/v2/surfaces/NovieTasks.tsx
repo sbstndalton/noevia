@@ -3,6 +3,7 @@
 // THIRD_PARTY_NOTICES.md); the code is ours. The two parts draw no bar, no head and no menu; OurTasks.tsx puts them into today's page.
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronRight, CircleCheck, Square } from 'lucide-react';
+import { Chip } from '../next/tasks/Chip';
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
@@ -54,17 +55,19 @@ export function standing(r: TaskRow, now: number | null, t: Translate): string {
 }
 const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
 /** Why it stands so, where there is more to say than the state. */
-export function reason(r: TaskRow, t: Translate): string | null {
+export function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goes on right now. */ known = true): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
   // A Stop takes nothing back that had already run, and nobody here knows whether it had.
-  if (r.state === 'stopped' && r.allowed) {
-    const at = new Date(r.allowed), time = formatTime(at);
-    return at.toDateString() === new Date().toDateString() ? t('novie.task.r.allowed', { time }) : t('novie.task.r.allowedOn', { day: formatMonthDay(at), time });
+  // Nor does it end a helper she had sent out. The server says that only while it is known.
+  if (r.state === 'stopped') {
+    const at = r.allowed ? new Date(r.allowed) : null, time = at ? formatTime(at) : '';
+    const ran = at && (at.toDateString() === new Date().toDateString() ? t('novie.task.r.allowed', { time }) : t('novie.task.r.allowedOn', { day: formatMonthDay(at), time }));
+    return [known && r.why === 'helpers' && t('novie.task.r.helperGoesOn'), ran].filter(Boolean).join(' ') || null;
   }
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
 /** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */
-export const nextOf = (r: TaskRow, t: Translate): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
+export const nextOf = (r: TaskRow, t: Translate, known = true): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t, known) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
 export const plain = (words: string): string => showDirectionControls(words);
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
@@ -140,7 +143,7 @@ export function Unreached({ unloaded, again }: { unloaded: boolean; again: () =>
 }
 
 function Row({ row, now, onOpen }: { row: TaskRow; now: number | null; onOpen: (task: string) => void }) {
-  const t = useT(), next = nextOf(row, t), runs = row.state === 'working';
+  const t = useT(), next = nextOf(row, t, now !== null), runs = row.state === 'working';
   // In a group of its own name the state would only be said twice; a screen reader hears it with the row.
   const more = runs || groupOf(row.state) !== row.state ? standing(row, now, t) : null;
   return (
@@ -175,7 +178,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
+  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t, at !== null), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
   const going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id);
   return (
     <section className="nk" data-novie-task="here" data-state={it.state} aria-label={plain(it.title)}>
@@ -280,7 +283,7 @@ export function TaskBox({ store, state, name, placeholder, asks = null, floor, b
         <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className={next ? 'nx-box-input' : 'nk-field'} onChange={(e) => store.type(name, e.target.value)}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
         {next
-          ? <button type="submit" className="nx-chip nx-chip-main" data-task-send="" disabled={!draft.trim() || busy || long || state.lost}>{t('common.send')}</button>
+          ? <Chip kind="main" type="submit" data-task-send="" disabled={!draft.trim() || busy || long || state.lost}>{t('common.send')}</Chip>
           : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!draft.trim() || busy || long || state.lost} />}
       </form>
     </div>

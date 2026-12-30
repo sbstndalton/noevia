@@ -351,6 +351,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (h) { run.read.push(h.text); talk.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
       run.isAt('thought');
     };
+    // `yesMs`: so long she has it before she says so.
+    if (door.yesMs) await wait(door.yesMs);
     say(run.late || (!run.own && [...runs.values()].some((r) => r.own)) ? 'queued' : 'accepted', { run: run.id });
     const before = turn;
     let next = () => {};
@@ -539,6 +541,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     /** What became of one message of a task. Its state alone, never its words. */
     answer(body) {
       needPass(body);
+      if (door.noAnswer) throw new Problem('away');
       const it = became.get(body.message_id);
       if (!it || it.own !== body.own) throw new Problem('not_found');
       const { own: _, words, ...rest } = it, mine = talkOf(body.own).history.findLast((m) => m.who === 'novie' && !m.note);
@@ -812,7 +815,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk', 'noAnswer', 'yesMs']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if ('misses' in what) misses = what.misses;
@@ -822,8 +825,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (what.forgetPages) pages.clear();
     // Her door remembers a message for some days only.
     if (what.forgetMessages) became.clear();
-    // The talk of every task goes on under this name, and is empty: what she said in it is gone.
-    if (what.moved) { for (const it of became.values()) if (it.own) it.own = what.moved; owns.clear(); }
+    // The talk of every task goes on under this name, and her answers in it are gone.
+    // His words and her small notes are all that is left.
+    if (what.moved) { for (const it of became.values()) if (it.own) it.own = what.moved; const [was] = owns.values(); owns.clear(); if (was) owns.set(what.moved, { ...was, history: was.history.filter((m) => m.who === 'him' || m.note) }); }
     if (what.forgetFiles) files.clear();
     if (what.forgetPictures) pictures.clear();
     if (what.attach) door.attach.push(...what.attach);

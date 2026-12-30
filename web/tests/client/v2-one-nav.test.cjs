@@ -195,19 +195,9 @@ test('it opens on the last page; of the Diary nothing but that is kept, and what
   await app({ store: { [PAGE]: '#/diary' } }, async (d) => assert.equal(at(d), '#/agents', 'today\'s look opens on her, as before'));
 });
 
-test('Settings, Appearance: the switch is there only for a named account; one press there and one press back', async () => {
-  const at390 = { hash: '#/settings/appearance' };
-  await app({ ...at390, flags: { ...BOTH, tryNew: undefined }, store: {} }, async (d) => {
-    await d.waitFor(() => d.q('[data-appearance-page]'), { what: 'Appearance' });
-    assert.equal(d.q('[data-try-new="nav"]'), null);
-  });
-  await app({ ...at390, store: {} }, async (d) => {
-    const press = async () => { await d.click(await d.waitFor(() => d.q('[data-try-new="nav"] [role="switch"]'), { what: 'the switch' })); await d.settle(100); };
-    await press();
-    assert.ok(d.q('[data-one-bar]'), 'on at once');
-    assert.ok(d.q('[data-appearance-page]'), 'and he is still where he pressed it');
-    await press();
-    assert.equal(d.q('[data-nav="one"], [data-one-bar]'), null);
-    assert.ok(old(d) > 0);
+test('Settings, Appearance: the one navigation has no switch, for a named account either', async () => {
+  for (const flags of [{ ...BOTH, tryNew: undefined }, { ...BOTH, tryNew: true }]) await app({ hash: '#/settings/appearance', flags, store: {} }, async (d) => {
+    await d.waitFor(() => d.q('[data-appearance-page]'), { what: 'Appearance' }); await d.settle(100);
+    assert.equal(d.q('[data-try-new="nav"]'), null); assert.equal(d.q('[data-nav="one"], [data-one-bar]'), null); assert.ok(old(d) > 0);
   });
 });

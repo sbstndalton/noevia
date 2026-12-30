@@ -47,6 +47,19 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     const top = () => p.locator('.run-talk').evaluate((e) => { const v = e.querySelector('[data-radix-scroll-area-viewport]') ?? e; v.scrollTop = 0; });
     const box = p.locator('.composer textarea');
     await p.goto(`${base}/ui-next.html#/diary`); await box.waitFor({ timeout: 15000 }); await place('talk'); await shot('1-today'); await whole('today');
+    const moon = async (what) => {
+      await p.waitForTimeout(400);
+      const m = await p.evaluate(() => {
+        const c = document.querySelector('[data-sky-canvas] canvas[data-dots="back"]'), stage = document.querySelector('[data-diary-ground] [data-sky-stage]'); let lit = 0;
+        if (c && c.width) { const d = c.getContext('2d').getImageData(0, 0, c.width, Math.min(c.height, 900)).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 40) lit += 1; }
+        return { canvases: document.querySelectorAll('[data-sky-canvas]').length, lit, room: Math.round(stage?.getBoundingClientRect().height ?? -1), grounds: getComputedStyle(document.querySelector('[data-diary-ground]')).backgroundColor };
+      });
+      check(m.canvases === 1 && m.lit > 200 && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(m.grounds), `${at}: ${what}: one moon behind it (${m.canvases}, ${m.lit} lit, room ${m.room}, ${m.grounds})`);
+    };
+    await moon('today');
+    const front = await p.evaluate(() => { const b = document.querySelector('.nd-box').getBoundingClientRect(), n = document.querySelector('.top .nx-word'), says = document.querySelector('.top .nx-name p'); return { high: Math.round(b.height), left: Math.round(b.left), right: Math.round(innerWidth - b.right), name: n?.textContent, says: says?.textContent, apart: n && says ? Math.abs(n.getBoundingClientRect().left - says.getBoundingClientRect().left) : 0, days: document.querySelectorAll('.dt-day').length, calendars: document.querySelectorAll('[data-diary-calendar]').length }; });
+    check(front.high <= 66 && front.left >= 0 && front.right >= 0, `${at}: an empty box is one row (${front.high} px, ${front.left}, ${front.right})`);
+    check(!!front.name && front.apart <= 2 && front.days === 0 && front.calendars === 1, `${at}: name and line together, one calendar button (${JSON.stringify(front)})`);
     check(await p.locator('[data-diary-top] [data-diary-calendar]').isVisible(), `${at}: an empty day opens with its top in view`);
     await box.fill(ME); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-fold]').waitFor({ timeout: 20000 }); await shot('2-answered'); await whole('answered');
     const foot = await p.evaluate(() => {
@@ -59,11 +72,11 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText(ME.slice(0, 20)).waitFor(); await top(); await shot('5-yesterday'); await whole('yesterday');
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText('Beans planted').waitFor(); await p.locator('[data-diary-page]').click(); await place('day'); await shot('6-page'); await whole('the page of the day');
     await p.locator('[data-back-talk]').click(); await place('talk'); await top();
-    await p.locator('[data-diary-top] [data-diary-calendar]').click(); await place('calendar'); await p.locator('.journal-days').waitFor(); await shot('7-calendar'); await whole('calendar');
+    await p.locator('[data-diary-top] [data-diary-calendar]').click(); await place('calendar'); await p.locator('.journal-days').waitFor(); await moon('calendar'); await shot('7-calendar'); await whole('calendar');
     await p.locator('[data-diary-find]').click(); await place('list'); await p.locator('[role=searchbox]').waitFor();
     let ready = false; for (let i = 0; i < 20 && !ready; i += 1) { ready = await p.evaluate(() => document.activeElement?.getAttribute('role') === 'searchbox'); if (!ready) await p.waitForTimeout(50); }
     check(ready, `${at}: the search box is ready to type`); await p.locator('[role=searchbox]').fill('frost'); await shot('8-search'); await whole('search');
-    await p.locator('[data-diary-files]').click(); await place('files'); await p.locator('[data-diary-section=files] button').first().waitFor({ timeout: 15000 }); await shot('9-files'); await whole('files');
+    await p.locator('[data-diary-files]').click(); await place('files'); await p.locator('[data-diary-section=files] button').first().waitFor({ timeout: 15000 }); await moon('files'); await shot('9-files'); await whole('files');
     await p.locator('[data-back-talk]').click(); await place('talk'); check(true, `${at}: from the files back to the day`);
     await p.goto(`${base}/ui-v2.html#/diary`); await box.waitFor({ timeout: 15000 }); check(await p.locator('[data-diary-top], [data-diary-under]').count() === 0, `${at}: today's page has none of it`);
     await ctx.close();

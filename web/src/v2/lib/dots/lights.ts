@@ -14,6 +14,12 @@ export interface TaskLight {
   loud: boolean;
   aside: boolean;
   behind: boolean;
+  /** Which place of the sky it has: 0 its own, up to SLOTS others across it, from there on the ones at the edge beside the words. */
+  slot: number;
+  /** Where that is now. */
+  spot: [number, number];
+  /** A swarm for which there is no place: its dots stay among the dust. Words say how many tasks there are. */
+  hidden: boolean;
 }
 /** 0 ink (white), 1 accent, 2 yellow (needs you), 3 green (ready). */
 export type DotColour = 0 | 1 | 2 | 3;
@@ -22,6 +28,8 @@ export const MAX_TASKS = 8;
 export const SWARM = 14;
 export const TAIL: Record<'needs' | 'ready', number> = { needs: 9, ready: 14 };
 export const ROOM = 27;
+/** So far apart stand the lights that have to wait at the edge: more than a tail is long. */
+export const EDGE = 34;
 export const BURST = 230;
 export const ARRIVE_FLOW = { speed: 170, band: 90, life: 1.7 } as const;
 export const DONE_FLOW = { speed: 150, band: 95, life: 3.6 } as const;
@@ -81,16 +89,47 @@ export interface DotTargets {
   dotColour: Uint8Array;
 }
 
-/** Sets targets and colours for one task's lent dots: white swarm, yellow meteor, or green comet. */
+const ACROSS = 9, ROWS = 7, SLOTS = ACROSS * ROWS;
+/** How far a light reaches from its middle. */
+const reach = (state: TaskState): number => (state === 'working' ? 24 : 14);
+const FIRST: Record<TaskState, number> = { needs: 0, ready: 1, working: 2 };
+
+/** Gives every light a place of its own: clear of the words and of each other, or nobody could tell how many there are and which colour. What needs him chooses first, then what is ready.
+ *  Each keeps its place as long as that is good. For yellow and green there is always one, at the edge if need be; a swarm without one goes among the dust. `taken`: where her question's light is. */
+export function arrange(list: readonly TaskLight[], box: SkyBox, taken: readonly (readonly [number, number])[] = []): void {
+  const { stage: s, W, H, sky: t, words, planet } = box, right = s.x + s.w, there: [number, number, number][] = taken.map(([x, y]) => [x, y, reach('needs')]);
+  for (const k of [...list].sort((a, b) => FIRST[a.state] - FIRST[b.state] || a.place - b.place)) {
+    if (!k.crew.length) continue;
+    const one = k.state !== 'working', own = taskSpot(k.place, k.state, one, box), far = reach(k.state);
+    k.behind = !one && own[2]; k.hidden = k.aside = false;
+    if (planet) { // round the planet each has its own already; words there are beside it
+      const x = one ? words.beside(own[0], own[1], s.x, right) : own[0]; k.slot = 0; k.aside = x !== own[0]; k.spot = [x, own[1]]; continue;
+    }
+    const lo = s.x + (k.state === 'ready' ? 50 : 24), wide = Math.min(W, right) - 38 - lo, home = s.x + s.w * (0.07 + 0.86 * ((k.place * 0.618034 + 0.17) % 1));
+    // Only at its own place does it wander far; elsewhere it stays nearly still, or they would push each other about.
+    const where = (slot: number): [number, number] => {
+      if (slot >= SLOTS) { const y = Math.min(H - 24, s.y + 26 + EDGE * (slot - SLOTS) + 3 * Math.cos(t * 0.11 + slot)); return [words.beside(Math.max(own[0], s.x + 16), y, s.x, right), y]; } // they hardly drift there
+      const n = slot % ACROSS, m = Math.floor(slot / ACROSS);
+      return [slot && wide > 0 ? lo + (((home - lo + n * 0.381966 * wide) % wide) + wide) % wide + 5 * Math.sin(t * 0.13 + slot) : own[0], m ? s.y + 26 + ((m - 1) * s.h * 0.8) / (ROWS - 1) + 3 * Math.cos(t * 0.11 + slot) : own[1]];
+    };
+    const apart = ([x, y]: [number, number], more: number): boolean => there.every(([a, b, r]) => Math.hypot(x - a, y - b) >= far + r + more);
+    const free = ([x, y]: [number, number]): boolean => (one ? [x] : [x - 20, x, x + 20]).every((v) => words.beside(v, y, s.x, right) === v);
+    const good = (slot: number, more: number): boolean => { const p = where(slot); return apart(p, more) && (slot >= SLOTS || free(p)); };
+    // The one it has may come a little nearer (still 27 px between two lights); a new one has to have room to drift.
+    let slot = k.slot >= 0 && good(k.slot, -1) ? k.slot : -1;
+    for (let n = 0; slot < 0 && n < SLOTS; n++) if (good(n, 10)) slot = n;
+    for (let n = SLOTS; slot < 0 && one && n < SLOTS + MAX_TASKS * 2; n++) if (good(n, 0)) slot = n;
+    if (slot < 0 && one) slot = SLOTS + k.place;
+    k.slot = slot; k.hidden = slot < 0; if (k.hidden) continue;
+    k.spot = where(slot); k.aside = slot >= SLOTS; there.push([k.spot[0], k.spot[1], far]);
+  }
+}
+
+/** Sets targets and colours for one task's lent dots: white swarm, yellow meteor, or green comet. `arrange` has given it its place. */
 export function steerTask(k: TaskLight, box: SkyBox, out: DotTargets): void {
-  const { sky: t, words, planet } = box;
+  const { sky: t, planet } = box;
   const one = k.state !== 'working';
-  const head = taskSpot(k.place, k.state, one, box);
-  const beside = words.beside(head[0], head[1]);
-  k.aside = beside !== head[0];
-  k.behind = !one && head[2];
-  const hx = beside;
-  const hy = head[1];
+  const [hx, hy] = k.spot;
 
   for (let n = 0; n < k.crew.length; n++) {
     const i = k.crew[n]!;
