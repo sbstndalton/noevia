@@ -151,8 +151,8 @@ test('the row says in words what the task asks, never "edit_file"', async () => 
   });
 });
 
-test('a plan whose call is too long to be shown at once says why it cannot be approved, with the details open; shown whole, it can', async () => {
-  await page({ ...PLAN_CARD(), arguments: { goal: 'x', long: Array.from({ length: 100 }, (_, i) => `step ${i}`) } }, async (d, w, { card, answers }) => {
+test('a plan whose call repeats more of it than is shown at once says why it cannot be approved, with the details open; shown whole, it can', async () => {
+  await page(PLAN_CARD({ ...PLAN, steps: Array.from({ length: 100 }, (_, i) => ({ n: i + 1, do: `step ${i}`, done_when: 'x' })) }), async (d, w, { card, answers }) => {
     assert.deepEqual(answers(), ['Approve the plan (off)', 'Decline']);
     assert.equal(card().querySelector('[data-approval-folded]').textContent, 'Part of the text is not shown yet. Show all of it first.');
     assert.equal(card().querySelector('[data-approval-show-all]').closest('details').open, true);

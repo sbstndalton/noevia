@@ -26,6 +26,8 @@
   .nt-msg:not([data-open]) > .nt-row:not(:has(:focus-visible), [data-told]) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
 }
 @media (max-width: 767px) { .nt-msg > .msg-u { max-width: 88% } }
+/* Very large letters on a computer: the time beside his message, which shows under the mouse, needs more of the line. */
+@media (hover: hover) and (pointer: fine) and (max-width: 40rem) { .nt-msg[data-who="him"] > .msg-u { max-width: 70% } }
 /* The name of a code block and its button are the page's, not hers: they are never selected with her words. */
 .nt .md-code-bar { -webkit-user-select: none; user-select: none }
 

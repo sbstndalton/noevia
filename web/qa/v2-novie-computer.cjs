@@ -391,6 +391,19 @@ async function languages(browser) {
       await page.locator('.her-screen-touch').click();
     }
     await ctx.close();
+    // Without passkeys: no button, and the sentence about it is whole, also where there is least room.
+    for (const p of phone.width > phone.height ? [phone, PHONES[3]] : [phone, { name: 'small-upright', width: 320, height: 568, edge: [0, 0, 0, 0] }]) {
+      const none = await browser.newContext({ viewport: { width: p.width, height: p.height }, colorScheme: 'dark', locale: lang, storageState, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+      await none.addInitScript(() => { delete window.PublicKeyCredential; });
+      const only = await none.newPage(), [t, r, b, l] = p.edge;
+      await (await none.newCDPSession(only)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top: t, right: r, bottom: b, left: l } });
+      await only.goto(`${on.base}/${ADDRESS}`);
+      await live(only); await only.locator('.her-screen-before[data-cannot]').waitFor({ timeout: 8000 }); await only.waitForTimeout(250);
+      const seen = await only.evaluate(() => { const e = document.querySelector('.her-screen-before'), x = e.getBoundingClientRect(), f = document.querySelector('.her-screen-picture canvas').getBoundingClientRect(), bar = document.querySelector('.tabbar')?.getBoundingClientRect(); return { go: document.querySelectorAll('.her-screen-go').length, top: x.top, right: x.right, bottom: x.bottom, left: x.left, over: [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight], side: document.documentElement.scrollWidth - innerWidth, picture: Math.round(f.height), bar: bar?.height && bar.top > 0 ? bar.top : innerHeight, on: document.elementFromPoint((x.left + x.right) / 2, x.bottom - 4) === e }; });
+      check(seen.go === 0 && seen.on && seen.top >= t - 0.5 && seen.bottom <= Math.min(p.height - b, seen.bar) + 0.5 && seen.left >= l - 0.5 && seen.right <= p.width - r + 0.5 && seen.over.every((x) => x <= 1) && seen.side <= 0 && seen.picture >= 120, `words/${p.name}/${lang}: without passkeys: no button, the sentence whole, the picture still there`, seen);
+      if (lang === 'de-DE') await only.screenshot({ path: path.join(OUT, `cannot-${p.name}.png`) });
+      await none.close();
+    }
   } } finally { on.child.kill(); } }));
 }
 
