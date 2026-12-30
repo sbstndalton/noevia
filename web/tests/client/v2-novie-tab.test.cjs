@@ -2627,7 +2627,7 @@ test('how often she is asked: every few seconds while she does something elsewhe
     const tab = new NovieTab('u1', m.deps);
     const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
     await tab.open();
-    assert.equal(await asks(120), 2, 'he looks at another page');
+    assert.equal(await asks(120), 6, 'he looks at another page: a question of hers waits five minutes at most');
     const looks = () => m.asked.filter((a) => a.p === '/status').length;
     await asks(10); let was = looks(); await tab.back(); assert.equal(looks(), was + 1, 'he comes back to the app, on another page');
     now += 5000; const hers = tab.subscribe(() => {}); was = looks(); await tab.back(); assert.equal(looks(), was, 'her own page asks by itself'); hers();
@@ -3353,10 +3353,11 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   assert.match(shell, /const novie = useNovieHome\(\);\n\s*const plain = useSubroute\(\) === '';\n\s*if \(novie\.on && plain\) return <NovieChat \/>;/);
   assert.equal(shell.match(/<NovieChat/g).length, 1);
   assert.match(shell, /const NovieChat = lazyNamed\(/, 'its code is not even fetched');
+  assert.match(shell, /useNovieAsks\(novie\.on, userId\);/, 'nor is her door asked from another page');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieWords.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */

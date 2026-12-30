@@ -960,4 +960,8 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Lagre endring",
   "settings.routingAllowed.errOff": "Rutingsmoduser er slått av på denne serveren.",
   "settings.routingAllowed.errInvalid": "Velg blant lokal, hybrid og sky.",
+  "settings.tryNew.title": "Prøv det nye",
+  "settings.tryNew.note": "Bare på denne enheten. Slått av er alt som før.",
+  "settings.tryNew.tasks": "Oppgavene våre med Novie",
+  "settings.tryNew.nav": "Ny navigasjon",
 };

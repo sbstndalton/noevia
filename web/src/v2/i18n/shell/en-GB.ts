@@ -3,6 +3,7 @@ export const EN_GB_SHELL = {
   "shell.nav.chat": "Chat",
   "shell.nav.projects": "Projects",
   "shell.nav.diary": "Diary",
+  "shell.nav.next": "New Chat and Code",
   "shell.nav.engine": "Models",
   "shell.nav.spaces": "Spaces",
   "shell.nav.assistants": "Assistants",
@@ -343,5 +344,8 @@ export const EN_GB_SHELL = {
   "settingsPage.mail": "Mail",
   "rail.hers.keys": "What opens her",
   "rail.hers.newKey": "New key",
+  "rail.hers.tasks": "Our tasks",
+  "shell.waiting.hers": "Novie asks you something",
+  "rail.hers.asks": "asks you something",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;
