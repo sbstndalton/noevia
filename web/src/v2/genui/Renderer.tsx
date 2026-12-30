@@ -269,30 +269,73 @@ function Table({ n }: { n: TableNode }) {
 const fmt = (v: number) => (Math.abs(v) >= 1000 ? formatCount(v, undefined, 1) : String(Math.round(v * 100) / 100));
 function Chart({ n }: { n: ChartNode }) {
   const [asTable, setAsTable] = useState(false);
-  const W = 480, H = 240, L = 52, B = 56, T = 12, R = 12;
+  const frame = useRef<HTMLDivElement>(null);
+  const [boxW, setBoxW] = useState(480);
+  const [fade, setFade] = useState({ left: false, right: false });
+  const fit = n.points.length <= 8;
+  const H = 224, L = 46, B = 32, T = 12, R = 12;
+  const W = fit ? Math.max(240, Math.min(480, boxW)) : Math.max(480, n.points.length * 48);
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setBoxW((was) => (was === w ? was : w));
+      setFade({ left: el.scrollLeft > 1, right: el.scrollLeft + w < el.scrollWidth - 1 });
+    };
+    measure();
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    watch?.observe(el);
+    return () => watch?.disconnect();
+  }, [fit, n.points.length]);
   const vals = n.points.map((p) => finiteOr(p.value)); // the validator already refuses NaN, infinities and |value| > 1e15; this keeps the drawing finite whatever arrives
   const { lo, hi } = chartRange(vals);
   const y = (v: number) => scaleY(v, lo, hi, T, H - T - B);
   const step = (W - L - R) / n.points.length;
   const x = (i: number) => L + step * (i + 0.5);
-  const every = Math.ceil(n.points.length / 8);
+  const every = step >= 48 ? 1 : Math.ceil(48 / step);
+  const maxChars = Math.min(10, Math.max(3, Math.floor((step * every) / 7.5)));
   const ticks = [lo, lo + (hi - lo) / 2, hi];
   const summary = n.summary || t(n.kind === 'bar' ? 'chat.genui.barSummary' : 'chat.genui.lineSummary', { y: n.yLabel, x: n.xLabel, count: n.points.length, min: fmt(Math.min(...vals)), max: fmt(Math.max(...vals)) });
   const tableId = useId();
+  const mask = !fit && (fade.left || fade.right)
+    ? `linear-gradient(to right, ${fade.left ? 'transparent 0, #000 18px' : '#000 0'}, ${fade.right ? '#000 calc(100% - 28px), transparent 100%' : '#000 100%'})`
+    : undefined;
   return (
     <figure className="m-0 flex flex-col gap-2">
       {n.title && <figcaption dir="auto" className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
-      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') })}>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} className="h-auto w-full min-w-chart max-w-xl text-fg-muted">
+      <div
+        ref={frame}
+        className="max-w-full overflow-x-auto"
+        style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+        data-chart-scroll={!fit ? '' : undefined}
+        data-fade-left={fade.left ? '' : undefined}
+        data-fade-right={fade.right ? '' : undefined}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          setFade({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+        }}
+        tabIndex={0}
+        role="group"
+        aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') })}
+      >
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={summary}
+        data-chart-wide={!fit ? '' : undefined}
+        style={!fit ? { width: `${W}px`, maxWidth: 'none' } : undefined}
+        className={fit ? 'block h-auto w-full max-w-xl text-fg-muted' : 'block h-auto max-w-none text-fg-muted'}
+      >
         {ticks.map((tk) => <g key={tk}><line x1={L} x2={W - R} y1={y(tk)} y2={y(tk)} stroke="var(--border)" /><text x={L - 6} y={y(tk) + 4} textAnchor="end" fontSize="12" fill="currentColor">{fmt(tk)}</text></g>)}
         <line x1={L} x2={L} y1={T} y2={H - B} stroke="var(--border-strong)" /><line x1={L} x2={W - R} y1={y(Math.max(lo, 0))} y2={y(Math.max(lo, 0))} stroke="var(--border-strong)" />
         {n.kind === 'bar' ? n.points.map((p, i) => <rect key={i} x={x(i) - Math.max(2, step * 0.3)} width={Math.max(4, step * 0.6)} y={Math.min(y(p.value), y(0))} height={Math.max(1, Math.abs(y(p.value) - y(0)))} rx="2" fill="var(--accent)" />)
           : <><polyline fill="none" stroke="var(--accent)" strokeWidth="2" points={n.points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ')} />{n.points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.value)} r="3" fill="var(--accent)" />)}</>}
-        {n.points.map((p, i) => i % every === 0 && <text key={i} x={x(i)} y={H - B + 14} textAnchor="middle" fontSize="12" fill="currentColor">{p.label.length > 10 ? `${p.label.slice(0, 9)}…` : p.label}</text>)}
-        <text x={(L + W - R) / 2} y={H - 8} textAnchor="middle" fontSize="12" fill="currentColor">{n.xLabel}</text>
+        {n.points.map((p, i) => i % every === 0 && <text key={i} x={x(i)} y={H - B + 16} textAnchor="middle" fontSize="12" fill="currentColor">{p.label.length > maxChars ? `${p.label.slice(0, maxChars - 1)}…` : p.label}</text>)}
         <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fill="currentColor">{n.yLabel}</text>
       </svg>
       </div>
+      <p dir="auto" className="m-0 text-center text-xs text-fg-muted" data-chart-xlabel="">{n.xLabel}</p>
       <p dir="auto" className="m-0 text-xs text-fg-muted">{summary}</p>
       <Button variant="ghost" size="lg" className="-mx-3 self-start px-3" aria-expanded={asTable} aria-controls={asTable ? tableId : undefined} onClick={() => setAsTable((v) => !v)}>
         {t(asTable ? 'chat.genui.hideTable' : 'chat.genui.showTable')}

@@ -248,11 +248,11 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
       if (p === '/send') {
         const stream = new ReadableStream({
           start(controller) {
-            pushEvent = (obj) => controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+            pushEvent = (obj) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
             closeStream = () => controller.close();
           },
         });
-        return new Response(stream, { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
       }
       return new Response(JSON.stringify({ event: 'error', code: 'not_found', retry_after: null }), { status: 409 });
     },
@@ -265,16 +265,49 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
   let sending;
   await d.act(async () => { tab.type('Show chart'); sending = tab.send(); });
   await d.waitFor(() => typeof pushEvent === 'function', { what: 'stream started' });
-  // Aside card before a tool call draws right inside .nt-aside.
-  await d.act(async () => { pushEvent({ event: 'aside', text: fence(CARDS.keyvalue) }); await d.settle(20); });
+  // Accepted run, then aside card before a tool call draws right inside .nt-aside.
+  await d.act(async () => { pushEvent({ event: 'accepted', run: 'r_stream' }); pushEvent({ event: 'aside', text: fence(CARDS.keyvalue) }); await d.settle(20); });
   assert.ok(d.q('.nt-aside [data-novie-card="keyvalue"]'), 'aside renders valid card');
   // Streaming raw text with unfinished chart block shows quiet line, zero JSON.
-  await d.act(async () => { pushEvent({ event: 'text', text: 'Working:\n```noevia-card\n{"v":1,"nodes":[{"type":"chart"' }); await d.settle(20); });
+  await d.act(async () => { pushEvent({ event: 'text', add: 'Working:\n```noevia-card\n{"v":1,"nodes":[{"type":"chart"' }); await d.settle(20); });
   assert.equal(d.q('[data-novie-live] [data-novie-card="drawing"]')?.textContent, 'Drawing a chart…');
   assert.ok(!d.q('[data-novie-live]').textContent.includes('{"v":1'));
   // Final reply with full chart draws the chart card cleanly.
-  await d.act(async () => { pushEvent({ event: 'reply', message: 'm_final', at: ago(0), text: `Done:\n\n${fence(CARDS.chart)}`, cut: false }); closeStream(); await sending; await d.settle(30); });
+  await d.act(async () => { pushEvent({ event: 'reply', run: 'r_stream', message: 'm_final', at: ago(0), text: `Done:\n\n${fence(CARDS.chart)}`, cut: false }); closeStream(); await sending; await d.settle(30); });
   assert.ok(d.q('[data-line="m_final"] [data-novie-card="chart"] svg'), 'final reply draws chart card');
+}));
+
+test('chart width: <=8 points fit the card width without wide scroll; >8 points scroll with all bars intact and x-label centered outside', () => withDom(server, {}, async (d) => {
+  const { NovieRichText } = await d.ssr('/src/v2/surfaces/NovieCards.tsx');
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.chart), at: '2026-12-30T12:00:00Z' }));
+  await d.settle(20);
+  const shortSvg = d.q('[data-novie-card="chart"] svg');
+  assert.equal(shortSvg.hasAttribute('data-chart-wide'), false, '<=8 points fit without wide scroll');
+  assert.equal(d.qa('[data-novie-card="chart"] rect').length, 3);
+  const xLabel = d.q('[data-chart-xlabel]');
+  assert.ok(xLabel && !xLabel.closest('[role="group"]'), 'x-axis label sits outside the scroll container');
+  assert.equal(xLabel.textContent, 'Day');
+
+  const wide = {
+    v: 1,
+    nodes: [{
+      type: 'chart',
+      kind: 'bar',
+      title: 'Yearly rain',
+      xLabel: 'Month',
+      yLabel: 'mm',
+      unit: 'mm',
+      points: Array.from({ length: 12 }, (_, i) => ({ label: `Month-${i + 1}`, value: (i + 1) * 3 })),
+      summary: 'Monthly totals.',
+    }],
+    fallback: 'Monthly totals.',
+  };
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(wide), at: '2026-12-30T12:00:00Z' }));
+  await d.settle(20);
+  const wideSvg = d.q('[data-novie-card="chart"] svg');
+  assert.equal(wideSvg.hasAttribute('data-chart-wide'), true, '>8 points scroll inside the card');
+  assert.equal(d.qa('[data-novie-card="chart"] rect').length, 12, 'all 12 bars drawn, never cut');
+  assert.equal(d.q('[data-chart-scroll]').hasAttribute('data-chart-scroll'), true);
 }));
 
 test('tasks: her task answer renders cards, his task line stays literal text, and cut:true renders plain words', () => withDom(server, {}, async (d) => {

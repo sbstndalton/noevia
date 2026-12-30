@@ -55,6 +55,10 @@
   height: auto;
 }
 
+.nt-card svg[data-chart-wide] {
+  max-width: none;
+}
+
 .nt-card [role="group"],
 .nt-card [role="region"] {
   max-width: 100%;
