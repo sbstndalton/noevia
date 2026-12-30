@@ -321,7 +321,7 @@ pub async fn on_its_own<F, A>(
 ) -> Response<Body>
 where
     F: FnOnce(Request<Body>) -> A,
-    A: std::future::Future<Output = Response<Body>> + Send + 'static,
+    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
 {
     goes_on_for(GOES_ON, place, req, answer).await
 }
@@ -334,7 +334,7 @@ async fn goes_on_for<F, A>(
 ) -> Response<Body>
 where
     F: FnOnce(Request<Body>) -> A,
-    A: std::future::Future<Output = Response<Body>> + Send + 'static,
+    A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
 {
     let (parts, body) = req.into_parts();
     let Ok(read) = crate::account_routes::read_body(body, BODY).await else {
