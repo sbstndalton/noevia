@@ -153,7 +153,8 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   await inPane(page, (el) => { el.scrollTop = 0; }); await quiet(page);
 
   // The keyboard: what is left of the page is still log and message box.
-  if (how.phone && how.h > 500) { await page.setViewportSize({ width: how.w, height: how.h - 260 }); await quiet(page); await page.waitForTimeout(250); await shot('keyboard'); await covers('with the keyboard'); await page.setViewportSize({ width: how.w, height: how.h }); await quiet(page); await page.waitForTimeout(250); }
+  // Not with the moving background: the free room above the talk goes with the keyboard and comes back later by itself (NovieDots.tsx), and the place in the talk with it.
+  if (how.phone && how.h > 500 && !how.dots) { await page.setViewportSize({ width: how.w, height: how.h - 260 }); await quiet(page); await page.waitForTimeout(250); await shot('keyboard'); await covers('with the keyboard'); await page.setViewportSize({ width: how.w, height: how.h }); await quiet(page); await page.waitForTimeout(250); }
 
   // Closed: the talk is where he left it, the focus is on the button.
   if (side) await page.keyboard.press('Escape'); else await press(close); await page.locator(PANE).waitFor({ state: 'detached' }); await quiet(page);
