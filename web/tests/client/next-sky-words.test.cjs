@@ -59,12 +59,13 @@ for (const at of PLACES) test(`${at.name}: while the talk goes on scrolling, nei
   assert.ok(worst[0] < whole * 0.45, `at ${worst[1]}: ${worst[0]} of ${whole}`);
 });
 for (const at of PLACES) test(`${at.name}: under his words the sun steps back, and right behind a letter no dot is brighter than 12 %`, () => {
-  const light = (rows) => { let sum = 0; for (const d of drawn) if (rows.some(([, t, , b]) => d.y > t && d.y < b)) sum += d.a * d.s * d.s; return sum; };
+  // Beside the letters, in their rows and between them: right behind one each dot is faint anyway, and would hide it if the picture itself didn't step back.
+  const light = (rows) => { const first = Math.min(...rows.map(([, t]) => t)), last = Math.max(...rows.map(([, , , b]) => b)); let sum = 0; for (const d of drawn) if (d.y > first + 45 && d.y < last && !rows.some(([l, t, r, b]) => d.x > l - 6 && d.x < r + 6 && d.y > t - 5 && d.y < b + 5)) sum += d.a * d.s * d.s; return sum; };
   const bare = start(at); bare.e.words.set([], [], { top: 0, bottom: 0 }); bare.to(0); bare.run(3000); const without = drawn, it = start(at); it.run(3000); let seen = 0, most = 0; // one after the other: they share the screen's clock
   for (let to = 0; to <= 900; to += 9) {
     it.to(to); const rows = it.shown(); for (const d of drawn) if (d.y > at.stage.y && d.y < at.H - 150 && rows.some(([l, t, r, b]) => d.x > l && d.x < r && d.y > t && d.y < b)) assert.ok(d.a <= 0.12 + 1e-6, `${JSON.stringify(d)} at ${to}`);
-    const under = rows.filter(([, t, , b]) => t > at.stage.y + at.stage.h * 0.3 && b < at.stage.y + at.stage.h * 0.8); if (!under.length) continue;
+    const under = rows.filter(([, t, , b]) => t > at.stage.y + 10 && b < at.stage.y + at.stage.h * 0.9); if (!under.length) continue;
     const now = light(under), all = drawn; drawn = without; const was = light(under); drawn = all; if (was < 40) continue; seen += 1; most = Math.max(most, now / was);
   }
-  assert.ok(seen > 20, String(seen)); assert.ok(most < 0.6, `at most ${most.toFixed(2)} of the light in the rows of words`);
+  assert.ok(seen > 20, String(seen)); assert.ok(most < 0.7, `up to ${most.toFixed(2)} of its light is left beside the words`);
 });

@@ -58,7 +58,7 @@ test('channels list: honest notice, filter says Nothing with that word, create o
   await withDom(server, { role: 'admin', hash: '#/agents/more/channels', handler }, async (d) => {
     await mountChannels(d);
     await d.waitFor(() => d.q('[data-next-channel-row="ops"]'), { what: 'ops channel row' });
-    assert.match(d.q('[data-next-channels-not-yet]').textContent, /The old agents answer here, not Novie\. Not there yet: channels with Novie\./);
+    assert.equal(d.q('[data-next-channels-not-yet]'), null);
     assert.equal(d.q('[data-next-channel-row="ops"] a').getAttribute('href'), '#/agents/channels/ops');
     await d.waitFor(() => d.q('[data-next-channel-row="ops"] .nx-mark').getAttribute('data-state') === 'needs', { what: 'needs mark' });
     assert.equal(d.q('[data-next-channel-row="build"] .nx-mark').getAttribute('data-state'), 'working');

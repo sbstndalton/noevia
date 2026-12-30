@@ -24,3 +24,22 @@ test('nowhere else does it read as if she were there: not in Settings, in a chan
   const OTHERS = [...SURFACES.filter((x) => x !== 'agents').map((x) => `#/${x}`), '#/settings/general', '#/agents/channels/ops', '#/agents/channels', '#/agents/tasks', '#/agents/tasks/r1', ...MENU_PAGES.filter((x) => x !== 'made').map((x) => `#/agents/more/${x}`), '#/agents/more/code'];
   for (const hash of OTHERS) assert.deepEqual(await said(hash), [], hash);
 });
+
+test('right after a server start the page says so and comes by itself; today\'s page stands empty as before', async () => {
+  let up = false;
+  const features = () => (up ? null : new Response(JSON.stringify({ error: 'x', code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }), { status: 503, headers: { 'content-type': 'application/json' } }));
+  for (const hash of ['#/agents', '#/agents/our-tasks', '#/agents/more/made']) {
+    up = false;
+    await app({ hash, features }, async (d) => {
+      const line = await d.waitFor(() => d.q('main [data-starting][role="status"]'), { what: `the line at ${hash}` });
+      assert.equal(line.textContent, 'Starting…'); assert.equal(d.q('[data-not-loaded]'), null, 'it is no failure');
+      up = true;
+      await d.waitFor(() => !d.q('[data-starting]'), { what: 'the page by itself', timeout: 5000 });
+      assert.equal(d.q('[data-not-loaded]'), null);
+    });
+  }
+  up = false;
+  await app({ next: false, features }, async (d) => { assert.equal(d.q('[data-starting]'), null); });
+  // Another failure is not a start.
+  await app({ features: () => new Response('{"error":"x"}', { status: 502 }) }, async (d) => { await d.waitFor(() => d.q('[data-not-loaded]'), { what: 'the other line' }); assert.equal(d.q('[data-starting]'), null); });
+});

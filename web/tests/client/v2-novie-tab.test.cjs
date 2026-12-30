@@ -584,6 +584,10 @@ test('Stop and her question: from the press on nothing is allowed here, "No" goe
     { // what her door was asked before the Stop came to nothing says nothing about it
       const { m, tab, halts } = await start(), old = held(() => status({ runs: ['r_1'], novie: 'answering', approval: card0(tab) })); m.she.answer['/status'] = old.answer; const asked = tab.status(); await tick(); m.she.answer = {}; m.she.down = true; await tab.stop(); await tick(); old.go(); await asked; assert.equal(halts(), true); m.she.down = false; await tab.status(); assert.equal(halts(), false);
     }
+    { // she was locked here while the Stop was on its way, and that was lost: unlocked, she still asks, and he can allow again
+      const { m, tab, halts } = await start(), lost = held(() => { throw new TypeError('Failed to fetch'); }); m.she.answer['/stop'] = lost.answer; const going = tab.stop(); await tick(); m.she.unlocked = false; await tab.status(); await tick(); assert.equal(tab.snapshot().at, 'locked');
+      lost.go(); await going; await tick(); m.she.answer = {}; m.she.unlocked = true; await tab.open(); await tick(); assert.equal(card0(tab).request, 'a_1'); assert.equal(halts(), false); await tab.allow(); assert.equal(said(m).at(-1), 'answer once');
+    }
     { // the next question is a new one
       const { m, tab, halts } = await start(); m.she.down = true; await tab.stop(); m.she.down = false; m.she.approval = card({ request: 'a_2' }); await tab.open(); await tick(); assert.equal(card0(tab).request, 'a_2'); assert.equal(halts(), false);
     }

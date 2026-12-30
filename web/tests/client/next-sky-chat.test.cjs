@@ -41,7 +41,7 @@ test('her quiet, her private time and her night are as before, and so is what co
 });
 test('today\'s face knows nothing of it', () => { face = 'today'; for (const live of [LIVE, at('diary')]) assert.deepEqual(is({ live }), REST); face = 'next'; });
 test('the last picture goes on for 0.6 s, and only the scales that stand for an answer are calm', () => {
-  const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  const page = ['lib/dots/shown.ts', 'surfaces/NovieDots.tsx'].map((f) => fs.readFileSync(path.join(__dirname, '../../src/v2', f), 'utf8')).join('');
   assert.match(page, /BETWEEN_MS = 600;/); assert.match(page, /Math\.max\(now\.between \? BETWEEN_MS : 0, SHOWN_MS - /);
   assert.match(page, /now\.between && now\.picture === picture \? \{ between: true as const \} : \{\}/); assert.match(page, /calm=\{!!shown\.between\}/);
 });

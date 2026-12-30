@@ -33,7 +33,9 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
   const { keys } = useKeys(tab.keys), title = useId();
   useOpensHerWanted(tab, here);
   return (
-    <div className="nx-opens-scroll run-scroll"><div className="nx-page nx-opens" data-nx-opens="">
+    <div className="nx-opens-scroll run-scroll" data-sky-scroll="">
+      <div data-sky-stage="" aria-hidden="true" />
+      <div className="nx-page nx-opens" data-nx-opens="">
       <h1 className="nx-title">{t('next.menu.opens')}</h1>
       <p className="nx-subtitle">{t('nextMenu.opens.about')}</p>
       {!open || !keys ? (

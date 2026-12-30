@@ -472,13 +472,18 @@ export function redoHistory(hist: LayoutHistory, current: Layout): { next: Layou
 
 /** Everything "Reset UI to default" clears (keys under the noevia.v2. prefix). */
 export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'railCollapsed', 'inspectorOpen'] as const;
+/** Everything "Reset UI to default" clears on /next: only /next's own settings, leaving today's app and shared layout untouched. */
+export const RESET_NEXT_PREF_KEYS = ['appearanceNext', 'themeNext', 'movingBackgroundNext'] as const;
 
-export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.'): void {
-  for (const k of RESET_PREF_KEYS) {
+export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.', keys: readonly string[] = RESET_PREF_KEYS): void {
+  for (const k of keys) {
     try {
       storage.removeItem(prefix + k);
     } catch {
       /* storage can be unavailable (private mode) */
     }
+  }
+  if (keys.includes('movingBackgroundNext') && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('storage'));
   }
 }

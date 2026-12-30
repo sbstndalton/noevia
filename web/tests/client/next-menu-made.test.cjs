@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { startServer, withDom: dom } = require('./v2-dom-harness.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -13,6 +13,8 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
+/** The message box under the page has the one chat of this account, which asks her door again and again: it ends with the test. */
+const withDom = (at, given, fn) => dom(at, given, async (d) => { try { await fn(d); } finally { (await d.ssr('/src/v2/data/novie-tab.ts')).novieTabOf('u1').close(); } });
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 async function mountMade(d) {
@@ -26,7 +28,7 @@ async function mountMade(d) {
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(AgentsAvailabilityProvider, null, E(AreasProvider, null, E(NextMadePage, null))))));
 }
 
-test('made page: notice with Open Chat link; old agents results shown separately; two Spaces picks chosen one; Save turns into Open in Space link', async () => {
+test('made page: old agents results shown separately; two Spaces picks chosen one; Save turns into Open in Space link', async () => {
   const savedTo = [];
   const handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
@@ -48,8 +50,7 @@ test('made page: notice with Open Chat link; old agents results shown separately
   await withDom(server, { role: 'admin', hash: '#/agents/more/made', handler }, async (d) => {
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made-output="o1"]'), { what: 'agent result card' });
-    assert.match(d.q('[data-next-made-not-yet]').textContent, /Not there yet: a list of everything Novie made\. Her files are on her messages in your talk with her\./);
-    assert.equal(d.q('[data-next-made-open-chat]').getAttribute('href'), '#/agents');
+    assert.equal(d.q('[data-next-made-hers]'), null, 'without Novie there is no list of hers');
     assert.match(d.q('[data-next-made-old-agents]').textContent, /From the old agents, not Novie’s/);
     assert.equal(d.q('[data-next-made-inspect="o1"]').getAttribute('href'), '#/agents/tasks/r1');
     assert.equal(d.q('[data-next-made-sandbox]'), null);
@@ -101,7 +102,6 @@ test('made page: old agents off shows unavailable; failed probe shows Can’t te
   await withDom(server, { role: 'admin', hash: '#/agents/more/made', handler: offHandler }, async (d) => {
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made="unavailable"]'), { what: 'unavailable notice' });
-    assert.equal(d.q('[data-next-made="empty"]'), null);
   });
 
   let probeFail = true;
@@ -116,11 +116,10 @@ test('made page: old agents off shows unavailable; failed probe shows Can’t te
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made="error"]'), { what: 'probe error' });
     assert.match(d.q('[data-next-made="error"]').textContent, /Can’t tell right now\./);
-    assert.equal(d.q('[data-next-made="empty"]'), null);
     probeFail = false;
     await d.click(d.q('[data-next-made-retry]'));
-    await d.waitFor(() => d.q('[data-next-made="empty"]'), { what: 'empty after probe recovery' });
-    assert.match(d.q('[data-next-made="empty"]').textContent, /Nothing from the old agents yet\./);
+    await d.waitFor(() => !d.q('[data-next-made-old-agents]'), { what: 'the page without the old agents, who made nothing' });
+    assert.equal(d.q('[data-next-made-hers]'), null, 'and her list is only where she is');
   });
 });
 
@@ -166,11 +165,63 @@ test('made page: failed outputs read recovers; failed save keeps button; unreada
 test('made page: all nine nextMenu locales define every nextMenu.made key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/^\s*"(nextMenu\.made\.[^"]+)":/gm)].map((m) => m[1]);
-  assert.ok(keys.length >= 11, `expected nextMenu.made keys, got ${keys.length}`);
+  assert.ok(keys.length >= 10, `expected nextMenu.made keys, got ${keys.length}`);
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const src = read(`src/v2/i18n/nextMenu/${loc}.ts`);
     for (const k of keys) {
       assert.ok(src.includes(`"${k}"`), `${loc} is missing ${k}`);
     }
   }
+});
+
+// Everything she gave him (AllSheMade.tsx): a made-up door, made-up names.
+const file = (n, more = {}) => ({ made: `a_${n}`, name: `plan ${n}.md`, type: 'text/markdown', size: 4, at: new Date(Date.UTC(2026, 11, 30, 9, 60 - n)).toISOString(), gone: false, task: null, ...more });
+async function hers(d, answers, { tasks = true } = {}) {
+  const { AllSheMade } = await d.ssr('/src/v2/next/menu/made/AllSheMade.tsx'), { NovieMadeStore } = await d.ssr('/src/v2/data/novie-made.ts');
+  const asked = [], saved = [], locks = [], on = { on: tasks }, made = new NovieMadeStore({ fetch: async (url) => { asked.push(url); const a = answers.shift(); if (!a) throw new Error('offline'); return typeof a === 'function' ? a() : a; }, locked: () => locks.push(1), save: (bytes, name) => saved.push([name, new TextDecoder().decode(bytes)]) });
+  await d.mount(d.React.createElement(AllSheMade, { userId: 'u1', tab: { made, tasks: { subscribe: () => () => {}, snapshot: () => on } } })); await d.settle(30);
+  const names = () => d.qa('.nxm-made > li bdi').map((x) => x.textContent), press = async (sel) => { await d.click(d.q(sel)); await d.settle(30); };
+  const back = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(30); };
+  return { asked, saved, locks, names, press, back, made };
+}
+const page = (list, older = null, complete = true) => jsonRes({ list, older, complete });
+
+test('all she made: the newest first, a page at a time, each opens and is saved as in the talk, and one from a task leads there', async () => {
+  await withDom(server, {}, async (d) => {
+    const kept = JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]);
+    const p = await hers(d, [page([file(1), file(2, { task: 't_9' })], 'a_2'), page([file(3), file(4, { gone: true, type: 'application/octet-stream', size: 0 })])]);
+    assert.deepEqual(p.names(), ['plan 1.md', 'plan 2.md']); assert.deepEqual(p.asked, ['/api/novie-tab/made-all?limit=30'], 'no file is fetched before he presses');
+    assert.equal(d.qa('[data-next-made-task]').length, 1); assert.equal(d.q('[data-next-made-task]').getAttribute('href'), '#/agents/our-tasks/t_9'); assert.equal(d.qa('.nxm-made time').length, 2); assert.ok(!d.q('[data-next-made-older]'));
+    await p.press('[data-next-made-more]'); assert.equal(p.asked[1], '/api/novie-tab/made-all?limit=30&before=a_2'); assert.deepEqual(p.names(), ['plan 1.md', 'plan 2.md', 'plan 3.md', 'plan 4.md']); assert.ok(!d.q('[data-next-made-more]')); assert.ok(d.w.document.activeElement === d.q('.nxm-made'), 'the focus stays with the list');
+    const last = d.qa('.nxm-made > li')[3]; assert.match(last.textContent, /This file is gone\./); assert.doesNotMatch(last.textContent, /0 B/); assert.equal(last.querySelector('[data-novie-made-save]').getAttribute('aria-disabled'), 'true');
+    assert.equal(JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]), kept, 'nothing of it is kept in the browser');
+  });
+  await withDom(server, {}, async (d) => {
+    const p = await hers(d, [page([file(1, { task: 't_9' })]), new Response('plan', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } })], { tasks: false });
+    assert.ok(!d.q('[data-next-made-task]'), 'no way to tasks where he has none'); await p.press('[data-novie-made-save]'); assert.deepEqual(p.saved, [['plan 1.md', 'plan']]);
+  });
+});
+
+test('all she made says only what is so: nothing yet, not all of it, not known, an older door, a place in the list that is gone', async () => {
+  const says = async (answers, look) => withDom(server, {}, async (d) => look(d, await hers(d, answers)));
+  await says([page([])], (d) => { assert.match(d.q('[data-next-made-nothing]').textContent, /hasn’t given you a file yet/); assert.ok(!d.q('[data-next-made-older]')); });
+  await says([page([], null, false)], (d) => { assert.ok(!d.q('[data-next-made-nothing]'), 'never "nothing" when some are not listed'); assert.equal(d.q('[data-next-made-older]').textContent, 'Older ones are in the talks where she gave them.'); });
+  await says([page([file(1), { made: 'a_2', name: 'x' }])], (d, p) => { assert.deepEqual(p.names(), ['plan 1.md']); assert.ok(d.q('[data-next-made-older]'), 'one that can’t be read is not hushed up'); });
+  await says([jsonRes({ code: 'away' }, 503), page([file(1)])], async (d, p) => { assert.match(d.q('[data-next-made-lost]').textContent, /Can’t tell right now/); assert.ok(!d.q('[data-next-made-nothing]')); await p.press('[data-next-made-again]'); assert.deepEqual(p.names(), ['plan 1.md']); });
+  await says([jsonRes({ code: 'bad_request' }, 400)], (d) => { assert.equal(d.q('[data-next-made-hers]').dataset.nextMadeHers, 'none'); assert.match(d.q('[data-next-made-hers]').textContent, /Her files are on her messages/); assert.doesNotMatch(d.w.document.body.textContent, /Not there yet/); });
+  await says([jsonRes({ code: 'locked' }, 423)], (d, p) => { assert.equal(p.locks.length, 1); assert.deepEqual(p.names(), []); });
+  await says([page([file(1)], 'a_1'), jsonRes({ code: 'lost' }, 503), jsonRes({ code: 'not_found' }, 409), page([file(5)])], async (d, p) => { await p.press('[data-next-made-more]'); assert.deepEqual(p.names(), ['plan 1.md']); assert.match(d.q('[role=alert]').textContent, /Can’t tell/); await p.press('[data-next-made-more]'); assert.deepEqual(p.names(), ['plan 5.md'], 'it begins again'); assert.ok(d.w.document.activeElement === d.q('.nxm-made'), 'and the focus with it'); });
+});
+
+test('all she made: back on the page what is new stands above what he has, and a look that fails takes nothing away', async () => {
+  await withDom(server, {}, async (d) => {
+    const p = await hers(d, [page([file(3), file(4)], 'a_4'), page([file(5)]), page([file(1), file(2), file(3)], 'a_3'), null, page([file(0)], 'a_0')]);
+    await p.press('[data-next-made-more]'); await p.back(); assert.deepEqual(p.names(), [1, 2, 3, 4, 5].map((n) => `plan ${n}.md`)); assert.ok(!d.q('[data-next-made-more]'), 'he has the end already');
+    await p.back(); assert.equal(p.names().length, 5); await p.back(); assert.deepEqual(p.names(), ['plan 0.md']); assert.ok(d.q('[data-next-made-more]'));
+  });
+  // One that couldn't be read is still missing after he was away.
+  await withDom(server, {}, async (d) => {
+    const p = await hers(d, [page([file(1), file(2)], 'a_2'), page([file(3), { made: 'a_4', name: 'x' }]), page([file(1), file(2)], 'a_2')]);
+    await p.press('[data-next-made-more]'); assert.ok(d.q('[data-next-made-older]')); await p.back(); assert.equal(p.names().length, 3); assert.ok(d.q('[data-next-made-older]'), 'it is still said');
+  });
 });

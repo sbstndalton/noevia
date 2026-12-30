@@ -76,7 +76,7 @@ async function one(browser, name, how, run) {
     ctx = await browser.newContext({ viewport: { width: how.w, height: how.h }, isMobile: !!how.phone, hasTouch: !!how.phone, colorScheme: how.light ? 'light' : 'dark', locale: how.locale, reducedMotion: 'reduce', deviceScaleFactor: 2 });
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
-    await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
+    await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
     if (how.letters) await ctx.addInitScript((n) => { const set = () => { document.documentElement.style.fontSize = `${n}%`; }; if (document.documentElement) set(); else document.addEventListener('DOMContentLoaded', set); }, how.letters);
     page = await ctx.newPage(); page.setDefaultTimeout(8000); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
     if (CHROME) {
