@@ -35,7 +35,7 @@ test.after(async () => { await server.close(); for (const [k, d] of Object.entri
 const STAGE = { x: 0, y: 54, w: 390, h: 194 };
 /** A line that stays, above; and a talk over the lower half of the picture, which can be scrolled. */
 const LINES = { at: 0, still: [[90, 20, 300, 38]], talk: Array.from({ length: 30 }, (_, i) => [16, 170 + i * 24, 16 + 120 + (i * 71) % 230, 188 + i * 24]) };
-const word = (x, y, near = 0) => [...LINES.still, ...LINES.talk.map(([l, t, r, b]) => [l, t - LINES.at, r, b - LINES.at])].some(([l, t, r, b]) => x >= l - near && x <= r + near && y >= t - near && y <= b + near) && (y >= 54 - near && y <= 500 + near || y < 40);
+const word = (x, y, near = 0) => { const at = ([l, t, r, b], up) => x >= l - near && x <= r + near && y >= t - up - near && y <= b - up + near; return LINES.still.some((b) => at(b, 0)) || (y >= 54 && y <= 500 && LINES.talk.some((b) => at(b, LINES.at))); };
 function start(more = {}, paint = PAINT) {
   made.raf = null; made.drawn = [];
   const e = new engine.NoeviaDots({ back: canvas(), ...more }); let now = 1000, h = 720, stage = STAGE;
@@ -120,9 +120,9 @@ test('her question brings one yellow dot of its own, and it goes out within a se
 test('counting is not enough: over twelve seconds in which nothing happens the dot travels, in small steps, and with reduced motion it doesn\'t', () => {
   for (const [reduced, scene] of [[false, 'rest'], [false, 'look'], [false, 'code'], [true, 'rest'], [true, 'look']]) {
     const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}`, at = () => [e.x[2400], e.y[2400]];
-    e.show(parts.PICTURES[scene]); e.asks('q'); run(3000); let way = 0, was = at(), step = 0;
+    LINES.at = -1000; e.show(parts.PICTURES[scene]); e.asks('q'); run(3000); let way = 0, was = at(), step = 0;
     for (let i = 0; i < 120; i++) { run(100); const now = at(), d = Math.hypot(now[0] - was[0], now[1] - was[1]); way += d; step = Math.max(step, d); was = now; }
-    assert.ok(reduced ? way < 1 : way > 8, `${what}: ${Math.round(way)} px`); assert.ok(step < 6, `${what}: ${step} px in a tenth of a second`);
+    assert.ok(reduced ? way < 1 : way > 8, `${what}: ${Math.round(way)} px`); assert.ok(step < 6, `${what}: ${step} px in a tenth of a second`); LINES.at = 0;
   }
 });
 test('while a question waits the sky turns: over five seconds its dot and the dust have other places to go to, the picture has not; without one, or with reduced motion, nothing has, and the loop stops', () => {

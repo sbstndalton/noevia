@@ -90,7 +90,7 @@ export class NoeviaDots {
     const first = !this.started || this.away;
     this.W = w; this.H = h; this.stage = stage; this.floor = floor;
     this.R = Math.min(stage.h * 0.4, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + stage.h * 0.42;
-    const d = this.dpr = Math.min(2, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
+    const d = this.dpr = Math.min(3, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
     this.started = true; this.away = false;
     this.aim();

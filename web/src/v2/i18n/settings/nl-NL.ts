@@ -61,7 +61,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.dots.body": "Stippen achter het gesprek met Novie laten zien wat ze doet.",
   "settings.dots.count": "Tel de stippen",
   "settings.dots.counted": "Minste {fewest}, meeste {most}, in {frames} beelden sinds deze pagina openging.",
-  "settings.dots.one": "En één gele stip voor haar vraag.",
+  "settings.dots.asks": "En één gele stip voor haar vraag.",
   "settings.dots.none": "Nog niets getekend. Bekijk eerst de pagina van Novie en kom dan terug.",
   "settings.type.soft": "Zachte ruimte",
   "settings.type.calm": "Rustig",

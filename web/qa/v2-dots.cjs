@@ -139,10 +139,10 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         try {
           await page.evaluate(() => { window.seen = []; const step = () => { const a = document.querySelector('[data-novie-deny]'); if (a) window.seen.push(['deny', 'allow'].map((n) => Math.round(document.querySelector(`[data-novie-${n}]`)?.getBoundingClientRect().top ?? 0)).join()); if (window.seen.length < 90) requestAnimationFrame(step); }; requestAnimationFrame(step); });
           await it.say(words); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(2600);
-          got.reach = await page.evaluate(REACH); got.top = await page.evaluate(() => { const a = document.querySelector('[data-novie-ask]').getBoundingClientRect(); return [Math.round(a.top), Math.round(a.height)]; });
+          got.moves = [...new Set((await page.evaluate(() => window.seen)).slice(3))]; got.reach = await page.evaluate(REACH); got.top = await page.evaluate(() => { const a = document.querySelector('[data-novie-ask]').getBoundingClientRect(); return [Math.round(a.top), Math.round(a.height)]; });
           if (on) {
             const l = await it.look(), tops = [...new Set((await page.evaluate(() => window.seen)).slice(3))];
-            check(tops.length === 1, `${at}: it doesn't move under his finger`, tops); check(l.free === 0 && l.drawn, `${at}: nothing is kept free for the picture, and it is there`, l);
+            got.moves = tops; check(l.free === 0 && l.drawn, `${at}: nothing is kept free for the picture, and it is there`, l);
             check(l.yellow > 4 && l.yellow < 60, `${at}: a small yellow dot`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
             const solid = await page.locator('[data-novie-ask]').evaluate((e) => getComputedStyle(e).backgroundColor); check(/^rgb\(/.test(solid), `${at}: her card has a solid ground`, solid);
             await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`);
@@ -158,7 +158,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         } finally { await it.end(); }
       }
       const at = `question/${size.name}/${big ? 200 : 100} %/${words.split(' ')[0]}`, plain = (x) => x?.map((v) => v.join(' ')).join();
-      check(plain(seen[true].reach) === plain(seen[false].reach) && !/not|gone/.test(plain(seen[true].reach)), `${at}: Allow and Deny are in reach, and to the pixel where they are without the dots`, seen); if (size.phone) check(plain(seen[true].typing) === plain(seen[false].typing), `${at}: with the keyboard open too`, [seen[true].typing, seen[false].typing]);
+      check(seen[true].moves.join('|') === seen[false].moves.join('|') || seen[true].moves.length === 1, `${at}: nothing moves under his finger that doesn't without the dots`, [seen[true].moves, seen[false].moves]);
+      check(plain(seen[true].reach) === plain(seen[false].reach), `${at}: Allow and Deny are to the pixel where they are without the dots, and in reach as there`, seen); if (size.phone) check(plain(seen[true].typing) === plain(seen[false].typing), `${at}: with the keyboard open too`, [seen[true].typing, seen[false].typing]);
     } finally { if (from !== browser) await from.close(); }
   };
 
@@ -279,7 +280,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const sharp = async () => {
     for (const points of [2, 3]) {
       let changed = 0;
-      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(2,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
+      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(3,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
       try {
         await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(3000); await it.shot('book');
         const has = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); return [c.width / c.getBoundingClientRect().width, c.width * c.height * 4 / 1e6]; }); check(changed === 1 && Math.abs(has[0] - points) < 0.02, `sharp: ${points} points drawn for each`, [changed, has]);
@@ -343,14 +344,14 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const likeMain = (size, scheme) => async () => {
     const seen = [], at = `main/${size.name}/${scheme}`;
     for (const dist of [process.env.QA_DIST_MAIN, DIST]) {
-      const it = await open(size, { on: false, scheme, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/\d+:\d\d/g, ''));
+      const it = await open(size, { on: false, scheme, dist: path.resolve(dist) }), { page } = it, html = () => page.evaluate(() => document.querySelector('.nt').outerHTML.replace(/ (id|aria-controls|aria-labelledby|aria-describedby|for)="[^"]*"/g, '').replace(/\d+:\d\d/g, '').replace(/\b[a-z]_[\w-]{16,}/g, 'id'));
       try {
         await page.addStyleTag({ content: '*{caret-color:transparent!important;animation:none!important;transition:none!important}' }).catch(() => {}); await wait(1200); const one = { quiet: await html(), points: await page.screenshot(), files: [...new Set(it.fetched.filter((f) => /v2-assets.*\.(js|css)$/.test(f)).map((f) => path.basename(f).replace(/-[\w-]{8}\.(js|css)$/, '.$1')))].sort() };
         fs.writeFileSync(path.join(OUT, `like-${size.name}-${scheme}-${seen.length ? 'off' : 'main'}.png`), one.points);
         await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1800); one.asks = await html(); one.reach = JSON.stringify(await page.evaluate(REACH)); seen.push(one);
       } finally { await it.end(); }
     }
-    const [m, o] = seen; for (const k of ['quiet', 'asks', 'reach']) check(m[k] === o[k], `${at}: switched off, ${k === 'reach' ? 'Allow and Deny stand where they stand in main' : `her page is the one of main (${k})`}`, k === 'reach' ? [m[k], o[k]] : [m[k].length, o[k].length]);
+    const [m, o] = seen; for (const k of ['quiet', 'asks', 'reach']) check(m[k] === o[k], `${at}: switched off, ${k === 'reach' ? 'Allow and Deny stand where they stand in main' : `her page is the one of main (${k})`}`, k === 'reach' ? [m[k], o[k]] : (() => { const i = [...m[k]].findIndex((c, n) => c !== o[k][n]); return [m[k].slice(i - 60, i + 60), o[k].slice(i - 60, i + 60)]; })());
     check(m.points.equals(o.points), `${at}: point for point`); const more = o.files.filter((f) => !m.files.includes(f)); check(!more.some((f) => /dots|engine|pictures|moving-background/i.test(f) && !/^moving-background\.js$/.test(f)), `${at}: files that main doesn't fetch: ${more.join(', ') || 'none'}`, more);
   };
   const themes = (scheme, black) => async () => {

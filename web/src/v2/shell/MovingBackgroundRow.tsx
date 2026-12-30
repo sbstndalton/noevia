@@ -24,7 +24,7 @@ export function MovingBackgroundRow() {
         <Switch data-testid="settings-moving-background" aria-label={t('settings.dots.title')} aria-describedby={`${id}-body`} checked={on} onCheckedChange={setMovingBackground} />
       </label>
       {on && <button type="button" data-count-dots="" className="ap-text" aria-expanded={counts} onClick={() => setCounts(!counts)}>{t('settings.dots.count')}</button>}
-      {on && counts && <p data-dots-counted="" className="text-sm text-fg-muted wrap-anywhere">{frames ? t('settings.dots.counted', { fewest: n(min), most: n(max), frames: n(frames) }) + (extra ? ` ${t('settings.dots.one')}` : '') : t('settings.dots.none')}</p>}
+      {on && counts && <p data-dots-counted="" className="text-sm text-fg-muted wrap-anywhere">{frames ? t('settings.dots.counted', { fewest: n(min), most: n(max), frames: n(frames) }) + (extra ? ` ${t('settings.dots.asks')}` : '') : t('settings.dots.none')}</p>}
     </div>
   );
 }
