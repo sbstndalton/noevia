@@ -136,7 +136,7 @@ test('F: a command in a task is asked on the page of that task, with the card an
 
 test('F: the line above every page leads to where she asks, and is not there on that very page', async () => {
   await withDom(server, {}, async (d) => {
-    const { WaitingLine } = await d.ssr('/src/v2/components/WaitingLine.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), at = async (hash, asksIn) => { d.w.location.hash = hash; tellHer({ at: 'open', mood: 'awake', working: false, running: true, asleepOver: false, wrote: false, stop: null, asksUntil: Date.now() + 60_000, asksIn }); await d.mount(d.React.createElement(WaitingLine, { only: 'hers' })); await settle(d); return d.q('[data-waiting-line=hers]')?.getAttribute('href') ?? null; };
+    const { WaitingLine } = await d.ssr('/src/v2/components/WaitingLine.tsx'), { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), at = async (hash, asksIn) => { d.w.location.hash = hash; tellHer({ at: 'open', mood: 'awake', working: false, running: true, asleepOver: false, wrote: false, stop: null, asksUntil: Date.now() + 60_000, asksIn }); await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(WaitingLine, { only: 'hers' }))); await settle(d); return d.q('[data-waiting-line=hers]')?.getAttribute('href') ?? null; };
     assert.equal(await at('#/chat', null), '#/agents'); assert.equal(await at('#/agents', null), null); assert.equal(await at('#/chat', 'a1'), '#/agents/our-tasks/a1'); assert.equal(await at('#/agents', 'a1'), '#/agents/our-tasks/a1', 'her open talk doesn\'t show it'); assert.equal(await at('#/agents/our-tasks', 'a1'), '#/agents/our-tasks/a1'); assert.equal(await at('#/agents/our-tasks/b2', 'a1'), '#/agents/our-tasks/a1'); assert.equal(await at('#/agents/our-tasks/a1', 'a1'), null); tellHer(null);
   });
 });
@@ -250,8 +250,8 @@ test('after a reload: arrived, not arrived, or nobody can say; "not arrived" onl
     const m = madeUp(), other = JSON.stringify([{ write: crypto.randomUUID(), act: 'add', at: Date.now() }]); d.w.localStorage.setItem('noevia.v2.novieTasks.u1:other', other); const tab = await show(d, m, 'NovieTasks'); await settle(d);
     assert.equal(d.qa('[data-task-left]').length, there, JSON.stringify(open)); assert.equal(d.w.localStorage.getItem('noevia.v2.novieTasks.u1:other'), there ? null : other, 'taken over, or left alone'); tab.close();
   }));
-  // Two pages that open at the same moment after the app was shut: one of them says it.
-  await withDom(server, {}, (d) => withLocks(d, [], async () => {
+  // Two pages that open at the same moment after the app was shut: one of them says it. Each has its own lock by then (`thisTab`).
+  await withDom(server, {}, (d) => withLocks(d, ['a1', 'b1'], async () => {
     const m = madeUp(), n = madeUp(); m.deps.tab = () => 'a1'; n.deps.tab = () => 'b1'; d.w.localStorage.setItem('noevia.v2.novieTasks.u1:gone', JSON.stringify([{ write: crypto.randomUUID(), act: 'add', at: Date.now() }]));
     const [a, b] = await Promise.all([hersTab(d, m), hersTab(d, n)]); await tick(60); assert.equal(a.tasks.snapshot().left.length + b.tasks.snapshot().left.length, 1); a.close(); b.close();
   }));
