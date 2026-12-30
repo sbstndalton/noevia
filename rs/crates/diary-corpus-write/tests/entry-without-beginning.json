@@ -282,6 +282,30 @@
    "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
    "text": "**Me:** <!--xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb--> the words of the entry above\nwhat is left of the entry\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
    "found": false
+  },
+  {
+   "name": "the entry above never had a mark, and both have a note",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the same with the old label",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Claude:** its note\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "one note of several paragraphs",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n\nand more\n\n**Assistant:** a note\n\nsecond paragraph\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "labels inside saved words are escaped",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n\\*\\*Assistant:** so it said\n\n**Assistant:** a note\n\\*\\*Claude:** x\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
   }
  ]
 }

@@ -356,12 +356,20 @@ fn exchange_bounds<'a>(text: &'a str, xid: &str) -> Option<(Vec<&'a str>, usize,
     }
     let lines: Vec<&str> = text.split('\n').collect();
     let marker_idx = lines.iter().position(|line| line.contains(&marker))?;
+    let mut noted = false;
     for index in (0..marker_idx).rev() {
         let line = lines.get(index)?;
         // The exchange above ends at its mark, also when that stands on the line of its opener.
         if any_marker(line) {
             return None;
         }
+        // One exchange has one note. Two labels are two exchanges, the upper one without a mark
+        // (labels inside saved words are escaped).
+        let label = line.starts_with("**Assistant:**") || line.starts_with("**Claude:**");
+        if label && noted {
+            return None;
+        }
+        noted |= label;
         if line.starts_with("**Me:**") {
             return Some((lines, index, marker_idx));
         }
