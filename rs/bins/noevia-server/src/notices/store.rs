@@ -9,6 +9,7 @@
 //!   subscriptions are listed, checked, or sent (`JOIN sessions JOIN users`).
 //! - Stores NO notice history.
 
+use super::{Kind, ALARMS};
 use rand_core::{OsRng, RngCore};
 use server_auth::identity::IDLE_MS;
 use server_store::rusqlite::{
@@ -43,6 +44,12 @@ CREATE TABLE IF NOT EXISTS notice_counts(
   user_id TEXT PRIMARY KEY,
   counts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notice_owed(
+  device_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY(device_id, kind)
+);
 CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions(user_id);
 CREATE INDEX IF NOT EXISTS push_subscriptions_session_idx ON push_subscriptions(session_hash);
 ";
@@ -59,6 +66,14 @@ pub struct Device {
     pub kinds: Vec<String>,
     pub created_at: i64,
     pub state: DeviceState,
+}
+
+/// An alarm that a device hasn't got yet. `count` is the number it was told for: another one is another alarm.
+#[derive(Debug, Clone)]
+pub struct Owed {
+    pub device: Device,
+    pub kind: Kind,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +164,16 @@ impl Store {
         if !Self::has_table(&conn)? {
             return Ok(Vec::new());
         }
-        let _ = Self::sweep_dead(&conn, now_ms, &self.vapid_fp)?;
+        self.live(&conn, user_id, now_ms)
+    }
+
+    fn live(
+        &self,
+        conn: &Connection,
+        user_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<Device>, StoreErr> {
+        let _ = Self::sweep_dead(conn, now_ms, &self.vapid_fp)?;
         let mut stmt = conn.prepare(
             "SELECT p.id, p.user_id, p.session_hash, p.endpoint, p.p256dh, p.auth, p.name, p.kinds, p.created_at, p.state, p.failing_since
              FROM push_subscriptions p
@@ -348,12 +372,15 @@ impl Store {
             .any(|d| !d.kinds.is_empty()))
     }
 
-    /// Keep the bare counts her door said last, and give back the ones before. `None`: nothing was kept.
-    pub fn swap_counts(
+    /// Keeps the bare counts her door says, and in the same step what is owed to every device that wants it: neither is there without the
+    /// other. A count that is left out says nothing; any other one above 0 is an alarm, also a lower one, because then her door counts anew.
+    /// The very first answer only sets them. Whether anything is owed now.
+    pub fn count(
         &self,
         user_id: &str,
-        counts: [u32; 3],
-    ) -> Result<Option<[u32; 3]>, StoreErr> {
+        counts: [Option<u32>; 3],
+        now_ms: i64,
+    ) -> Result<bool, StoreErr> {
         let mut conn = self.open()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before: Option<String> = tx
@@ -364,16 +391,85 @@ impl Store {
             )
             .optional()?;
         let before = before.and_then(|t| serde_json::from_str::<[u32; 3]>(&t).ok());
-        if before != Some(counts) {
-            let text = serde_json::to_string(&counts).map_err(|_| StoreErr::Unavailable)?;
+        let was = before.unwrap_or_default();
+        let mut now = was;
+        for (now, said) in now.iter_mut().zip(counts) {
+            *now = said.unwrap_or(*now);
+        }
+        let mut owes = false;
+        if before != Some(now) {
+            let text = serde_json::to_string(&now).map_err(|_| StoreErr::Unavailable)?;
             tx.execute(
                 "INSERT INTO notice_counts (user_id, counts) VALUES (?1, ?2)
                  ON CONFLICT(user_id) DO UPDATE SET counts = excluded.counts",
                 params![user_id, text],
             )?;
         }
+        if before.is_some() {
+            let devices = self.live(&tx, user_id, now_ms)?;
+            for ((kind, was), now) in ALARMS.into_iter().zip(was).zip(now) {
+                if now == was || now == 0 {
+                    continue;
+                }
+                for d in &devices {
+                    if d.kinds.iter().any(|k| k == kind.as_str()) {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO notice_owed (device_id, kind, count) VALUES (?1, ?2, ?3)",
+                            params![&d.id, kind.as_str(), now],
+                        )?;
+                        owes = true;
+                    }
+                }
+            }
+        }
         tx.commit()?;
-        Ok(before)
+        Ok(owes)
+    }
+
+    /// Everything that is owed to a device that is still there; the rest is forgotten with its device.
+    pub fn owed(&self, now_ms: i64) -> Result<Vec<Owed>, StoreErr> {
+        let conn = self.open()?;
+        if !Self::has_table(&conn)? {
+            return Ok(Vec::new());
+        }
+        let _ = Self::sweep_dead(&conn, now_ms, &self.vapid_fp)?;
+        conn.execute(
+            "DELETE FROM notice_owed WHERE device_id NOT IN (SELECT id FROM push_subscriptions)",
+            [],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT p.id, p.user_id, p.session_hash, p.endpoint, p.p256dh, p.auth, p.name, p.kinds, p.created_at, p.state, p.failing_since, o.kind, o.count
+             FROM notice_owed o JOIN push_subscriptions p ON p.id = o.device_id
+             ORDER BY p.created_at ASC, p.id ASC, o.kind ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                row_to_device(r)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, u32>(12)?,
+            ))
+        })?;
+        let mut all = Vec::new();
+        for row in rows {
+            let (device, kind, count) = row?;
+            if let Some(kind) = Kind::from_subscribable(&kind) {
+                all.push(Owed {
+                    device,
+                    kind,
+                    count,
+                });
+            }
+        }
+        Ok(all)
+    }
+
+    /// The device has got it. A newer one of the same kind stays owed.
+    pub fn settle(&self, device_id: &str, kind: &str, count: u32) -> Result<(), StoreErr> {
+        self.open()?.execute(
+            "DELETE FROM notice_owed WHERE device_id = ?1 AND kind = ?2 AND count = ?3",
+            params![device_id, kind, count],
+        )?;
+        Ok(())
     }
 
     /// Nobody is told any more: what happens until somebody is again isn't news then.

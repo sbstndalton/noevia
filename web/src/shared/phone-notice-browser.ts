@@ -160,6 +160,9 @@ export function endOwnPhoneNotice(): Promise<boolean> { return endIf((owner) => 
 /** The server said that nobody is signed in: whatever is here goes. */
 export function endPhoneNoticeOfNobody(): Promise<boolean> { setAccount(''); return endIf(() => true); }
 
+/** This server has no notices (any more): what is marked here goes, and without a mark nothing is asked. */
+export function endPhoneNoticeSwitchedOff(): void { if (readMark() !== null) void endPhoneNotice(); }
+
 /** A start of the page: what could not be ended the last time is tried again, before anybody is known. */
 export function retryPhoneNoticeEnd(): void { if (noticeMustEnd()) void endPhoneNotice(); }
 

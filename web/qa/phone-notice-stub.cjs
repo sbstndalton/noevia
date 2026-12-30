@@ -11,7 +11,7 @@ const ALLOWED_HOSTS = new Set(['web.push.apple.com', 'fcm.googleapis.com']);
 /** What the server offers (notices.rs, SUBSCRIBABLE). */
 const KINDS = ['novie-wrote', 'new-device', 'password-changed', 'wrong-tries'];
 module.exports = (initialMode) => {
-  if (!initialMode) return { serve: () => false };
+  if (!initialMode) return { serve: () => false, flag: () => ({}) };
 
   let mode = initialMode === '1' ? 'ok' : initialMode;
   let key = DEFAULT_KEY;
@@ -83,6 +83,8 @@ module.exports = (initialMode) => {
   };
 
   return {
+    /** What `GET /api/features` says: nothing of it on a server that has no notices. */
+    flag: () => (mode === 'off' ? {} : { notices: true }),
     serve(req, res, p, b) {
       if (p === '/api/qa-notices') {
         if (req.method === 'POST') {
@@ -100,7 +102,7 @@ module.exports = (initialMode) => {
       if (p === '/api/notices' && req.method === 'GET') {
         if (mode === 'error') { sendJson(res, 500, { error: 'Unavailable' }); return true; }
         const kinds = mode === 'nokind' ? [] : [...KINDS];
-        sendJson(res, 200, { key, kinds, devices });
+        sendJson(res, 200, { key, kinds, devices, ...(mode === 'held' ? { held: true } : {}) });
         return true;
       }
       if (p === '/api/notices/devices' && req.method === 'POST') {

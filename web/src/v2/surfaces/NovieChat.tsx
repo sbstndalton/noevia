@@ -95,7 +95,9 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const away = tab.awayUntil();
   const awayAt = away ? awayTime(away, tab.clock()) : '';
   const occluded = useSurfaceOccluded();
-  useNovieHerePing(at === 'open' && !occluded);
+  // Without notices on this server nothing is asked about them.
+  const notices = useFeature('notices').on;
+  useNovieHerePing(notices && at === 'open' && !occluded);
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' ? t('novie.away')

@@ -26,8 +26,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
-use store::{Device, DeviceState, Store, StoreErr};
-use tokio::sync::{mpsc, Notify};
+use store::{Device, DeviceState, Owed, Store, StoreErr};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 /// `1` turns notices on; unset, empty or `0` is off.
 pub const ENABLE_ENV: &str = "NOEVIA_FEATURE_NOTICES";
@@ -48,6 +48,11 @@ pub const FLAG: &str = "notices";
 pub const QUIET_AFTER_HERE_MS: i64 = 60_000;
 /// Cooldown after a notice is sent when he has not looked at her page since (ms).
 pub const COOLDOWN_MS: i64 = 10 * 60_000;
+/// The first pause before an alarm that didn't arrive is tried again, in steps of the pause between two tries of one sending; it doubles.
+const OWED_FIRST: u32 = 30;
+const OWED_MOST: u32 = 30 * 64;
+/// How long a page waits to hear whether notices leave this server at all.
+const ASKED: Duration = Duration::from_secs(5);
 /// Bounded in-memory queue for `notices::tell`.
 pub const QUEUE_CAPACITY: usize = 64;
 /// Maximum HTTP attempts per device per notice (initial try + 1 retry).
@@ -230,6 +235,16 @@ struct Presence {
     device_backoff: HashMap<String, (u32, i64)>,
 }
 
+/// What a page asks of the one that sends. It is done there and nowhere else, so a test goes exactly the way every other notice goes.
+enum Errand {
+    Test(Device),
+    /// Whether notices can leave at all.
+    Sends(oneshot::Sender<bool>),
+}
+
+/// When what is owed is tried again: how often it has failed, and not before.
+type Pauses = HashMap<(String, Kind, u32), (u32, Instant)>;
+
 /// Outcome of attempting to deliver a notice to one device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendOutcome {
@@ -238,6 +253,18 @@ pub enum SendOutcome {
     BadEndpoint,
     Tainted,
     Failed,
+}
+
+impl SendOutcome {
+    fn word(self) -> &'static str {
+        match self {
+            SendOutcome::Ok => "ok",
+            SendOutcome::Gone => "gone",
+            SendOutcome::BadEndpoint => "bad_endpoint",
+            SendOutcome::Tainted => "tainted",
+            SendOutcome::Failed => "failing",
+        }
+    }
 }
 
 /// Timing knobs for the door listener (shortened in tests).
@@ -272,10 +299,16 @@ pub struct Service {
     presence: Mutex<Presence>,
     queue_tx: mpsc::Sender<Job>,
     queue_rx: Mutex<Option<mpsc::Receiver<Job>>>,
+    errands_tx: mpsc::Sender<Errand>,
+    errands_rx: Mutex<Option<mpsc::Receiver<Errand>>>,
+    /// Something is owed to a device.
+    owed: Notify,
     wake_door: Arc<Notify>,
     retry_delay: Duration,
     #[cfg(test)]
     test_logs: Mutex<Vec<String>>,
+    #[cfg(test)]
+    test_held: std::sync::atomic::AtomicBool,
 }
 
 static GLOBAL_SERVICE: OnceLock<RwLock<Option<Weak<Service>>>> = OnceLock::new();
@@ -321,6 +354,7 @@ impl Service {
         let store = Store::new(data_dir, settings.key.fingerprint().to_owned());
         store.ensure()?;
         let (queue_tx, queue_rx) = mpsc::channel(QUEUE_CAPACITY);
+        let (errands_tx, errands_rx) = mpsc::channel(QUEUE_CAPACITY);
         let svc = Arc::new(Service {
             settings,
             store,
@@ -328,24 +362,128 @@ impl Service {
             presence: Mutex::new(Presence::default()),
             queue_tx,
             queue_rx: Mutex::new(Some(queue_rx)),
+            errands_tx,
+            errands_rx: Mutex::new(Some(errands_rx)),
+            owed: Notify::new(),
             wake_door: Arc::new(Notify::new()),
             retry_delay,
             #[cfg(test)]
             test_logs: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            test_held: std::sync::atomic::AtomicBool::new(false),
         });
         Ok(svc)
     }
 
-    /// Start the background send worker (and register [`tell`]). Call once from `App::new`.
+    /// Start what sends in the background (and register [`tell`]). Call once from `App::new`.
     pub fn start(self: &Arc<Self>) {
         register_global(self);
         let rx = self.queue_rx.lock().ok().and_then(|mut s| s.take());
         if let Some(rx) = rx {
-            let svc = Arc::clone(self);
+            crate::egress::spawn_in_context(Arc::clone(self).run_worker(rx));
+        }
+        let rx = self.errands_rx.lock().ok().and_then(|mut s| s.take());
+        if let Some(rx) = rx {
+            crate::egress::spawn_in_context(Arc::clone(self).run_errands(rx));
+            crate::egress::spawn_in_context(Arc::clone(self).run_owed());
+        }
+    }
+
+    /// Whether notices leave this server, as the ones that send see it. No answer is a no.
+    pub async fn sends(&self) -> bool {
+        let (tell, told) = oneshot::channel();
+        if self.errands_tx.try_send(Errand::Sends(tell)).is_err() {
+            return false;
+        }
+        matches!(tokio::time::timeout(ASKED, told).await, Ok(Ok(true)))
+    }
+
+    #[cfg(not(test))]
+    async fn held(&self) -> bool {
+        crate::egress::is_current_context_tainted_async().await
+    }
+    /// The other tests in this process must not decide it.
+    #[cfg(test)]
+    async fn held(&self) -> bool {
+        self.test_held.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn run_errands(self: Arc<Self>, mut rx: mpsc::Receiver<Errand>) {
+        while let Some(errand) = rx.recv().await {
+            let svc = Arc::clone(&self);
+            // One slow device keeps nobody waiting.
             crate::egress::spawn_in_context(async move {
-                svc.run_worker(rx).await;
+                match errand {
+                    Errand::Sends(tell) => {
+                        let _ = tell.send(!svc.held().await);
+                    }
+                    Errand::Test(device) => {
+                        let now = identity::now_ms();
+                        let outcome = svc.send_to_device(&device, Kind::Test, now).await;
+                        if matches!(outcome, SendOutcome::Ok | SendOutcome::Gone) {
+                            svc.clear_device_backoff(&device.id);
+                        }
+                        svc.emit_log(Kind::Test, outcome.word(), 1);
+                    }
+                }
             });
         }
+    }
+
+    /// Alarms are owed to each device until its push service has taken them (store.rs, `notice_owed`): over a network that is gone, a
+    /// restart, and whatever else holds a notice up. Tried again with a growing pause.
+    async fn run_owed(self: Arc<Self>) {
+        let mut pauses = Pauses::new();
+        loop {
+            let wait = self.pay_owed(&mut pauses).await;
+            tokio::select! {
+                _ = self.owed.notified() => {}
+                _ = tokio::time::sleep(wait) => {}
+            }
+        }
+    }
+
+    /// Sends once whatever is owed and due, to all devices beside each other. How long until something is due again.
+    async fn pay_owed(&self, pauses: &mut Pauses) -> Duration {
+        let now_ms = identity::now_ms();
+        let Ok(all) = self.store_op(move |s| s.owed(now_ms)).await else {
+            return self.retry_delay * OWED_FIRST;
+        };
+        let key = |o: &Owed| (o.device.id.clone(), o.kind, o.count);
+        let there: std::collections::HashSet<_> = all.iter().map(key).collect();
+        pauses.retain(|k, _| there.contains(k));
+        let at = Instant::now();
+        let due: Vec<Owed> = all
+            .into_iter()
+            .filter(|o| pauses.get(&key(o)).is_none_or(|(_, until)| *until <= at))
+            .collect();
+        let sending = due.iter().map(|o| async move {
+            let outcome = self.send_to_device(&o.device, o.kind, now_ms).await;
+            if outcome == SendOutcome::Ok {
+                let (id, kind, count) = key(o);
+                // Not crossed off: it comes once more rather than never.
+                let _ = self
+                    .store_op(move |s| s.settle(&id, kind.as_str(), count))
+                    .await;
+                self.clear_device_backoff(&o.device.id);
+            }
+            outcome
+        });
+        let sending: Vec<_> = sending.collect();
+        let sent = futures_util::future::join_all(sending).await;
+        for (o, outcome) in due.iter().zip(sent) {
+            self.emit_log(o.kind, outcome.word(), 1);
+            let tries = pauses.get(&key(o)).map_or(0, |(n, _)| *n);
+            let pause = OWED_FIRST
+                .saturating_mul(1 << tries.min(10))
+                .min(OWED_MOST);
+            let until = Instant::now() + self.retry_delay * pause;
+            pauses.insert(key(o), (tries + 1, until));
+        }
+        let next = pauses.values().map(|(_, until)| *until).min();
+        next.map_or(DOOR_IDLE_RECHECK * 60, |at| {
+            at.saturating_duration_since(Instant::now())
+        })
     }
 
     /// Start the door `news` listener (only when `novie_tab` is configured).
@@ -424,9 +562,6 @@ impl Service {
         kind: Kind,
         now_ms: i64,
     ) -> (Option<&'static str>, Option<i64>) {
-        if kind.is_alarm() {
-            return (None, None);
-        }
         let Ok(p) = self.presence.lock() else {
             return (None, None);
         };
@@ -456,7 +591,7 @@ impl Service {
         now_ms: i64,
         here_before: Option<i64>,
     ) {
-        if kind == Kind::Test || kind.is_alarm() {
+        if kind == Kind::Test {
             return;
         }
         if let Ok(mut p) = self.presence.lock() {
@@ -529,16 +664,22 @@ impl Service {
         if devices.is_empty() {
             return;
         }
-        let (mut ok, mut gone, mut failing, mut bad_ep, mut tainted, mut backed_off) =
-            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-        let mut attempted = 0usize;
-        for device in &devices {
-            if job.kind == Kind::NovieWrote && self.device_in_backoff(&device.id, now_ms) {
-                backed_off += 1;
-                continue;
-            }
-            attempted += 1;
-            match self.send_to_device(device, job.kind, now_ms).await {
+        let all = devices.len();
+        let due: Vec<Device> = devices
+            .into_iter()
+            .filter(|d| !self.device_in_backoff(&d.id, now_ms))
+            .collect();
+        let (attempted, backed_off) = (due.len(), all - due.len());
+        // Beside each other: one slow device doesn't hold the others up.
+        let sending: Vec<_> = due
+            .iter()
+            .map(|d| self.send_to_device(d, job.kind, now_ms))
+            .collect();
+        let sent = futures_util::future::join_all(sending).await;
+        let (mut ok, mut gone, mut failing, mut bad_ep, mut tainted) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
+        for (device, outcome) in due.iter().zip(sent) {
+            match outcome {
                 SendOutcome::Ok => {
                     self.clear_device_backoff(&device.id);
                     ok += 1;
@@ -552,7 +693,7 @@ impl Service {
                     bad_ep += 1;
                 }
                 SendOutcome::Tainted => {
-                    // Own Diary taint refusal: never mark device failing or advance backoff.
+                    // Not the device's fault: never mark it failing or advance its backoff.
                     tainted += 1;
                 }
                 SendOutcome::Failed => {
@@ -700,9 +841,9 @@ enum DoorMark {
 /// One sequential `news` listener against her door.
 ///
 /// - Idle (zero lines open) whenever no live device wants a notice.
-/// - A count of [`ALARMS`] that has risen tells him once. The counts of the last answer are kept in the store, so what happened while
-///   this server was down is told too; with no device they are forgotten, and the next answer only sets them. A count that has
-///   fallen means that her door counts anew.
+/// - A count of [`ALARMS`] that is another one than before is owed to every device as an alarm ([`Store::count`]), in the same step in
+///   which it is kept. So what happened while this server was down is told too; with no device the counts are forgotten, and the next
+///   answer only sets them. One that the door leaves out says nothing.
 /// - First answer after start/resume only records `Unasked -> NoneYet | At(mark)`, never sends.
 /// - `NoneYet -> At(mark)` and `At(prev) -> At(next)` (where `prev != next`) notify him.
 /// - While `NoneYet`, the door answers immediately (no `after`), so sleep `timing.none_recheck`
@@ -717,7 +858,11 @@ pub async fn run_door_listener<F, Fut>(
     F: FnMut(Option<crate::novie_tab::door::Id>) -> Fut,
     Fut: Future<
         Output = Result<
-            (Option<crate::novie_tab::door::Id>, Option<i64>, [u32; 3]),
+            (
+                Option<crate::novie_tab::door::Id>,
+                Option<i64>,
+                [Option<u32>; 3],
+            ),
             crate::novie_tab::door::Refusal,
         >,
     >,
@@ -737,8 +882,12 @@ pub async fn run_door_listener<F, Fut>(
                 }
                 Ok(wanted)
             })
-            .await
-            .unwrap_or(false);
+            .await;
+        // Nobody can say: what is known stays, and it is asked again.
+        let Ok(wanted) = wanted else {
+            tokio::time::sleep(timing.backoff_initial).await;
+            continue;
+        };
         if !wanted {
             state = DoorMark::Unasked;
             backoff_step = 0;
@@ -804,16 +953,11 @@ pub async fn run_door_listener<F, Fut>(
                     }
                 }
                 let acc = account.clone();
-                let before = svc
-                    .store_op(move |s| s.swap_counts(&acc, counts))
-                    .await
-                    .unwrap_or(None);
-                if let Some(before) = before {
-                    for ((kind, was), is) in ALARMS.into_iter().zip(before).zip(counts) {
-                        if is > was {
-                            svc.tell_now(&account, kind, identity::now_ms());
-                        }
-                    }
+                let now = identity::now_ms();
+                // Not kept: the next answer says the same once more.
+                let owes = svc.store_op(move |s| s.count(&acc, counts, now)).await;
+                if owes == Ok(true) {
+                    svc.owed.notify_one();
                 }
                 let min_gap = if matches!(state, DoorMark::NoneYet) {
                     timing.none_recheck
@@ -1028,15 +1172,18 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
                     obj
                 })
                 .collect();
-            reply::json(
-                StatusCode::OK,
-                &json!({
-                    "key": svc.settings.key.public_key_b64(),
-                    "kinds": offered,
-                    "devices": list,
-                }),
-                true,
-            )
+            let mut said = json!({
+                "key": svc.settings.key.public_key_b64(),
+                "kinds": offered,
+                "devices": list,
+            });
+            // Then the page doesn't say that notices are on.
+            if !offered.is_empty() && !svc.sends().await {
+                if let Some(said) = said.as_object_mut() {
+                    said.insert("held".into(), Value::Bool(true));
+                }
+            }
+            reply::json(StatusCode::OK, &said, true)
         }
         ("POST", "/devices") => {
             let input: RegisterBody = match read_json(body).await {
@@ -1148,6 +1295,9 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             if !is_valid_device_id(id) {
                 return reply::error(StatusCode::NOT_FOUND, "not_found", true);
             }
+            if !svc.sends().await {
+                return reply::error(StatusCode::SERVICE_UNAVAILABLE, "held", true);
+            }
             let uid = user_id.clone();
             let id_owned = id.to_owned();
             match svc
@@ -1155,24 +1305,9 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
                 .await
             {
                 Ok(device) => {
-                    let svc_bg = Arc::clone(&svc);
-                    crate::egress::spawn_in_context(async move {
-                        let outcome = svc_bg.send_to_device(&device, Kind::Test, now_ms).await;
-                        let code = match outcome {
-                            SendOutcome::Ok => {
-                                svc_bg.clear_device_backoff(&device.id);
-                                "ok"
-                            }
-                            SendOutcome::Gone => {
-                                svc_bg.clear_device_backoff(&device.id);
-                                "gone"
-                            }
-                            SendOutcome::BadEndpoint => "bad_endpoint",
-                            SendOutcome::Tainted => "tainted",
-                            SendOutcome::Failed => "failing",
-                        };
-                        svc_bg.emit_log(Kind::Test, code, 1);
-                    });
+                    if svc.errands_tx.try_send(Errand::Test(device)).is_err() {
+                        return reply::error(StatusCode::SERVICE_UNAVAILABLE, "held", true);
+                    }
                     empty(StatusCode::ACCEPTED)
                 }
                 Err(StoreErr::NotFound) => reply::error(StatusCode::NOT_FOUND, "not_found", true),

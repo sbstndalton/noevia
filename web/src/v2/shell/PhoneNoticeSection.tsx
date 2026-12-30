@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { endPhoneNoticeSwitchedOff } from '../../shared/phone-notice-browser';
 import {
   NOTICE_KIND_NOVIE_WROTE,
   isOurWorkerMessage,
@@ -7,6 +8,7 @@ import {
 } from '../../shared/phone-notice';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
+import { useFeature } from '../data/features';
 import { useT } from '../i18n';
 import { formatDateTime, formatDay } from '../i18n/format';
 import '../i18n/settings';
@@ -28,22 +30,30 @@ function formatAdded(value: string, locale: string): string {
 const subscribe = (fn: () => void) => phoneNoticeController.subscribe(fn);
 const getSnapshot = () => phoneNoticeController.getSnapshot();
 
+/** Whether this server has notices, by its own features. Without that nothing is asked; only what an earlier time has left in this browser goes. */
+function useNotices(): boolean {
+  const { on, known, failed } = useFeature('notices');
+  useEffect(() => { if (known && !on && !failed) endPhoneNoticeSwitchedOff(); }, [known, on, failed]);
+  return on;
+}
+
 /** True only when the server offers `novie-wrote` for this account (drives Settings search words). */
 export function usePhoneNoticeOffered(): boolean {
-  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const on = useNotices(), snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(() => {
-    if (snap.view.kind === 'loading') void phoneNoticeController.look();
-  }, [snap.view.kind]);
-  return snap.offered;
+    if (on && snap.view.kind === 'loading') void phoneNoticeController.look();
+  }, [on, snap.view.kind]);
+  return on && snap.offered;
 }
 
 /** Phone notice switch ("Novie wrote") and registered devices under Settings > General > Notifications.
  *  Thin view over `phoneNoticeController`: renders nothing when off or missing `novie-wrote`. */
 export function PhoneNoticeSection() {
   const t = useT();
-  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const on = useNotices(), snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   useEffect(() => {
+    if (!on) return undefined;
     void phoneNoticeController.look();
     const onVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -77,13 +87,13 @@ export function PhoneNoticeSection() {
       if (sw && typeof sw.removeEventListener === 'function') sw.removeEventListener('message', onMessage);
       if (permStatus && typeof permStatus.removeEventListener === 'function') permStatus.removeEventListener('change', onPermChange);
     };
-  }, []);
+  }, [on]);
 
   const { view, data, busyDeviceId, testing, feedback } = snap;
-  if (view.kind === 'loading' || view.kind === 'hidden') return null;
+  if (!on || view.kind === 'loading' || view.kind === 'hidden') return null;
 
   const isSwitching = view.kind === 'switching';
-  const checked = view.kind === 'on' || view.kind === 'failing' || (view.kind === 'switching' && view.target);
+  const checked = view.kind === 'on' || view.kind === 'held' || view.kind === 'failing' || (view.kind === 'switching' && view.target);
   const canShowDevices = data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
 
   const onToggle = (next: boolean) => {
@@ -98,6 +108,7 @@ export function PhoneNoticeSection() {
       const since = formatSince(view.since, t.locale);
       return since ? t('settings.phoneNotice.stateFailing', { since }) : t('settings.phoneNotice.stateFailingNoDate');
     }
+    if (view.kind === 'held') return t('settings.phoneNotice.stateHeld');
     if (view.kind === 'on') return t('settings.phoneNotice.stateOn');
     return t('settings.phoneNotice.stateOff');
   })();
@@ -112,7 +123,7 @@ export function PhoneNoticeSection() {
 
   return (
     <div data-phone-notice-section="" data-phone-notice-state={view.kind} className="flex flex-col gap-3">
-      <Section title={t('settings.phoneNotice.title')} hint={view.kind === 'off' || view.kind === 'on' || view.kind === 'failing' || view.kind === 'switching' ? t('settings.phoneNotice.privacy') : undefined}>
+      <Section title={t('settings.phoneNotice.title')} hint={view.kind === 'off' || view.kind === 'on' || view.kind === 'held' || view.kind === 'failing' || view.kind === 'switching' ? t('settings.phoneNotice.privacy') : undefined}>
         {view.kind === 'pending-clear' ? (
           <Row label={t('settings.phoneNotice.pendingClearFailed')}>
             <Button variant="outline" size="sm" className="pointer-coarse:min-h-touch" data-phone-notice-retry="" onClick={() => void phoneNoticeController.look()}>

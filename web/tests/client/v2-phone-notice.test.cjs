@@ -308,6 +308,9 @@ test('what stands on the card: "on" needs the server’s entry with the kind and
   const kind = (more) => ex.derivePhoneNoticeState({ ...base, ...more }).kind;
   assert.equal(kind({}), 'on');
   assert.equal(kind({ alive: false }), 'off');
+  assert.equal(kind({ data: { ...VALID_PAYLOAD, held: true } }), 'held');
+  assert.equal(kind({ alive: false, data: { ...VALID_PAYLOAD, held: true } }), 'off');
+  assert.equal(ex.parseNoticesPayload({ ...VALID_PAYLOAD, held: 'yes' }).held, undefined);
   assert.equal(kind({ data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, kinds: [] }] } }), 'off');
   assert.equal(kind({ data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, this: false }] } }), 'off');
   assert.equal(kind({ stuck: true }), 'pending-clear');
@@ -667,6 +670,8 @@ test('all 9 locales carry every settings.phoneNotice.* key with no leftover phon
   const pt = loadLocale('pt-BR.ts');
   assert.equal(/\ba Noevia\b|\bda Noevia\b/.test(pt['settings.phoneNotice.iosTab']), false);
   assert.equal(/\ba Noevia\b|\bda Noevia\b/.test(pt['settings.phoneNotice.unsupported']), false);
-  assert.equal(en['settings.phoneNotice.toggle'], 'Tell this device when Novie writes, and when something happens with her password');
+  assert.equal(en['settings.phoneNotice.toggle'], 'Tell this device when Novie writes, and when a new device opens her with the password');
+  // Only what her door tells today: a changed password and too many tries come into the words when it says them.
+  assert.equal(/changed|tries/i.test(en['settings.phoneNotice.toggle'] + en['settings.phoneNotice.privacy']), false);
   assert.equal(en['settings.phoneNotice.testSent'].toLowerCase().includes('arrived'), false);
 });

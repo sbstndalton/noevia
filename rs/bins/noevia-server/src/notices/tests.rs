@@ -925,18 +925,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
         )
         .unwrap();
 
-    let (tx, rx) = tokio::sync::mpsc::channel(QUEUE_CAPACITY);
-    let svc = Arc::new(Service {
-        settings: svc.settings.clone(),
-        store: svc.store.clone(),
-        policy: svc.policy.clone(),
-        presence: Mutex::new(Presence::default()),
-        queue_tx: tx,
-        queue_rx: Mutex::new(None),
-        wake_door: Arc::clone(&svc.wake_door),
-        retry_delay: Duration::from_millis(5),
-        test_logs: Mutex::new(Vec::new()),
-    });
+    let rx = svc.queue_rx.lock().unwrap().take().unwrap();
     let svc_worker = Arc::clone(&svc);
     let worker = crate::egress::spawn_in_context(async move { svc_worker.run_worker(rx).await });
 
@@ -979,7 +968,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                     0 => Ok((
                         Some(Id::try_from("1".to_owned()).unwrap()),
                         Some(identity::now_ms()),
-                        [0; 3],
+                        [None; 3],
                     )),
                     // Same mark heartbeat: MUST NOT send notice (and step 0 must not have sent).
                     1 => {
@@ -992,7 +981,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                         Ok((
                             Some(Id::try_from("1".to_owned()).unwrap()),
                             Some(identity::now_ms()),
-                            [0; 3],
+                            [None; 3],
                         ))
                     }
                     // Door error: triggers backoff, must not panic or spam.
@@ -1001,7 +990,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                     3 => Ok((
                         Some(Id::try_from("2".to_owned()).unwrap()),
                         Some(identity::now_ms()),
-                        [0; 3],
+                        [None; 3],
                     )),
                     _ => {
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -1033,7 +1022,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
 
 #[tokio::test]
 async fn door_news_event_deserializes_and_never_reaches_page() {
-    use crate::novie_tab::door::{Event, Lines};
+    use crate::novie_tab::door::Lines;
     let line =
         br#"{"v":1,"id":"req-1","n":0,"event":"news","mark":"42","at":"2026-12-25T18:00:00Z","signins":2,"changed":"x"}
 "#;
@@ -1046,20 +1035,11 @@ async fn door_news_event_deserializes_and_never_reaches_page() {
         ev.for_page().is_none(),
         "news must never be forwarded to a browser"
     );
-    match ev {
-        Event::News {
-            mark,
-            at,
-            signins,
-            changed,
-            shut,
-        } => {
-            assert_eq!((signins, changed, shut), (Some(2), None, None));
-            assert_eq!(mark.map(String::from).as_deref(), Some("42"));
-            assert!(at.and_then(|t| t.timestamp_ms()).is_some());
-        }
-        _ => panic!("expected Event::News"),
-    }
+    let news = crate::novie_tab::door::News::of(ev).expect("news");
+    assert_eq!(news.mark.map(String::from).as_deref(), Some("42"));
+    assert!(news.at.and_then(|t| t.timestamp_ms()).is_some());
+    // One that is no number says nothing, like one that is left out.
+    assert_eq!(news.counts, [Some(2), None, None]);
 }
 
 #[test]
@@ -1392,7 +1372,25 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         );
         assert_eq!(j["devices"][0]["id"], dev_id);
         assert_eq!(j["devices"][0]["this"], expect_this);
+        assert!(j.get("held").is_none());
     }
+    // Notices don't leave this server at the moment: the page is told, so that it doesn't say "on".
+    let held = &app_on.notices.as_ref().unwrap().test_held;
+    held.store(true, Ordering::SeqCst);
+    let req = Request::get("/api/notices")
+        .header("origin", "https://noevia.example.test")
+        .header(
+            "cookie",
+            "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app_on, &req).unwrap();
+    let res = serve(&app_on, c, req).await;
+    let j: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(j["held"], true);
+    held.store(false, Ordering::SeqCst);
 
     // u2 cannot delete u1's device.
     let del_u2 = Request::delete(format!("/api/notices/devices/{dev_id}"))
@@ -1454,25 +1452,14 @@ async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
     let s1 = server_auth::js::digest("s1");
     let (_, _, _, p256dh_b64, auth_b64) = make_ua();
     let (push_addr, push_seen) = spawn_fake_push(vec![(201, None)]).await;
-    let base = Service::new_with_policy(
+    let svc = Service::new_with_policy(
         Settings::for_test(VapidKey::generate(), "https://app.example"),
         dir.path(),
         Policy::for_test_loopback(),
         Duration::from_millis(5),
     )
     .unwrap();
-    let (tx, rx) = tokio::sync::mpsc::channel(QUEUE_CAPACITY);
-    let svc = Arc::new(Service {
-        settings: base.settings.clone(),
-        store: base.store.clone(),
-        policy: base.policy.clone(),
-        presence: Mutex::new(Presence::default()),
-        queue_tx: tx,
-        queue_rx: Mutex::new(None),
-        wake_door: Arc::clone(&base.wake_door),
-        retry_delay: Duration::from_millis(5),
-        test_logs: Mutex::new(Vec::new()),
-    });
+    let rx = svc.queue_rx.lock().unwrap().take().unwrap();
     let svc_worker = Arc::clone(&svc);
     let worker = crate::egress::spawn_in_context(async move { svc_worker.run_worker(rx).await });
 
@@ -1505,14 +1492,14 @@ async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
                 let i = step_c.fetch_add(1, Ordering::SeqCst);
                 match i {
                     // Initial answer is mark: null -> NoneYet (no push, sleep none_recheck).
-                    0 => Ok((None, None, [0; 3])),
+                    0 => Ok((None, None, [None; 3])),
                     // Still none -> still NoneYet (no push, sleep none_recheck).
-                    1 => Ok((None, None, [0; 3])),
+                    1 => Ok((None, None, [None; 3])),
                     // First proactive message appears after NoneYet -> MUST notify!
                     2 => Ok((
                         Some(Id::try_from("1".to_owned()).unwrap()),
                         Some(identity::now_ms()),
-                        [0; 3],
+                        [None; 3],
                     )),
                     // Same mark heartbeat -> remove all devices so next wake begins anew.
                     3 => {
@@ -1520,14 +1507,14 @@ async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
                         Ok((
                             Some(Id::try_from("1".to_owned()).unwrap()),
                             Some(identity::now_ms()),
-                            [0; 3],
+                            [None; 3],
                         ))
                     }
                     // After re-subscribing, must start Unasked again (after == None) and NOT push.
                     4 => Ok((
                         Some(Id::try_from("9".to_owned()).unwrap()),
                         Some(identity::now_ms()),
-                        [0; 3],
+                        [None; 3],
                     )),
                     _ => {
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -2096,6 +2083,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         Duration::from_millis(5),
     )
     .unwrap();
+    loop_svc.start();
     Arc::get_mut(&mut app).unwrap().notices = Some(loop_svc);
     let _ctrl = register_features(&app);
     let conn = crate::serve::Conn {
@@ -2211,6 +2199,18 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let r3 = test_req("s3", "csrf3");
     let c = knock(&app, &r3).unwrap();
     assert_eq!(serve(&app, c, r3).await.status(), StatusCode::NOT_FOUND);
+    // Notices don't leave this server at the moment: then no test does either, and it is said at once.
+    let held = &app.notices.as_ref().unwrap().test_held;
+    held.store(true, Ordering::SeqCst);
+    let r4 = test_req("s1", "csrf1");
+    let c = knock(&app, &r4).unwrap();
+    assert_eq!(
+        serve(&app, c, r4).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fake_seen.lock().unwrap().len(), 1);
+    held.store(false, Ordering::SeqCst);
 
     // 5. Own DELETE -> 204.
     let del_own = Request::delete(format!("/api/notices/devices/{dev_id}"))
@@ -2307,6 +2307,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         Duration::from_millis(5),
     )
     .unwrap();
+    cap_svc.start();
     Arc::get_mut(&mut app_cap).unwrap().notices = Some(cap_svc);
     for i in 0..MAX_DEVICES_PER_ACCOUNT {
         app_cap
@@ -2525,8 +2526,13 @@ fn topics(seen: &Mutex<Vec<CapturedReq>>) -> Vec<String> {
     seen.iter().map(|r| r.headers["topic"].clone()).collect()
 }
 
-/// Asks a made-up door that gives these counts one after the other, then nothing more, and sends what it was told to.
-async fn listen(svc: &Arc<Service>, answers: Vec<Option<[u32; 3]>>) {
+type Counts = [Option<u32>; 3];
+const fn said(a: u32, b: u32, c: u32) -> Option<Counts> {
+    Some([Some(a), Some(b), Some(c)])
+}
+
+/// Asks a made-up door that gives these counts one after the other, then nothing more, and sends once what is owed after that.
+async fn listen(svc: &Arc<Service>, answers: Vec<Option<Counts>>) {
     let step = Arc::new(AtomicUsize::new(0));
     let (step_c, last) = (Arc::clone(&step), answers.len());
     let brief = Duration::from_millis(2);
@@ -2542,11 +2548,8 @@ async fn listen(svc: &Arc<Service>, answers: Vec<Option<[u32; 3]>>) {
             idle_recheck: brief,
         },
         move |_| {
-            let answer = answers
-                .get(step_c.fetch_add(1, Ordering::SeqCst))
-                .copied()
-                .flatten();
-            let over = step_c.load(Ordering::SeqCst) > answers.len();
+            let n = step_c.fetch_add(1, Ordering::SeqCst);
+            let (over, answer) = (n >= answers.len(), answers.get(n).copied().flatten());
             async move {
                 if over {
                     std::future::pending::<()>().await;
@@ -2566,16 +2569,22 @@ async fn listen(svc: &Arc<Service>, answers: Vec<Option<[u32; 3]>>) {
     assert!(step.load(Ordering::SeqCst) > last, "the door was asked");
     listener.abort();
     let _ = listener.await;
-    // Everything it has asked for goes out before this one, on the same queue.
-    let mut rest = svc.queue_rx.lock().unwrap().take().unwrap();
-    while let Ok(job) = rest.try_recv() {
-        svc.process_job(job, identity::now_ms()).await;
-    }
-    *svc.queue_rx.lock().unwrap() = Some(rest);
+    svc.pay_owed(&mut Pauses::new()).await;
+}
+
+/// The same store in a server that has just started.
+fn restarted(svc: &Arc<Service>, dir: &Path) -> Arc<Service> {
+    Service::new_with_policy(
+        svc.settings.clone(),
+        dir,
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap()
 }
 
 #[tokio::test]
-async fn a_count_that_rises_is_one_alarm_and_nothing_else_is() {
+async fn a_count_that_changes_is_one_alarm_and_nothing_else_is() {
     let dir = tempfile::tempdir().unwrap();
     let now = identity::now_ms();
     let _db = fixture_db(dir.path(), now);
@@ -2583,18 +2592,24 @@ async fn a_count_that_rises_is_one_alarm_and_nothing_else_is() {
     // The first answer is no news, however large. The same again isn't either; nor is a line that breaks.
     listen(
         &svc,
-        vec![Some([4, 2, 1]), Some([4, 2, 1]), None, Some([4, 2, 1])],
+        vec![said(4, 2, 1), said(4, 2, 1), None, said(4, 2, 1)],
     )
     .await;
     assert_eq!(topics(&seen), Vec::<String>::new());
-    listen(&svc, vec![Some([5, 2, 1]), Some([5, 2, 1])]).await;
+    listen(&svc, vec![said(5, 2, 1), said(5, 2, 1)]).await;
     assert_eq!(topics(&seen), ["novie-2"]);
-    listen(&svc, vec![Some([5, 3, 2])]).await;
-    assert_eq!(topics(&seen), ["novie-2", "novie-3", "novie-4"]);
-    // Her door counts anew: no news. The first one after that is.
-    listen(&svc, vec![Some([0, 0, 0]), Some([1, 0, 0])]).await;
+    listen(&svc, vec![said(5, 3, 2)]).await;
+    assert_eq!(topics(&seen).len(), 3);
+    // Left out is not 0: nothing is told, and nothing is told again when it is back.
+    let less = Some([None, Some(3), None]);
+    listen(&svc, vec![less, said(5, 3, 2), Some([None; 3])]).await;
+    assert_eq!(topics(&seen).len(), 3);
+    // Her door counts anew: 0 is no news, the first one after it is, whether the 0 was said or not.
+    listen(&svc, vec![said(0, 3, 2), said(1, 3, 2)]).await;
     assert_eq!(topics(&seen).len(), 4);
-    assert_eq!(topics(&seen)[3], "novie-2");
+    listen(&svc, vec![said(7, 3, 2), less, said(1, 3, 2)]).await;
+    assert_eq!(topics(&seen).len(), 5, "7 and then 1 are one notice while both are owed");
+    assert_eq!(topics(&seen)[3..], ["novie-2", "novie-2"]);
 }
 
 #[tokio::test]
@@ -2603,16 +2618,9 @@ async fn what_happened_while_the_server_was_down_is_told_and_with_nobody_listeni
     let now = identity::now_ms();
     let _db = fixture_db(dir.path(), now);
     let (svc, seen) = alarmed(dir.path(), now).await;
-    listen(&svc, vec![Some([1, 0, 0])]).await;
-    // A new server on the same store.
-    let again = Service::new_with_policy(
-        svc.settings.clone(),
-        dir.path(),
-        Policy::for_test_loopback(),
-        Duration::from_millis(5),
-    )
-    .unwrap();
-    listen(&again, vec![Some([2, 0, 0])]).await;
+    listen(&svc, vec![said(1, 0, 0)]).await;
+    let again = restarted(&svc, dir.path());
+    listen(&again, vec![said(2, 0, 0)]).await;
     assert_eq!(topics(&seen), ["novie-2"]);
     // Switched off everywhere: the counts go with the last device.
     again.store.delete_by_user("u1").unwrap();
@@ -2628,11 +2636,91 @@ async fn what_happened_while_the_server_was_down_is_told_and_with_nobody_listeni
     tokio::time::sleep(Duration::from_millis(200)).await;
     idle.abort();
     let _ = idle.await;
-    assert_eq!(again.store.swap_counts("u1", [7, 0, 0]).unwrap(), None);
+    assert_eq!(again.store.count("u1", [Some(7); 3], now), Ok(false));
+}
+
+/// A device of `u1` that wants every kind, at this push service.
+fn device_at(svc: &Service, addr: SocketAddr, now: i64) -> String {
+    let (_, _, _, p256dh, auth) = make_ua();
+    let kinds = SUBSCRIBABLE.map(|k| k.as_str().to_owned());
+    let s1 = server_auth::js::digest("s1");
+    let ep = format!("http://{addr}/push");
+    svc.store
+        .upsert_device("u1", &s1, &ep, &p256dh, &auth, "Phone", &kinds, now)
+        .unwrap()
 }
 
 #[tokio::test]
-async fn an_alarm_comes_also_while_he_is_here_right_after_another_and_to_a_device_that_failed() {
+async fn an_alarm_stays_owed_until_each_device_has_it_over_a_restart_and_then_no_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, good) = alarmed(dir.path(), now).await;
+    // A second device whose push service is away: two tries now, two after the restart, then it takes it.
+    let away = vec![(503, None); 4].into_iter().chain([(201, None)]).collect();
+    let (addr, bad) = spawn_fake_push(away).await;
+    device_at(&svc, addr, now);
+    svc.store.count("u1", [Some(1); 3], now).unwrap();
+    assert_eq!(svc.store.count("u1", [Some(2), None, None], now), Ok(true));
+    let mut pauses = Pauses::new();
+    let wait = svc.pay_owed(&mut pauses).await;
+    assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 2));
+    assert!(wait <= Duration::from_millis(5) * OWED_FIRST, "{wait:?}");
+    // Not before the pause is over.
+    svc.pay_owed(&mut pauses).await;
+    assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 2));
+    let again = restarted(&svc, dir.path());
+    again.pay_owed(&mut Pauses::new()).await;
+    assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 4));
+    again.pay_owed(&mut Pauses::new()).await;
+    assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 5));
+    assert!(again.store.owed(now).unwrap().is_empty());
+    again.pay_owed(&mut Pauses::new()).await;
+    assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 5), "none twice");
+}
+
+#[tokio::test]
+async fn what_is_owed_goes_out_by_itself_and_is_tried_again_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, good) = alarmed(dir.path(), now).await;
+    let (addr, late) = spawn_fake_push(vec![(503, None), (503, None), (201, None)]).await;
+    device_at(&svc, addr, now);
+    svc.store.count("u1", [Some(1); 3], now).unwrap();
+    let paying = crate::egress::spawn_in_context(Arc::clone(&svc).run_owed());
+    svc.store.count("u1", [Some(2), None, None], now).unwrap();
+    svc.owed.notify_one();
+    for _ in 0..500 {
+        if svc.store.owed(now).unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    paying.abort();
+    assert_eq!((topics(&good).len(), topics(&late).len()), (1, 3));
+}
+
+#[tokio::test]
+async fn a_newer_alarm_is_not_crossed_off_with_the_one_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, _) = alarmed(dir.path(), now).await;
+    svc.store.count("u1", [Some(1); 3], now).unwrap();
+    svc.store.count("u1", [Some(2), None, None], now).unwrap();
+    let id = svc.store.owed(now).unwrap()[0].device.id.clone();
+    svc.store.count("u1", [Some(3), None, None], now).unwrap();
+    svc.store.settle(&id, "new-device", 2).unwrap();
+    let left: Vec<u32> = svc.store.owed(now).unwrap().iter().map(|o| o.count).collect();
+    assert_eq!(left, [3]);
+    // And with the device goes what is owed to it.
+    svc.store.delete_by_id(&id).unwrap();
+    assert!(svc.store.owed(now).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_alarm_comes_also_while_he_is_here_and_to_a_device_that_failed() {
     let dir = tempfile::tempdir().unwrap();
     let now = identity::now_ms();
     let _db = fixture_db(dir.path(), now);
@@ -2640,23 +2728,56 @@ async fn an_alarm_comes_also_while_he_is_here_right_after_another_and_to_a_devic
     let id = svc.store.list_devices("u1", now).unwrap()[0].id.clone();
     svc.mark_here("u1", Kind::NovieWrote, now);
     svc.record_device_failure(&id, now);
-    for kind in [Kind::NovieWrote, Kind::NewDevice, Kind::NewDevice] {
-        let job = Job {
-            account: "u1".into(),
-            kind,
-            at_ms: now,
-        };
-        svc.process_job(job, now).await;
-    }
-    assert_eq!(topics(&seen), ["novie-2", "novie-2"]);
+    let wrote = |at_ms| Job {
+        account: "u1".into(),
+        kind: Kind::NovieWrote,
+        at_ms,
+    };
+    svc.process_job(wrote(now), now).await;
+    svc.store.count("u1", [Some(1); 3], now).unwrap();
+    svc.store.count("u1", [Some(2), None, None], now).unwrap();
+    svc.pay_owed(&mut Pauses::new()).await;
+    assert_eq!(topics(&seen), ["novie-2"]);
     // And it doesn't use up the notice for what she writes.
+    let later = now + QUIET_AFTER_HERE_MS + 1;
+    svc.process_job(wrote(later), later).await;
+    assert_eq!(topics(&seen), ["novie-2", "novie"]);
+}
+
+#[tokio::test]
+async fn one_slow_device_does_not_hold_the_others_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = identity::now_ms();
+    let _db = fixture_db(dir.path(), now);
+    let (svc, good) = alarmed(dir.path(), now).await;
+    // It takes the line and never answers, and it is asked first.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    device_at(&svc, silent.local_addr().unwrap(), now - 10);
+    svc.store.count("u1", [Some(1); 3], now).unwrap();
+    svc.store.count("u1", [Some(2), None, None], now).unwrap();
     let job = Job {
         account: "u1".into(),
         kind: Kind::NovieWrote,
         at_ms: now,
     };
-    svc.process_job(job, now + QUIET_AFTER_HERE_MS + 1).await;
-    assert_eq!(topics(&seen).len(), 3);
+    let (a, b) = (Arc::clone(&svc), Arc::clone(&svc));
+    let both = [
+        crate::egress::spawn_in_context(async move { a.process_job(job, now).await }),
+        crate::egress::spawn_in_context(async move {
+            b.pay_owed(&mut Pauses::new()).await;
+        }),
+    ];
+    for _ in 0..200 {
+        if topics(&good).len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(topics(&good).len(), 2);
+    assert!(both.iter().all(|t| !t.is_finished()));
+    for t in both {
+        t.abort();
+    }
 }
 
 #[test]

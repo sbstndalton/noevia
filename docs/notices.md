@@ -44,7 +44,7 @@ Browser session only (no device tokens, service tokens, or legacy bearer). Reads
 | `GET /api/notices` | | `{"key":"<base64url>","kinds":["novie-wrote","new-device","password-changed","wrong-tries"],"devices":[...]}` |
 | `POST /api/notices/devices` | `{"endpoint","p256dh","auth","name","kinds"}` | `201 {"id":"nd_…"}` (same endpoint renews), `400 not_a_push_service`, `409 too_many` (10 per account) |
 | `DELETE /api/notices/devices/<id>` | | `204` (own device only, else `404`) |
-| `POST /api/notices/devices/<id>/test` | | `202` (once per 30 s per device; else `429`) |
+| `POST /api/notices/devices/<id>/test` | | `202` (once per 30 s per device; else `429`; `503` while none leave) |
 | `POST /api/notices/here` | `{"kind":"novie-wrote"}` | `204` (quiet for 60 s and resets the 10-minute cooldown) |
 
 All kinds are offered only to the configured administrator account of the Novie tab.
@@ -88,12 +88,23 @@ Three kinds with fixed words: a new device has opened Novie, her password was ch
 many wrong passwords. They say nothing about who, where or which device; pressing one opens her page, where
 the rest stands. One switch turns on everything.
 
-They come from the same `news` line of her door, as bare numbers that only rise: `signins` (a new device,
-in the format since section 18), and `changed` and `shut`, which are proposed and no door says yet; until
-then those two alarms can't come. A number that has risen since the answer before is one alarm. The numbers
-of the last answer are kept in `notice_counts`, so what happens while this server restarts is told too. With
-no device switched on they are forgotten. A rise doesn't end the wait of an open `news` line, so an alarm
-can be up to about a minute late.
+They come from the same `news` line of her door, as bare numbers: `signins` (a new device, in the format
+since section 18), and `changed` and `shut`, which are proposed and no door says yet. Until then those two
+alarms can't come, and Settings doesn't promise them. A number that is another one than before and above 0
+is an alarm, also a lower one, because then her door counts anew. One that is left out says nothing.
+
+**An alarm is owed until it has arrived.** The new number (`notice_counts`) and what is owed to each device
+(`notice_owed`) are kept in one step. A line is crossed off only when the push service of that device has
+taken the notice. A network that is gone, a restart or a device that fails only delays it: it is tried again
+after 15 seconds, then with a pause that doubles up to 16 minutes. Several of the same kind while one is owed
+are one notice. It can come twice only when the server stops between the push service's yes and the store.
+What is owed goes with its device. With no device switched on the numbers are forgotten. A rise doesn't end
+the wait of an open `news` line, so an alarm can be up to about a minute late, and more after errors at her door.
 
 An alarm ignores `here`, the 10 minutes and a device's failure pause: whoever has the page open may not be
 him. It is a second way beside the operator's own monitoring, never the only one.
+
+## When none leave
+
+`GET /api/notices` has `"held": true` while notices can't leave this server. The page then says so instead of
+"On", and a test answers `503 held`. A test goes the same way as every other notice.

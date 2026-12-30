@@ -1411,8 +1411,28 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
 pub struct News {
     pub mark: Option<Id>,
     pub at: Option<Time>,
-    /// In the order of `notices::ALARMS`; what the door doesn't say is 0.
-    pub counts: [u32; 3],
+    /// In the order of `notices::ALARMS`. `None`: the door doesn't say, which is not 0.
+    pub counts: [Option<u32>; 3],
+}
+
+impl News {
+    pub fn of(event: Event) -> Option<News> {
+        let Event::News {
+            mark,
+            at,
+            signins,
+            changed,
+            shut,
+        } = event
+        else {
+            return None;
+        };
+        Some(News {
+            mark,
+            at,
+            counts: [signins, changed, shut],
+        })
+    }
 }
 
 /// Ask her door for `news`. Without `after`, the door answers at once with the present state; with
@@ -1432,16 +1452,7 @@ pub async fn news(
         let mut got: Option<News> = None;
         loop {
             match answer.next(wait).await? {
-                Event::News {
-                    mark,
-                    at,
-                    signins,
-                    changed,
-                    shut,
-                } if got.is_none() => {
-                    let counts = [signins, changed, shut].map(Option::unwrap_or_default);
-                    got = Some(News { mark, at, counts });
-                }
+                event @ Event::News { .. } if got.is_none() => got = News::of(event),
                 Event::End => return got.ok_or(Refusal::Odd),
                 Event::Error {
                     code,

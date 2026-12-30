@@ -3,7 +3,9 @@
 // Drives PhoneNoticeSection through the real phoneNoticeController and verifies focus, search gating, and honest states.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { startServer, withDom: plainDom, json } = require('./v2-dom-harness.cjs');
+/** A server that has notices, unless `flags` says something else. */
+const withDom = (served, { flags = { notices: true }, handler, ...opts }, body) => plainDom(served, { ...opts, handler: (rel, ...more) => (rel === '/api/features' ? { flags } : handler?.(rel, ...more)) }, body);
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -353,4 +355,35 @@ test('a tap on the switch while a look is under way is taken', async () => {
     assert.equal(env.asked, 1); go(); hold = null; await d.settle(80);
     assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'denied');
   });
+});
+
+test('a server without notices: nothing about them is asked, in Settings and on her page; only what is left here from before goes', async () => {
+  for (const [flags, want] of [[{}, false], [{ notices: true }, true]]) {
+    const asked = [];
+    await withDom(server, { flags, handler: (rel) => { if (!rel.startsWith('/api/notices')) return undefined; asked.push(rel); return { key: KEY_B64, kinds: ['novie-wrote'], devices: [] }; } }, async (d) => {
+      const b = setupBrowser(d, { subKeyBytes: KEY_BYTES, permission: 'granted' }); await mountSection(d, { owner: 'qa-user' });
+      assert.equal(!!d.q('[data-phone-notice-section]'), want); assert.equal(asked.length > 0, want, 'Settings');
+      assert.equal(b.registered, null, 'what was here has gone either way');
+      asked.length = 0;
+      const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), ok = (v) => new Response(JSON.stringify(v), { status: 200 });
+      const tab = new NovieTab('qa-user', { fetch: async (url) => (url.includes('/status') ? ok({ unlocked: true, until: new Date(Date.now() + 9e6).toISOString(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null }) : ok({ messages: [], older: null })),
+        touch: async () => ({}), make: async () => ({}), uuid: () => 'u', tab: () => 't1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false } });
+      // What the page has kept about notices from before says nothing here.
+      const lib = await d.ssr('/src/shared/phone-notice-browser.ts'); lib.claimPhoneNotice('somebody-else'); lib.claimPhoneNotice('qa-user');
+      await d.mount(d.React.createElement(NovieChat, { tab })); await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her page' }); await d.settle(80);
+      assert.equal(asked.length > 0, want, 'her page'); tab.close();
+    });
+  }
+});
+
+test('the server sends none at the moment: it is said, never "on", and there is no test to press', async () => {
+  const device = { id: 'nd_1', name: 'Device', added: '2026-12-20T12:00:00.000Z', this: true, kinds: ['novie-wrote'], state: 'ok' };
+  for (const held of [true, undefined]) {
+    await withDom(server, { handler: (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [device], held } : undefined) }, async (d) => {
+      setupBrowser(d, { subKeyBytes: KEY_BYTES, permission: 'granted' }); await mountSection(d, { owner: 'qa-user' });
+      const card = d.q('[data-phone-notice-section]'); assert.equal(card.dataset.phoneNoticeState, held ? 'held' : 'on');
+      assert.equal(/On for this device/.test(card.textContent), !held); assert.equal(/isn’t sending any notices at the moment/.test(card.textContent), !!held);
+      assert.equal(!!d.q('[data-phone-notice-test]'), !held); assert.equal(d.q('[data-phone-notice-switch]').getAttribute('aria-checked'), 'true');
+    });
+  }
 });
