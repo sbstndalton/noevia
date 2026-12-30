@@ -186,19 +186,16 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
             </div>
 
             {filterOpen && (
-              <div className="nx-box">
-                <div className="nx-box-row">
-                  <Search className="size-4 shrink-0 opacity-60" aria-hidden />
-                  <input
-                    type="search"
-                    className="nx-box-input flex-1 min-w-0"
-                    value={filterQuery}
-                    onChange={(e) => setFilterQuery(e.target.value)}
-                    placeholder={t('rail.agent.filterChannels')}
-                    aria-label={t('rail.agent.filterChannels')}
-                    data-next-channels-filter=""
-                  />
-                </div>
+              <div className="nxm-find">
+                <input
+                  type="search"
+                  className="nx-box-input nxm-find-input"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  placeholder={t('rail.agent.filterChannels')}
+                  aria-label={t('rail.agent.filterChannels')}
+                  data-next-channels-filter=""
+                />
               </div>
             )}
 
@@ -299,7 +296,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                 {visible.map((ch) => {
                   const mark = channelStateMark(ch.name);
                   return (
-                    <div key={ch.id} data-next-channel-row={ch.name} className="flex items-center gap-1">
+                    <div key={ch.id} data-next-channel-row={ch.name} className="nxm-row-wrap">
                       <a
                         href={`#/agents/channels/${encodeURIComponent(ch.name)}`}
                         className="nx-row flex-1 min-w-0 no-underline"
@@ -310,12 +307,12 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                         }}
                       >
                         <span className="nx-mark" data-state={mark} aria-hidden />
-                        <span className="nx-row-title inline-flex items-center gap-1.5 min-w-0">
+                        <b className="nx-row-title inline-flex items-center gap-1.5 min-w-0">
                           <Hash className="size-3.5 shrink-0 opacity-70" aria-hidden />
                           <span className="truncate">{ch.name}</span>
-                        </span>
+                        </b>
                         {ch.personaPrompt && (
-                          <span className="nx-row-meta">{ch.personaPrompt}</span>
+                          <small className="nx-row-meta">{ch.personaPrompt}</small>
                         )}
                       </a>
                       <DropdownMenu>
