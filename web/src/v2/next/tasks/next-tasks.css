@@ -207,6 +207,10 @@ html[data-front="next"] .nxt-ask {
   font-weight: 600;
 }
 .nxt-ask .nxt-acts { margin: 8px 0 0; }
+/* The page is a `.nt` too, so that her question gets the clothes it has in the talk (next/chat/question.css). What scrolls keeps its own distance from the header. */
+html[data-front="next"] .nt.nxt { padding-block: 0; }
+html[data-front="next"] .nxt > .nt-foot-run > .nt-docked ~ * { display: none; }
+html[data-front="next"]:root .nt.nxt .nt-docked.nv-approval { padding-bottom: 14px; }
 .nxt-foot {
   width: 100%;
   max-width: var(--prose-max);

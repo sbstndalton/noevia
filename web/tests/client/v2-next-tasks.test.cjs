@@ -103,7 +103,11 @@ test('Search opens its field and closes it again, with nothing left out; Repeat 
 test('F: a command of this task stands here with the same guarded card, and nothing else here could answer it', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'x'); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task });
-    const tab = await show(d, m, two.task); assert.ok(!d.q('[data-novie-ask]')); await show(d, m, one.task, tab); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/); assert.equal(d.qa('[data-task-question], textarea').length, 0); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.find((x) => x.p === '/approval').b.task, one.task); tab.close();
+    const tab = await show(d, m, two.task); assert.ok(!d.q('[data-novie-ask]')); await show(d, m, one.task, tab); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/); assert.equal(d.qa('[data-task-question], textarea').length, 0); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' });
+    // The clothes and the room of the talk: it stands below what scrolls, which keeps its own words; and the Stop beside it is this task's.
+    const ask = d.q('[data-novie-ask]'), foot = ask.parentElement; assert.ok(ask.classList.contains('nt-docked') && foot.matches('.nt > .nt-foot-run')); assert.ok(foot.parentElement.querySelector('.nt-scroll [data-task-stands]')); assert.equal(d.qa('[data-next-his], [data-task-box]').length, 0);
+    const stops = []; tab.stop = async () => { stops.push('talk'); return true; }; tab.tasks.stop = (id) => { stops.push(id); }; await press(d, d.q('.nxc-stop')); assert.deepEqual(stops, [one.task]); assert.equal(m.posts.filter((x) => x.p === '/approval').length, 0, 'it answers nothing');
+    await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.find((x) => x.p === '/approval').b.task, one.task); tab.close();
   });
 });
 
