@@ -80,7 +80,7 @@ async function sheAsks(page, base, at, size, shot) {
   check(over && (await page.locator('[data-next-task="here"]').getAttribute('data-state')) === 'working', `${at}: he answers it, and she works on it`); check((await frame()).bar, `${at}: answered: the page stays`); await shot(page, '9-asks-answered');
   // She works at it, and he is in Chat: the picture and the line under her name say the same, and neither says "nothing for you". Stopped, both are as before.
   const both = () => page.evaluate(() => { const p = document.querySelector('.nt [data-moving-background]'); return `${p?.dataset.movingBackground} ${p?.hasAttribute('data-works') ? 'moves' : 'still'}, ${document.querySelector('main [data-next-her]')?.dataset.nextHer}`; });
-  const becomes = async (want) => { let is = ''; for (let i = 0; i < 40; i += 1) { is = await both(); if (is === want) break; await page.waitForTimeout(500); } return is; };
+  const becomes = async (want) => { let is = ''; for (let i = 0; i < 70; i += 1) { /* On a phone in Chat the page asks for the tasks every 20 seconds. */ is = await both(); if (is === want) break; await page.waitForTimeout(500); } return is; };
   await go('#/agents'); const works = await becomes('planet moves, next.her.onTask'); check(works === 'planet moves, next.her.onTask', `${at}: she works at a task and he is in Chat: planet and line say so`, works); await shot(page, '9-works-at-a-task');
   await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('rest still, next.her.awake'); check(rests === 'rest still, next.her.awake', `${at}: stopped: the sun, and "Here"`, rests);
 }
@@ -262,7 +262,7 @@ async function walk(browser, size) {
     // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
     const sky = () => page.evaluate(() => { const all = [...document.querySelectorAll('[data-sky-canvas]')], c = all[0], r = c?.getBoundingClientRect(); return { n: all.length, root: !!c && c.parentElement?.closest('[data-sky-ground]') === document.querySelector('[data-shell]'), bottom: c ? Math.round(innerHeight - r.bottom) : null, wide: c ? Math.round(innerWidth - r.width) : null }; });
     await page.evaluate(() => { location.hash = '#/agents/our-tasks'; }); await page.waitForTimeout(1500);
-    const lies = await sky(); if (lies.n) check(lies.n === 1 && lies.root && Math.abs(lies.bottom) <= 1, `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
+    const lies = await sky(); const none = size.letters || size.height <= 480; if (lies.n) check(lies.n === 1 && lies.root && (none ? !(await page.locator('[data-sky-canvas]').isVisible()) : Math.abs(lies.bottom) <= 1), `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
     await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackground', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); }); await page.waitForTimeout(2600);
     check((await sky()).n === 0, `${at}: switched off, nothing of the dots is left`, await sky());
     // And no empty room is left where the picture was.
