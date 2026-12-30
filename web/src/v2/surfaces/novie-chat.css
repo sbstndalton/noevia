@@ -280,15 +280,18 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 :root[data-short-viewport] .nt-queue[data-told] ~ .nt-box .composer > textarea { max-height: min(96px, 148px - 3.25rem) }
 /* Files on their way leave the box in reach, and the line that leads to her question has a second one. */
 @media (max-width: 18rem) { .nt-files { max-height: 24dvh } .nt-below button { width: max-content; max-width: calc(100% - var(--sp-4)); padding-block: var(--sp-1); white-space: normal; text-align: start } }
+/* While she asks, what waits for her steps aside on a phone and wherever there is little height: with two messages in the list a small phone had no room to read a long command to its end, at
+   the normal size too, and nothing could be allowed. The list is back with his answer. */
+@media (max-width: 48rem), (max-height: 34rem) { .nt[data-asks] .nt-queue { display: none } }
 /* Very large letters on a small phone: the row with the answers is higher than what he sees of the talk. If it stayed at the bottom it would lie over the end of a long command for good,
-   and nothing could ever be allowed. It stands below the command there, and only "Deny" stays in reach from the first moment. */
-@media (max-width: 18rem) and (max-height: 34rem) {
+   and nothing could ever be allowed. It stands below the command there, and only "Deny" stays in reach from the first moment. The same on its side. */
+@media (max-width: 19rem) and (max-height: 38rem), (max-height: 12rem) {
   .nt-scroll :is(.nt-foot, .nt-foot > .nt-acts) { display: contents }
   .nt-scroll .nt-ask [data-novie-allow] { align-self: flex-start }
   .nt-scroll .nt-ask [data-novie-deny] { position: sticky; bottom: var(--sp-2); align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }
 }
-/* Larger still, and the box would leave no room for her question: it waits, as on a phone on its side. */
-@media (max-width: 18rem) and (max-height: 18rem) { .nt[data-asks] :is(.nt-box, .nt-queue) { display: none } }
+/* Larger still, and the box would leave no room for her question: it waits, as on a phone on its side. And a list of what waits must not push the box off the screen. */
+@media (max-width: 18rem) and (max-height: 18rem) { .nt[data-asks] .nt-box { display: none } .nt-queue { max-height: 20dvh } }
 :root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
 :root[data-short-viewport] .nt[data-asks] .nt-acts button { font-size: min(var(--text-sm), 15px); line-height: min(1.25rem, 20px) } /* design-lint: allow type-scale — over the keyboard her question, "Allow" and "Deny" must all be in reach; letters of 15 px have room in 20 */
 :root[data-short-viewport] .nt[data-asks] .nt-more { font-size: min(.875rem, 15px); line-height: min(1.25rem, 20px) } /* design-lint: allow type-scale — the same */
