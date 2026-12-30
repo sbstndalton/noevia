@@ -146,6 +146,22 @@ test('a write nobody can answer for is said, tried again with the same id, or le
   });
 });
 
+test('words from a document lose what can\'t be seen before they go out, and an answer nobody can read is asked about before anything is said', async () => {
+  await withDom(server, {}, async (d) => {
+    const { sendable } = await d.ssr('/src/v2/data/novie-tasks.ts');
+    assert.equal(sendable('One\fTwo\r\nThree\u0000\u001b\tfour \ud83c\udf4b\ud83c'), 'One\nTwo\nThree\tfour \u{1f34b}');
+    const m = madeUp(); await m.open(); const tab = await show(d, m, 'NovieTasks');
+    tab.tasks.add('\u0000\u0001', null); await settle(d); assert.equal(m.writes('add').length, 0, 'nothing is left of it');
+    await d.setValue(d.q('[data-task-box] textarea'), 'Plant\u000c basil'); await press(d, d.q('[data-task-send]')); assert.equal(m.writes('add')[0].text, 'Plant\n basil'); assert.equal(d.q('[data-task-why]:not(:empty)'), null);
+    const id = m.tasks()[0].task, { fetch } = m.deps, asked = []; let odd = true;
+    m.deps.fetch = async (url, init = {}) => { const res = await fetch(url, init); if (init.method === 'POST' && url.endsWith('/task') && odd) return new Response(JSON.stringify({ event: 'error', code: 'door_failed' }), { status: 503, headers: { date: new Date().toUTCString() } }); if (init.method !== 'POST') asked.push(url); return res; };
+    asked.length = 0; await d.act(async () => { tab.tasks.done(id); await tick(40); });
+    assert.ok(asked.some((u) => u.includes(`/task?task=${id}`)) && asked.some((u) => u.endsWith('/tasks')), 'it is asked how it stands'); assert.equal(tab.tasks.snapshot().tasks[id].it.state, 'done'); assert.equal(d.q('[data-task-why]:not(:empty)'), null, 'and nothing is called failed');
+    odd = false; await d.act(async () => { await m.later(); await m.later(); }); assert.equal(tab.tasks.snapshot().tries.length, 0); assert.equal(new Set(m.writes('done').map((b) => b.write)).size, 1);
+    tab.close();
+  });
+});
+
 test('one task: what he gets, the step she is at, the others folded, and only the buttons her door gives', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both', promise: 'A plan for the cold nights.', steps: ['Look up the nights', 'Ask', 'Write the plan'], line: 'Looking up' }, { do: 'runs', task: TITLE }, { do: 'step', task: TITLE, detail: 'Two nights' }, { do: 'runs', task: TITLE });
@@ -257,13 +273,13 @@ test('C4: what she made for a task are the same cards as under her messages, and
   });
 });
 
-test('C4 S3: a picture of a task is only an id: nothing draws or fetches it by itself, and a drawing that calls itself a PNG is never drawn', async () => {
+test('C4 S3: a picture of a task is only an entry: nothing draws or fetches it by itself, and a drawing that calls itself a PNG is never drawn', async () => {
   const evil = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.__bad=1"><script>window.__bad=1</script></svg>';
   for (const [part, props] of [['NovieTasks', () => ({})], ['NovieTask', (id) => ({ id })]]) await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'result', task: TITLE, files: [{ name: 'lemon.png', data: evil }] });
     const id = m.tasks()[0].task, fetched = [], { fetch } = m.deps;
     // Her door says PNG of it, and the server has looked at the bytes (made.rs): it is text.
-    m.door.set({ falsely: { task: { picture: 'a_0000000001' }, whole: part === 'NovieTask' ? { files: [{ made: 'a_0000000001', name: 'lemon.png', type: 'image/png', size: evil.length }] } : {} } });
+    m.door.set({ falsely: { task: { picture: { made: 'a_0000000001', name: 'lemon.png', type: 'image/png', size: evil.length } }, whole: part === 'NovieTask' ? { files: [{ made: 'a_0000000001', name: 'lemon.png', type: 'image/png', size: evil.length }] } : {} } });
     m.deps.fetch = async (url, init) => { if (!url.includes('/made')) return fetch(url, init); fetched.push(url); return new Response(evil, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }); };
     await show(d, m, part, props(id));
     const drawn = () => [d.q('.nk img, .nk iframe, .nk object, .nk embed, .nk [style*="url("]'), d.w.document.querySelector('svg[onload]'), d.w.__bad];

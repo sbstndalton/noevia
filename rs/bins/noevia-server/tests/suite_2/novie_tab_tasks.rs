@@ -364,6 +364,49 @@ async fn a_door_that_says_something_else_is_not_believed() {
     );
 }
 
+/// The door has done it, and what it says of it can't be read: that is no failure.
+#[tokio::test]
+async fn a_write_whose_answer_cant_be_read_is_not_called_failed() {
+    let (_data, door, him) = with_tasks().await;
+    let unreadable = json!({"falsely": {"task": {"since": "yesterday"}}});
+    for locked in [false, true] {
+        let id = him.does("add", json!({"text": "Plant basil"})).await["task"].clone();
+        let mut lies = unreadable.clone();
+        lies["falsely"]["stopTells"] = json!(true);
+        door.set(lies);
+        let who = if locked {
+            Him::new(him.at)
+        } else {
+            Him {
+                at: him.at,
+                cookie: him.cookie.clone(),
+            }
+        };
+        let said = who.post("/task", act("stop", json!({"task": id}))).await;
+        assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+        door.set(json!({"falsely": null}));
+        assert_eq!(him.task(&id).await["state"], "stopped");
+        // A refusal is still one.
+        let late = who.post("/task", act("stop", json!({"task": id}))).await;
+        assert_eq!(code(&late), (409, "moved_on".into()));
+    }
+    // Anything else: the page hears that it isn't known, asks, and the same write again counts once.
+    let add = act("add", json!({"text": "Water the basil"}));
+    door.set(unreadable);
+    assert_eq!(
+        code(&him.post("/task", add.clone()).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": null}));
+    assert_eq!(him.post("/task", add).await.json()["repeated"], true);
+    let list = him.get("/tasks").await.json();
+    let there = |r: &&Value| r["title"] == "Water the basil";
+    assert_eq!(
+        list["tasks"].as_array().unwrap().iter().filter(there).count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn pages_of_the_record_and_of_what_is_over() {
     let (_data, door, him) = with_tasks().await;
@@ -589,7 +632,7 @@ async fn c3_a_task_comes_back_only_by_the_doors_own_field() {
     let two = backs(&him.get("/history").await.json());
     assert_eq!(
         two[1],
-        json!({"task": id, "turn": 2, "kind": "result", "outcome": 1})
+        json!({"task": id, "turn": 1, "kind": "result", "outcome": 1})
     );
 
     // Half a mark is none, and her message isn't lost for it.
@@ -632,19 +675,30 @@ async fn c4_files_of_a_task_come_only_through_the_same_door_as_all_of_hers() {
     let mut more = made.clone();
     more["data"] = json!(DOORS_MARKER);
     more["path"] = json!("/somewhere");
-    door.set(json!({"falsely": {"whole": {"files": [more, {"name": "no id"}, made], "picture": "data:image/png;base64,x"}}}));
-    let odd = him
-        .get(&format!("/task?task={}", id.as_str().unwrap()))
-        .await;
+    door.set(json!({"falsely": {"whole": {"files": [more, {"name": "no id"}, made], "picture": more}}}));
+    let told = him.task(id).await;
     assert_eq!(
-        code(&odd),
-        (503, "door_failed".into()),
-        "a picture is an id, never its own bytes"
-    );
-    door.set(
-        json!({"falsely": {"whole": {"files": [{"made": "a_q7m2x9k4ta", "name": "x.svg", "type": "image/svg+xml", "size": 3, "data": DOORS_MARKER}, {"name": "no id"}, made]}}}),
+        (&told["picture"], told.to_string().contains(DOORS_MARKER)),
+        (&made, false)
     );
     assert_eq!(him.task(id).await["files"], json!([made]));
+    // Its own bytes are no picture, and nobody loses the list for one.
+    for odd in [
+        json!("data:image/png;base64,x"),
+        json!({"name": "no id"}),
+        json!(5),
+    ] {
+        door.set(json!({"falsely": {"task": {"picture": odd}}}));
+        let row = him.get("/tasks").await.json()["tasks"][0].clone();
+        assert_eq!(row["picture"], Value::Null, "{odd}");
+    }
+    // The newest that is made of points, as a whole entry.
+    door.set(json!({"falsely": null, "hers": {"do": "result", "task": id, "files": [{"name": "lemon.svg", "data": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"}, {"name": "lemon.gif", "data": "GIF89a made up"}]}}));
+    let row = him.get("/tasks").await.json()["tasks"][0].clone();
+    let files = him.task(id).await["files"].clone();
+    let gif = files.as_array().unwrap().iter().find(|f| f["name"] == "lemon.gif");
+    assert_eq!(Some(&row["picture"]), gif);
+    assert_eq!(row["picture"]["type"], "image/gif");
     // There is no other address for them.
     for path in [
         "/task/file?made=a_q7m2x9k4ta",
@@ -696,6 +750,29 @@ async fn c6_nothing_of_a_diary_talk_gets_into_a_task() {
     assert_eq!(row["from"], json!({"chat": "t_1", "message": "m_1"}));
 }
 
+/// Puts into her real store what the made-up round of `play.py` doesn't make: files, a long record, a task under an answer.
+const MORE_OF_HERS: &str = r#"
+import importlib.util, json, sys
+from pathlib import Path
+root, folder, what = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+spec = importlib.util.spec_from_file_location("her_tasks", root / "integrations/novie-heartbeat/plugin/tasks.py")
+program = importlib.util.module_from_spec(spec); spec.loader.exec_module(program)
+store = program.Tasks(folder / "her/plugin-data/novie-heartbeat")
+ids = {row["title"]: row["task"] for row in store.listing()["rows"]}
+if what == "files":
+    png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000" "1f15c4890000000d49444154789c6360f8cfc0f01f0005000201" "a5f645400000000049454e44ae426082")
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>'
+    for name, data, made in (("lemon.png", png, "a_lemonpng01"), ("lemon.svg", svg, "a_lemonsvg01")):
+        store.file_begins(ids["Frost list"], name, data, made)
+        store.file_there(ids["Frost list"], made)
+    for n in range(60):
+        store.line(ids["Shed roof"], "Made-up line %d" % n)
+else:
+    state = json.loads((folder / "state.json").read_text())
+    chat = next(c["id"] for c in state["chats"] if c["name"] == state["chat"])
+    store.line(ids["Shed roof"], "Said beside an answer", under=chat)
+"#;
+
 /// Our server against her real door code: `NOEVIA_HER_DOOR` is a checkout of it (its `play.py` runs a made-up Novie with a task in every settled
 /// state). What the page is told goes to `NOEVIA_HER_SAID`, so that the page can be drawn from it. Not part of an ordinary run: `-- --ignored`.
 #[tokio::test]
@@ -717,11 +794,25 @@ async fn her_real_door_and_this_server_understand_each_other() {
         }
     };
     let (command, pass) = (after("command:"), after("pass:"));
+    let more_of_hers = |what: &str| {
+        let done = Command::new("python3")
+            .args(["-c", MORE_OF_HERS, &root])
+            .arg(place.path().join("p"))
+            .arg(what)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    };
+    more_of_hers("files");
 
     let (data, door, _) = tab().await;
     write(
         &door.dir.path().join("bin/ssh"),
-        &format!("#!/bin/sh\nPATH=/usr/bin:/bin:/usr/local/bin exec {command}\n"),
+        &format!("#!/bin/sh\nPYTHONPATH='{}' PATH=/usr/bin:/bin:/usr/local/bin exec {command}\n", std::env::var("PYTHONPATH").unwrap_or_default()),
         0o700,
     );
     let at = front(data.path(), Some(&door)).await;
@@ -769,6 +860,24 @@ async fn her_real_door_and_this_server_understand_each_other() {
         whole.push(one);
     }
 
+    // Her files: every one an entry, and the picture is the newest that is made of points.
+    let named = |title: &str| whole.iter().find(|t| t["title"] == title).unwrap();
+    let frost = named("Frost list");
+    assert_eq!((&frost["made"], &frost["picture"]["made"]), (&json!(2), &json!("a_lemonpng01")));
+    assert_eq!((&frost["picture"]["name"], &frost["picture"]["type"]), (&json!("lemon.png"), &json!("image/png")));
+    assert!(frost["files"].as_array().unwrap().contains(&frost["picture"]));
+    assert_eq!(frost["files"].as_array().unwrap().len(), 2);
+    let under = |e: &&Value| e["files"][0]["made"] == "a_lemonsvg01";
+    assert!(frost["record"].as_array().unwrap().iter().any(|e| under(&e)));
+    let row = rows.iter().find(|r| r["title"] == "Frost list").unwrap();
+    assert_eq!(row["picture"], frost["picture"]);
+    // A record of more than one page.
+    let roof = named("Shed roof");
+    let path = |before: &Value| format!("/task?task={}&before={}", roof["task"].as_str().unwrap(), before.as_str().unwrap());
+    let earlier = him.get(&path(&roof["older"])).await;
+    assert_eq!(earlier.status, 200, "{}", earlier.text);
+    assert!(earlier.json()["record"].as_array().unwrap().iter().any(|e| e["event"] == "stopped"));
+
     // The question: his answer settles it, and the same write again changes nothing.
     let asks = whole.iter().find(|t| t["state"] == "needs_you").unwrap();
     let record = asks["record"].as_array().unwrap();
@@ -814,11 +923,15 @@ async fn her_real_door_and_this_server_understand_each_other() {
         new["task"],
         "the same write is the same task"
     );
-    him.does(
-        "reply",
-        json!({"task": new["task"], "text": "Two lines,\nmade up"}),
-    )
-    .await;
+    let file = him.whole_file("list%20one.txt", "made up").await;
+    let replied = him
+        .does(
+            "reply",
+            json!({"task": new["task"], "text": "Two lines,\nmade up", "files": [file]}),
+        )
+        .await;
+    let his = replied["record"].as_array().unwrap().last().unwrap();
+    assert_eq!(his["files"], json!([{"name": "list one.txt"}]));
     // Without an unlock: it stops, and nothing of it is told.
     let locked = Him::new(at);
     let stop = act("stop", json!({"task": new["task"]}));
@@ -830,6 +943,17 @@ async fn her_real_door_and_this_server_understand_each_other() {
         (409, "not_found".into())
     );
     assert!(him.number().await > first);
+
+    // A task an answer of hers has changed is named with it, at once and in the history.
+    let (_, rest) = him.say_until("Hello, made up", "text").await;
+    more_of_hers("under");
+    let rest = rest.collect().await.unwrap().to_bytes();
+    let rest = events(&String::from_utf8_lossy(&rest));
+    let name = json!([{"task": roof["task"], "title": "Shed roof"}]);
+    let reply = rest.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply["tasks"], name);
+    let kept = him.get("/history").await.json();
+    assert!(kept["messages"].as_array().unwrap().iter().any(|m| m["tasks"] == name));
 
     // What has come back into the talk.
     let history = him.get("/history").await.json();

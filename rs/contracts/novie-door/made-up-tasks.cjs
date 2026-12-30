@@ -64,7 +64,7 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
     return {
       event: 'task', task: t.id, title: t.title, whose: t.whose, origin: t.origin, state, since: stamp(state === 'working' ? t.running : t.since), updated: stamp(t.updated), line: t.line,
       closing: state === 'done' ? t.closing : null, question: state === 'needs_you' ? open(t)[0].text : null, reason: ['failed', 'declined', 'resting'].includes(state) ? t.reason : null,
-      again: t.again, stopping: t.stopping, made: t.files.length, picture: t.files.find((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml')?.made ?? null, outcome: t.outcome, opened: t.opened, can: can(t), from: t.from, ...door.falsely?.task,
+      again: t.again, stopping: t.stopping, made: t.files.length, picture: t.files.find((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml') ?? null, outcome: t.outcome, opened: t.opened, can: can(t), from: t.from, ...door.falsely?.task,
     };
   };
   const whole = (t, { before, ...more } = {}) => {
@@ -165,7 +165,8 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
         allowed(it, 'stop');
         it.queued = false;
         for (const q of open(it)) { q.answer = undefined; it.record.find((e) => e.entry === q.entry).answer = null; }
-        if (it.running) it.stopping = true; else { it.ended = 'stopped'; happened(it, 'him', 'stopped'); }
+        happened(it, 'him', 'stopped'); // at once, as hers
+        if (it.running) it.stopping = true; else it.ended = 'stopped';
         settle(it);
         return [it];
       });
@@ -180,12 +181,12 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
   };
 
   /** The run that was told to stop has really ended. */
-  function ends(t) { if (!t.stopping) return; endRound(t); t.ended = 'stopped'; happened(t, 'him', 'stopped'); settle(t); }
+  function ends(t) { if (!t.stopping) return; endRound(t); t.ended = 'stopped'; settle(t); }
   function settleQuestion(t, q, answer, by) {
     Object.assign(q, { answer, by, at: stamp(Date.now()) });
     t.record.find((e) => e.entry === q.entry).answer = answer;
     note(t, by, 'answer', { text: answer });
-    if (!open(t).length) { t.queued = true; t.turn += 1; }
+    if (!open(t).length) t.queued = true; // the same turn goes on
     settle(t);
   }
 
@@ -240,7 +241,7 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
     hisTalkFirst() { for (const t of tasks.values()) if (t.running && !t.stopping) { t.running = null; t.again = true; t.queued = true; settle(t); } },
     /** Her machine starts again: nothing runs, what ran waits for its place, what was written counts still. */
     restart() { for (const t of tasks.values()) if (t.stopping) ends(t); else if (t.running) { t.running = null; t.again = true; t.queued = true; settle(t); } },
-    stopAll() { for (const t of tasks.values()) if (t.running) { t.stopping = true; ends(t); } else if (t.queued) { t.queued = false; t.ended = 'stopped'; settle(t); } },
+    stopAll() { for (const t of tasks.values()) if (t.running) { t.stopping = true; happened(t, 'him', 'stopped'); ends(t); } else if (t.queued) { t.queued = false; t.ended = 'stopped'; settle(t); } },
     forget() { tasks.clear(); writes.clear(); owed.length = 0; },
   };
 }

@@ -289,6 +289,10 @@ fn files_of(files: Vec<Value>) -> Vec<Value> {
     files.into_iter().filter_map(one).take(FILES).collect()
 }
 
+fn readable<'de, D: Deserializer<'de>>(from: D) -> Result<Option<made::Made>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
+}
+
 /// Who settled a question first, from whatever device.
 #[derive(Serialize, Deserialize)]
 struct Settled {
@@ -314,7 +318,10 @@ pub struct Task {
     again: bool,
     stopping: bool,
     made: MadeSaid,
-    picture: Option<Id>,
+    /// The newest picture among its files, as an entry like theirs (section 16). One that can't be read is none: it is
+    /// only shown, and the list isn't lost for it.
+    #[serde(default, deserialize_with = "readable")]
+    picture: Option<made::Made>,
     outcome: u64,
     opened: u64,
     #[serde(default)]
@@ -691,16 +698,18 @@ pub async fn act(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
 }
 
 /// Works without an unlock, like Stop in the talk, so that it never fails because the twelve hours are over. Then the
-/// page is told that it stops and not one field of the task, whatever the door says.
+/// page is told that it stops and not one field of the task, whatever the door says. An answer that can't be read comes
+/// after the door has done it, so that is "stopping", too: a Stop that worked is never called a failure.
 async fn stop(settings: &Settings, pass: Option<Pass>, write: &Write, task: &TaskId) -> Reply {
     let _place = place(&settings.urgent).await?;
     if let Some(pass) = pass {
         let fields = json!({"write": write.0, "task": task, "pass": pass.secret()});
         match door::once(settings, Ask::new("task-stop", fields)).await {
             Ok(events) if matches!(events.first(), Some(Event::Task(_))) => {
-                return whole(events, Some(task));
+                return whole(events, Some(task)).or_else(unread);
             }
             Ok(events) => return stopping(events),
+            Err(why @ Refusal::Odd) => return unread(why),
             // The unlock is over: the same write once more, without it.
             Err(Refusal::Door {
                 code: Code::Locked, ..
@@ -709,7 +718,17 @@ async fn stop(settings: &Settings, pass: Option<Pass>, write: &Write, task: &Tas
         }
     }
     let fields = json!({"write": write.0, "task": task});
-    stopping(door::once(settings, Ask::new("task-stop", fields)).await?)
+    match door::once(settings, Ask::new("task-stop", fields)).await {
+        Ok(events) => stopping(events),
+        Err(why) => unread(why),
+    }
+}
+
+fn unread(why: Refusal) -> Reply {
+    match why {
+        Refusal::Odd => ok(json!({"stopping": true})),
+        why => Err(why),
+    }
 }
 
 fn stopping(events: Vec<Event>) -> Reply {

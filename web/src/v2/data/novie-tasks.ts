@@ -14,7 +14,7 @@ export interface TaskRow {
   /** When this state began, on the server's clock; for `working` this round. */ since: string; updated: string;
   line: string | null; closing: string | null; question: string | null; reason: string | null;
   /** The next round starts a step over. */ again: boolean; /** Stop is taken, and the round hasn't ended yet. */ stopping: boolean;
-  made: number; picture: string | null;
+  made: number; picture: { made: string; name: string; type: string; size: number } | null;
   /** The newest result or failure, and the newest one he has opened. */ outcome: number; opened: number;
   can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
   from: { chat: string; message: string | null } | null;
@@ -116,6 +116,9 @@ const START: TasksState = { on: false, list: null, lost: false, loadingOlder: fa
 const codeOf = (e: unknown): string => { const code = (e as { code?: unknown } | null)?.code; return typeof code === 'string' ? code : 'lost'; };
 const WHY: Record<string, TaskWhy> = { moved_on: 'moved_on', not_found: 'gone', too_large: 'too_large', too_many: 'too_many', locked: 'locked' };
 const without = <T>(all: Record<string, T>, name: string): Record<string, T> => { const { [name]: _, ...rest } = all; return rest; };
+
+/** What a page break of a pasted document and its like would do: her door refuses such words, and he couldn't see why. Line breaks and everything that can be seen stay. */
+export const sendable = (text: string): string => text.replace(/\r\n?|[\f\v\u0085]/g, '\n').replace(/[^\P{Cc}\n\t]|\p{Cs}/gu, '');
 
 type RawEntry = Omit<TaskEntry, 'files' | 'made'> & { files?: unknown };
 type RawTask = Omit<Task, 'files' | 'record'> & { files?: unknown; record: RawEntry[]; event?: unknown; repeated?: unknown };
@@ -295,7 +298,9 @@ export class NovieTasksStore {
     if (!it || outcome <= it.opened || outcome > it.outcome || !this.deps.visible() || this.state.tries.some((x) => x.act === 'opened' && x.task === task)) return;
     this.begin('opened', task, { outcome });
   }
-  private words(act: TaskAct, task: string | null, text: string, more: Record<string, unknown> = {}): void {
+  private words(act: TaskAct, task: string | null, typed: string, more: Record<string, unknown> = {}): void {
+    // Before the first try: later it would be another text under the same write.
+    const text = sendable(typed);
     if (!text.trim() || this.busy(act, task)) return;
     this.set({ drafts: without(this.state.drafts, task ?? '') });
     this.begin(act, task, { ...more, text });
@@ -334,6 +339,8 @@ export class NovieTasksStore {
     } catch (e) {
       if (!there()) return;
       const code = codeOf(e);
+      // Her door has answered, and nobody can read it: most likely it is done. How it stands is asked before anything is said of it.
+      if (code === 'door_failed' && !tried) { void this.load(); if (task) void this.read(task); }
       if (UNKNOWN.has(code)) { this.waits.set(write, this.deps.later(() => { this.waits.delete(write); void this.go(it, tried + 1); }, WAITS[Math.min(tried, WAITS.length - 1)]!)); return; }
       this.drop(write);
       // It did not count. His words are his again, in front of anything he has typed since.
