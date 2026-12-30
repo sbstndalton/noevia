@@ -129,7 +129,7 @@ function formatSize(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
+function SandboxedWorkspaceFrame({ workspace, framed }: { workspace: Workspace; framed: boolean }) {
   const t = useT();
   const novie = useNovieHome().on;
   // On a phone its own caption line is the bar as well: a second bar over it would take the page's room on a phone held sideways.
@@ -210,7 +210,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   if (loading && !meta) {
     return (
       <div data-workspace-sandbox={workspace.id} data-snapshot-state="loading" className="flex min-h-0 flex-1 flex-col bg-bg">
-        {isMobile && <WorkspaceHead workspace={workspace} />}
+        {isMobile && !framed && <WorkspaceHead workspace={workspace} />}
         <div className="flex h-10 shrink-0 items-center border-b border-border bg-surface px-4">
           <span className="h-3 w-48 rounded bg-hover" aria-hidden="true" />
         </div>
@@ -224,7 +224,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   const state = meta?.state ?? 'invalid';
   if (state === 'missing' || state === 'invalid') {
     return (<>
-      {isMobile && <WorkspaceHead workspace={workspace} />}
+      {isMobile && !framed && <WorkspaceHead workspace={workspace} />}
       <div
         data-workspace-sandbox={workspace.id}
         data-snapshot-state={state}
@@ -273,7 +273,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         data-novies-place-caption=""
         className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-4 py-2 text-xs text-fg-muted sm:flex-nowrap sm:gap-x-3 [@media(max-height:480px)]:flex-nowrap [@media(max-height:480px)]:py-1.5"
       >
-        <MenuButton />
+        {!framed && <MenuButton />}
         <span className="order-1 shrink-0 font-medium text-fg">
           {t('shell.workspaces.noviesPlace.captionLabel')}<span className="hidden sm:inline">:</span>
         </span>
@@ -287,7 +287,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           {isMobile && (
             <a data-workspace-new-tab="" href={workspaceHash(workspace.id)} target="_blank" rel="noopener" className="icon-btn" aria-label={t('shell.workspaces.newTab')}><ExternalLink className="i s" strokeWidth={1.75} aria-hidden /></a>
           )}
-          <HeaderEnd />
+          {!framed && <HeaderEnd />}
         </div>
         {longCaption ? (
           <button
@@ -358,13 +358,14 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   );
 }
 
-export function WorkspaceFrame({ workspace, onKey }: { workspace: Workspace; onKey?: (e: KeyboardEvent) => void }) {
+/** `framed`: a header stands above it already, with the way to the menu. */
+export function WorkspaceFrame({ workspace, onKey, framed = false }: { workspace: Workspace; onKey?: (e: KeyboardEvent) => void; framed?: boolean }) {
   const t = useT();
   const frame = useRef<HTMLIFrameElement>(null);
   const keyRef = useRef(onKey);
   keyRef.current = onKey;
   if (workspace.sandboxed) {
-    return <SandboxedWorkspaceFrame workspace={workspace} />;
+    return <SandboxedWorkspaceFrame workspace={workspace} framed={framed} />;
   }
   return (
     <iframe

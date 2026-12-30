@@ -9,6 +9,7 @@ import { NextEarlierPage } from './earlier';
 import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
 import type { MenuPage } from './pages';
+import { useBehindHer } from '../../lib/dots/shown';
 import { Sky } from '../Sky';
 import { SkyRoom } from '../sky-room';
 import { OpensHer } from './opens/OpensHer';
@@ -16,9 +17,10 @@ import './menu.css';
 
 export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
 
-/** Behind these pages the picture goes on that was there before, with the lights of her tasks. `rest`: what stands after the page's name in the address. */
+/** Code has its lines, what she made the paper boat. Behind the others stands what she is doing, else the sun; never the Diary's moon. The lights of her tasks are on all of them. `rest`: what stands after the page's name in the address. */
 export function NextMenuPage(props: { page: MenuPage; rest: readonly string[] }) {
-  return <div className="nxm-ground"><Sky picture={props.page === 'code' ? 'code' : 'last'} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
+  const her = useBehindHer(), own = props.page === 'code' ? 'code' : props.page === 'made' ? 'boat' : null;
+  return <div className="nxm-ground"><Sky picture={own ?? her.picture} works={!own && her.works} calm={!own && !!her.between} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
 }
 
 function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {

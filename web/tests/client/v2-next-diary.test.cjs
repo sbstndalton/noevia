@@ -33,7 +33,7 @@ test('on top: the day before and after, calendar, list, search and files', async
     await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles()[0] === `Said on ${y}.`);
     await press(t, '[data-day-after]'); await t.waitFor(() => t.q(`[data-diary-talk="${localDay()}"]`));
     await press(t, '[data-diary-top] [data-diary-calendar]'); await t.waitFor(() => place(t) === 'calendar' && t.q(`[data-day="${localDay()}"]`));
-    await press(t, '[data-diary-top] [data-journal-list]'); await t.waitFor(() => place(t) === 'list');
+    await press(t, '.journal-view [data-journal-list]'); await t.waitFor(() => place(t) === 'list');
     await press(t, '[data-back-talk]'); await t.waitFor(() => place(t) === 'talk');
     await press(t, '[data-diary-find]'); await t.waitFor(() => t.w.document.activeElement?.getAttribute('role') === 'searchbox', { what: 'the search box, ready to type' });
   });
@@ -80,7 +80,7 @@ test('every control of today’s page is there in the new front, on each of its 
     await run(p, async (t) => {
       await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200); of[face].talk = names(t);
       await press(t, '[data-diary-calendar]'); await t.waitFor(() => t.q('.journal-days [data-day]')); await t.settle(300); of[face].calendar = names(t);
-      await press(t, face === 'next' ? '[data-diary-top] [data-journal-list]' : '.journal-view [data-journal-list]'); await t.waitFor(() => t.q('[role=searchbox]')); await t.settle(200); of[face].list = names(t);
+      await press(t, '.journal-view [data-journal-list]'); await t.waitFor(() => t.q('[role=searchbox]')); await t.settle(200); of[face].list = names(t);
     });
   }
   const instead = (n) => n === 'Back to the conversation' /* the new top's "Back to today" */ || /Open the calendar$|^Calendar, older days, search$/.test(n); // the day in the head opens the calendar, as the top's own button does

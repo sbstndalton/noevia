@@ -33,11 +33,13 @@ export function ChatTools({ state, tab, when, choose, long }: { state: NovieStat
   );
 }
 
-/** Stop as a sign, in the row with the answers while the box waits (`alone`, `low`): it is never out of reach. It answers nothing. */
-export function StopSign({ state, tab }: { state: NovieState; tab: NovieTab }) {
-  const t = useT(), { live } = state;
-  if (!live || live.lost) return null;
-  return <button type="button" className="nx-chip nxc-stop" data-novie-stop="sign" aria-label={t(live.stopping ? 'nextChat.stopping' : 'nextChat.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="nxc-sign" /></button>;
+/** What a Stop does and whether it can: that of the talk, or a task's own. */
+export interface Stops { off: boolean; under: boolean; go: () => void; /** Why the last press came to nothing, where only the question has room to say it. */ why?: string | null }
+export const stopOf = ({ live }: NovieState, tab: NovieTab): Stops | null => (live && !live.lost ? { off: !live.run || !!live.stopping, under: !!live.stopping, go: () => void tab.stop() } : null);
+/** Stop as a sign, in the row with the answers: in the talk while the box waits (`alone`, `low`), in a task always. It is never out of reach, and it answers nothing. */
+export function StopSign({ stop }: { stop: Stops | null }) {
+  const t = useT();
+  return stop && <button type="button" className="nx-chip nxc-stop" data-novie-stop="sign" aria-label={t(stop.under ? 'nextChat.stopping' : 'nextChat.stop')} disabled={stop.off} onClick={stop.go}><Square aria-hidden className="nxc-sign" /></button>;
 }
 
 /** At the end of the box: "Talk" and Send, in words. Where talking isn't switched on it says so when he presses. While she answers the microphone is off, as on today's page. */

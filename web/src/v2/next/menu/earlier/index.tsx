@@ -408,9 +408,6 @@ export function NextEarlierPage() {
     <SurfaceLayout title={t('nextMenu.earlier.title')} ownHeading>
       <div ref={listRef} className="nx-page" data-next-page="earlier">
         <h1 className="nx-title">{t('nextMenu.earlier.title')}</h1>
-        <p className="nx-not-yet" data-next-earlier-not-yet="">
-          {t('nextMenu.earlier.notYet')}
-        </p>
 
         <div className="nxm-find" role="search">
           <input

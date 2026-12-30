@@ -87,7 +87,7 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, side, onG
       {!hers && places.agents && <Line id="agents" to="#/agents" lit={on('agents')} onGo={onGo}>{surfaceLabel(t, 'agents')}</Line>}
       {apps.map((w) => <Line key={w.id} id={w.id} to={workspaceHash(w.id)} lit={app === w.id} onGo={onGo}>{w.name}</Line>)}
       <h2 className="nx-cat">{t('next.menu.you')}</h2>
-      {hers && <Line id="opens" to={more('opens')} lit={at === 'opens'} onGo={onGo} small={keys ? (keys.news ? t('rail.hers.newKey') : t.plural('next.menu.devices', keys.count)) : undefined}>{t('next.menu.opens')}</Line>}
+      {hers && <Line id="opens" to={more('opens')} lit={at === 'opens'} onGo={onGo} small={keys ? (keys.news ? t('rail.hers.newKey') : side ? undefined /* there the name would be cut for it */ : t.plural('next.menu.devices', keys.count)) : undefined}>{t('next.menu.opens')}</Line>}
       <Line id="models" to="#/engine" lit={on('engine') || on('ai')} onGo={onGo} small={!engine ? undefined : t(engine.up === false ? 'next.menu.down' : 'next.menu.ready')}>{surfaceLabel(t, 'engine')}</Line>
       <button type="button" className="nx-line" data-next-line="settings" aria-current={on('settings') ? 'page' : undefined} onClick={() => { openSettingsPage(); onGo?.(); }}><span>{t('next.menu.settings')}</span></button>
       {/* The way back: another page of the same address, in the same tab. */}
