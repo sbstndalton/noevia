@@ -2982,11 +2982,16 @@ html[data-front="next"][data-custom][data-own-glass] {
   --nx-c2: color-mix(in srgb, var(--nx-base) var(--see-strength), transparent);
   --nx-c3: color-mix(in srgb, var(--nx-base) var(--see-float), transparent);
 }
-/* Status colour lifts on next surfaces; muted text uses the concept's own per-surface mixes. */
+/* Danger keeps its lift on next surfaces; warning, success and muted text keep the theme's own values. */
 html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray) {
   --danger: var(--danger-lift);
-  --warning: var(--warning-lift);
-  --success: var(--success-lift);
+}
+/* Undo today's Tinted lifts for text-muted, text-subtle, warning and success where its parts stand inside /next (danger keeps its lift). */
+html[data-front="next"][data-transparency="tinted"]:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float, .nv-glass, .feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"], .msg-u, .code-said > div) {
+  --text-muted: inherit;
+  --text-subtle: inherit;
+  --warning: inherit;
+  --success: inherit;
 }
 /* State light: worked out on the layer itself (written on the root it would keep the root's yellow, and "ready" would look like "needs you"), and under the words, never over them. */
 html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks, .nx-wash) { isolation: isolate; }
