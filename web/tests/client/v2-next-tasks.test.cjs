@@ -114,6 +114,12 @@ test('locked, out of reach, not kept here: each its own words, never "nothing ne
   });
 });
 
+test('not kept here: the sentence stands where the list would, under the same picture, in no card of its own', async () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/next/tasks/NextTasks.tsx'), 'utf8'), closed = src.slice(src.indexOf('function Closed('), src.indexOf('export function TasksBeside'));
+  assert.match(closed, /nxt-board-page[\s\S]*data-sky-stage[\s\S]*nxt-big[\s\S]*data-next-tasks="off"[\s\S]*data-next-tasks="lost"[\s\S]*data-next-tasks="soon"/); assert.doesNotMatch(closed, /nx-empty|nx-unknown/);
+  assert.equal(src.match(/<Sky /g).length, 1, 'one picture for the list and for these, so none starts anew');
+});
+
 test('on a schedule: said whose they are; pause, resume, remove only after a second press, a new one is shown back before it is made, and a failure is no empty list', async () => {
   await withDom(server, answers([...PLANS.map((x) => ({ ...x }))]), async (d) => {
     const m = madeUp(), tab = await show(d, m), at = (id) => d.q(`[data-schedule=${id}]`), group = () => d.q('[data-task-group=schedule]'); assert.match(group().textContent, /Noevia’s own agent, not with Novie/); assert.match(at('s2').textContent, /On Mondays · Paused/); assert.ok(!at('s2').querySelector('[data-schedule-now]'), 'only the brief can run now');
