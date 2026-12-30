@@ -1,5 +1,5 @@
 'use strict';
-// Tests for /api/features startup grace (FEATURE_RUNTIME_CONTEXT_UNAVAILABLE): asks sooner (2, 5, 10, 20, 30 s),
+// Tests for /api/features startup grace (FEATURE_RUNTIME_CONTEXT_UNAVAILABLE): asks sooner (after 2, 7, 17, 37, 67 s),
 // keeps asking every 60 s after 67 s elapsed, decides grace expiry by elapsed time (not switch count), and stays quiet while hidden.
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -167,9 +167,10 @@ test('asks sooner: six returns to the tab within 10 s leave everything as it was
         d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
         await ft.flush();
       }
-      // 9 s elapsed (< 67 s grace): nothing turned off, and a retry timer is still scheduled.
+      // 9 s are over: nothing is turned off, and the next try comes when it would have come anyway, 17 s after the first.
       assert.deepEqual(applied, []);
-      assert.equal(ft.timers.length, 1);
+      assert.equal(asked, 7);
+      assert.deepEqual(ft.timers.map((x) => x.ms), [8000]);
       stop();
     });
   });
@@ -195,14 +196,15 @@ test('asks sooner: hidden tab stays quiet; after 67 s marks failed and keeps ask
       const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
       await ft.flush();
       assert.equal(asked, 1);
-      assert.equal(ft.timers.length, 0, 'hidden tab schedules no retry');
+      await ft.runNext();
+      assert.equal(asked, 1, 'a hidden tab asks nothing');
+      assert.equal(ft.timers.length, 0);
 
       Object.defineProperty(d.w.document, 'visibilityState', { value: 'visible', configurable: true });
       d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
       await ft.flush();
       assert.equal(asked, 2);
 
-      // Walk the full 67 s grace window: 5000 + 10000 + 20000 + 30000 (+ final 30000 to cross 67 s).
       while (applied.length === 0) await ft.runNext();
       assert.deepEqual(applied, [[{}, true]]);
       assert.equal(ft.timers.length, 1, 'keeps asking after marking failed');
@@ -210,6 +212,38 @@ test('asks sooner: hidden tab stays quiet; after 67 s marks failed and keeps ask
 
       answer = [200, { flags: { novieTab: true } }];
       await ft.runNext();
+      assert.deepEqual(applied.at(-1), [{ novieTab: true }, false]);
+      assert.equal(ft.timers.length, 0);
+      stop();
+    });
+  });
+});
+
+test('a server that is down while the tab is hidden: looked at again, the tab asks again', async () => {
+  let asked = 0;
+  let answer = [502, { error: 'down' }];
+  const handler = (rel) => {
+    if (rel !== '/api/features') return undefined;
+    asked += 1;
+    return new Response(JSON.stringify(answer[1]), { status: answer[0], headers: { 'content-type': 'application/json' } });
+  };
+  await withDom(server, { handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { startFlagReads } = await d.ssr('/src/shared/features/useFeatureFlags.ts');
+    const { fetchFeatureFlags } = await d.ssr('/src/shared/features/api.ts');
+    const applied = [];
+    await withFakeTimers(async (ft) => {
+      const stop = startFlagReads(fetchFeatureFlags, (flags, failed = false) => applied.push([flags, failed]), ft.now);
+      await ft.flush();
+      assert.deepEqual(applied, [[{}, true]]);
+      Object.defineProperty(d.w.document, 'visibilityState', { value: 'hidden', configurable: true });
+      await ft.runNext();
+      assert.equal(asked, 1, 'hidden, it asks nothing');
+      answer = [200, { flags: { novieTab: true } }];
+      Object.defineProperty(d.w.document, 'visibilityState', { value: 'visible', configurable: true });
+      d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
+      await ft.flush();
+      assert.equal(asked, 2);
       assert.deepEqual(applied.at(-1), [{ novieTab: true }, false]);
       assert.equal(ft.timers.length, 0);
       stop();

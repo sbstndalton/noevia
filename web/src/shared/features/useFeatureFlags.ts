@@ -15,11 +15,10 @@ const RETRIES = 10;
 // A read that failed is asked again, less and less often.
 const AGAIN_MAX_MS = 60_000;
 // #4585: for about 20 seconds after a start the server doesn't know its switches yet and says so with this code. That is not "off", so
-// what this page knows stays while it asks sooner (2, 5, 10, 20, 30 s; 67 s total), then counts as no answer and keeps asking every 60 s.
-// A hidden tab stays quiet and asks again when it becomes visible.
+// what this page knows stays while it asks again, 2, 7, 17, 37 and 67 s after it first heard so. From then on it counts as a read that got
+// no answer and is asked again every 60 s. A hidden tab stays quiet and asks when it is looked at again, after any read without an answer.
 const NOT_KNOWN_YET = 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE';
-const NOT_KNOWN_DELAYS = [2000, 5000, 10_000, 20_000, 30_000] as const;
-const GRACE_GIVE_UP_MS = NOT_KNOWN_DELAYS.reduce((a, b) => a + b, 0);
+const NOT_KNOWN_ASKS = [2000, 7000, 17_000, 37_000, 67_000];
 
 /** No answer at all, or one that says nothing about the flags (a 5xx, too many, a time-out). A 4xx is an answer: this account has none. */
 const noAnswer = (error: unknown): boolean => { const status = (error as { status?: unknown } | null)?.status; return typeof status !== 'number' || status >= 500 || status === 429 || status === 408; };
@@ -39,9 +38,9 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
   let retry: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
   let failures = 0;
-  let unknownTries = 0;
   let unknownSince: number | null = null;
-  let unknownPending = false;
+  /** The last read got no answer, so another one is due. */
+  let waiting = false;
   let inFlight = false;
   const schedule = (ms: number) => {
     clearTimeout(retry);
@@ -53,9 +52,8 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
     read().then((next) => {
       inFlight = false;
       failures = 0;
-      unknownTries = 0;
       unknownSince = null;
-      unknownPending = false;
+      waiting = false;
       if (live) { clearTimeout(retry); apply(next); }
     }).catch((error: unknown) => {
       inFlight = false;
@@ -69,41 +67,34 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
         return;
       }
       // An answer, good or not, ends the wait: a try still planned from before it would only ask again.
-      if (!noAnswer(error)) { unknownPending = false; unknownSince = null; unknownTries = 0; clearTimeout(retry); apply({}); return; }
+      if (!noAnswer(error)) { waiting = false; unknownSince = null; clearTimeout(retry); apply({}); return; }
+      waiting = true;
       if (refused?.code === NOT_KNOWN_YET) {
-        unknownPending = true;
-        if (unknownSince === null) unknownSince = now();
+        unknownSince ??= now();
+        // By the clock, not by counting: coming back to the tab asks at once, and must use nothing up.
         const elapsed = now() - unknownSince;
-        const pastGrace = elapsed >= GRACE_GIVE_UP_MS;
-        if (pastGrace) apply({}, true);
-        clearTimeout(retry);
-        if (isHidden()) return;
-        const delay = pastGrace
-          ? AGAIN_MAX_MS
-          : NOT_KNOWN_DELAYS[Math.min(unknownTries++, NOT_KNOWN_DELAYS.length - 1)]!;
-        schedule(delay);
+        const next = NOT_KNOWN_ASKS.find((at) => at > elapsed);
+        if (next === undefined) apply({}, true);
+        schedule(next === undefined ? AGAIN_MAX_MS : Math.max(next - elapsed, 1000));
         return;
       }
-      unknownPending = false;
       unknownSince = null;
-      unknownTries = 0;
       apply({}, true);
       schedule(Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
     });
   };
-  const onChanged = () => { unknownTries = 0; load(); };
   const onVisible = () => {
-    if (!live || !unknownPending || inFlight || isHidden()) return;
+    if (!live || !waiting || inFlight || isHidden()) return;
     clearTimeout(retry);
     load();
   };
   load();
-  window.addEventListener(FEATURES_CHANGED, onChanged);
+  window.addEventListener(FEATURES_CHANGED, load);
   doc?.addEventListener('visibilitychange', onVisible);
   return () => {
     live = false;
     clearTimeout(retry);
-    window.removeEventListener(FEATURES_CHANGED, onChanged);
+    window.removeEventListener(FEATURES_CHANGED, load);
     doc?.removeEventListener('visibilitychange', onVisible);
   };
 }
