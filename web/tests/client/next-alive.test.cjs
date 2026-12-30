@@ -324,4 +324,6 @@ test('glide keys Search result rows and alive.css covers Settings panels and row
   assert.match(cssCode, /\.nxt-row:active:not\(:disabled, \[data-armed\], \[data-approval\], \[data-novie-ask\]\)/);
   assert.match(cssCode, /\[data-motion="reduce"\][\s\S]*\.ap-panel:not\(\[hidden\]\)/);
   assert.doesNotMatch(cssCode, /!important|backdrop-filter|filter:\s*blur|z-index|transition:\s*all/);
+  const phoneMenu = read('shell/use-phone-menu.ts');
+  assert.match(phoneMenu, /page\.current\.style\.opacity = between && !prefersReducedMotion\(\) \? String\(1 - p\) : ''/);
 });
