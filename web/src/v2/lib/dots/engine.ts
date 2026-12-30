@@ -373,9 +373,8 @@ export class NoeviaDots {
   private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
-    if (this.still) { this.words.look(); this.follow(0); this.draw(); this.last = this.hurry = 0; return; }
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
-    const active = !this.reduced && this.working && !!this.picture.move && !(this.gentle && this.tired), live = active || (!this.reduced && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
+    const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), live = active || (!this.reduced && !this.still && (!!this.waits || this.taskList.some((k) => k.crew.length > 0)));
     if (calm && this.last && gap < 1000 / (live && (!active || this.gentle) ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
@@ -383,7 +382,7 @@ export class NoeviaDots {
     this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
-    else if (this.waits || this.taskList.length) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
+    else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
     if (live || busy || this.waves.length || this.going.length || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
   }
