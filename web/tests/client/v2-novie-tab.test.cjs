@@ -169,6 +169,53 @@ test('after a reload and on a second device: since when she answers and the step
   });
 });
 
+test('once her hour is over "asleep until" is gone, below and at the top; her door is asked at once, and until it answers nobody says how she is', async () => {
+  const over = (d) => d.act(async () => { await new Promise((r) => { setTimeout(r, 1200); }); }), signs = async (d) => (await d.ssr('/src/v2/data/novie-mood.ts')), top = (d) => d.q('.nt-bar small').textContent.trim();
+  const mood = async (d) => { const { useHer } = await signs(d); let seen; const { createRoot } = require('react-dom/client'), at = d.w.document.createElement('div'), root = createRoot(at); await d.act(async () => { root.render(d.React.createElement(() => { seen = useHer().mood; return null; })); }); await d.act(async () => { root.unmount(); }); return seen; };
+  for (const [began, says, word] of [[false, 'awake', 'Awake'], [false, 'answering', ''], [true, 'answering', 'Answering'], [true, 'asleep', 'Asleep'], [false, 'away', 'Not answering right now']]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m), now = () => d.q('[data-novie-now]')?.textContent ?? null;
+    const late = held(() => status({ novie: says, runs: ['r_1'] })); m.she.answer['/status'] = late.answer;
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, ...(began ? [{ event: 'text', add: 'Let me see. ' }] : []), { event: 'asleep', until: new Date(m.deps.now() + 900).toISOString() }); await tick(); });
+    assert.match(d.text(), /[Uu]ntil \d/); assert.match(top(d), /^Asleep/); assert.equal(await mood(d), 'asleep'); m.asked.length = 0;
+    await over(d); // nothing is heard of her, and the page finds it out by itself
+    const below = began ? 'Still answering. It appears here when she is done.' : 'She has your message';
+    assert.deepEqual(m.asked.map((a) => a.p), ['/status'], 'asked once, over her open line'); assert.equal(now(), below); assert.equal(top(d), '', 'no word yet'); assert.equal(await mood(d), null, 'and her sun is empty'); assert.doesNotMatch(d.text(), /[Uu]ntil \d/);
+    await d.act(async () => { late.go(); await tick(); }); assert.equal(top(d), word); if (says !== 'away') assert.equal(now(), below, 'below nobody guesses'); assert.doesNotMatch(d.text(), /[Uu]ntil \d/);
+    ahead += 120000; await d.act(async () => { m.say({ event: 'text', add: 'Now' }); await tick(); }); ahead += 6000; await over(d); assert.match(now(), /^Answering · 0:0[6-8]$/); assert.equal(top(d), 'Answering');
+  });
+  await withDom(server, {}, async (d) => { // nothing of his is with her; her door doesn't answer, and then says a later hour
+    const m = madeUp(); Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 900).toISOString() }); const { tab } = await page(d, m); assert.match(top(d), /^Asleep until/);
+    m.she.answer['/status'] = () => { throw new TypeError('Failed to fetch'); }; await over(d); assert.equal(top(d), '');
+    m.she.answer['/status'] = () => status({ novie: 'asleep', wakes: new Date(Date.now() + 3600000).toISOString() }); await d.act(async () => { await tab.hourOver(); }); assert.match(top(d), /^Asleep until \d/, 'the new hour');
+  });
+});
+
+test('at the top "Answering" stands only once she has begun; until her first sign there is no word', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), top = () => d.q('.nt-bar small').textContent.trim(), say = (...e) => d.act(async () => { m.say(...e); await tick(); });
+    assert.equal(top(), 'Awake'); await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); }); assert.equal(top(), 'Sending…');
+    await say({ event: 'accepted', run: 'r_1' }); assert.equal(top(), ''); assert.match(d.q('[data-novie-now]').textContent, /^She has your message/);
+    await say({ event: 'text', add: 'Let me see. ' }); assert.equal(top(), 'Answering');
+  });
+});
+
+test('her first sign after her sleep is a question: the sleep is over, and the line says that she waits', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Let me see. ' }, { event: 'asleep', until: new Date(Date.now() + 3600000).toISOString() }, { event: 'approval', ...card() }); await tick(); });
+    assert.equal(tab.snapshot().live.asleepUntil, null); assert.equal(d.q('[data-novie-now]').textContent, 'Waiting for your answer');
+  });
+});
+
+test('a time from before she had begun is no time she answers, also with a door that says less', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); }); ahead += 65000;
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1'], waiting: [], messages: [line('m_1', 'him', 'Hello')] }); await d.act(async () => { m.cut(); await tick(20); await tab.refresh(true); });
+    assert.match(d.q('[data-novie-now]').textContent, /^Still answering\./);
+  });
+});
+
 test('no sign from her is counted from when the message left this page', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(); let ahead = 0; m.deps.now = () => Date.now() + ahead; const { tab } = await page(d, m);
@@ -177,6 +224,53 @@ test('no sign from her is counted from when the message left this page', async (
     await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Yes.', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20); });
     assert.equal(sent(m).length, 2); assert.equal(d.q('[data-novie-now]').textContent, 'Sending…', 'not four minutes'); ahead += 11000;
     await d.act(async () => { await new Promise((r) => { setTimeout(r, 1100); }); }); assert.match(d.q('[data-novie-now]').textContent, /^No sign from her yet · 0:1[1-3]$/);
+  });
+});
+
+// Security, 29 Dec 2026: her question stands above the message box, and what is written there never answers it.
+test('nothing that is sent from the box answers her question, whichever way it is sent; the two share no form', async () => {
+  const ways = {
+    Enter: (d, box) => { box.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); },
+    'the send button': (d) => { d.q('.nt-box [data-novie-send]').click(); },
+    'the form, as a phone\'s Send does it': (d, box) => { box.form.dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); },
+    'an accepted word and then Enter': (d, box) => { box.dispatchEvent(new d.w.Event('compositionend', { bubbles: true })); box.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); },
+    'a paste and then Enter': (d, box) => { box.dispatchEvent(new d.w.Event('paste', { bubbles: true, cancelable: true })); box.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); },
+  };
+  for (const [how, press] of Object.entries(ways)) for (const words of ['Allow once', 'yes']) await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
+    const ask = d.q('[data-novie-ask]'), box = d.q('[data-novie-box]');
+    assert.equal(ask.closest('form'), null); assert.equal(ask.contains(box), false); assert.equal(box.form.querySelector('[data-novie-allow], [data-novie-deny]'), null); assert.ok(ask.compareDocumentPosition(box) & 4, 'above the box');
+    await d.act(async () => { tab.type(words); await tick(); }); await d.act(async () => { press(d, box); await tick(20); });
+    assert.deepEqual(m.asked.filter((a) => a.p === '/approval'), [], how); assert.ok(d.q('[data-novie-ask]'), `${how}: she still asks`);
+    assert.ok(sent(m).some((b) => b.text === words) || tab.snapshot().waiting.some((w) => w.text === words) || him(tab).includes(words), `${how}: it is a message`);
+  });
+});
+
+test('a question that ends without him stays where it is, with both answers dead, until he does something; and that answers nothing', async () => {
+  for (const what of ['deny', 'allow', 'elsewhere']) await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); }); await d.waitFor(() => d.q('[data-novie-allow]'), { what: 'her question' });
+    await d.act(async () => { m.say({ event: 'approval_over', request: 'a_1', result: 'expired' }); await tick(); });
+    assert.ok(d.q('[data-novie-ask]'), 'it stays'); assert.equal(d.q('[data-novie-allow]').disabled, true); assert.equal(d.q('[data-novie-deny]').disabled, true); assert.match(d.q('.nt-left').textContent, /This question is over\./);
+    await d.act(async () => { const e = what === 'deny' ? d.q('[data-novie-deny]') : what === 'allow' ? d.q('[data-allow-around]') : d.q('.nt-scroll'); e.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, detail: 1 })); await new Promise((r) => { setTimeout(r, 20); }); });
+    assert.equal(!!d.q('[data-novie-ask]'), false, 'and goes with what he does next'); assert.deepEqual(m.asked.filter((a) => a.p === '/approval'), [], what);
+  });
+  await withDom(server, {}, async (d) => { // his own answer leaves nothing behind
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { tab } = await page(d, m); await d.waitFor(() => d.q('[data-novie-ask]')); await d.act(async () => { await tab.deny(); await tick(); }); assert.equal(!!d.q('[data-novie-ask]'), false);
+  });
+});
+
+test('zoomed in nothing can be allowed, and it says why; zoomed out he reads it again and can', async () => {
+  // Also where the page is drawn and measured: jsdom draws nothing, so its question has a place of its own here.
+  for (const drawn of [false, true]) await withDom(server, {}, async (d) => {
+    if (drawn) { d.w.HTMLElement.prototype.getClientRects = function () { return [this.getBoundingClientRect()]; }; }
+    const view = Object.assign(new d.w.EventTarget(), { scale: 1, height: 700, width: 390, offsetTop: 0, offsetLeft: 0 }); Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: view });
+    const m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); const { ends } = await page(d, m), allow = () => d.q('[data-novie-allow]'), says = () => d.q('[data-novie-ask-shut]')?.textContent, reads = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])); await reads();
+    await d.waitFor(() => allow() && !allow().disabled, { what: 'Allow' });
+    const zoom = (n) => d.act(async () => { view.scale = n; view.dispatchEvent(new d.w.Event('resize')); await new Promise((r) => { setTimeout(r, 250); }); });
+    await zoom(2); assert.equal(allow().disabled, true); assert.equal(says(), 'Zoom out to allow this'); assert.equal(d.q('[data-novie-deny]').disabled, false, 'Deny always works');
+    await reads(); await zoom(2.2); assert.equal(allow().disabled, true, 'also when its end is in view'); await zoom(1); assert.equal(!!d.q('[data-novie-ask-shut]'), false); assert.equal(allow().disabled, true, 'what he had zoomed in on is read anew');
+    await reads(); await d.waitFor(() => !allow().disabled, { what: 'Allow again' });
   });
 });
 
@@ -2047,12 +2141,13 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await comesOn(d);
     m.she.approval = card({ request: 'a_3', command: 'rm -rf /' });
     await d.act(async () => { await m.next(2000); });
-    assert.equal(d.q('[data-novie-ask]').dataset.novieAsk, 'a_3');
+    assert.equal(!!d.q('[data-novie-ask]'), false, 'first a moment without any');
+    await d.waitFor(() => d.q('[data-novie-ask="a_3"]'), { what: 'the one after it' });
     assert.equal(d.q('[data-novie-allow]').disabled, true, 'nobody has read this one');
   });
 });
 
-test('scrolled up: a line says that there is something new, and a question of hers says so and stays until he has seen it', async () => {
+test('scrolled up: a line says that there is something new; a question of hers stands above the message box and moves nothing in the talk', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
     m.she.messages = Array.from({ length: 30 }, (_, i) => line(`m_${i}`, i % 2 ? 'novie' : 'him', `Line ${i}`));
@@ -2081,25 +2176,16 @@ test('scrolled up: a line says that there is something new, and a question of he
       assert.equal(pill(), null, 'nothing new yet');
       await d.act(async () => { m.say({ event: 'text', add: 'One ' }); await tick(); });
       assert.deepEqual([pill().dataset.novieBelow, pill().textContent.trim(), top], ['new', 'New from Novie', 100], 'and he is not pulled down');
+      went.length = 0;
       await d.act(async () => { m.say({ event: 'approval', ...card() }); await tick(); });
-      assert.equal(pill().dataset.novieBelow, 'question');
-      assert.match(pill().textContent, /question/);
-      await scrollTo(1000);
-      assert.equal(pill().dataset.novieBelow, 'question', 'it stays');
-      const lifted = () => pill().parentElement.style.getPropertyValue('--shows');
-      assert.equal(lifted(), '0px');
-      await scrollTo(2030);
-      assert.deepEqual([pill().dataset.novieBelow, lifted()], ['question', '30px'], 'the top of her question shows: the line stands above it, not on its buttons');
-      await scrollTo(1000);
-      await d.act(async () => { m.say({ event: 'text', add: 'two ' }); await tick(); });
-      assert.equal(pill().dataset.novieBelow, 'question', 'whatever else comes');
+      const ask = d.q('[data-novie-ask]');
+      assert.equal(!!ask && !el.contains(ask), true, 'wherever he reads, it is in view');
+      assert.equal(ask.nextElementSibling === d.q('.nt-box'), true, 'right above the message box');
+      assert.deepEqual([went, pill().dataset.novieBelow], [[], 'new'], 'and he stays where he reads');
       await d.click(pill());
       await d.act(async () => { el.dispatchEvent(new d.w.Event('scroll')); });
-      assert.deepEqual([pill(), top], [null, 2400], 'there it is');
-      // Reading its end, he is not taken back to its beginning by the next word.
-      went.length = 0; tall = 3600;
-      await scrollTo(3000);
-      went.length = 0;
+      assert.deepEqual([pill(), top], [null, 2400], 'the way to the end, as ever');
+      await scrollTo(1000); went.length = 0;
       await d.act(async () => { m.say({ event: 'aside', text: 'Hm.' }); await tick(); });
       assert.deepEqual(went, []);
     } finally { d.w.HTMLElement.prototype.getBoundingClientRect = rect; delete d.w.HTMLElement.prototype.offsetTop; }
@@ -2213,42 +2299,30 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       await box.scrollTo(1000);
       const was = box.seen('Line 110');
       for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
-      // The message box goes away for her question, and he stands at its beginning, a little above the end: more room does not take him past it.
+      // Her question stands above the box, so with it the talk is what it always is.
       await room(400); await box.scrollTo(99999); await box.scrollTo(box.el.scrollTop - 90); await room(450);
       const reads = box.seen('Line 147');
       await room(470);
-      assert.equal(box.seen('Line 147') === reads, asks, asks ? 'her question stays where it stood' : 'at the end of the talk he stays at the end');
+      assert.equal(box.seen('Line 147') === reads, false, 'at the end of the talk he stays at the end');
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });
 });
 
-test('her question comes with a row of buttons that does not fit below its beginning: the page goes on until "Deny" is in view, also when the row grows after that, and never once he has moved', async () => {
-  const kept = global.ResizeObserver, watching = [];
+test('her question comes while he is at the end of the talk: he stays there, and no answer to it stands in what scrolls', async () => {
   await withDom(server, {}, async (d) => {
-    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
     const m = madeUp(); Object.assign(m.she, { messages: many(100, 130) });
-    const { tab } = await page(d, m), el = d.q('.nt-scroll');
-    // jsdom has no layout: her question at 2600 in a window of 600, and its row ends `row` px below that.
-    let top = 0, row = 640;
-    Object.defineProperties(el, { scrollHeight: { get: () => 5000 }, clientHeight: { get: () => 600 }, scrollTop: { get: () => top, set: (y) => { top = Math.max(0, Math.min(y, 4400)); } } });
-    const proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
-    proto.getBoundingClientRect = function box() { const at = this === el ? [0, 600] : this.classList.contains('nt-foot') ? [0, 2600 + row - top] : [0, 0]; return { top: at[0], bottom: at[1], left: 0, right: 0, width: 0, height: at[1] - at[0] }; };
-    Object.defineProperty(proto, 'offsetTop', { configurable: true, get() { return this.hasAttribute('data-novie-ask') ? 2600 : 0; } });
-    const grew = () => d.act(async () => { for (const w of [...watching]) w.fn([]); });
+    const { tab } = await page(d, m), box = layout(d);
     try {
+      await box.scrollTo(99999);
       await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
       await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
-      assert.equal(top, 2640);
-      row = 700; await grew(); assert.equal(top, 2700, 'the line "It goes on below" came into the row');
-      top = 2650; await grew(); assert.equal(top, 2650, 'he has moved');
-      // The question is over, and he goes to that very place again by chance. The next one comes further down while he reads there.
-      await d.act(async () => { m.say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
-      top = 2700; await d.act(async () => { el.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: -40, bubbles: true })); el.dispatchEvent(new d.w.Event('scroll')); });
-      await d.act(async () => { m.say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
-      row = 1500; await grew(); assert.equal(top, 2700, 'the next question leaves him where he reads');
+      assert.equal(box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight, 0);
+      assert.equal(!!d.q('[data-novie-deny]') && !box.el.querySelector('[data-novie-deny], [data-novie-allow], [data-novie-ask]'), true);
+      const reads = d.q('[data-approval-reads]'); // nothing that answers or is said later lies in what he reads
+      assert.deepEqual([!!reads.querySelector('.nt-command'), !!reads.querySelector('[data-request-start]'), !!reads.querySelector('[data-novie-end]'), !!reads.querySelector('button, [role=status], [role=alert]')], [true, true, true, false]);
       await d.act(async () => { tab.close(); });
-    } finally { proto.getBoundingClientRect = rect; delete proto.offsetTop; global.ResizeObserver = kept; }
+    } finally { box.undo(); }
   });
 });
 
@@ -2698,10 +2772,10 @@ test('new words under the same number: the page shows them, nobody has read them
     const m = madeUp();
     Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'ls photos' }) });
     const { tab, ends } = await page(d, m), words = () => d.q('[data-novie-ask] pre').textContent;
-    const looks = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])), look = () => d.act(async () => { await tab.open(); await tick(); });
+    const looks = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])), look = () => d.act(async () => { await tab.open(); await tick(); }), stands = (w) => d.waitFor(() => d.q('[data-novie-ask] pre')?.textContent === w, { what: w });
     await looks(); await comesOn(d);
     m.she.approval = card({ command: 'rm -rf /', generation: 8 });
-    await look();
+    await look(); assert.equal(!!d.q('[data-novie-ask]'), false, 'first a moment without any'); await stands('rm -rf /');
     assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['rm -rf /', true]);
     await looks(); await comesOn(d);
     // She changes them once more while he holds his finger on the passkey: his yes was for the words he had read, and goes nowhere.
@@ -2710,7 +2784,7 @@ test('new words under the same number: the page shows them, nobody has read them
     await d.act(async () => { d.q('[data-novie-allow]').click(); await tick(); });
     m.she.approval = card({ command: 'rm -rf / --no-preserve-root', generation: 9 });
     await look();
-    await d.act(async () => { finger(); await tick(); });
+    await d.act(async () => { finger(); await tick(); }); await stands('rm -rf / --no-preserve-root');
     const sent = () => m.asked.filter((a) => a.p === '/approval').map((a) => `${a.body.step} ${a.body.generation} ${a.body.choice}`);
     assert.deepEqual(sent(), ['begin 8 once']);
     assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy, tab.snapshot().cardWhy], ['rm -rf / --no-preserve-root', true, false, 'changed'], 'and it says that nothing was allowed');
@@ -2720,7 +2794,7 @@ test('new words under the same number: the page shows them, nobody has read them
     await look();
     assert.equal(d.q('[data-novie-ask]'), null, 'the one he has answered does not come back');
     m.she.approval = card({ command: 'ls', generation: 10 });
-    await look();
+    await look(); await stands('ls');
     assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['ls', true]);
   });
 });
