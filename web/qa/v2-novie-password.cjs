@@ -188,9 +188,14 @@ const CASES = [
   (browser) => withDoor(browser, 'pause', async ({ base, door, make }) => {
     await door({ password: WORD, pauseMs: 8000 });
     const d = await make(SMALL, 'none'), page = d.page;
+    // Both moments by the page's own clock: when her door's answer was there, and when the button came to life. A press can come back later than the answer.
+    await page.addInitScript(() => {
+      const real = window.fetch; window.qaPause = {};
+      window.fetch = async (...a) => { const r = await real(...a); if (String(a[0]).endsWith('/api/novie-tab/password') && r.status === 403) window.qaPause = { from: Date.now() }; return r; };
+      new MutationObserver(() => { const b = document.querySelector('[data-novie-password-open]'), q = window.qaPause; if (b && !b.disabled && q.from && !q.to) q.to = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled'] });
+    });
     await open(page, base); await word(page).waitFor({ timeout: 10000 });
-    let begun = 0;
-    for (let i = 0; i < 3; i += 1) { await enter(page, `wrong number ${i}`); begun = Date.now(); await page.waitForFunction((n) => document.querySelector('[data-novie-password-why="wrong"]') && (n < 2 || document.querySelector('[data-novie-pause]')), i, { timeout: 8000 }); }
+    for (let i = 0; i < 3; i += 1) { await enter(page, `wrong number ${i}`); await page.waitForFunction((n) => document.querySelector('[data-novie-password-why="wrong"]') && (n < 2 || document.querySelector('[data-novie-pause]')), i, { timeout: 8000 }); }
     const at = Number(await page.locator('[data-novie-pause]').getAttribute('data-novie-pause'));
     check(at >= 7 && at <= 8 && await page.locator('[data-novie-password-open]').isDisabled(), 'pause: the time her door has said, and no try meanwhile', String(at));
     await looks(d, 'pause-320');
@@ -198,7 +203,8 @@ const CASES = [
     await word(page).fill(WORD); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
     check((await heard(door, 'password')).length === before, 'pause: Enter doesn’t get past it');
     await page.waitForFunction(() => !document.querySelector('[data-novie-password-open]').disabled, null, { timeout: 12000 });
-    check(Date.now() - begun >= 8000, 'pause: never shorter than her door says', String(Date.now() - begun));
+    const { from, to } = await page.evaluate(() => window.qaPause);
+    check(to - from >= 8000 && to - from < 12000, 'pause: never shorter than her door says', String(to - from));
     await page.locator('[data-novie-password-open]').click(); await isOpen(page); check(true, 'pause: then the right one opens her');
     // Shut until a passkey: no time is made up.
     await door({ misses: 50, forget: true }); await back(page); await word(page).waitFor({ timeout: 10000 }); await enter(page, WORD);
