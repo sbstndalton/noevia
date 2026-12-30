@@ -35,7 +35,7 @@ const ssr = (p) => { if (!loaded.has(p)) loaded.set(p, server.ssrLoadModule(p));
 // ── 1. The catalogues ───────────────────────────────────────────────────────────────────────
 
 test('the v2 areas exist and are big enough that an empty comparison cannot pass', () => {
-  assert.deepEqual(areas, ['account', 'agents', 'auth', 'chat', 'common', 'diary', 'engine', 'mfa', 'nextDiary', 'novie', 'password', 'projects', 'settings', 'setup', 'shell', 'spaces', 'uploads']);
+  assert.deepEqual(areas, ['account', 'agents', 'auth', 'chat', 'common', 'diary', 'engine', 'mfa', 'next', 'nextChat', 'nextDiary', 'nextMenu', 'nextTasks', 'novie', 'password', 'projects', 'settings', 'setup', 'shell', 'spaces', 'uploads']);
   const total = areas.reduce((n, a) => n + Object.keys(table(a, 'en-GB')).length, 0);
   assert.ok(total > 600, `${total} strings in en-GB`);
 });

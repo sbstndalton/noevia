@@ -57,7 +57,7 @@ export const RADII = [
 ] as const;
 
 /** Settings > Transparency: how much of what is behind comes through. An extra on top of a solid page, so Off unless it was chosen. */
-export const TRANSPARENCIES = ['off', 'little', 'more'] as const;
+export const TRANSPARENCIES = ['off', 'little', 'more', 'tinted'] as const;
 export type Transparency = (typeof TRANSPARENCIES)[number];
 
 export type CustomColors = { bg: string; surface: string; text: string; accent: string;
@@ -76,7 +76,7 @@ export type Appearance = {
   fontMono: (typeof MONO_FONTS)[number]['id'];
   ambient: (typeof AMBIENTS)[number]['id'];
   /** How much shows through sheets and Settings. */
-  glass: 'off' | 'little' | 'more';
+  glass: Transparency;
   radius: (typeof RADII)[number]['id'];
   /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
   reduceMotion: boolean;
@@ -509,7 +509,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         const colours = modded ?? studioOnScreen(custom!, appearance.trueBlack);
         const cs = getComputedStyle(root);
         const signal = (k: string) => normalizeColor(cs.getPropertyValue(`--${k}`), (n) => cs.getPropertyValue(n)) ?? colours.text;
-        const choice = appearance.glass === 'more' ? 'more' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
+        const choice = appearance.glass === 'more' ? 'more' : appearance.glass === 'tinted' ? 'tinted' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
         const strength = ownGlassStrength(colours, dark, choice, signals);
         const bars = strength === null ? null : ownBarStrength(colours, dark, choice, signals);
         const floats = bars === null ? null : ownFloatStrength(colours, dark, choice, signals);

@@ -70,6 +70,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.type.sample": "Farne an der Wand.",
   "settings.glass.little": "Ein wenig",
   "settings.glass.more": "Mehr",
+  "settings.glass.tinted": "Getönt",
   "settings.glass.device": "Aus, wie auf diesem Gerät",
   "settings.glass.deviceNote": "Dieses Gerät möchte weniger Transparenz, darum ist alles deckend.",
   "settings.glass.browser": "Aus in diesem Browser",

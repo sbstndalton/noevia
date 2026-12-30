@@ -16,7 +16,7 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const [area, bundleFile] = process.argv.slice(2);
 const REINDEX = bundleFile === '--reindex' || bundleFile === '--us';
 const US_ONLY = bundleFile === '--us';
-if (!area || !bundleFile || !/^[a-z][a-z0-9]*$/.test(area)) { console.error('usage: node scripts/v2-i18n-add.cjs <area> <bundle.cjs>   |   node scripts/v2-i18n-add.cjs <area> --reindex'); process.exit(2); }
+if (!area || !bundleFile || !/^[a-z][A-Za-z0-9]*$/.test(area)) { console.error('usage: node scripts/v2-i18n-add.cjs <area> <bundle.cjs>   |   node scripts/v2-i18n-add.cjs <area> --reindex'); process.exit(2); }
 const AREA = area.toUpperCase();
 const typeName = `${cap(area)}Key`;
 const constName = (loc) => `${loc.replace('-', '_').toUpperCase()}_${AREA}`;
@@ -92,7 +92,7 @@ for (const loc of [...LOCALES, 'en-US']) {
   const kf = path.join(ROOT, 'keys.ts');
   let k = fs.readFileSync(kf, 'utf8');
   if (!k.includes(`./${area}/en-GB`)) {
-    k = k.replace(/(import type \{[^}]*\} from '\.\/[a-z0-9]+\/en-GB';\n)(?![\s\S]*import type \{[^}]*\} from '\.\/[a-z0-9]+\/en-GB';)/, `$1import type { ${typeName} } from './${area}/en-GB';\n`);
+    k = k.replace(/(import type \{[^}]*\} from '\.\/[A-Za-z0-9]+\/en-GB';\n)(?![\s\S]*import type \{[^}]*\} from '\.\/[A-Za-z0-9]+\/en-GB';)/, `$1import type { ${typeName} } from './${area}/en-GB';\n`);
     k = k.replace(/export type V2Key = ([^;]*);/, `export type V2Key = $1 | ${typeName};`);
     fs.writeFileSync(kf, k);
   }

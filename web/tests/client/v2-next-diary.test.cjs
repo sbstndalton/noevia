@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { diary, play, localDay, yest } = require('./v2-diary-talk-kit.cjs');
+const { diary, play, localDay, yest, onPage, answerOf, world } = require('./v2-diary-talk-kit.cjs');
 
 const SRC = path.join(__dirname, '..', '..', 'src', 'v2');
 const mark = (dom) => { const m = dom.w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); dom.w.document.head.append(m); };
@@ -97,6 +97,44 @@ test('what he writes stays in the Diary: no other request, address, title or key
     assert.equal(t.w.document.title.includes('violet') || t.w.location.href.includes('violet'), false);
     assert.deepEqual(seen, []);
     assert.equal(t.requests.some((r) => /task|search|draw/i.test(r.url)), false, 'the Diary asks nobody about tasks, search or pictures');
+  });
+});
+
+/** The Diary behind her door, which says what `at` says. */
+async function behind(at, fn) {
+  const p = play(), y = yest(); day(p, y); let state = { at }; const told = new Set();
+  const door = { snapshot: () => state, subscribe: (f) => { told.add(f); return () => told.delete(f); }, open: async () => {} };
+  await onPage({ hash: '#/diary', handler: answerOf(p, { rest: world({ files: {} }).handler }) }, async (t) => {
+    mark(t); (await t.ssr('/src/v2/data/diary-talk.ts')).forgetTalks(); (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { Covered } = await t.ssr('/src/v2/next/diary/index.tsx');
+    await t.mount(t.React.createElement(Covered, { userId: 'u1', given: door }));
+    await fn(t, async (to) => { await t.act(async () => { state = { at: to }; for (const f of told) f(); }); }, p);
+    await t.mount(null); (await t.ssr('/src/v2/data/diary-talk.ts')).forgetTalks();
+  });
+}
+const covered = (t) => t.q('[data-diary-cover]')?.getAttribute('data-diary-cover');
+const asksDiary = (t) => t.requests.filter((r) => r.url.startsWith('/api/diary/') || r.url === '/api/chat').length;
+
+test('while she is locked the Diary is covered, and nothing of it is read; unlocked, it is there', async () => {
+  await behind('locked', async (t, say) => {
+    await t.settle(300); assert.equal(covered(t), 'locked'); assert.equal(asksDiary(t), 0); assert.equal(t.q('[data-diary-talk], [data-diary-top]'), null);
+    await say('open'); await t.waitFor(() => t.q('[data-diary-talk]')); assert.equal(covered(t), undefined);
+  });
+});
+
+test('locked while he writes: his words are off the page and back in the box when she is open again', async () => {
+  await behind('open', async (t, say) => {
+    await t.waitFor(() => t.q('.composer textarea')); await t.setValue(t.q('.composer textarea'), 'Half a thought.'); await t.settle(100);
+    await say('locked'); await t.waitFor(() => covered(t) === 'locked'); assert.equal(t.text().includes('Half a thought.') || t.qa('textarea').length > 0, false);
+    await say('open'); await t.waitFor(() => t.q('.composer textarea')?.value === 'Half a thought.', { what: 'his words in the box' });
+  });
+});
+
+test('her door can’t be reached, or says nothing for a while: the Diary is open as today', async () => {
+  await behind('unreachable', async (t) => { await t.waitFor(() => t.q('[data-diary-talk]')); assert.equal(covered(t), undefined); });
+  await behind('checking', async (t, say) => {
+    assert.equal(covered(t), 'checking'); await t.settle(4300); assert.ok(t.q('[data-diary-talk]'), 'open after a few seconds without an answer');
+    await say('checking'); assert.ok(t.q('[data-diary-talk]')); await say('locked'); await t.waitFor(() => covered(t) === 'locked');
   });
 });
 
