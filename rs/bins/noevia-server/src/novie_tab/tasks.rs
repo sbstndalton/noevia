@@ -968,7 +968,7 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     );
     json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "put_off": put_off, "result": result, "cut": cut,
         "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
-        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && !matches!(t.state.as_str(), "ready" | "put_off"), "done": over}})
+        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
 
 /// A page of the task's own talk: his words without what was sent along, and beside them exactly that.
@@ -1103,7 +1103,10 @@ pub async fn act(
         }
         Act::Retry { write, task } => {
             let t = tasks.one(&user, &task).await?.ok_or(Not::Gone)?;
-            if !matches!(t.state.as_str(), "failed" | "stopped" | "unclear") {
+            if !matches!(
+                t.state.as_str(),
+                "failed" | "stopped" | "unclear" | "put_off"
+            ) {
                 return Err(Not::MovedOn);
             }
             let first = (t.n == 1).then(|| t.request.clone());

@@ -500,11 +500,26 @@ test('a task put off by her has no light, no count, keeps her words out of brows
     assert.ok(!(store(d) ?? '').includes(why), 'never in browser storage');
 
     await press(d, d.q('[data-task-ask-again]'));
-    assert.deepEqual(m.writes('reply').map(({ write: _, ...b }) => b), [{ act: 'reply', task: id, text: TITLE }]);
+    assert.deepEqual(m.writes('retry').map(({ write: _, ...b }) => b), [{ act: 'retry', task: id }]);
     assert.equal(d.q('[data-novie-task]').dataset.state, 'working');
 
+    // Reply once with second words, she puts it off: Ask again repeats the second words, not the first.
+    m.hers.ends(TITLE, 'First reply done.');
+    await look(d, tab);
+    await send(d, 'Then only the roof');
     m.hers.putsOff(TITLE, why);
     await look(d, tab);
+    assert.ok(d.q('[data-task-ask-again]') && !d.q('[data-task-retry]'), 'Ask again replaces Try again on put_off');
+    await press(d, d.q('[data-task-ask-again]'));
+    assert.equal(m.writes('retry').length, 2);
+    assert.equal(m.tasks()[0].talk.findLast((l) => l.who === 'him').text, 'Then only the roof');
+
+    // When can.retry is false (after a restart on a later round), Ask again is hidden and he can still write.
+    m.hers.putsOff(TITLE, why);
+    m.tasks()[0].can = { reply: true, stop: false, retry: false, done: true };
+    m.its.changed(m.tasks()[0]);
+    await look(d, tab);
+    assert.ok(!d.q('[data-task-ask-again]') && !d.q('[data-task-retry]') && box(d));
     await press(d, d.q('[data-task-done]'));
     assert.equal(d.q('[data-novie-task]').dataset.state, 'done');
     tab.close();

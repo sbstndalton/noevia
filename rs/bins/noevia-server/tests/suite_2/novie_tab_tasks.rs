@@ -1693,7 +1693,7 @@ async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
     assert_eq!(put_off["result"], "Checked it.");
     assert_eq!(put_off["can"]["reply"], true);
     assert_eq!(put_off["can"]["done"], true);
-    assert_eq!(put_off["can"]["retry"], false);
+    assert_eq!(put_off["can"]["retry"], true);
     assert_eq!(put_off["can"]["stop"], false);
     assert_eq!(him.get("/tasks").await.json()["needs_you"], 0);
     // Her words never touch the disk.
@@ -1715,6 +1715,24 @@ async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
     }
     assert_eq!(restored["put_off"], reason);
     assert!(!on_disk(data.path()).contains(reason));
+    // Reply once, she puts it off, and Ask again (retry) repeats the second words, not the first.
+    let follow_up = "Then only the roof";
+    door.set(json!({"says": [{"text": format!("Still busy.\n\nTASK-NOT-NOW: {reason}")}, {"text": "Roof checked."}]}));
+    him.does("reply", json!({"task": first["task"], "text": follow_up})).await;
+    let second_put_off = him.until(&first, "put_off").await;
+    assert_eq!(second_put_off["can"]["retry"], true);
+    let sent_before = sent(&door, "send").len();
+    him.just("retry", &second_put_off).await;
+    let ready = him.until(&first, "ready").await;
+    assert_eq!(ready["result"], "Roof checked.");
+    let retried = sent(&door, "send")[sent_before]["text"].as_str().unwrap().to_owned();
+    assert!(retried.contains(follow_up) && !retried.contains("Check the roof"), "{retried}");
+    // After a restart on a later round, his later words are gone so can.retry is false.
+    door.set(json!({"says": [{"text": format!("Busy again.\n\nTASK-NOT-NOW: {reason}")}]}));
+    him.does("reply", json!({"task": first["task"], "text": follow_up})).await;
+    him.until(&first, "put_off").await;
+    let app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.until(&first, "put_off").await["can"]["retry"], false);
     // Both blocks in one answer is a plain answer.
     let both = "TASK-QUESTION: Wait?\n- Yes\nTASK-NOT-NOW: Later";
     door.set(json!({"says": [{"text": both}]}));

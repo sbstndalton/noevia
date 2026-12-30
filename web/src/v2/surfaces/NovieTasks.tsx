@@ -198,10 +198,11 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           {busy && <p className="nk-says" data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
           <Talk task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} />
           {asks && <Question task={it} store={store} />}
-          {(it.can.stop || it.can.retry || it.can.done || (it.state === 'put_off' && it.can.reply)) && (
+          {(it.can.stop || it.can.retry || it.can.done) && (
             <div className="nk-acts">
-              {it.state === 'put_off' && it.can.reply && <HerButton kind="go" data-task-ask-again="" disabled={state.lost || store.busy('reply', id)} onClick={() => store.reply(id, it.title)}>{t('novie.task.askAgain')}</HerButton>}
-              {it.can.retry && <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
+              {it.can.retry && (it.state === 'put_off'
+                ? <HerButton kind="go" data-task-ask-again="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('novie.task.askAgain')}</HerButton>
+                : <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>)}
               {it.can.stop && <HerButton kind="pill" icon={<Square className="fill-current" />} data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
               {it.can.done && <HerButton kind="pill" icon={<CircleCheck />} data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</HerButton>}
             </div>
