@@ -3,6 +3,7 @@ import { SurfaceLayout } from '../../shell/SurfaceLayout';
 import { useT, type V2Key } from '../../i18n';
 import '../../i18n/next';
 import { NextEarlierPage } from './earlier';
+import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
 import type { MenuPage } from './pages';
 
@@ -12,6 +13,7 @@ export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', 
 export function NextMenuPage({ page }: { page: MenuPage; rest: readonly string[] }) {
   const t = useT();
   if (page === 'search') return <NextSearchPage />;
+  if (page === 'made') return <NextMadePage />;
   if (page === 'earlier') return <NextEarlierPage />;
   const name = t(PAGE_NAME[page]);
   return <SurfaceLayout title={name}><div className="nx-page"><h1 className="nx-title">{name}</h1><p className="nx-not-yet">{t('next.notYet', { what: name })}</p></div></SurfaceLayout>;
