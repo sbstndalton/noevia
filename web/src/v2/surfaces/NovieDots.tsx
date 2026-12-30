@@ -38,6 +38,9 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
+  /** Which words stand at the top of the view while the free top goes or comes: how far they are below its end, less than nothing where he sees some of it. `at`: where the talk stands
+   *  for that; where it stands elsewhere, he has moved it since. `due`: the page still has to be put there. */
+  const reads = useRef<{ words: number; at: number; due: boolean } | null>(null);
   /** Where her question was last, and the room above it (tokens.css). */
   const stood = useRef<{ y: number; room: number } | null>(null);
   const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
@@ -51,7 +54,13 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       top = sky?.width ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box ? Math.min(g.height, box.getBoundingClientRect().top - g.y) : g.height, free = floor - top;
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
-    const put = (h: number) => { had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0); g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
+    const put = (h: number) => {
+      const was = had.current ? parseFloat(g.el.style.getPropertyValue('--dots-top')) || 0 : 0, first = had.current === null, before = reads.current;
+      had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0);
+      const words = before && Math.abs(scroll.scrollTop - before.at) < 1 ? before.words : scroll.scrollTop - was;
+      reads.current = first || atEnd.current ? null : { words, at: Math.max(0, words + h), due: true };
+      g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0);
+    };
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
     owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current + STEP;
@@ -85,10 +94,12 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       }
       stood.current = standing();
     };
+    // The free top has gone or come: the same words at the same height again, as far as there is room above them. After the page's own way to hold his place, which can't know of it.
+    const holds = () => { const r = reads.current; if (!r?.due) return; r.due = false; if (Math.abs(scroll.scrollTop - r.at) >= 1) scroll.scrollTop = r.at; r.at = scroll.scrollTop; };
     let sizes: ResizeObserver | null = null;
     const changes = new MutationObserver(again);
     const first = requestAnimationFrame(() => {
-      sizes = new ResizeObserver(() => { follows(); both(); });
+      sizes = new ResizeObserver(() => { holds(); follows(); both(); holds(); });
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
