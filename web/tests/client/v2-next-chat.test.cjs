@@ -14,7 +14,7 @@ const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promis
 const AT = '2026-12-28T18:05:00Z', line = (id, who, text) => ({ message: id, at: AT, who, text, cut: false, pictures: 0 });
 
 /** Her page with a made-up server. `next`: with the mark of the new front end. */
-async function chat(d, { next = true, runs = [], waiting = [], steer = true, tasks = false, she = {} } = {}) {
+async function chat(d, { next = true, runs = [], waiting = [], steer = true, tasks = false, she = {}, at = 'open' } = {}) {
   if (next) { const m = d.w.document.createElement('meta'); m.name = 'noevia-front'; m.content = 'next'; d.w.document.head.append(m); }
   d.w.IntersectionObserver = global.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
   const copies = []; Object.defineProperty(d.w.navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { copies.push(x); } } });
@@ -32,7 +32,7 @@ async function chat(d, { next = true, runs = [], waiting = [], steer = true, tas
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), tab = new NovieTab('u1', deps);
   const added = [], did = [];
   if (tasks) { const was = tab.tasks.snapshot(); tab.tasks.snapshot = () => tab.tasks.fake ?? (tab.tasks.fake = { ...was, on: true }); tab.tasks.add = (text) => { added.push(text); }; }
-  await d.mount(d.React.createElement(NovieChat, { tab })); await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab === 'open', { what: 'the talk' });
+  await d.mount(d.React.createElement(NovieChat, { tab })); await d.waitFor(() => d.q('[data-novie-tab]')?.dataset.novieTab === at, { what: 'the talk' });
   for (const name of ['send', 'tellNow', 'stop', 'takeBack', 'allow', 'deny']) tab[name] = async (...a) => { did.push([name, ...a]); };
   const type = (words) => d.act(async () => { tab.type(words); await tick(2); }), enter = () => d.act(async () => { d.q('[data-novie-box]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
   const click = (el) => d.act(async () => { for (const name of ['pointerdown', 'click']) { const e = new d.w.Event(name, { bubbles: true, cancelable: true }); Object.assign(e, { pointerType: 'mouse' }); el.dispatchEvent(e); } await tick(2); });
@@ -91,6 +91,12 @@ test('without tasks on her side that is said, and there is nothing to press', ()
 test('"Talk" says that it isn’t there where it isn’t switched on', () => withDom(server, {}, async (d) => {
   await chat(d); await d.click(d.q('[data-novie-speak]')); assert.equal(d.q('.nxc-told').textContent, 'Not there yet: talking isn’t switched on here.');
 }));
+
+test('locked, the page of the new front end stands there and nothing of the talk; "What opens her" leads to its page and opens no window', async () => {
+  await withDom(server, {}, async (d) => { await chat(d, { she: { unlocked: false }, at: 'locked' }); assert.deepEqual([d.qa('[data-nx-locked]').length, d.qa('[data-novie-unlock]').length, d.qa('.nt-box, .nt-middle, [data-novie-message]').length], [1, 1, 0]); });
+  await withDom(server, {}, async (d) => { const p = await chat(d, { she: { keys: { most: 8, asking: null, list: [{ ask: null, name: null, at: null, noted: true }] } } }); await d.act(async () => { p.tab.keys.show(); await tick(); }); assert.match(d.w.location.hash, /^#\/agents\/more\/opens/); assert.equal(d.q('[data-novie-keys]'), null); });
+  await withDom(server, {}, async (d) => { await chat(d, { next: false, she: { unlocked: false }, at: 'locked' }); assert.deepEqual([d.qa('[data-nx-locked]').length, d.qa('.nt-middle [data-novie-unlock]').length], [0, 1], 'today’s page has its own'); });
+});
 
 test('without the mark today’s page is what it was: nothing of this shows', () => withDom(server, {}, async (d) => {
   await chat(d, { next: false, runs: ['r_1', 'r_2'], waiting: [{ run: 'r_2', message_id: 'w_1', since: Date.now(), why: 'behind', text: 'And the letters', cut: false, files: [] }] });

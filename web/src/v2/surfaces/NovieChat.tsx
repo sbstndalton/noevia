@@ -29,7 +29,9 @@ import { Message, OwnRow, QuoteButton, quoteIntoBox } from './NovieWords';
 import { front } from '../front';
 import { ChatBoxEnd, ChatTools, notNow, type When } from '../next/chat/ChatTools';
 import { ChatWaiting } from '../next/chat/ChatWaiting';
+import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
+import { OpensHerWanted } from '../next/chat/OpensHerWanted';
 import { questionAbove } from '../next/chat/place';
 import '../next/chat/box.css';
 import '../next/chat/question.css';
@@ -154,9 +156,9 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
           {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={behind === 'question' ? state.card!.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
-          {at === 'open' && <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>}
+          {at === 'open' && (framed ? <OpensHerWanted tab={tab} /> : <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>)}
           {at === 'checking' ? null
-            : at === 'locked' ? <Locked state={state} tab={tab} />
+            : at === 'locked' ? (framed ? <NextLocked state={state} tab={tab} /> : <Locked state={state} tab={tab} />)
             : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
             : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} covered={covered} />}
         </section>
