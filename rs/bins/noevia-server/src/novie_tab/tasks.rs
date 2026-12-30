@@ -16,7 +16,9 @@
 //!   first words, the state, the runs and the times stay, for the whole task. The rest is in memory ([`Live`]) and gone
 //!   with a restart.
 
-use super::door::{self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words};
+use super::door::{
+    self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words,
+};
 use super::{body_of, is_uuid, need, only, place, too_many, Settings};
 use crate::{egress, identity, reply};
 use axum::body::Body;
@@ -123,10 +125,7 @@ pub fn read(text: &str, cut: bool, his: &[String]) -> Said {
         return plain();
     }
     let lines: Vec<&str> = text.trim_end().lines().collect();
-    let mut marked = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.contains(MARK));
+    let mut marked = lines.iter().enumerate().filter(|(_, l)| l.contains(MARK));
     let (Some((at, line)), None) = (marked.next(), marked.next()) else {
         return plain();
     };
@@ -833,11 +832,7 @@ fn his_words(text: &str) -> Result<String, Refusal> {
 }
 
 /// The task this press belongs to, when it has been here before.
-async fn written(
-    tasks: &Arc<Tasks>,
-    user: &str,
-    write: &str,
-) -> Result<Option<String>, Unkept> {
+async fn written(tasks: &Arc<Tasks>, user: &str, write: &str) -> Result<Option<String>, Unkept> {
     let (user, write) = (user.to_owned(), write.to_owned());
     tasks
         .with(move |c| {
@@ -869,7 +864,10 @@ pub async fn act(
             None => false,
         };
         stop(settings, tasks, &write, &task).await?;
-        let t = tasks.one(&settings.account, &task).await?.ok_or(Not::Gone)?;
+        let t = tasks
+            .one(&settings.account, &task)
+            .await?
+            .ok_or(Not::Gone)?;
         return Ok(if open {
             json!({"task": told(tasks, &t)})
         } else {
@@ -1016,7 +1014,8 @@ async fn begin(
         })
         .await?;
     tasks.changed();
-    let fields = json!({"pass": pass.secret(), "own": own, "message_id": write, "text": framed(id, &words)});
+    let fields =
+        json!({"pass": pass.secret(), "own": own, "message_id": write, "text": framed(id, &words)});
     let (settings, ask) = (settings.clone(), Ask::new("send", fields));
     egress::spawn_in_context(async move {
         let _place = place;
@@ -1028,12 +1027,7 @@ async fn begin(
 }
 
 /// Never "stopped" before her door has said so. When it can't be told, nothing stays behind that would say it later.
-async fn stop(
-    settings: &Settings,
-    tasks: &Arc<Tasks>,
-    write: &str,
-    id: &str,
-) -> Result<(), Not> {
+async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) -> Result<(), Not> {
     let t = tasks.one(&settings.account, id).await?.ok_or(Not::Gone)?;
     if written(tasks, &settings.account, write).await?.is_some() {
         return Ok(());
@@ -1238,13 +1232,7 @@ async fn broke(tasks: &Arc<Tasks>, id: &str, n: i64, why: Refusal) -> &'static s
 }
 
 /// How a task stands after her answer.
-fn ended(
-    result: &Ending,
-    code: Option<Why>,
-    said: Said,
-    cut: bool,
-    touched: bool,
-) -> Now<'static> {
+fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: bool) -> Now<'static> {
     let with = |state, why, said| Now {
         state,
         why,
@@ -1409,10 +1397,7 @@ async fn put(tasks: &Arc<Tasks>, t: &Task, now: Now<'_>) -> Result<(), Refusal> 
     if t.state == now.state && t.why.as_deref() == now.why && t.state != "unclear" {
         return Ok(());
     }
-    tasks
-        .put(&t.id, t.n, now)
-        .await
-        .map_err(|_| Refusal::Lost)
+    tasks.put(&t.id, t.n, now).await.map_err(|_| Refusal::Lost)
 }
 
 /// The command she wants to run in this talk, if she waits for him there.
@@ -1449,7 +1434,11 @@ async fn her_answer(
             match who {
                 Who::Novie if Some(&message) == named.as_ref() => it = Some((text, cut)),
                 Who::Him => {
-                    his.push(unframed(&text).map_or(text.as_str(), |(_, w, _)| w).to_owned());
+                    his.push(
+                        unframed(&text)
+                            .map_or(text.as_str(), |(_, w, _)| w)
+                            .to_owned(),
+                    );
                     let this = message_id.map(String::from);
                     // Something he told her in the middle of it has a number of its own, and her answer comes after that.
                     mine |= this.as_deref() == Some(&t.message_id);

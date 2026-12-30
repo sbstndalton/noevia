@@ -706,13 +706,13 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                     "task-write",
                     tasks::arrived(&settings, &kept, pass, query).await,
                 ),
-                (Some(kept), "POST", "/task") => (
-                    "task-act",
-                    tasks::act(&settings, &kept, pass, body).await,
-                ),
+                (Some(kept), "POST", "/task") => {
+                    ("task-act", tasks::act(&settings, &kept, pass, body).await)
+                }
                 // Not here, by one switch or the other. The page knows the word as "no tasks".
                 _ => {
-                    let none = json!({"event": "error", "code": "bad_request", "retry_after": null});
+                    let none =
+                        json!({"event": "error", "code": "bad_request", "retry_after": null});
                     return reply::json(StatusCode::NOT_FOUND, &none, true);
                 }
             };

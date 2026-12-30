@@ -30,10 +30,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[path = "novie_tab_key.rs"]
 mod key;
-#[path = "novie_tab_tasks.rs"]
-mod tasks;
 #[path = "novie_tab_password.rs"]
 mod password;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
