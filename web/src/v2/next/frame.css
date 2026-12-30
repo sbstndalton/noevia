@@ -9,11 +9,9 @@
 .nx-name .nt-bar b { font: inherit }
 .nx-name .nt-bar small { display: none }
 .nx-name p { margin: 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap }
-/* No ground of its own: what moves behind the page is seen through it. So no page runs on beneath the header here, and it is no glass bar as today's: this comes after every rule of
-   the glass, also the solid ones (tokens.css). */
+/* No ground of its own: what moves behind the page is seen through it. So no page runs on beneath the header here, and it is no glass bar as today's (tokens.css says that). */
 [data-nav="next"] .shell-row > main { background: transparent }
 [data-nav="next"] .shell-row::before { content: none }
-:root:root:root:root:root:root:root [data-nav="next"] .top { border-color: transparent; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none }
 [data-nav="next"] .top::after { content: none }
 :root [data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
 
