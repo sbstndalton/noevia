@@ -128,6 +128,7 @@ test('the menu: what is hers, the Diary, and one line to today\'s Chat and Code;
     assert.match(at(d), /^#\/chat/);
     assert.deepEqual(bar(d), ['agent', 'screen', 'code'], 'and from Chat her place is one press away');
     assert.ok((await openMenu(d)).querySelector('[data-rail-list="chat"]'), 'Chat\'s own list, whole');
+    assert.deepEqual([rows(d, '[data-one-places]'), rows(d, '[data-one-line]')], [[], ['diary', 'code']], 'however many chats there are, the Diary is in view');
   });
   await app({ hash: '#/agents', open: false }, async (d) => {
     await d.waitFor(() => d.q('[data-novie-tab="locked"]'), { what: 'her lock' });

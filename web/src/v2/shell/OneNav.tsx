@@ -79,9 +79,11 @@ function PlaceRow({ place, count, back, onPick }: { place: NavPlace; count?: num
   );
 }
 
+/** Whether a place stands in the line at the foot: today's Chat and Code, and in Chat itself everything else, because its list can be as long as he has chats. */
+const inLine = (nav: Nav, p: NavPlace): boolean => p.id === 'classic' || p.id === 'code' || nav.menu.list === 'chat';
 /** What stands under a menu's own list: the Diary with its pages, and whatever else has no place in the bar. */
 export function MenuPlaces({ nav, surface, onPick, onNavigate, sheet }: { nav: Nav; surface: Surface | null; onPick: Pick; onNavigate?: () => void; sheet?: boolean }) {
-  const own = nav.menu.foot.filter((p) => p.id !== 'classic' && p.id !== 'code');
+  const own = nav.menu.foot.filter((p) => !inLine(nav, p));
   if (own.length === 0) return null;
   return (
     <div className="one-places" data-one-places="">
@@ -90,9 +92,9 @@ export function MenuPlaces({ nav, surface, onPick, onNavigate, sheet }: { nav: N
     </div>
   );
 }
-/** The one plain line at the foot: today's Chat and today's Code. */
+/** The one plain line at the foot, always in view: today's Chat and today's Code. Not the one he is in. */
 export function MenuLine({ nav, codeWaits, onPick }: { nav: Nav; codeWaits: number; onPick: Pick }) {
-  const line = nav.menu.foot.filter((p) => p.id === 'classic' || p.id === 'code');
+  const line = nav.menu.foot.filter((p) => inLine(nav, p) && !p.lit);
   return line.length > 0 && <div className="one-line" data-one-line="">{line.map((p) => <PlaceRow key={p.id} place={p} count={p.id === 'code' ? codeWaits : undefined} onPick={onPick} />)}</div>;
 }
 
