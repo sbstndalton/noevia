@@ -384,6 +384,7 @@ async fn the_same_press_twice_is_one_task_said_once() {
     for _ in 0..2 {
         assert_eq!(him.post("/task", retry.clone()).await.status, 200);
     }
+    him.until(&task, "failed").await;
     assert_eq!(sent(&door, "send").len(), 3);
 }
 
@@ -421,6 +422,8 @@ async fn an_answer_that_cant_be_saved_leaves_her_question_there() {
     assert_eq!((&still["question"], &still["choices"]), (&asks["question"], &asks["choices"]));
     c.execute_batch("DROP TRIGGER no").unwrap();
     assert_eq!(him.answer(&asks, json!({"choice": 0})).await.status, 200);
+    // It is saved when he hears of it, and goes out after that.
+    him.until(&task, "ready").await;
     assert_eq!(sent(&door, "send").len(), 2);
 }
 
@@ -569,15 +572,15 @@ async fn she_works_from_her_first_sign_on_and_not_before() {
     let now = him.task(&task).await;
     assert_eq!((&now["state"], &now["why"]), (&json!("waiting"), &json!("asleep")), "{waits}");
     // The same after a restart, from her door's own word.
-    let _app = app.again(data.path(), &door, &mut him);
+    let app = app.again(data.path(), &door, &mut him);
     assert_eq!(him.until(&task, "waiting").await["why"], "asleep");
     door.set(json!({"novie": "awake"}));
     him.until(&task, "ready").await;
     // One she is at says so after a restart, too.
     let task = him.add("#tillstop Run it").await;
     him.until(&task, "working").await;
-    let app = Running::start(data.path(), &door);
-    him.at = app.at;
+    // The one before is gone: otherwise it would still read along, and know how it ended.
+    let _app = app.again(data.path(), &door, &mut him);
     assert_eq!(him.task(&task).await["state"], "checking");
     him.until(&task, "working").await;
     // What was found again is never written down as untouched.
