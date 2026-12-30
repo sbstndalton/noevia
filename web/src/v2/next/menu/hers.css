@@ -6,10 +6,12 @@ html[data-front="next"] .her-screen-act .her-screen-go { border: 0; border-radiu
 /* While he watches: her picture first and rounded, under it what it is, then the two ways on beside each other. Taken over it has all the room there is, for his fingers. */
 html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-room { order: -1 }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge), var(--nx-drop) }
+html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: stretch }
+html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 1rem }
 html[data-front="next"] .her-screen-back { text-align: center }
 @media (max-width: 767px) and (min-height: 480.16px) {
   html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room { flex: 0 1 auto; aspect-ratio: var(--screen-w) / var(--screen-h) }
-  html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act { flex-wrap: nowrap; align-items: stretch }
+  html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act { flex-wrap: nowrap }
   html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act > * { flex: 1 1 0; min-width: 0; height: auto; min-height: var(--tap); white-space: normal }
 }
 /* Her place: what is said about her page stands on the page's own ground, and her page is one card. */
