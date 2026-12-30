@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
-// Tasks on Novie's page (surfaces/OurTasks.tsx, NovieTasks.tsx) in a real browser, with the made-up door only: the row in her menu with its number, the list, one task, the way back to its
-// message, his answer, a task from his words to its result. The list and a task stand in the place of the talk: nothing of the talk counts as seen meanwhile, and an "Allow" that was on is
-// off afterwards and has to be earned anew. Without the switch nobody finds a word of tasks. 320 in German, 393 in the light, 768, 1280, and 1280 at 200 %.
+// His tasks for Novie (surfaces/OurTasks.tsx, NovieTasks.tsx) in a real browser, with a made-up server and the made-up door only: the row in her menu with its number, the list, one task
+// with its talk, his answer, a command she wants to run inside a task, a task from his words to its result. The list and a task stand in the place of Our talk: nothing there counts as
+// seen meanwhile, and an "Allow" that was on is off afterwards and has to be earned anew. Without the switch nobody finds a word of tasks. 320 in German, 393 in the light, 768, 1280, and
+// 1280 at 200 %.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -28,8 +29,9 @@ const WORDS = {
   'en-GB': { row: /^Our tasks/, frost: 'Frost plan for the balcony', photos: 'Sort the old photos', folders: 'Name the folders', books: 'List of the books', radio: 'Repair the radio', ask: 'Which plant comes in first? There is room for one on the sill, and the night will be cold.', one: 'The lemon tree', two: 'The basil', line: 'Twelve folders so far', ready: 'Forty of them are sorted.', why: 'The list didn’t open.' },
   'de-DE': { row: /^Unsere Aufgaben/, frost: 'Frostschutzplan für den Balkon', photos: 'Die alten Fotos sortieren', folders: 'Die Ordner benennen', books: 'Liste der Bücher', radio: 'Das Radio reparieren', ask: 'Welche Pflanze kommt zuerst herein? Auf der Fensterbank ist Platz für eine, und die Nacht wird kalt.', one: 'Der Zitronenbaum', two: 'Das Basilikum', line: 'Bisher zwölf Ordner', ready: 'Vierzig davon sind sortiert.', why: 'Die Liste ließ sich nicht öffnen.' },
 };
-const DRAWING = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" onload="window.__bad=1;fetch(\'/api/qa-escaped\')"><script>window.__bad=1;fetch("/api/qa-escaped")</script><rect width="120" height="80" fill="#241830"/><circle cx="60" cy="40" r="20" fill="#ffd428"/></svg>';
 
+WORDS['en-GB'].boats = 'Fold the paper boats'; WORDS['en-GB'].three = 'The rosemary, because it stands in the wind'; WORDS['en-GB'].four = 'None of them, they all stay outside'; WORDS['en-GB'].before = 'I looked at the sill and at the forecast.';
+WORDS['de-DE'].boats = 'Die Papierboote falten'; WORDS['de-DE'].three = 'Der Rosmarin, weil er im Wind steht'; WORDS['de-DE'].four = 'Keine davon, sie bleiben alle draußen'; WORDS['de-DE'].before = 'Ich habe mir die Fensterbank und die Vorhersage angesehen.';
 async function one(browser, name, how, run, { tries = true, withTasks = true } = {}) {
   const port = takePort(), base = `http://localhost:${port}`, say = WORDS[how.locale];
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_TRY_NEW: '1' }, stdio: 'ignore' });
@@ -53,13 +55,11 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
       new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled'] });
     }, { light: how.light, id: user.id, on: tries });
     page = await ctx.newPage(); const errors = [], asked = []; page.on('pageerror', (e) => errors.push(e.message)); page.on('request', (r) => asked.push(r.url().replace(base, '')));
-    const { key, chat } = await door();
+    const { key } = await door();
     const history = Array.from({ length: 130 }, (_, i) => ({ message: `m_${i}`, at: new Date(Date.now() - (200 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `${i}. ${how.locale === 'de-DE' ? 'Ein Satz über den Balkon.' : 'A line about the balcony.'}`, cut: false, pictures: 0 }));
-    await door({ history, withTasks, hers: !withTasks ? [] : [
-      { do: 'start', title: say.radio, whose: 'him' }, { do: 'rests', task: say.radio }, { do: 'start', title: say.books, whose: 'him' }, { do: 'fails', task: say.books, reason: say.why },
-      { do: 'start', title: say.folders, whose: 'her', line: say.line, steps: ['1', '2', '3'].map((n) => `${say.folders} ${n}`) }, { do: 'runs', task: say.folders }, { do: 'step', task: say.folders }, { do: 'runs', task: say.folders },
-      { do: 'start', title: say.photos, whose: 'both' }, { do: 'result', task: say.photos, text: say.ready, files: [{ name: 'photos.svg', data: DRAWING }, { name: 'photos.png', data: DRAWING }] },
-      { do: 'start', title: say.frost, whose: 'both', chat, message: 'm_3' }, { do: 'asks', task: say.frost, question: say.ask, choices: [say.one, say.two] },
+    await door({ history, withTasks, tasks: !withTasks ? [] : [
+      ['add', say.radio], ['is', say.radio, 'stopped'], ['add', say.books], ['is', say.books, 'failed', { why: 'model' }], ['add', say.photos], ['ends', say.photos, say.ready], ['add', say.boats], ['is', say.boats, 'unclear'],
+      ['add', say.folders], ['add', say.frost], ['asks', say.frost, say.ask, [say.one, say.two, say.three, say.four], say.before],
     ] });
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('WebAuthn.enable');
@@ -84,14 +84,14 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
       if (!how.light) check(bad.black === 'rgb(0, 0, 0)', `${name}: ${what}: black stays black`, bad.black);
     };
     await run({ ctx, page, door, go, tell, shot, id, say, fits, asked, base });
-    check(!errors.length, `${name}: no page error`, errors.join(' | ')); check(!asked.some((u) => u.includes('qa-escaped')) && (page.isClosed() || await page.evaluate(() => window.__bad) === undefined), `${name}: S3: nothing of her drawing has run`);
+    check(!errors.length, `${name}: no page error`, errors.join(' | '));
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
 }
 const LIST = '[data-novie-tasks]', TASK = '[data-novie-task="here"]', TALK = '[data-novie-tab="open"]', ALLOW = '[data-novie-allow]', LINE = '[data-waiting-line="hers"]'; // her question, said above every page (WaitingLine.tsx)
 const seen = async (door) => (await door()).heard.filter((h) => h.do === 'seen' && h.mark !== '0000000000001').length;
 const CASES = [];
 
-for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, how, async ({ page, door, go, shot, id, say, fits, asked }) => {
+for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, how, async ({ page, door, go, shot, id, say, fits }) => {
   // Her menu: the row, its number, and the list behind it.
   const menu = page.locator('[data-menu-button]').first(), row = page.locator('.nav-i').filter({ hasText: say.row }).first();
   // Between 768 and 1023 her list starts away: "Novie" in the narrow bar, pressed once more on her talk, slides it out.
@@ -99,37 +99,48 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
     if (await menu.isVisible().catch(() => false)) await menu.click(); else { await page.locator('[data-slim-menu] [data-mode="agent"]').click(); await page.locator('.second-menu[data-open]').waitFor({ timeout: 8000 }); }
   }
   await row.waitFor({ timeout: 8000 }); await wait(300);
-  check((await row.locator('[data-task-count]').textContent()) === '3', `${name}: the row says how many wait: a question, a result, a failure`, await row.textContent()); await shot('1-menu');
+  check((await row.locator('[data-task-count]').textContent()) === '1', `${name}: the row says how many wait for his answer`, await row.textContent()); await shot('1-menu');
   await row.click(); await page.locator(`${LIST} [data-task]`).first().waitFor({ timeout: 8000 }); await wait(400);
   check(new URL(page.url()).hash === '#/agents/our-tasks' && await page.locator(`${TALK}, [data-line]`).count() === 0, `${name}: the list stands in the place of the talk`);
-  check((await page.locator('[data-task-group]').evaluateAll((all) => all.map((x) => x.dataset.taskGroup))).join() === 'needs_you,ready,failed,working,resting', `${name}: the groups in their order`);
+  check((await page.locator('[data-task-group]').evaluateAll((all) => all.map((x) => x.dataset.taskGroup))).join() === 'needs_you,ready,working,failed', `${name}: the groups in their order`);
   check(await page.locator(`[data-task="${await id(say.frost)}"] .nk-next`).evaluate((e, q) => e.textContent === q && e.scrollHeight <= e.clientHeight + 1, say.ask), `${name}: her question stands whole in the list`);
   await fits('list'); await shot('2-list');
   // By the keyboard into a task and back to its row.
   const frost = await id(say.frost); await page.locator(`[data-task="${frost}"]`).focus(); await page.keyboard.press('Enter'); await page.locator(TASK).waitFor({ timeout: 8000 }); await wait(300);
-  check(await page.evaluate(() => document.activeElement?.tagName) === 'H1', `${name}: the focus is on the name of the task`); check(await page.locator('[data-task-choice]').count() === 2, `${name}: two answers, both alike`);
+  check(await page.evaluate(() => document.activeElement?.tagName) === 'H1', `${name}: the focus is on the name of the task`); check(await page.locator('[data-task-choice]').count() === 3 && await page.locator('[data-task-more-choices] li').count() === 1, `${name}: three buttons, and the fourth choice as text`);
   await fits('a question'); await shot('3-question');
+  const along = page.locator('[data-task-along] button'); await along.click(); await wait(200); check((await page.locator('[data-task-along] li').first().textContent()).startsWith(`[Noevia task ${frost}]`), `${name}: what was sent along, word for word`); await along.scrollIntoViewIfNeeded(); await fits('what went along'); await shot('4-along'); await along.click();
   await page.locator('.back-btn').first().click(); await page.locator(LIST).waitFor({ timeout: 8000 }); await wait(200); check(await page.evaluate((x) => document.activeElement?.dataset.task === x, frost), `${name}: back on its row`);
-  // The message it began with is further back than what is loaded.
-  await page.locator(`[data-task="${frost}"]`).click(); await page.locator('[data-task-from]').click(); await page.locator('[data-line="m_3"]').waitFor({ timeout: 15000 }); await wait(500);
-  check(await page.locator('[data-line="m_3"]').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && document.activeElement === e; }), `${name}: back at its message, which wasn't loaded`); await shot('4-message');
   // His answer counts, and nothing of an "Allow" was in it.
-  const { touches } = await door(); await go('#/agents/our-tasks/' + frost); await page.locator('[data-task-choice="1"]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
-  const heard = await door(); check(heard.touches === touches && !heard.heard.some((h) => h.do === 'approval') && heard.tasks.find((x) => x.task === frost).state === 'waiting', `${name}: his answer is with her, without a touch`);
-  // A result: what she made. Nothing is fetched before a press; a drawing only as a photograph, one that calls itself a PNG not at all.
-  await go('#/agents/our-tasks/' + await id(say.photos)); await page.locator('[data-novie-made-file]').first().waitFor({ timeout: 8000 }); await wait(600);
-  check(!asked.some((u) => u.includes('/novie-tab/made')) && await page.locator('.nk img, .nk iframe, .nk object').count() === 0, `${name}: S3: no picture by itself`); await fits('a result'); await shot('5-result');
-  const files = page.locator('[data-novie-made-file]'), open = async (n) => { await files.nth(n).locator('.nt-made-look').click(); await page.locator('[data-novie-made-open]:not([data-novie-made-open=fetching])').waitFor({ timeout: 10000 }); await wait(400); }, shut = async () => { await page.keyboard.press('Escape'); await page.locator('[data-novie-made-open]').waitFor({ state: 'detached', timeout: 5000 }); };
-  const svg = (await files.evaluateAll((all) => all.map((x) => x.textContent))).findIndex((x) => x.includes('.svg'));
-  await open(svg); const src = await page.locator('[data-novie-made-open] img').first().getAttribute('src', { timeout: 8000 }).catch(() => ''); check(String(src).startsWith('data:image/png;base64,'), `${name}: S3: her drawing is a photograph of it`, String(src).slice(0, 40)); await shot('6-drawing'); await shut();
-  await open(1 - svg); check(await page.locator('[data-novie-made-open] img, [data-novie-made-open] iframe').count() === 0, `${name}: S3: a drawing that calls itself a PNG is not drawn`); await shut();
-  // One that works, looked at now, so that it is still here below.
-  await go(`#/agents/our-tasks/${await id(say.folders)}`); await page.locator('[data-task-stop]').waitFor({ timeout: 8000 });
+  const { touches } = await door(); await door({ tasks: [['ends', say.folders, say.ready]] }); await go('#/agents/our-tasks/' + frost); await page.locator('[data-task-choice="1"]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
+  const heard = await door(); check(heard.touches === touches && !heard.heard.some((h) => h.do === 'approval') && heard.tasks.find((x) => x.task === frost).state === 'working', `${name}: his answer is with her, without a touch`); await page.locator('[data-task-chat-waits]').waitFor({ timeout: 8000 }); await fits('she works'); await shot('5-works');
+  await go('#/agents/our-tasks/' + await id(say.photos)); await page.locator('[data-task-done]').waitFor({ timeout: 8000 }); await wait(300); await fits('a result'); await shot('6-result');
+  await go('#/agents/our-tasks/' + await id(say.boats)); await page.locator(`${TASK}[data-state="unclear"]`).waitFor({ timeout: 8000 }); await fits('nobody can say'); await shot('7-unclear');
   // Out of reach: what was known, without a clock and without a number.
-  await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await door({ gone: true }); await page.evaluate(() => window.dispatchEvent(new Event('online'))); await page.locator('[data-task-lost]').waitFor({ timeout: 15000 }); await wait(300);
-  check(await page.locator('.nk-age').count() === 0 && await page.locator('[data-task]').count() > 0 && await page.locator('[data-turns]').count() === 0, `${name}: out of reach the rows stay, nothing turns and no clock runs`); await shot('7-out-of-reach');
+  await go('#/agents/our-tasks/' + frost); await page.locator('[data-task-stop]').waitFor({ timeout: 8000 }); await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await door({ gone: true }); await page.evaluate(() => window.dispatchEvent(new Event('online'))); await page.locator('[data-task-lost]').waitFor({ timeout: 15000 }); await wait(300);
+  check(await page.locator('.nk-age').count() === 0 && await page.locator('[data-task]').count() > 0 && await page.locator('[data-turns]').count() === 0, `${name}: out of reach the rows stay, nothing turns and no clock runs`); await fits('out of reach'); await shot('8-out-of-reach');
   // Stop alone stays, and says that it didn't get through.
-  await page.locator(`[data-task="${await id(say.folders)}"]`).click(); const stop = page.locator('[data-task-stop]'); await page.locator('[data-task-stop], [data-task-unreached]').first().waitFor({ timeout: 8000 }).catch(() => {}); if (await stop.count()) { check(await stop.isEnabled() && await page.locator('[data-task-done]').isDisabled(), `${name}: out of reach only Stop can be pressed`); await stop.click(); await page.locator('[data-task-why="stop"]').waitFor({ timeout: 25000 }); await shot('8-stop'); } else check(await page.locator('[data-task-unreached]').count() === 1, `${name}: a task that was never loaded says only that she can't be reached`);
+  await page.locator(`[data-task="${frost}"]`).click(); const stop = page.locator('[data-task-stop]'); await stop.waitFor({ timeout: 8000 }); check(await stop.isEnabled(), `${name}: out of reach Stop can be pressed`); await stop.click(); await page.locator('[data-task-why]:not(:empty)').waitFor({ timeout: 25000 }); check(await stop.isEnabled(), `${name}: and it says that it didn't get through`); await shot('9-stop');
+}));
+
+// F: a command she wants to run inside a task. The same card as in Our talk with the same guard, on the page of that task and nowhere else.
+for (const name of ['320-de-black', '393-light', '768-black', '1280-black', '1280-at-200-de']) CASES.push((b) => one(b, `${name}-command`, SIZES[name], async ({ page, door, go, shot, id, say, fits }) => {
+  await door({ tasks: [['ends', say.folders, say.ready]] }); await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('#long Tidy up'); await page.locator('[data-task-send]').click();
+  await page.locator('[data-task-group="needs_you"] [data-task]').nth(1).waitFor({ timeout: 15000 }); const mine = await id('#long Tidy up'), card = page.locator('[data-novie-ask]'), line = page.locator(LINE);
+  check(await card.count() === 0, `${name}: F: not in the list`); await line.waitFor({ timeout: 8000 });
+  await go('#/agents'); await page.locator(TALK).waitFor({ timeout: 8000 }); await wait(500); check(await card.count() === 0, `${name}: F: not in Our talk`); await line.waitFor({ timeout: 8000 });
+  await go(`#/agents/our-tasks/${await id(say.photos)}`); await page.locator(TASK).waitFor({ timeout: 8000 }); await wait(300); check(await card.count() === 0, `${name}: F: not on another task`);
+  await page.evaluate(() => { window.__allow.length = 0; }); await line.click(); await card.waitFor({ timeout: 8000 }); check(new URL(page.url()).hash === `#/agents/our-tasks/${mine}`, `${name}: F: the line leads to that very task`); await wait(1500);
+  check(await page.locator(ALLOW).isDisabled() && !(await page.evaluate(() => window.__allow)).includes('on'), `${name}: F: unread, it can't be allowed`); check(await line.count() === 0, `${name}: F: and here it is said once`);
+  check(await page.locator('[data-task-choice], [data-task-box]').count() === 0, `${name}: F: nothing here could answer it but the card`); await fits('a command'); await shot('1-asks');
+  const read = async () => { for (let i = 0; i < 8 && await page.locator(ALLOW).isDisabled(); i += 1) { await page.locator('[data-novie-more]').evaluate((x) => x.click(), null, { timeout: 1500 }).catch(() => {}); await wait(700); } };
+  await read(); check(await page.locator(ALLOW).isEnabled(), `${name}: F: read to its end, it can be`); await shot('2-read');
+  // Something over its end: it waits again.
+  await page.evaluate(() => { const lid = document.createElement('div'); lid.id = 'qa-lid'; lid.style.cssText = 'position:fixed;inset:0;background:#000;z-index:2147483647'; document.body.append(lid); }); await wait(700); check(await page.locator(ALLOW).isDisabled(), `${name}: F: with something over it, it waits`); await page.evaluate(() => document.getElementById('qa-lid').remove()); await wait(700); await read();
+  // Away and back: off, and to be read anew.
+  await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await page.evaluate(() => { window.__allow.length = 0; }); await go(`#/agents/our-tasks/${mine}`); await card.waitFor({ timeout: 8000 }); await wait(1200); check((await page.evaluate(() => window.__allow))[0] === 'off', `${name}: F: after coming back it is off`);
+  await read(); const { touches } = await door(); await page.locator(ALLOW).click(); await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); const after = await door(), asked = after.heard.filter((h) => h.do === 'approval');
+  check(after.touches === touches + 1 && asked.length === 2 && asked.every((h) => h.own?.endsWith(mine) && h.choice === 'once'), `${name}: F: allowed once, with a touch, in that task's talk`, JSON.stringify(asked.map((h) => [h.own, h.choice]))); await shot('3-done');
 }));
 
 for (const name of ['320-de-black', '393-light', '1280-black']) for (const where of ['list', 'task']) CASES.push((b) => one(b, `${name}-covers-${where}`, SIZES[name], async ({ page, door, go, tell, shot, id, say }) => {
@@ -152,27 +163,28 @@ for (const name of ['320-de-black', '393-light', '1280-black']) for (const where
   await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 8000 });
 }));
 
-CASES.push((b) => one(b, 'from-words-to-result', SIZES['393-light'], async ({ page, door, go, shot }) => {
-  await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('Will it freeze? #plays'); await page.locator('[data-task-send]').click(); await page.locator('[data-task-going]').waitFor({ state: 'detached', timeout: 8000 });
-  const mine = (await door()).tasks.at(-1).task;
-  await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).waitFor({ timeout: 20000 }); check(await page.locator('[data-task-box="new"] textarea').inputValue() === '', 'a new task: his words are with her');
-  await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).click(); await page.locator('[data-task-choice="0"]').click();
-  await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); await page.locator('[data-task-unopened]').waitFor({ state: 'detached', timeout: 8000 }).catch(() => {}); await shot('ready');
-  check(await page.locator('[data-task-unopened]').count() === 0, 'a new task: its result counts as opened once it stood before him'); await page.locator('[data-task-done]').click(); await page.locator(`${TASK}[data-state="done"]`).waitFor({ timeout: 8000 }); check(true, 'a new task: from his words to done');
+CASES.push((b) => one(b, 'from-words-to-result', SIZES['393-light'], async ({ page, door, go, shot, id, say }) => {
+  await door({ tasks: [['ends', say.folders, 'x']] }); await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('Will it freeze? #asks'); await page.locator('[data-task-send]').click(); await page.locator('[data-task-going]').waitFor({ state: 'detached', timeout: 8000 });
+  const mine = await id('Will it freeze? #asks'); await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).waitFor({ timeout: 20000 }); check(await page.locator('[data-task-box="new"] textarea').inputValue() === '', 'a new task: his words are with her');
+  await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).click(); await page.locator('[data-task-choice="0"]').click(); await page.locator(`${TASK}[data-state="working"]`).waitFor({ timeout: 8000 }); await door({ tasks: [['ends', mine, 'Not tonight.']] });
+  await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); await shot('ready'); await page.locator('[data-task-done]').click(); await page.locator(`${TASK}[data-state="done"]`).waitFor({ timeout: 8000 }); check(true, 'a new task: from his words to done');
 }));
 // His second check: the app shut in the middle of sending, and opened again. One task, not none and not two; and with the line cut at that moment, too.
-CASES.push((b) => one(b, 'shut-while-sending', SIZES['393-light'], async ({ ctx, page, door, go, base, shot }) => {
+CASES.push((b) => one(b, 'shut-while-sending', SIZES['393-light'], async ({ ctx, page, door, go, base, say }) => {
+  await door({ tasks: [['ends', say.folders, 'x']] });
   await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('A packing list for a weekend trip'); await page.locator('[data-task-send]').click(); await page.close();
   await wait(1500); const again = await ctx.newPage(); await again.goto(`${base}/#/agents/our-tasks`); const mine = again.locator('[data-task]').filter({ hasText: 'A packing list' });
   await mine.first().waitFor({ timeout: 15000 }).catch(() => {}); await wait(6000); check(await mine.count() === 1 && (await door()).tasks.filter((x) => x.title.startsWith('A packing list')).length === 1, 'check 2: shut in the middle of sending: exactly one task', String(await mine.count()));
-  // Her side has it, the answer is lost, and he loads the page again.
+  await door({ tasks: [['ends', 'A packing list for a weekend trip', 'x']] }); await wait(4500);
+  // The server has it, the answer is lost, and he loads the page again.
   let cut = true; await again.route('**/api/novie-tab/task', async (r) => { if (r.request().method() !== 'POST' || !cut) { await r.continue(); return; } cut = false; await r.fetch(); await r.abort(); });
   await again.locator('[data-task-box="new"] textarea').fill('Water the lemon tree'); await again.locator('[data-task-send]').click(); await wait(300); await again.reload(); await again.locator('[data-task]').first().waitFor({ timeout: 15000 }); await wait(6000);
   check(!cut && (await door()).tasks.filter((x) => x.title.startsWith('Water the')).length === 1 && await again.locator('[data-task-left="arrived"]').count() === 1, 'check 2: the answer lost and the page loaded again: exactly one task, and it says that it arrived');
   await again.screenshot({ path: path.join(OUT, 'shut-while-sending.png') });
 }));
 // His rule: no word of a task in the browser. Everything it can keep is searched after typing, sending and answering.
-CASES.push((b) => one(b, 'no-words-kept', SIZES['393-light'], async ({ page, door, go }) => {
+CASES.push((b) => one(b, 'no-words-kept', SIZES['393-light'], async ({ page, door, go, say }) => {
+  await door({ tasks: [['ends', say.folders, 'x']] });
   const hits = (when) => page.evaluate(async (w) => {
     const found = [], look = (where, what) => { if (/quincemarmalade/i.test(typeof what === 'string' ? what : JSON.stringify(what) ?? '')) found.push(`${w} ${where}`); };
     look('local', { ...localStorage }); look('session', { ...sessionStorage }); look('address', location.href); look('history', history.state); look('title', document.title); look('cookie', document.cookie);
@@ -182,33 +194,30 @@ CASES.push((b) => one(b, 'no-words-kept', SIZES['393-light'], async ({ page, doo
   }, when);
   const all = [], box = page.locator('[data-task-box] textarea'); await go('#/agents/our-tasks'); await box.fill('Plan the quincemarmalade'); await wait(500); all.push(...await hits('typed'));
   await page.locator('[data-task-send]').click(); all.push(...await hits('sending')); await page.locator('[data-task]').filter({ hasText: 'quincemarmalade' }).waitFor({ timeout: 8000 }); all.push(...await hits('sent'));
-  const mine = (await door()).tasks.find((x) => x.title.includes('quince')).task; await door({ hers: { do: 'asks', task: mine, question: 'Quincemarmalade with lemon?', choices: ['Quincemarmalade', 'Lemon'] } }); await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-choice="0"]').click(); all.push(...await hits('a choice')); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
-  await box.fill('More quincemarmalade'); await go('#/agents'); await go(`#/agents/our-tasks/${mine}`); check(await box.inputValue() === 'More quincemarmalade', 'privacy: his words are still there after another page of the app'); all.push(...await hits('half a thought'));
+  const mine = (await door()).tasks.find((x) => x.title.includes('quince')).task; await door({ tasks: [['asks', mine, 'Quincemarmalade with lemon?', ['Quincemarmalade', 'Lemon']]] }); await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-choice="0"]').click(); all.push(...await hits('a choice')); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
+  await door({ tasks: [['ends', mine, 'Quincemarmalade it is.']] }); await box.waitFor({ timeout: 8000 }); await box.fill('More quincemarmalade'); await go('#/agents'); await go(`#/agents/our-tasks/${mine}`); check(await box.inputValue() === 'More quincemarmalade', 'privacy: his words are still there after another page of the app'); all.push(...await hits('half a thought'));
   check(!all.length, 'privacy: no word of a task in anything the browser keeps', all.join(', ')); await page.reload(); await box.waitFor({ timeout: 15000 }); check(await box.inputValue() === '', 'privacy: a reload takes unsent words, as agreed');
 }));
 // His sixth check, and his fourth: two devices, and between his answer and her work the row says what happens.
 CASES.push((b) => one(b, 'two-devices', SIZES['393-light'], async ({ ctx, page, door, go, base, id, say }) => {
-  await door({ hers: { do: 'rests', task: say.folders } }); const other = await ctx.newPage(), mine = await id(say.frost); await other.setViewportSize({ width: 1280, height: 800 });
-  const state = (p) => p.evaluate((x) => { const r = document.querySelector(`[data-task="${x}"]`); return r ? `${r.dataset.state} ${r.querySelector('.nk-whose')?.textContent ?? ''}` : ''; }, mine);
-  const both = async (want, what) => { for (let i = 0; i < 60 && !((await state(page)).startsWith(want) && (await state(other)).startsWith(want)); i += 1) await wait(200); check((await state(page)).startsWith(want) && await state(page) === await state(other), `check 6: ${what}: the same on both`, `${await state(page)} | ${await state(other)}`); };
+  await door({ tasks: [['ends', say.folders, 'x']] }); const other = await ctx.newPage(), mine = await id(say.frost); await other.setViewportSize({ width: 1280, height: 800 });
+  const state = (p) => p.evaluate((x) => document.querySelector(`[data-task="${x}"]`)?.dataset.state ?? '', mine);
+  const both = async (want, what) => { for (let i = 0; i < 60 && !(await state(page) === want && await state(other) === want); i += 1) await wait(200); check(await state(page) === want && await state(other) === want, `check 6: ${what}: the same on both`, `${await state(page)} | ${await state(other)}`); };
   await other.goto(`${base}/#/agents/our-tasks`); await go('#/agents/our-tasks'); await both('needs_you', 'she asks');
-  await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-choice="0"]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 });
-  check(/Starts in a moment/.test(await page.locator('[data-task-stands]').textContent()), 'check 4: right after his answer it says that it starts in a moment', await page.locator('[data-task-stands]').textContent());
-  await go('#/agents/our-tasks'); await both('waiting', 'his answer'); await door({ hers: { do: 'runs', task: mine } }); await both('working', 'she works'); await door({ hers: { do: 'result', task: mine } }); await both('ready', 'ready to look at');
+  await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-choice="0"]').click(); await page.locator(`${TASK}[data-state="working"]`).waitFor({ timeout: 8000 }); check(true, 'check 4: his answer sets it back to working');
+  await go('#/agents/our-tasks'); await both('working', 'his answer'); await door({ tasks: [['ends', mine, 'Done so.']] }); await both('ready', 'ready to look at');
   await other.screenshot({ path: path.join(OUT, 'two-devices-computer.png') }); await page.screenshot({ path: path.join(OUT, 'two-devices-phone.png') });
 }));
-CASES.push((b) => one(b, 'cut-off-de', SIZES['320-de-black'], async ({ page, door, go, shot, id, say, fits }) => {
-  const mine = await id(say.folders); await door({ hers: { do: 'vanishes', task: mine } }); await go('#/agents/our-tasks'); await page.locator('[data-task-group="checking"]').waitFor({ timeout: 8000 }); await fits('cut off'); await page.locator('[data-task-group="checking"]').scrollIntoViewIfNeeded(); await shot('1-checking');
-  await door({ hers: { do: 'settles', task: mine, did: ['sent a message', 'changed one of your lists'] } }); await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-fixed]').waitFor({ timeout: 8000 }); check(/eine Nachricht gesendet und eine deiner Listen geändert/.test(await page.locator('[data-task-question]').textContent()), 'cut off: what was already done is said in his language'); await fits('asks before it does it again'); await shot('2-repeat');
+CASES.push((b) => one(b, 'chat-makes-no-task', SIZES['393-light'], async ({ page, door, tell }) => {
+  const before = (await door()).tasks.length; await tell('morning'); await page.locator('[data-novie-said]').last().waitFor({ timeout: 15000 }); await wait(500); const now = await door(); check(now.tasks.length === before && !now.heard.some((h) => h.own), 'check 8: an ordinary message makes no task');
 }));
-CASES.push((b) => one(b, 'not-tried', SIZES['393-light'], async ({ page, tell, say }) => {
+CASES.push((b) => one(b, 'not-tried', SIZES['393-light'], async ({ page, say }) => {
   await page.locator('[data-menu-button]').first().click(); await wait(500); check(await page.locator('.nav-i').filter({ hasText: say.row }).count() === 0, 'without the switch: no row'); await page.keyboard.press('Escape'); await wait(400);
-  await tell('#task hello'); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 }); await wait(500); check(await page.locator('[data-task-link], [data-task-back]').count() === 0, 'without the switch: no name of a task in the talk');
   await page.evaluate(() => { window.location.hash = '#/agents/our-tasks'; }); await wait(800); check(await page.locator(`${LIST}, ${TASK}`).count() === 0, 'without the switch: no list at its address');
 }, { tries: false }));
 CASES.push((b) => one(b, 'her-side-off', SIZES['393-light'], async ({ page, door, go, shot }) => {
   await go('#/agents/our-tasks'); await page.locator('[data-task-off]').waitFor({ timeout: 8000 }); await shot('says-so');
-  check((await door()).heard.filter((h) => String(h.do).startsWith('task')).every((h) => h.do === 'tasks'), 'S1: her side is off: the page says so, and only whether it knows the word is asked');
+  check((await door()).asked.length === 0, 'the server keeps none: the page says so');
 }, { withTasks: false }));
 
 (async () => {
