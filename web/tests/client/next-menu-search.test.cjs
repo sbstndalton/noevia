@@ -17,6 +17,7 @@ const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { sta
 
 async function mountSearch(d, props = {}) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  (await d.ssr('/src/shared/api.ts')).resetProjectFileTextSearch();
   const { NextSearchPage } = await d.ssr('/src/v2/next/menu/search/index.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
@@ -34,7 +35,7 @@ test('search page: Diary-only word finds nothing and asks no diary URL; Diary as
     if (rel === '/api/features') return { flags: { diary: true, chatFraming: true }, features: [] };
     if (rel.startsWith('/api/diary')) return { entries: [{ id: 'd1', title: 'secret-diary-only-token', body: 'secret-diary-only-token' }] };
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
-    if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
@@ -67,7 +68,7 @@ test('search page: each source failing alone shows nx-unknown and never Nothing 
       if (rel === '/api/workspace') return which === 'workspace' ? jsonRes({ error: 'down' }, 500) : { projects: [], freeChats: [] };
       if (rel === '/api/features') return { flags: {}, features: [] };
       if (rel.startsWith('/api/chats/search')) return which === 'chats' ? jsonRes({ error: 'down' }, 500) : { chats: [], truncated: false };
-      if (rel.startsWith('/api/projects/search-files')) return which === 'files' ? jsonRes({ error: 'down' }, 500) : { files: [], truncated: false };
+      if (rel.startsWith('/api/workspace/search')) return which === 'files' ? jsonRes({ error: 'down' }, 500) : { files: [], truncated: false };
       return undefined;
     };
     await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
@@ -88,7 +89,7 @@ test('search page: truncated answer with no match says not everything could be s
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: {}, features: [] };
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: true };
-    if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
@@ -122,7 +123,7 @@ test('search page: more than 12 chats shows a more row that expands the list; ke
     if (rel === '/api/workspace') return { projects: [], freeChats };
     if (rel === '/api/features') return { flags: {}, features: [] };
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
-    if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
@@ -155,7 +156,7 @@ test('search page: supplied Novie tasks use /agents/our-tasks/<id> and drop "her
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: {}, features: [] };
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
-    if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
     return undefined;
   };
   const taskId = '11111111-1111-4111-8111-111111111111';

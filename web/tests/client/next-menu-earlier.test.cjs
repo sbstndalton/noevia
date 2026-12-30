@@ -185,6 +185,7 @@ test('earlier page: rename saves on Enter and cancels on Escape; delete asks fir
     await d.setValue(d.q('[aria-label="Chat name"]'), 'Beta');
     d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await d.waitFor(() => calls.some((c) => c.method === 'PATCH' && c.body?.title === 'Beta'), { what: 'rename PATCH sent' });
+    assert.equal(calls.filter((c) => c.method === 'PATCH').length, 1, 'one name, saved once');
 
     // Failed save keeps loaded row visible and shows error banner.
     failPatch = true;

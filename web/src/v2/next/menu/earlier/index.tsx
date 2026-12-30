@@ -208,6 +208,7 @@ export function NextEarlierPage() {
   const [restLimit, setRestLimit] = useState(MORE_STEP);
   const [exportError, setExportError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const renamed = useRef<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ChatRow | null>(null);
   const [openTags, setOpenTags] = useState<Record<string, boolean>>({});
   const [tagsClosed, setTagsClosed] = useState(false);
@@ -272,6 +273,16 @@ export function NextEarlierPage() {
   const projectName = (c: ChatRow) => projects.find((p) => p.id === c.projectId)?.name;
   const patch = (c: ChatRow, p: Partial<ChatRow>) => {
     void patchChat(c, p).catch(() => undefined);
+  };
+  // Enter, Escape and leaving the field can come one after the other: only the first of them counts.
+  const endRename = () => { renamed.current = null; setRenaming(null); };
+  const saveName = (c: ChatRow, value: string) => {
+    if (renamed.current !== c.id) return;
+    endRename();
+    const title = value.trim();
+    if (!title || title === c.title) return;
+    clearGeneratedTitle(c.id);
+    patch(c, { title });
   };
   const unarchive = (c: ChatRow) => {
     patch(c, restorePatch());
@@ -346,18 +357,11 @@ export function NextEarlierPage() {
               aria-label={t('rail.chatName')}
               className="nx-box-input nxm-find-input w-full"
               onFocus={(e) => e.currentTarget.select()}
-              onBlur={(e) => {
-                const title = e.currentTarget.value.trim();
-                if (title && title !== c.title) {
-                  clearGeneratedTitle(c.id);
-                  patch(c, { title });
-                }
-                setRenaming(null);
-              }}
+              onBlur={(e) => saveName(c, e.currentTarget.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter') e.currentTarget.blur();
-                if (e.key === 'Escape') setRenaming(null);
+                if (e.key === 'Enter') saveName(c, e.currentTarget.value);
+                if (e.key === 'Escape') endRename();
               }}
             />
           </div>
@@ -384,7 +388,7 @@ export function NextEarlierPage() {
           chat={c}
           projects={projects}
           onPin={() => patch(c, { pinned: !c.pinned })}
-          onRename={() => setRenaming(c.id)}
+          onRename={() => { renamed.current = c.id; setRenaming(c.id); }}
           onMove={(projectId) => {
             void moveChat(c, projectId).catch(() => undefined);
           }}
