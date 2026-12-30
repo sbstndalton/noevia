@@ -182,12 +182,12 @@ test('it doesn\'t come under a press: not while a finger is down, nor right afte
   await app({ door }, async (d) => {
     // Longer than in the app: a slow machine must not be over it before the test has looked.
     const { CALM_MS } = await d.ssr('/src/v2/lib/calm-hands.ts'), was = { ...CALM_MS }; CALM_MS.after = 1200;
-    const h = hands(d); await h.finger(1); door.status = open(card()); await d.look(); assert.equal(line(d), null, 'a finger is down');
-    await h.scrolls(); await d.settle(20); assert.equal(line(d), null, 'he scrolls with it: it is still down');
-    await h.finger(0); await d.settle(350); assert.equal(line(d), null, 'just let go'); await d.waitFor(() => line(d), { timeout: 4000, what: 'the line, once nobody presses any more' }); Object.assign(CALM_MS, was);
+    const h = hands(d); await h.finger(1); door.status = open(card()); await d.look(); assert.equal(!!line(d), false, 'a finger is down');
+    await h.scrolls(); await d.settle(20); assert.equal(!!line(d), false, 'he scrolls with it: it is still down');
+    await h.finger(0); await d.settle(350); assert.equal(!!line(d), false, 'just let go'); await d.waitFor(() => line(d), { timeout: 4000, what: 'the line, once nobody presses any more' }); Object.assign(CALM_MS, was);
     await h.finger(1); await d.settle(20); assert.ok(line(d), 'a press takes nothing away'); await h.finger(0);
-    door.status = open(null); await d.look(); assert.equal(line(d), null, 'it goes at once');
-    await h.mouse('pointerdown'); door.status = open(card()); await d.look(); assert.equal(line(d), null, 'the mouse, too'); await d.goTo('#/projects'); assert.ok(line(d), 'another page: it is there from the beginning');
+    door.status = open(null); await d.look(); assert.equal(!!line(d), false, 'it goes at once');
+    await h.mouse('pointerdown'); door.status = open(card()); await d.look(); assert.equal(!!line(d), false, 'the mouse, too'); await d.goTo('#/projects'); assert.ok(line(d), 'another page: it is there from the beginning');
   });
 });
 
@@ -214,6 +214,13 @@ test('somebody who goes on tapping sees it all the same, and never in the very m
       if (says() === 'not') { await h.finger(1); assert.equal(says(), 'not', `tap ${taps}: it came with the press`); }
     }
     assert.equal(says(), 'here'); assert.ok(taps > 1 && Date.now() - from >= 650, `${taps} taps, ${Date.now() - from} ms`);
+  });
+});
+
+test('the longest wait ends while a finger is down: it comes when that is up, soon after, and not before', async () => {
+  await alone({ after: 60_000, most: 150, soon: 40, more: 60_000 }, async (d, { h, says, draw }) => {
+    await draw(false); await h.finger(1); await draw(true); await d.settle(600); assert.equal(says(), 'not', 'the press is not over');
+    await h.finger(0); assert.equal(says(), 'not', 'its click is still to come'); await d.waitFor(() => says() === 'here', { timeout: 4000, what: 'the line, soon after the finger is up' });
   });
 });
 
