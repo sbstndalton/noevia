@@ -1,5 +1,9 @@
 /* Her menu's pages in the next front end. Only what look.css hasn't got. */
 html[data-front="next"] [data-chat-row][data-restored] .nx-row { border-radius: var(--nx-radius-chip); background: var(--nx-on2); box-shadow: var(--nx-edge); }
+/* Search: before the first arrow key, the first hit keeps its quiet ground without the ring. */
+@media not (forced-colors: active) {
+  html[data-front="next"] #next-search-results:not([data-moved]) .nx-row[aria-selected="true"]::before { outline: none; }
+}
 /* What moves behind the page lies on the app's root; this only holds the page and what tells it where the words stand. */
 html[data-front="next"] .nxm-ground { position: relative; isolation: isolate; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 /* Where the picture has its room, the words begin at --start, and the page adds nothing to it. */
