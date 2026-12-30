@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Real-server browser check for the moving dots behind Novie's page (round 1: states 1, 2, 5, 6, 7).
+// Real-server browser check for the moving dots behind Novie's page (states 1-11).
 // Starts the built server binary (SERVER_BIN) with the made-up door (MADE_UP_DOOR), a made-up account and web/dist,
 // signs in over HTTPS, opens #/agents, flips "Moving background" on in Settings > Appearance, and checks that the
 // rendered canvas follows what the real server reports — no fake data or replaced answers in the browser.
@@ -169,6 +169,18 @@ const SIZES = [
   { name: '1440x900', w: 1440, h: 900, phone: false },
 ];
 
+const EXPECTED_SCENES = ['read', 'look', 'write', 'weigh', 'code', 'voice'];
+const WORDS_FOR = {
+  read: new Set(['reading', 'looking into her memory']),
+  look: new Set(['looking at a picture', 'searching', 'reading a web page', 'using a screen']),
+  write: new Set(['writing', 'drawing']),
+  weigh: new Set(['planning', 'thinking', 'asking something']),
+  code: new Set(['running a command', 'using a tool', 'working with a helper']),
+  voice: new Set(['listening']),
+};
+const ALL_WORDS = [...new Set(Object.values(WORDS_FOR).flatMap((s) => [...s]))];
+const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().toLowerCase();
+
 (async () => {
   const tempPlace = !process.env.QA_PLACE;
   const place = tempPlace
@@ -249,9 +261,22 @@ const SIZES = [
   };
 
   let lines = [];
+  let cutProxy = false;
+  const frontSockets = new Set();
+  const upSockets = new Set();
+  const dropTraffic = () => {
+    for (const s of upSockets) s.destroy();
+    for (const s of frontSockets) s.destroy();
+    upSockets.clear();
+    frontSockets.clear();
+  };
   const front = https.createServer(
     { key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) },
     (q, r) => {
+      if (cutProxy) {
+        q.socket?.destroy();
+        return;
+      }
       if (q.url === '/made-up-sign-in') {
         r.writeHead(200, { 'content-type': 'text/html', 'set-cookie': lines });
         r.end('<p>in</p>');
@@ -264,13 +289,25 @@ const SIZES = [
         path: q.url,
         headers: { ...q.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': q.headers.host },
       }, (a) => {
+        if (cutProxy || r.destroyed) { a.destroy(); return; }
         r.writeHead(a.statusCode, a.headers);
         a.pipe(r);
       });
-      up.on('error', () => { r.writeHead(502); r.end(); });
+      up.on('socket', (s) => {
+        upSockets.add(s);
+        s.once('close', () => upSockets.delete(s));
+      });
+      up.on('error', () => {
+        if (!r.destroyed && !r.headersSent) r.writeHead(502);
+        if (!r.destroyed) r.end();
+      });
       q.pipe(up);
     },
   );
+  front.on('connection', (s) => {
+    frontSockets.add(s);
+    s.once('close', () => frontSockets.delete(s));
+  });
   await new Promise((r) => front.listen(port, '127.0.0.1', r));
 
   let br;
@@ -360,15 +397,21 @@ const SIZES = [
         locale: 'en-GB',
       });
       await ctx.addInitScript(COUNT);
-      const page = await ctx.newPage();
+      let page = await ctx.newPage();
       const wrong = [];
-      page.on('pageerror', (e) => wrong.push(String(e)));
+      const attachPageErrors = (pg) => { pg.on('pageerror', (e) => wrong.push(String(e))); };
+      attachPageErrors(page);
       const look = () => page.evaluate(LOOK);
       const shot = (n) => page.screenshot({ path: path.join(SHOTS, `${size.name}-${n}.png`) });
       const say = async (words) => {
         await page.locator('[data-novie-box]').fill(words);
         await page.locator('[data-novie-send]').click();
       };
+      const glance = () => page.evaluate(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+      });
       const waitLightOut = async (tClick) => {
         await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 });
         const tDetach = Date.now();
@@ -430,6 +473,76 @@ const SIZES = [
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
         check(await settled(page), `${at}: state 2: after Stop returns to still sun`);
 
+        // State 3: all 15 kinds in a row (some 100 ms, some 2 s) -> newest step, each picture >= 1.2 s, words and picture agree.
+        await page.evaluate(() => {
+          const el = document.querySelector('[data-moving-background]');
+          const readWords = () => document.querySelector('[data-novie-now]')?.innerText || '';
+          window.stepLog = [{ pic: el.dataset.movingBackground, at: performance.now(), words: readWords() }];
+          window.stepWords = new Set();
+          const noteWords = () => {
+            const w = readWords().replace(/\s*·.*$/, '').trim().toLowerCase();
+            if (w) window.stepWords.add(w);
+          };
+          const mo = new MutationObserver(() => {
+            noteWords();
+            const cur = el.dataset.movingBackground;
+            if (window.stepLog.at(-1)?.pic !== cur) {
+              window.stepLog.push({ pic: cur, at: performance.now(), words: readWords() });
+            }
+          });
+          mo.observe(document.querySelector('.nt'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-moving-background'] });
+          window.stepObs = mo;
+        });
+        await say('#allsteps please');
+        let shotPromise = null;
+        const shotTimer = setTimeout(() => { shotPromise = shot('3-steps').catch(() => {}); }, 6_000);
+        await page.locator('[data-novie-live]').waitFor({ timeout: 15_000 });
+        await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 30_000 });
+        clearTimeout(shotTimer);
+        if (shotPromise) await shotPromise;
+        await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
+        check(await settled(page), `${at}: state 3: settles back to sun after all 15 steps`);
+        const stepData = await page.evaluate(() => {
+          window.stepObs?.disconnect();
+          return { log: window.stepLog, words: [...window.stepWords] };
+        });
+        const activeLog = stepData.log.filter((e) => e.pic !== 'rest');
+        const order = activeLog.map((e) => e.pic);
+        check(
+          order.join(',') === EXPECTED_SCENES.join(',') && stepData.log.at(-1)?.pic === 'rest',
+          `${at}: state 3: scene order matches (${stepData.log.map((e) => e.pic).join(' -> ')})`,
+          stepData.log,
+        );
+        const durations = stepData.log.slice(1, -1).map((e, i) => ({
+          pic: e.pic,
+          ms: Math.round(stepData.log[i + 2].at - e.at),
+        }));
+        const leastMs = durations.length ? Math.min(...durations.map((d) => d.ms)) : 0;
+        check(durations.length === EXPECTED_SCENES.length && leastMs >= 1_150, `${at}: state 3: every picture shown >= 1.2 s (min ${leastMs} ms)`, durations);
+        const mismatches = activeLog.filter((e) => {
+          const w = cleanStepText(e.words);
+          return !WORDS_FOR[e.pic]?.has(w);
+        });
+        check(mismatches.length === 0, `${at}: state 3: words and picture agree at every scene change`, mismatches);
+        const missingWords = ALL_WORDS.filter((w) => !stepData.words.includes(w));
+        console.log(`  ${at}: state 3: observed ${stepData.words.length} distinct step label(s); not caught in DOM: ${missingWords.join(', ') || 'none'}`);
+
+        // State 4: unknown kind arrives as `tool` (door.rs:225) -> "Using a tool" and picture `code` must agree.
+        await say('#badstep #slow please');
+        await page.locator('[data-novie-now]').filter({ hasText: /using a tool/i }).waitFor({ timeout: 15_000 });
+        const unknownWordsAt = Date.now();
+        const sawUnknownCode = await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
+        const unknownTook = Date.now() - unknownWordsAt;
+        check(sawUnknownCode && unknownTook < 2_000, `${at}: state 4: unknown kind shows "Using a tool" and picture "code" within 2 s (${unknownTook} ms)`, { sawUnknownCode, unknownTook });
+        await wait(1_200);
+        const s4 = await look();
+        check(s4?.picture === 'code' && s4.works && s4.drawn && s4.bright > 100 && !s4.strong.length, `${at}: state 4: unknown kind renders moving "code" legibly`, s4);
+        await shot('4-unknown');
+        await page.locator('[data-novie-stop]').click();
+        await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
+        await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
+        check(await settled(page), `${at}: state 4: after Stop returns to still sun`);
+
         // State 5: she asks to run something -> one yellow light, picture still, 2,400 dots.
         await say('#command please');
         await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 });
@@ -462,7 +575,7 @@ const SIZES = [
         const tDenyClick = Date.now();
         await denyBtn.click();
         const denyOut = await waitLightOut(tDenyClick);
-        check(denyOut.yellow === 0 && denyOut.detachMs <= 1_000, `${at}: state 6 (deny): light out in ${denyOut.detachMs} ms after card closed (${denyOut.clickMs} ms from click)`, denyOut);
+        check(denyOut.yellow === 0 && denyOut.detachMs <= 1_000 && denyOut.clickMs <= 3_000, `${at}: state 6 (deny): light out in ${denyOut.detachMs} ms after card closed (${denyOut.clickMs} ms from click)`, denyOut);
         await page.locator('[data-novie-answered="deny"]').last().waitFor({ timeout: 10_000 });
         await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
@@ -482,7 +595,7 @@ const SIZES = [
         const tAllowClick = Date.now();
         await allowBtn.click();
         const allowOut = await waitLightOut(tAllowClick);
-        check(allowOut.yellow === 0 && allowOut.detachMs <= 1_000, `${at}: state 6 (allow): light out in ${allowOut.detachMs} ms after card closed (${allowOut.clickMs} ms from click)`, allowOut);
+        check(allowOut.yellow === 0 && allowOut.detachMs <= 1_000 && allowOut.clickMs <= 3_000, `${at}: state 6 (allow): light out in ${allowOut.detachMs} ms after card closed (${allowOut.clickMs} ms from click)`, allowOut);
         await page.locator('[data-novie-answered="once"]').last().waitFor({ timeout: 10_000 });
         await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
         await shot('6-allowed');
@@ -498,11 +611,135 @@ const SIZES = [
         check(s7?.picture === 'rest' && !s7.works && s7.yellow === 0 && s7.drawn && s7.bright > 100 && !s7.strong.length, `${at}: state 7: sun stays still and legible`, s7);
         await shot('7-end');
 
+        // State 8: cut the real line between browser and server while she works -> still picture + page words say so, then recovers.
+        await say('#tillstop please');
+        await page.locator('[data-novie-now]').filter({ hasText: /running a command/i }).waitFor({ timeout: 20_000 });
+        await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 5_000 });
+        await wait(600);
+        cutProxy = true;
+        dropTraffic();
+        const sawLostWords = await page.locator('[data-novie-now]').filter({ hasText: /connection is gone/i }).waitFor({ timeout: 15_000 }).then(() => true, () => false);
+        const sawStillOnCut = await page.locator('[data-moving-background="code"]:not([data-works])').waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
+        check(sawLostWords && sawStillOnCut, `${at}: state 8: broken line shows connection-gone words and stops picture`, { sawLostWords, sawStillOnCut });
+        check(await settled(page), `${at}: state 8: picture stands still while line is cut`);
+        await shot('8-cut');
+        cutProxy = false;
+        const sawBackCode = await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 15_000 }).then(() => true, () => false);
+        const sawBackWords = await page.locator('[data-novie-now]').filter({ hasText: /running a command/i }).waitFor({ timeout: 5_000 }).then(() => true, () => false);
+        const picsBack = await page.evaluate(() => window.qa.pictures);
+        const movedBack = await page.waitForFunction((n) => window.qa.pictures > n + 4, picsBack, { timeout: 5_000 }).then(() => true, () => false);
+        check(sawBackCode && sawBackWords && movedBack, `${at}: state 8: after line returns, real state resumes and moves`, { sawBackCode, sawBackWords, movedBack });
+        await shot('8-back');
+        await page.locator('[data-novie-stop]').click();
+        await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
+        await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
+        check(await settled(page), `${at}: state 8: after Stop returns to still sun`);
+
+        // State 9: close page while she works and open a new one with the same sign-in -> right picture within 2 s, no jump.
+        await say('#tillstop please');
+        await page.locator('[data-novie-now]').filter({ hasText: /running a command/i }).waitFor({ timeout: 20_000 });
+        await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 5_000 });
+        await page.close();
+        page = await ctx.newPage();
+        attachPageErrors(page);
+        await page.addInitScript(() => {
+          window.reopen = { pics: [], wordsAt: null, codeAt: null };
+          const checkNow = () => {
+            if (window.reopen.wordsAt === null && /running a command/i.test(document.querySelector('[data-novie-now]')?.innerText || '')) {
+              window.reopen.wordsAt = performance.now();
+            }
+            const el = document.querySelector('[data-moving-background]');
+            if (!el) return;
+            const cur = el.dataset.movingBackground;
+            if (window.reopen.pics.at(-1) !== cur) window.reopen.pics.push(cur);
+            if (cur === 'code' && el.hasAttribute('data-works') && window.reopen.codeAt === null) {
+              window.reopen.codeAt = performance.now();
+            }
+          };
+          const mo = new MutationObserver(checkNow);
+          mo.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-moving-background', 'data-works'] });
+        });
+        await page.goto(`${ORIGIN}/ui-v2.html#/agents`);
+        await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20_000 });
+        await page.locator('[data-novie-now]').filter({ hasText: /running a command/i }).waitFor({ timeout: 15_000 });
+        await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 10_000 });
+        await wait(1_000);
+        const reopen = await page.evaluate(() => window.reopen);
+        const reopenLag = reopen.wordsAt !== null && reopen.codeAt !== null ? Math.round(reopen.codeAt - reopen.wordsAt) : -1;
+        check(reopenLag >= -500 && reopenLag < 2_000, `${at}: state 9: reopened page shows "code" within 2 s of first words (${reopenLag} ms)`, reopen);
+        check(reopen.pics.length >= 1 && reopen.pics.every((p) => p === 'code'), `${at}: state 9: no jump through another picture (${reopen.pics.join(' -> ')})`, reopen);
+        const s9 = await look();
+        check(s9?.picture === 'code' && s9.works && s9.drawn && s9.bright > 100 && !s9.strong.length, `${at}: state 9: reopened page renders moving "code" legibly`, s9);
+        await shot('9-reopen');
+        await page.locator('[data-novie-stop]').click();
+        await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
+        await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
+        check(await settled(page), `${at}: state 9: after Stop returns to still sun`);
+
+        // State 10: asleep / away with a future time -> the boat, still.
+        await ask({ test: 'set', novie: 'asleep', wakes: Date.now() + 3_600_000, doing: null });
+        await glance();
+        await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 15_000 });
+        check(await settled(page), `${at}: state 10 (asleep): boat stands still`);
+        const s10Asleep = await look();
+        const asleepWords = /asleep until/i.test(await page.locator('.nt').innerText());
+        check(s10Asleep?.picture === 'sleep' && !s10Asleep.works && s10Asleep.drawn && s10Asleep.bright > 100 && !s10Asleep.strong.length && asleepWords, `${at}: state 10 (asleep): shows still boat with asleep time`, { asleepWords, s10Asleep });
+        await shot('10-asleep');
+
+        await ask({ test: 'set', novie: 'away', wakes: Date.now() + 3_600_000, doing: null });
+        await glance();
+        await page.locator('[data-novie-away]').waitFor({ timeout: 15_000 });
+        await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 15_000 });
+        check(await settled(page), `${at}: state 10 (away with time): boat stands still`);
+        const s10Away = await look();
+        check(s10Away?.picture === 'sleep' && !s10Away.works && s10Away.drawn && s10Away.bright > 100 && !s10Away.strong.length, `${at}: state 10 (away with time): shows still boat`, s10Away);
+        await shot('10-away');
+
+        await ask({ test: 'set', novie: 'awake', wakes: null, doing: null });
+        await glance();
+        await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 15_000 });
+        await settled(page);
+
+        // State 11: she does something elsewhere (status.doing) -> that step's picture.
+        await ask({
+          test: 'set',
+          novie: 'awake',
+          wakes: null,
+          doing: {
+            kind: 'elsewhere',
+            where: 't3',
+            words: null,
+            step: 'reading',
+            done: null,
+            of: null,
+            since: Date.now() - 60_000,
+            thread: null,
+          },
+        });
+        await glance();
+        await page.locator('[data-novie-doing]').filter({ hasText: /reading/i }).waitFor({ timeout: 15_000 });
+        const doingWordsAt = Date.now();
+        const sawDoingRead = await page.locator('[data-moving-background="read"][data-works]').waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
+        const doingTook = Date.now() - doingWordsAt;
+        check(sawDoingRead && doingTook < 2_000, `${at}: state 11: status.doing shows "read" within 2 s of words (${doingTook} ms)`, { sawDoingRead, doingTook });
+        await wait(1_200);
+        const s11 = await look();
+        check(s11?.picture === 'read' && s11.works && s11.drawn && s11.bright > 100 && !s11.strong.length, `${at}: state 11: elsewhere step renders moving "read" legibly`, s11);
+        const pics11 = await page.evaluate(() => window.qa.pictures);
+        const moved11 = await page.waitForFunction((n) => window.qa.pictures > n + 6, pics11, { timeout: 5_000 }).then(() => true, () => false);
+        check(moved11, `${at}: state 11: "read" picture moves`, { pics11 });
+        await shot('11-elsewhere');
+        await ask({ test: 'set', doing: null });
+        await glance();
+        await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 15_000 });
+        check(await settled(page), `${at}: state 11: clearing status.doing returns to still sun`);
+
         check(!wrong.length, `${at}: no page errors`, wrong);
       } catch (e) {
         check(false, `${at}: stopped: ${String(e.message).slice(0, 600)}`);
         await shot('error').catch(() => {});
       } finally {
+        cutProxy = false;
         await ctx.close();
       }
     };
@@ -513,6 +750,7 @@ const SIZES = [
   } finally {
     await Promise.race([br?.close().catch(() => {}), wait(4_000)]);
     for (const k of kids) k.kill();
+    dropTraffic();
     front.close();
     if (tempPlace) fs.rmSync(place, { recursive: true, force: true });
     else fs.rmSync(data, { recursive: true, force: true });
