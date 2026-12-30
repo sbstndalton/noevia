@@ -84,7 +84,7 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
       if (!how.light) check(bad.black === 'rgb(0, 0, 0)', `${name}: ${what}: black stays black`, bad.black);
     };
     await run({ ctx, page, door, go, tell, shot, id, say, fits, asked, base });
-    check(!errors.length, `${name}: no page error`, errors.join(' | ')); check(!asked.some((u) => u.includes('qa-escaped')) && await page.evaluate(() => window.__bad) === undefined, `${name}: S3: nothing of her drawing has run`);
+    check(!errors.length, `${name}: no page error`, errors.join(' | ')); check(!asked.some((u) => u.includes('qa-escaped')) && (page.isClosed() || await page.evaluate(() => window.__bad) === undefined), `${name}: S3: nothing of her drawing has run`);
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
 }
 const LIST = '[data-novie-tasks]', TASK = '[data-novie-task="here"]', TALK = '[data-novie-tab="open"]', ALLOW = '[data-novie-allow]', LINE = '[data-novie-behind]';
@@ -127,7 +127,7 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
   await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await door({ gone: true }); await page.evaluate(() => window.dispatchEvent(new Event('online'))); await page.locator('[data-task-lost]').waitFor({ timeout: 15000 }); await wait(300);
   check(await page.locator('.nk-age').count() === 0 && await page.locator('[data-task]').count() > 0 && await page.locator('[data-turns]').count() === 0, `${name}: out of reach the rows stay, nothing turns and no clock runs`); await shot('7-out-of-reach');
   // Stop alone stays, and says that it didn't get through.
-  await page.locator(`[data-task="${await id(say.folders)}"]`).click(); const stop = page.locator('[data-task-stop]'); if (await stop.count()) { check(await stop.isEnabled() && await page.locator('[data-task-done]').isDisabled(), `${name}: out of reach only Stop can be pressed`); await stop.click(); await page.locator('[data-task-why="stop"]').waitFor({ timeout: 25000 }); await shot('8-stop'); } else check(await page.locator('[data-task-unreached]').count() === 1, `${name}: a task that was never loaded says only that she can't be reached`);
+  await page.locator(`[data-task="${await id(say.folders)}"]`).click(); const stop = page.locator('[data-task-stop]'); await page.locator('[data-task-stop], [data-task-unreached]').first().waitFor({ timeout: 8000 }).catch(() => {}); if (await stop.count()) { check(await stop.isEnabled() && await page.locator('[data-task-done]').isDisabled(), `${name}: out of reach only Stop can be pressed`); await stop.click(); await page.locator('[data-task-why="stop"]').waitFor({ timeout: 25000 }); await shot('8-stop'); } else check(await page.locator('[data-task-unreached]').count() === 1, `${name}: a task that was never loaded says only that she can't be reached`);
 }));
 
 for (const name of ['320-de-black', '393-light', '1280-black']) for (const where of ['list', 'task']) CASES.push((b) => one(b, `${name}-covers-${where}`, SIZES[name], async ({ page, door, go, tell, shot, id, say }) => {

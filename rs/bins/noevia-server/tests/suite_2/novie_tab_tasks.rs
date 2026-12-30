@@ -939,10 +939,43 @@ if what == "files":
         store.file_there(ids["Frost list"], made)
     for n in range(60):
         store.line(ids["Shed roof"], "Made-up line %d" % n)
+elif what == "used":
+    with store._ro() as db:
+        run = db.execute("SELECT * FROM run").fetchone()
+    store.used(run["task"], "terminal", run["session"])
 else:
     state = json.loads((folder / "state.json").read_text())
     store.line(ids["Shed roof"], "Said beside an answer", under=state["chat"])
 "#;
+
+/// `play.py` without its made-up rounds: nobody works on anything, as while her service is away and only the door is up.
+const NOBODY_WORKS: &str = r#"
+import signal, sys, threading, types
+sys.path.insert(0, sys.argv[1] + "/integrations/agents-door/tests")
+sys.argv = ["play.py", sys.argv[2]]
+import play
+class Still(threading.Thread):
+    def start(self):
+        if getattr(self._target, "__name__", "") != "rounds":
+            super().start()
+play.threading = types.SimpleNamespace(**{**vars(threading), "Thread": Still})
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+play.main()
+"#;
+
+/// Starts it and waits for its new pass.
+fn played(how: &mut Command) -> (Child, String) {
+    let mut play = how.stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(play.stdout.take().unwrap()).lines();
+    loop {
+        let line = said.next().expect("play.py ended").unwrap();
+        if let Some(rest) = line.strip_prefix("pass:") {
+            // Read on in the background, or it would stop at a full pipe.
+            std::thread::spawn(move || said.for_each(drop));
+            return (play, rest.trim().to_owned());
+        }
+    }
+}
 
 /// Our server against her real door code: `NOEVIA_HER_DOOR` is a checkout of it (its `play.py` runs a made-up Novie with a task in every settled
 /// state). What the page is told goes to `NOEVIA_HER_SAID`, so that the page can be drawn from it. Not part of an ordinary run: `-- --ignored`.
@@ -1220,19 +1253,35 @@ async fn her_real_door_and_this_server_understand_each_other() {
     play.kill().unwrap();
     let _ = play.wait();
     assert_eq!(him.get("/tasks").await.status, 503, "nobody is there");
-    let mut play = Command::new("python3")
-        .arg(Path::new(&root).join("integrations/agents-door/tests/play.py"))
-        .arg(place.path().join("p"))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = std::io::BufReader::new(play.stdout.take().unwrap()).lines();
-    let pass = loop {
-        let line = said.next().expect("play.py ended").unwrap();
-        if let Some(rest) = line.strip_prefix("pass:") {
-            break rest.trim().to_owned();
-        }
+    // First only the door is there again, and nobody who works.
+    let (mut still, pass) = played(
+        Command::new("python3")
+            .args(["-c", NOBODY_WORKS, &root])
+            .arg(place.path().join("p")),
+    );
+    let him = Him {
+        at,
+        cookie: format!("{ADMIN}; noevia_novie_pass={}.{pass}", &seal[..16]),
     };
+    let cut_off = him.task(&id).await;
+    assert_eq!(
+        (&cut_off["state"], &cut_off["can"]["stop"]),
+        (&json!("checking"), &json!(true)),
+        "neither working nor done: {cut_off}"
+    );
+    let row = |list: Value| -> Value {
+        let rows = list["tasks"].as_array().unwrap().clone();
+        rows.into_iter().find(|r| r["task"] == id).unwrap()
+    };
+    assert_eq!(row(him.get("/tasks").await.json())["state"], "checking");
+    more_of_hers("used"); // that round had run a command
+    still.kill().unwrap();
+    let _ = still.wait();
+    let (mut play, pass) = played(
+        Command::new("python3")
+            .arg(Path::new(&root).join("integrations/agents-door/tests/play.py"))
+            .arg(place.path().join("p")),
+    );
     // Our server anew as well.
     let him = Him {
         at: front(data.path(), Some(&door)).await,
@@ -1243,7 +1292,25 @@ async fn her_real_door_and_this_server_understand_each_other() {
         before,
         "none lost, none twice"
     );
-    let ended = reach(same(&him), id, &["ready", "needs_you", "failed", "done"]).await;
+    let asks = reach(same(&him), id.clone(), &["needs_you", "ready", "failed", "done"]).await;
+    assert_eq!(
+        (&asks["state"], &asks["fixed"]),
+        (&json!("needs_you"), &json!("repeat")),
+        "what may have been done is not done again by itself: {asks}"
+    );
+    assert_eq!(
+        asks["question"],
+        "This step had already run a command before it stopped. Do it again?"
+    );
+    let record = asks["record"].as_array().unwrap();
+    let question = record.iter().rfind(|e| e["kind"] == "question").unwrap();
+    assert_eq!(
+        (&question["fixed"], &question["choices"]),
+        (&json!("repeat"), &json!(["Do it again", "Skip it"]))
+    );
+    let again = json!({"task": id, "question": question["entry"], "choice": 0});
+    him.does("answer", again).await;
+    let ended = reach(same(&him), id.clone(), &["ready", "needs_you", "failed", "done"]).await;
     assert_eq!(ended["state"], "ready", "it goes on and ends");
     println!("her real door: killed in the middle, the task ended ready");
     // By its own number, and it ends by itself.

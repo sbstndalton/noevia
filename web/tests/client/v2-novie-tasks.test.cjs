@@ -280,7 +280,7 @@ test('A2: his words are never gone without a word: a second task beside an uncle
     assert.match(d.q('[data-task-why]').textContent, /answered already/); assert.equal(d.q('[data-task-box] textarea').value, 'The basil, please'); tab.close();
   });
   await withDom(server, {}, async (d) => {
-    const m = madeUp(); await m.open(); const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = await hersTab(d, m); tab.tasks.type('', 'half a thought'); m.line.cut = 'before'; tab.tasks.add('on its way', null); await tick(20);
+    const m = madeUp(); await m.open(); const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = await hersTab(d, m); m.line.cut = 'before'; tab.tasks.add('on its way', null); await tick(20); tab.tasks.type('', 'half a thought');
     const kept = tab.unsent(); tab.close(); assert.equal(d.w.sessionStorage.getItem('noevia.v2.novieTasks.u1'), null); m.line.cut = null; m.deps.shell = undefined;
     const again = new NovieTab('u1', m.deps, kept); await again.open(); await tick(40); await m.later(); assert.equal(again.tasks.snapshot().drafts[''], 'half a thought'); assert.equal(m.tasks().length, 1); assert.equal(ids(m, 'add').size, 1); again.close();
   });
@@ -313,7 +313,7 @@ test('A5 B2: a result he has seen is told as opened, also after a try that got l
   await withDom(server, {}, async (d) => {
     const m = madeUp(); await m.open(); let now = Date.now(); m.deps.now = () => now; m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'result', task: TITLE }); const tab = await hersTab(d, m), id = m.tasks()[0].task; await tab.tasks.read(id);
     m.line.cut = 'before'; tab.tasks.opened(id, 1); await tick(20); now += 70_000; await m.later(); m.line.cut = null; assert.equal(tab.tasks.snapshot().tries.length, 0, 'it doesn\'t lie there for ever');
-    await tab.open(); await tick(30); tab.tasks.opened(id, 1); m.hers({ do: 'result', task: TITLE, text: 'Better.' }); await tab.tasks.read(id); tab.tasks.opened(id, 2); await tick(60); assert.equal(m.writes('opened').at(-1).outcome, 2);
+    await tab.open(); await tick(30); m.hers({ do: 'result', task: TITLE, text: 'Better.' }); await tab.tasks.read(id); tab.tasks.opened(id, 1); tab.tasks.opened(id, 2); await tick(60); assert.deepEqual(m.writes('opened').map((b) => b.outcome), [1, 1, 2], 'the newer one doesn\'t wait for the older'); assert.equal(m.writes('opened').at(-1).outcome, 2);
     await tab.open(); await tick(40); assert.equal(tab.tasks.snapshot().list.attention.ready_unopened, 0, 'the number goes down'); tab.close();
   });
   await withDom(server, {}, async (d) => {
