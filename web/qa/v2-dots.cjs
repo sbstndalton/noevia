@@ -245,7 +245,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       check(!it.wrong.length, 'returns: no errors', it.wrong);
     } finally { await it.end(); }
   };
-  /** He scrolls while the keyboard is open: then that is his place. The page has another header with the keyboard, so its words go a little way when that closes, without the dots too; with them exactly as far. */
+  /** He scrolls while the keyboard is open: then that is his place, with the dots as without them. */
   const stays = async () => {
     const went = {}, seen = {};
     for (const on of [false, true]) {
