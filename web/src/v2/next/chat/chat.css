@@ -1,0 +1,25 @@
+/* Chat in the new front end. What several pages share is in next/look.css (nx-); here is only what this page has alone (nxc-). Everything is under the mark of that front end, so today's page
+   never sees a rule of it. */
+html[data-front="next"] .nxc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: var(--prose-max); margin-inline: auto; padding: var(--sp-1) var(--sp-1) 0 }
+html[data-front="next"] .nxc-tools > p { flex: 1 1 100%; color: var(--text-muted); font-size: 0.8125rem; line-height: 1.4 }
+html[data-front="next"] .nxc-tools .nx-seg-item:disabled { color: var(--text-muted); opacity: .6 }
+/* The box: + , his words, "Talk" and Send in one row; from the second line on his words have the whole width (lib/tall-box.ts). */
+html[data-front="next"] .nt-box .comp-row .nxc-end { flex: 1; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1) }
+html[data-front="next"] .nxc-told { flex: 1 1 100%; color: var(--text-muted); font-size: 0.8125rem; text-align: end }
+/* What a tap on a message opens. It is always there for the keyboard and a screen reader; to be seen it waits until he taps the message or gets to it with a key. */
+html[data-front="next"] .nxc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-1); color: var(--text-muted); font-size: 0.875rem; font-variant-numeric: tabular-nums }
+html[data-front="next"] .nt-msg[data-who] { flex-direction: column }
+html[data-front="next"] .nt-msg[data-who="him"] { align-items: flex-end }
+html[data-front="next"] .nt-msg[data-who="him"] .nxc-acts, html[data-front="next"] .nxc-waiting .nxc-acts { justify-content: flex-end }
+html[data-front="next"] .nt-msg { cursor: pointer }
+html[data-front="next"] .nxc-row { max-width: 100% }
+html[data-front="next"] .nt-msg:not([data-open]) > .nxc-row:not(:has(:focus-visible)) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+/* What waits for her stands where it will be said, quieter than what she has. */
+html[data-front="next"] .nxc-waiting { display: flex; flex-direction: column; gap: var(--sp-2) }
+html[data-front="next"] .nxc-waiting ol { display: flex; flex-direction: column; gap: var(--sp-3) }
+html[data-front="next"] .nxc-waiting li { display: flex; flex-direction: column; align-items: flex-end; min-width: 0 }
+html[data-front="next"] .nxc-waiting .msg-u { max-width: 88%; opacity: .72 }
+html[data-front="next"] .nxc-went { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1) var(--sp-2); max-width: 88%; color: var(--text-muted); font-size: 0.875rem; overflow-wrap: anywhere }
+html[data-front="next"] .nxc-went img { max-height: 96px; border-radius: var(--radius-md) }
+/* While he writes and there is hardly any room for her question (lib/question-room.ts), the row under the box waits. */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { display: none }
