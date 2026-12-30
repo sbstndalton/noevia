@@ -676,6 +676,18 @@ async fn c1_a_stop_without_an_unlock_tells_nothing_of_the_task() {
 }
 
 /// An answer to her question is never an "Allow", and has nothing an "Allow" is made of.
+/// The twelve hours are over while his page still has the old unlock: Stop works all the same, and tells as little.
+#[tokio::test]
+async fn c1_a_stop_with_an_unlock_that_is_over_works_and_tells_nothing() {
+    let (_data, door, him) = with_tasks().await;
+    let id = him.does("add", json!({"text": MARKER})).await["task"].clone();
+    door.set(json!({"forget": true}));
+    assert_eq!(code(&him.get("/tasks").await), (423, "locked".into()));
+    let said = him.post("/task", act("stop", json!({"task": id}))).await;
+    assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+    assert!(sent(&door, "task-stop").contains(&"pass".to_owned()));
+}
+
 #[tokio::test]
 async fn c2_an_answer_to_a_task_is_never_an_allow() {
     let (_data, door, him) = with_tasks().await;

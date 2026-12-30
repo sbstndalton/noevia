@@ -764,23 +764,15 @@ async fn write(settings: &Settings, pass: Option<Pass>, act: Act) -> Reply {
 /// after the door has done it, so that is "stopping", too: a Stop that worked is never called a failure.
 async fn stop(settings: &Settings, pass: Option<Pass>, write: &Write, task: &TaskId) -> Reply {
     let _place = place(&settings.urgent).await?;
-    if let Some(pass) = pass {
-        let fields = json!({"write": write.0, "task": task, "pass": pass.secret()});
-        match door::once(settings, Ask::new("task-stop", fields)).await {
-            Ok(events) if matches!(events.first(), Some(Event::Task(_))) => {
-                return whole(events, Some(task)).or_else(unread);
-            }
-            Ok(events) => return stopping(events),
-            Err(why @ Refusal::Odd) => return unread(why),
-            // The unlock is over: the same write once more, without it.
-            Err(Refusal::Door {
-                code: Code::Locked, ..
-            }) => {}
-            Err(why) => return Err(why),
-        }
+    let mut fields = json!({"write": write.0, "task": task});
+    if let Some(pass) = &pass {
+        fields["pass"] = json!(pass.secret());
     }
-    let fields = json!({"write": write.0, "task": task});
+    // An unlock that is over is no refusal here: her door takes the Stop and says only that it is stopping.
     match door::once(settings, Ask::new("task-stop", fields)).await {
+        Ok(events) if pass.is_some() && matches!(events.first(), Some(Event::Task(_))) => {
+            whole(events, Some(task)).or_else(unread)
+        }
         Ok(events) => stopping(events),
         Err(why) => unread(why),
     }
