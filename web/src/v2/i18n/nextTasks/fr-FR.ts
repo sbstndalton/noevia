@@ -8,7 +8,7 @@ export const FR_FR_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.working.one": "Elle s’occupe de {count}.",
   "nextTasks.working.other": "Elle s’occupe de {count}.",
   "nextTasks.workingWait": "Le reste attend son tour.",
-  "nextTasks.idle": "Elle est libre.",
+  "nextTasks.idle": "Aucune tâche n’est en cours.",
   "nextTasks.cantTell": "Impossible à dire pour le moment",
   "nextTasks.add": "Ajouter une tâche",
   "nextTasks.reply": "Répondre à cette tâche",

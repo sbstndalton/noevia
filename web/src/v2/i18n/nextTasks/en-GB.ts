@@ -7,7 +7,7 @@ export const EN_GB_NEXTTASKS = {
   "nextTasks.working.one": "She is on {count}.",
   "nextTasks.working.other": "She is on {count}.",
   "nextTasks.workingWait": "The rest wait their turn.",
-  "nextTasks.idle": "She is free.",
+  "nextTasks.idle": "No task is running.",
   "nextTasks.cantTell": "Can’t tell right now",
   "nextTasks.add": "Add a task",
   "nextTasks.reply": "Reply to this task",
