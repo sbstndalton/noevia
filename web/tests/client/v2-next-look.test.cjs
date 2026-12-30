@@ -83,8 +83,8 @@ test('what stands in it from today\'s app is painted with its layers: every --ti
 
 test('"ready" has a light of its own, worked out on the layer, and it lies under the words', () => {
   assert.equal(value('html[data-front="next"]', '--nx-state-wash'), null, 'on the root it would keep the root\'s yellow');
-  const both = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)', pool = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before, html[data-front="next"] .nx-wash::after';
-  assert.match(value(pool, '--nx-state-wash'), /var\(--nx-state-colour\)/); assert.equal(value(pool, 'z-index'), '-1'); assert.equal(value(both.replace('.nx-box-asks)', '.nx-box-asks, .nx-wash)'), 'isolation'), 'isolate');
+  const both = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)', pool = 'html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before, html[data-front="next"] .nx-wash::after';
+  assert.match(value(pool, '--nx-state-wash'), /var\(--nx-state-colour\)/); assert.equal(value(pool, 'z-index'), '-1'); assert.equal(value(both.replace('.nx-box)', '.nx-box, .nx-wash)'), 'isolation'), 'isolate');
   assert.equal(value('html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after', '--nx-state-colour'), 'var(--success)');
 });
 

@@ -147,7 +147,7 @@ html[data-front="next"] :is(.nx-card, .nx-group) :is(.nx-row-meta, small) {
 }
 html[data-front="next"] .nx-card-needs::before,
 html[data-front="next"] .nx-card-ready::before,
-html[data-front="next"] .nx-box-asks::before,
+html[data-front="next"] .nx-box::before,
 html[data-front="next"] .nx-wash::after {
   content: "";
   position: absolute;
@@ -159,6 +159,7 @@ html[data-front="next"] .nx-wash::after {
 html[data-front="next"] .nx-card-needs::before { opacity: 0.62; }
 html[data-front="next"] .nx-card-ready::before { opacity: 0.5; }
 html[data-front="next"] .nx-box::before {
+  opacity: 0;
   transition: opacity var(--nx-dur-ask);
 }
 html[data-front="next"] .nx-box-asks::before { opacity: 1; }
