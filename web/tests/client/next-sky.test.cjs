@@ -654,7 +654,7 @@ test('behind the other pages of her menu stands what she is doing, as the header
   for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
   assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
-  const page = read('next/menu/index.tsx'); assert.match(page, /<Sky picture=\{own \?\? her\.picture\} works=\{works\} calm=\{!own && !!her\.between\} \/>/); assert.doesNotMatch(page, /'last'|'moon'/);
+  const page = read('next/menu/index.tsx'); assert.match(page, /<Sky picture=\{picture\} works=\{works\} calm=\{!own && her\.picture !== 'planet' && !!her\.between\} \/>/); assert.doesNotMatch(page, /'last'|'moon'/);
   assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;/);
 });
 
@@ -679,4 +679,27 @@ test('every next page maps to its own picture: search shows the magnifying glass
   assert.match(read('next/diary/index.tsx'), /<Sky picture="moon"/);
   assert.match(read('next/menu/screen/index.tsx'), /<Sky picture="last"/);
   assert.deepEqual(skyBehind.resolveSkyTasks('moon', [{ id: 'a', state: 'working' }], [{ id: 'b', state: 'needs' }], true), []);
+  assert.match(read('next/menu/index.tsx'), /her\.picture === 'planet' \? 'rest' : her\.picture/);
+});
+
+test('taskStepPicture maps every fixed server step kind to its concept picture and falls back to planet', async () => {
+  const { taskStepPicture } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
+  const expected = {
+    searching: 'look',
+    browsing: 'look',
+    screen: 'look',
+    reading: 'read',
+    writing: 'write',
+    drawing: 'write',
+    terminal: 'code',
+    helping: 'code',
+    asking: 'weigh',
+  };
+  for (const [kind, pic] of Object.entries(expected)) {
+    assert.deepEqual(taskStepPicture(kind, true), { picture: pic, works: true }, kind);
+    assert.deepEqual(taskStepPicture(kind, false), { picture: pic, works: false }, `${kind} still`);
+  }
+  for (const bad of [null, undefined, '', 'diary', 'unknown', '__proto__']) {
+    assert.deepEqual(taskStepPicture(bad, true), { picture: 'planet', works: true }, String(bad));
+  }
 });
