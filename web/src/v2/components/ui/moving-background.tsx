@@ -2,7 +2,7 @@
 // The dots are made once for the life of the page and are the same ones wherever it is opened.
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { usePrefersReducedMotion } from '../../lib/motion';
-import { normalizeColor } from '../../shell/theme';
+import { mix, normalizeColor } from '../../shell/theme';
 import { counted } from '../../lib/dots/count';
 import { dustColour } from '../../lib/dots/dust';
 import { NoeviaDots } from '../../lib/dots/engine';
@@ -26,10 +26,13 @@ function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
   return all.every(([, hex]) => hex) ? (Object.fromEntries(all) as { [k in keyof typeof TOKENS]: string }) : null;
 }
 
+/** How much of the yellow is in each step of a wave of it. */
+const FLOW = Array.from({ length: 12 }, (_, n) => 0.08 + (0.8 * n) / 11);
+
 /** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
 export interface Place { top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
-export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void }
-/** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow dot of its own until then. `words`: where they stand. */
+export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
+/** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
 export function MovingBackground({ picture, works, asks, words, ref }: { picture: SceneName; works: boolean; asks: string | null; words: Words; ref: Ref<MovingBackgroundRef> }) {
   const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
   const reduced = usePrefersReducedMotion();
@@ -57,7 +60,7 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
     host.style.left = `${-x}px`; host.style.top = `${-y}px`; host.style.width = `${w}px`; host.style.height = `${h}px`;
     made.dots.place(w, h, { x: 0, y: top, w, h: height }, floor);
   };
-  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over() }));
+  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over(), finger: (at) => { const g = at && ground(); if (at && g) made?.dots.touch(at.x - g.x, at.y - g.y, at.tap); else made?.dots.lift(); } }));
   useEffect(() => {
     const it = theDots(), host = all.current;
     if (!host) return undefined;
@@ -70,7 +73,7 @@ export function MovingBackground({ picture, works, asks, words, ref }: { picture
       const c = pageColours(), key = JSON.stringify(c);
       if (!c || key === had) return;
       had = key;
-      it.dots.paint({ ink: c.ink, yellow: c.yellow, dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
+      it.dots.paint({ ink: c.ink, yellow: c.yellow, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
     };
     paint(); was.current = ''; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
