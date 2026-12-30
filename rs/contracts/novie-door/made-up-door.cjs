@@ -398,6 +398,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('command') || has('long') || has('unreadable')) {
       await words('I want to clear out a folder. ');
       const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);
+      if (said === 'once' && has('holds')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // it runs until he stops it
       answer = said === 'once' ? 'Done. The folder is gone.' : 'Fine, I left it alone.';
     }
     if (has('list-hostile')) answer = 'Here is a list with unusual words.';

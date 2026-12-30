@@ -177,6 +177,15 @@ test('F: a command in a task comes with the very next look at his tasks, and goe
   });
 });
 
+test('stopped after he had allowed something: it says since when that may have run, in the task and in the list, and only then', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), at = new Date(); at.setHours(5, 12, 0, 0); m.hers.is(TITLE, 'working', { allowed: at.getTime() }); const tab = await show(d, m, 'NovieTask', { id }); assert.doesNotMatch(d.q('[data-novie-task]').textContent, /may already have run/, 'she is still at it');
+    m.hers.is(TITLE, 'stopped', { allowed: at.getTime() }); await look(d, tab); assert.match(d.q('[data-task-stands]').textContent, /Stopped/); assert.match(d.q('[data-task-line]').textContent, /^What you allowed at 0?5:12.* may already have run\.$/);
+    await show(d, m, 'NovieTasks', {}, tab); assert.match(d.q(`[data-task="${id}"]`).textContent, /may already have run/);
+    for (const [state, more] of [['stopped', { allowed: null }], ['ready', { allowed: at.getTime(), result: 'x' }]]) { m.hers.is(TITLE, state, more); await look(d, tab); assert.doesNotMatch(d.q(`[data-task="${id}"]`).textContent, /may already have run/); } tab.close();
+  });
+});
+
 test('F: the line above every page leads to where she asks, and is not there on that very page', async () => {
   await withDom(server, {}, async (d) => {
     const { WaitingLine } = await d.ssr('/src/v2/components/WaitingLine.tsx'), { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), at = async (hash, asksIn) => { d.w.location.hash = hash; tellHer({ at: 'open', mood: 'awake', working: false, running: true, asleepOver: false, wrote: false, stop: null, asksUntil: Date.now() + 60_000, asksIn }); await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(WaitingLine, { only: 'hers' }))); await settle(d); return d.q('[data-waiting-line=hers]')?.getAttribute('href') ?? null; };

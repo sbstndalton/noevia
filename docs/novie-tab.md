@@ -302,7 +302,8 @@ those switches them on for a device in Settings. Without both the routes answer 
 - **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
   That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is
   asked again now and then. Nothing is sent to find out.
-- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so.
+- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so. It wins against an answer of his in the same moment. When he had allowed a command in that
+  run, the time of it is kept (`allowed`), and the page says that it may already have run.
 
 ## What is kept
 

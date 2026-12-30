@@ -56,6 +56,8 @@ const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', help
 /** Why it stands so, where there is more to say than the state. */
 function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
+  // A Stop takes nothing back that had already run, and nobody here knows whether it had.
+  if (r.state === 'stopped' && r.allowed) return t('novie.task.r.allowed', { time: formatTime(new Date(r.allowed)) });
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
 /** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */

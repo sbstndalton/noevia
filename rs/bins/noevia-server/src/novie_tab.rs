@@ -1436,7 +1436,24 @@ async fn approval(
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;
-    let event = only(door::once(settings, Ask::new("approval", fields)).await?)?;
+    // Written down before it goes: a Stop after it has to say that this may have run. Only a clear no takes it back.
+    let noted = match (&settings.tasks, &task) {
+        (Some(tasks), Some(id)) if step == Step::Answer && choice == Choice::Once => {
+            let was = tasks.allowed(id, &run, Some(identity::now_ms())).await?;
+            Some((tasks, id, was))
+        }
+        _ => None,
+    };
+    let said = match door::once(settings, Ask::new("approval", fields)).await {
+        Ok(events) => only(events),
+        Err(why) => Err(why),
+    };
+    if let (Some((tasks, id, was)), Err(Refusal::Door { code, .. })) = (noted, &said) {
+        if *code != Code::DoorFailed {
+            tasks.allowed(id, &run, was).await?;
+        }
+    }
+    let event = said?;
     if step == Step::Begin {
         return challenge(app, event, Purpose::Once).await;
     }
