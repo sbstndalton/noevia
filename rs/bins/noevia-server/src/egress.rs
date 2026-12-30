@@ -920,7 +920,10 @@ impl NoticePush {
             .post(self.url.clone())
             .headers(notice.headers().clone())
             .body(notice.body().to_vec());
-        post.send().await.ok().map(|answer| answer.status().as_u16())
+        post.send()
+            .await
+            .ok()
+            .map(|answer| answer.status().as_u16())
     }
 }
 

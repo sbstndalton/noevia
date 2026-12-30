@@ -167,12 +167,7 @@ impl Store {
         self.live(&conn, user_id, now_ms)
     }
 
-    fn live(
-        &self,
-        conn: &Connection,
-        user_id: &str,
-        now_ms: i64,
-    ) -> Result<Vec<Device>, StoreErr> {
+    fn live(&self, conn: &Connection, user_id: &str, now_ms: i64) -> Result<Vec<Device>, StoreErr> {
         let _ = Self::sweep_dead(conn, now_ms, &self.vapid_fp)?;
         let mut stmt = conn.prepare(
             "SELECT p.id, p.user_id, p.session_hash, p.endpoint, p.p256dh, p.auth, p.name, p.kinds, p.created_at, p.state, p.failing_since

@@ -421,9 +421,7 @@ impl Service {
         for (o, outcome) in due.iter().zip(sent) {
             self.emit_log(o.kind, outcome.word(), 1);
             let tries = pauses.get(&key(o)).map_or(0, |(n, _)| *n);
-            let pause = OWED_FIRST
-                .saturating_mul(1 << tries.min(10))
-                .min(OWED_MOST);
+            let pause = OWED_FIRST.saturating_mul(1 << tries.min(10)).min(OWED_MOST);
             let until = Instant::now() + self.retry_delay * pause;
             pauses.insert(key(o), (tries + 1, until));
         }

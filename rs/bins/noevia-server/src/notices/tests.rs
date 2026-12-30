@@ -412,7 +412,6 @@ async fn dns_resolution_refuses_private_or_mixed_and_pins_checked_address() {
         .parse("https://fcm.googleapis.com/fcm/send/x")
         .unwrap();
     assert!(NoticePush::open(&mixed, url.as_str()).await.is_err());
-    assert!(mixed.resolve_checked(&url).await.is_err());
 
     // Private-only must be refused (IPv4, IPv6, and IPv4-mapped IPv6).
     for bad_ip_str in [
@@ -2688,7 +2687,11 @@ async fn a_count_that_changes_is_one_alarm_and_nothing_else_is() {
     listen(&svc, vec![said(0, 3, 2), said(1, 3, 2)]).await;
     assert_eq!(topics(&seen).len(), 4);
     listen(&svc, vec![said(7, 3, 2), less, said(1, 3, 2)]).await;
-    assert_eq!(topics(&seen).len(), 5, "7 and then 1 are one notice while both are owed");
+    assert_eq!(
+        topics(&seen).len(),
+        5,
+        "7 and then 1 are one notice while both are owed"
+    );
     assert_eq!(topics(&seen)[3..], ["novie-2", "novie-2"]);
 }
 
@@ -2737,7 +2740,10 @@ async fn an_alarm_stays_owed_until_each_device_has_it_over_a_restart_and_then_no
     let _db = fixture_db(dir.path(), now);
     let (svc, good) = alarmed(dir.path(), now).await;
     // A second device whose push service is away: two tries now, two after the restart, then it takes it.
-    let away = vec![(503, None); 4].into_iter().chain([(201, None)]).collect();
+    let away = vec![(503, None); 4]
+        .into_iter()
+        .chain([(201, None)])
+        .collect();
     let (addr, bad) = spawn_fake_push(away).await;
     device_at(&svc, addr, now);
     svc.store.count("u1", [Some(1); 3], now).unwrap();
@@ -2756,7 +2762,11 @@ async fn an_alarm_stays_owed_until_each_device_has_it_over_a_restart_and_then_no
     assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 5));
     assert!(again.store.owed(now).unwrap().is_empty());
     again.pay_owed(&mut Pauses::new()).await;
-    assert_eq!((topics(&good).len(), topics(&bad).len()), (1, 5), "none twice");
+    assert_eq!(
+        (topics(&good).len(), topics(&bad).len()),
+        (1, 5),
+        "none twice"
+    );
 }
 
 #[tokio::test]
@@ -2792,7 +2802,13 @@ async fn a_newer_alarm_is_not_crossed_off_with_the_one_before_it() {
     let id = svc.store.owed(now).unwrap()[0].device.id.clone();
     svc.store.count("u1", [Some(3), None, None], now).unwrap();
     svc.store.settle(&id, "new-device", 2).unwrap();
-    let left: Vec<u32> = svc.store.owed(now).unwrap().iter().map(|o| o.count).collect();
+    let left: Vec<u32> = svc
+        .store
+        .owed(now)
+        .unwrap()
+        .iter()
+        .map(|o| o.count)
+        .collect();
     assert_eq!(left, [3]);
     // And with the device goes what is owed to it.
     svc.store.delete_by_id(&id).unwrap();

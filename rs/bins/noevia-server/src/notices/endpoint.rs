@@ -174,19 +174,16 @@ impl Policy {
                             .map_err(|_| ResolveErr::Refused)?
                             .collect()
                     }
-                    None => tokio::time::timeout(
-                        LOOKUP_DEADLINE,
-                        lookup(host.to_owned(), port),
-                    )
-                    .await
-                    .map_err(|_| ResolveErr::Refused)?
-                    .map_err(|e| {
-                        if crate::egress::is_diary_tainted_error(&e) {
-                            ResolveErr::Tainted
-                        } else {
-                            ResolveErr::Refused
-                        }
-                    })?,
+                    None => tokio::time::timeout(LOOKUP_DEADLINE, lookup(host.to_owned(), port))
+                        .await
+                        .map_err(|_| ResolveErr::Refused)?
+                        .map_err(|e| {
+                            if crate::egress::is_diary_tainted_error(&e) {
+                                ResolveErr::Tainted
+                            } else {
+                                ResolveErr::Refused
+                            }
+                        })?,
                 };
                 if raw_addrs.is_empty() {
                     return Err(ResolveErr::Refused);

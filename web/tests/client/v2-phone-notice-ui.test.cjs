@@ -5,7 +5,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom: plainDom, json } = require('./v2-dom-harness.cjs');
 /** A server that has notices, unless `flags` says something else. */
-const withDom = (served, { flags = { notices: true }, handler, ...opts }, body) => plainDom(served, { ...opts, handler: (rel, ...more) => (rel === '/api/features' ? { flags } : handler?.(rel, ...more)) }, body);
+const withDom = (served, { flags = { notices: true }, handler, ...opts }, body) => plainDom(served, { ...opts, handler: (rel, ...more) => (rel === '/api/features' ? { flags } : handler?.(rel, ...more)) }, async (d) => {
+  // What the server of the test before has answered is kept in the module, not in the window.
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  return body(d);
+});
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -153,7 +157,7 @@ test('ios-tab, unsupported, denied and error show their own sentence and no swit
   });
 });
 
-test('off -> tap asks permission once, keeps focus with aria-disabled while switching, turns on, sends test ("sent")', async () => {
+test('off -> tap asks permission once, keeps focus with aria-disabled while switching, turns on, sends test ("on its way")', async () => {
   const devices = [{ id: 'nd_other', name: 'Tablet', added: '2026-12-20T12:00:00.000Z', this: false, kinds: ['novie-wrote'], state: 'ok' }];
   let releaseSave;
   const saveHeld = new Promise((r) => { releaseSave = r; });
@@ -194,7 +198,7 @@ test('off -> tap asks permission once, keeps focus with aria-disabled while swit
     await d.click(d.q('[data-phone-notice-test]'));
     await d.settle(80);
     const fb = d.q('[data-phone-notice-feedback]').textContent;
-    assert.match(fb, /sent/i);
+    assert.match(fb, /on its way/i);
     assert.doesNotMatch(fb, /arrived/i);
   });
 });
