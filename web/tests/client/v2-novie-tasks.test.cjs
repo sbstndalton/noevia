@@ -147,6 +147,16 @@ test('F: a command in a task comes with the very next look at his tasks, and goe
   });
 });
 
+test('stopped after he had allowed something: it says since when that may have run, in the task and in the list, and only then', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), at = new Date(); at.setHours(5, 12, 0, 0); m.hers.is(TITLE, 'working', { allowed: at.getTime() }); const tab = await show(d, m, 'NovieTask', { id }); assert.doesNotMatch(d.q('[data-novie-task]').textContent, /may already have run/, 'she is still at it');
+    m.hers.is(TITLE, 'stopped', { allowed: at.getTime() }); await look(d, tab); assert.match(d.q('[data-task-stands]').textContent, /Stopped/); assert.match(d.q('[data-task-line]').textContent, /^What you allowed at 0?5:12.* may already have run\.$/);
+    await show(d, m, 'NovieTasks', {}, tab); assert.match(d.q(`[data-task="${id}"]`).textContent, /may already have run/);
+    const before = new Date(at); before.setDate(before.getDate() - 1); m.hers.is(TITLE, 'stopped', { allowed: before.getTime() }); await look(d, tab); assert.match(d.q(`[data-task="${id}"]`).textContent, /What you allowed on .+ at 0?5:12.* may already have run/, 'from yesterday it says the day');
+    for (const [state, more] of [['stopped', { allowed: null }], ['ready', { allowed: at.getTime(), result: 'x' }]]) { m.hers.is(TITLE, state, more); await look(d, tab); assert.doesNotMatch(d.q(`[data-task="${id}"]`).textContent, /may already have run/); } tab.close();
+  });
+});
+
 test('F: the line above every page leads to where she asks, and is not there on that very page', async () => {
   await withDom(server, {}, async (d) => {
     const { WaitingLine } = await d.ssr('/src/v2/components/WaitingLine.tsx'), { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), at = async (hash, asksIn) => { d.w.location.hash = hash; tellHer({ at: 'open', mood: 'awake', working: false, running: true, asleepOver: false, wrote: false, stop: null, asksUntil: Date.now() + 60_000, asksIn }); await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(WaitingLine, { only: 'hers' }))); await settle(d); return d.q('[data-waiting-line=hers]')?.getAttribute('href') ?? null; };
@@ -324,9 +334,10 @@ test('PRIVACY: after typing, sending and answering no word of a task is in the b
   await withDom(server, {}, async (d) => {
     const m = madeUp(), logs = [], was = {}; for (const k of ['log', 'warn', 'error', 'info']) { was[k] = console[k]; console[k] = (...a) => { logs.push(a.join(' ')); }; }
     try {
-      const none = (when) => assert.doesNotMatch(JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }, d.w.location.href, d.w.document.title, logs]), /quince|Which one|Lemon|kettle/i, when);
+      const none = (when) => assert.doesNotMatch(JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }, d.w.location.href, d.w.document.title, logs]), /quince|Which one|Lemon|kettle|made-up/i, when);
       const tab = await show(d, m, 'NovieTasks'); await d.setValue(box(d), 'half a quince'); none('typed'); await d.setValue(box(d), ''); m.line.cut = 'after'; await send(d, 'Plan the quince marmalade'); none('under way'); assert.ok(store(d)); m.line.cut = null; await d.act(async () => { await m.later(); }); assert.equal(store(d), null, 'gone once it is known');
       const { task: id } = m.tasks()[0]; m.hers.asks(id, 'Which one?', ['Lemon']); await show(d, m, 'NovieTask', { id }, tab); none('asked'); m.line.cut = 'after'; await press(d, d.q('[data-task-choice="0"]')); none('answered'); m.line.cut = null; await d.act(async () => { await m.later(); });
+      m.hers.wantsToRun(id); m.ask(COMMAND(id)); await look(d, tab); none('a command'); m.ask(null); m.hers.is(id, 'stopped', { allowed: Date.now() }); await look(d, tab); none('stopped'); m.hers.ends(id, 'A jar of quince.'); await look(d, tab); none('ready');
       tab.tasks.type(id, 'the kettle'); m.lock(); await look(d, tab); none('locked'); assert.equal(tab.tasks.snapshot().list, null); assert.deepEqual(tab.tasks.snapshot().tasks, {}); assert.equal(tab.tasks.snapshot().drafts[id], 'the kettle', 'his own words stay in the page'); tab.close(); assert.deepEqual(tab.tasks.snapshot().drafts, {});
     } finally { Object.assign(console, was); }
     const { claimNovieHints, clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts'), one = JSON.stringify([{ write: 'w', act: 'add', at: Date.now() }]), put = (...all) => all.forEach((x) => d.w.localStorage.setItem(`noevia.v2.novieTasks.${x}`, one)), all = () => Object.keys(d.w.localStorage).filter((k) => k.startsWith('noevia.v2.novieTasks.'));
@@ -350,6 +361,96 @@ test('both switches: off on this device, or not offered to this account, nothing
   for (const [offered, on, want] of [[true, 'true', true], [false, 'true', false], [true, 'false', false], [true, '"yes"', false], [null, 'true', false]]) await withDom(server, { handler: (p) => (p === '/api/features' ? (offered === null ? new Response('{}', { status: 502 }) : { flags: { tryNew: offered }, features: [] }) : undefined) }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); d.w.localStorage.setItem('noevia.v2.tryNew.tasks.u1', on); const { switchedOn, useTrying } = await d.ssr('/src/v2/data/try-new.ts'), user = offered === null ? 'u7' : 'u1';
     if (offered !== null) { await d.mount(d.React.createElement(function Asks() { useTrying('tasks'); return null; })); await d.settle(60); } assert.equal(switchedOn('tasks', user), want, `${offered} ${on}`); assert.equal(switchedOn('tasks', 'u2'), false, 'somebody else');
+  });
+});
+
+// ── Each of these was found by a planted fault that nothing else noticed ──
+
+/** `status` as it comes, changed on the way. */
+const statusWith = (m, change, tasksAnswer = null) => { const { fetch } = m.deps; m.deps.fetch = async (u, i) => { if (tasksAnswer && u.endsWith('/tasks')) return tasksAnswer(); const res = await fetch(u, i); if (!u.endsWith('/status')) return res; return new Response(JSON.stringify(change(await res.json())), { status: 200, headers: { date: new Date().toUTCString() } }); }; };
+
+test('a write is kept before it goes out, holds only what her door takes, and one that never comes back is sent again as the same', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'); m.line.hangs = true; await d.act(async () => { tab.tasks.add('Water\f the\r\n\u0007 basil'); await tick(30); });
+    const [{ write, text }] = m.writes('add'), kept = JSON.parse(d.w.localStorage.getItem('noevia.v2.novieTasks.u1:t1')); assert.deepEqual(kept.map((x) => x.write), [write], 'nothing has come back yet'); assert.equal(text, 'Water\n the\n basil');
+    for (let i = 0; i < 3 && tab.tasks.snapshot().tries.length; i += 1) await d.act(async () => { await m.later(); }); assert.ok(m.writes('add').length > 1, 'not "Sending" for ever'); assert.equal(ids(m, 'add').size, 1); assert.equal(m.tasks().length, 1); assert.equal(tab.tasks.snapshot().tries.length, 0); tab.close();
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'x'); const tab = await show(d, m, 'NovieTask', { id }); m.line.hangs = true; await d.act(async () => { tab.tasks.done(id); tab.tasks.done(id); await tick(30); }); assert.equal(m.writes('done').length, 1, 'a second press is the same press'); tab.close(); });
+});
+
+test('two of his texts under way: the second takes nothing from the first; a session that ends keeps both what he typed and that nobody knows of the one under way', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); let now = Date.now(); m.deps.now = () => now; const tab = await show(d, m, 'NovieTasks'); m.line.cut = 'before'; await d.act(async () => { tab.tasks.add('Buy soil'); await tick(30); }); now += 700_000; await d.act(async () => { await m.later(); }); assert.equal(tab.tasks.snapshot().tries[0].how, 'lost');
+    await d.act(async () => { tab.tasks.add('Buy pots'); await tick(30); }); assert.deepEqual(tab.tasks.snapshot().tries.map((x) => x.body.text), ['Buy soil', 'Buy pots']); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'), { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'); tab.tasks.type('', 'Half a thou'); m.line.hangs = true; await d.act(async () => { tab.tasks.add('Will it freeze?'); await tick(30); });
+    await d.act(async () => { tab.tasks.type('', 'Half a thought'); }); const left = tab.unsent(); assert.equal(left.tasks.tries.length, 1); assert.deepEqual(left.tasks.drafts, { '': 'Half a thought' });
+    // He signs in again. Its first try had arrived; the next one is refused, and still his words don't come back as if nothing had counted.
+    tab.close(); m.line.refuse = { code: 'bad_request' }; const again = new NovieTab('u1', m.deps, left); await again.open(); await tick(60); for (let i = 0; i < 3; i += 1) await m.later();
+    const s = again.tasks.snapshot(); assert.deepEqual(s.drafts, { '': 'Half a thought' }); assert.equal(s.tries.length, 0); assert.equal(m.tasks().length, 1); again.close();
+  });
+});
+
+test('a lock and an unlock send no Stop again; a refusal as locked shows the lock at once; one that got through after all is no "may still be working"', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); m.line.hangs = true; await d.act(async () => { tab.tasks.stop(id); await tick(20); }); assert.equal(m.writes('stop').length, 1);
+    m.lock(); await look(d, tab); m.unlock(); await look(d, tab); assert.equal(m.writes('stop').length, 1); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'); await halfSent(d, m, tab, 'Will it freeze?'); m.line.refuse = { code: 'locked' }; m.its.asked.length = 0;
+    for (let i = 0; i < 3 && tab.snapshot().at !== 'locked' && !m.posts.filter((x) => x.p === '/task')[1]; i += 1) await d.act(async () => { await m.later(); }); assert.equal(tab.snapshot().at, 'locked', 'the second try went out, and its answer locks'); assert.ok(!m.its.asked.includes('GET /task-write'), 'locked: nothing more is asked'); assert.equal(tab.tasks.snapshot().tries.length, 1); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); m.line.cut = 'before'; await press(d, d.q('[data-task-stop]')); assert.match(d.q('[data-task-why]').textContent, /may still be working/); m.line.cut = null;
+    m.tasks()[0].stopping = true; m.its.changed(m.tasks()[0]); await look(d, tab); assert.ok(!d.q('[data-task-why]')); assert.match(d.q('[data-task-stands]').textContent, /Stopping/, 'not "Working" while a Stop is under way'); tab.close();
+  });
+});
+
+test('an answer nobody can read: how the task stands is asked at once, before anything is said of it', async () => {
+  await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'x'); const tab = await show(d, m, 'NovieTask', { id }); m.its.asked.length = 0; m.line.refuse = { code: 'door_failed' }; await d.act(async () => { tab.tasks.done(id); await tick(30); }); assert.ok(m.its.asked.includes('GET /tasks') && m.its.asked.includes('GET /task'), m.its.asked.join()); tab.close(); });
+});
+
+test('nobody can say: tasks that can\'t be read are not "none", what hasn\'t been said yet is not either, and out of reach an empty list says nothing and takes no press', async () => {
+  const noTasks = ({ tasks: _, ...s }) => s;
+  await withDom(server, {}, async (d) => { const m = madeUp(); statusWith(m, noTasks, () => new Response(JSON.stringify({ event: 'error', code: 'door_failed' }), { status: 503 })); const tab = await show(d, m, 'OurTasks'); assert.ok(d.q('[data-task-unreached]')); assert.ok(!d.q('[data-task-off]')); tab.close(); });
+  await withDom(server, {}, async (d) => { const m = madeUp(); statusWith(m, noTasks, () => new Promise(() => {})); const tab = await show(d, m, 'OurTasks'); assert.ok(d.q('[data-task-soon]')); assert.ok(!d.q('[data-task-off]')); tab.close(); });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = await show(d, m, 'NovieTasks'); assert.ok(d.q('[data-task-none]')); await d.setValue(box(d), 'Buy soil'); assert.equal(d.q('[data-task-send]').disabled, false);
+    m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.ok(!d.q('[data-task-none]')); assert.equal(d.q('[data-task-send]').disabled, true); assert.equal(box(d).value, 'Buy soil'); tab.close();
+  });
+  await withDom(server, {}, async (d) => { const m = madeUp(), tab = await show(d, m, 'NovieTasks'); m.line.tries = false; m.its.asked.length = 0; await d.act(async () => { await tab.tasks.load(); }); assert.deepEqual(m.its.asked, [], 'switched off: not even when it is asked to'); tab.close(); });
+  await withDom(server, {}, async (d) => { const m = madeUp(); m.lock(); const tab = await show(d, m, 'OurTasks'); assert.ok(d.q('[data-novie-unlock]'), 'locked, her lock stands here'); tab.close(); });
+});
+
+test('only the buttons the server gives; while he writes and she asks no more it says so; a device that asks is said above his tasks', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); assert.ok(!d.q('[data-task-retry]')); m.hers.asks(TITLE, 'Which one?', ['Lemon']); await look(d, tab); await d.setValue(box(d), 'The le'); assert.ok(!d.q('[data-task-meant]'));
+    m.hers.ends(TITLE, 'The lemon tree.'); await look(d, tab); assert.ok(d.q('[data-task-done]')); assert.ok(!d.q('[data-task-retry]')); assert.ok(d.q('[data-task-meant]').textContent.trim()); assert.equal(box(d).value, 'The le'); tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), at = new Date().toISOString(); statusWith(m, (s) => ({ ...s, keys: { most: 8, asking: { ask: `n_${'a'.repeat(22)}`, name: 'Edge, Windows', from: 'home', at, until: new Date(Date.now() + 300_000).toISOString() }, list: [{ ask: null, name: null, at: null, noted: true }] } }));
+    const tab = await show(d, m, 'OurTasks'); assert.ok(tab.keys.snapshot().asking, 'the made-up device is a good one'); assert.ok(d.q('[data-novie-behind=device]')); tab.close();
+  });
+});
+
+test('F: the same words under the same number in another task are another question', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.wantsToRun(TITLE); m.ask(COMMAND(one.task)); const tab = await show(d, m, 'NovieTask', { id: one.task }); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(tab.snapshot().card, null);
+    m.hers.is(TITLE, 'working'); m.hers.wantsToRun('Water plan'); m.ask(COMMAND(two.task)); await look(d, tab); assert.equal(tab.snapshot().card?.task, two.task); tab.close();
+  });
+});
+
+test('an answer of hers is called an answer and nothing more: it may be a "no", and none of the words of a task says "Ready", in no language', async () => {
+  const fs = require('node:fs'), dir = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n'), all = { 'en-GB': 'She answered', 'de-DE': 'Sie hat geantwortet', 'fr-FR': 'Elle a répondu', 'es-ES': 'Ella ha respondido', 'it-IT': 'Lei ha risposto', 'nl-NL': 'Ze heeft geantwoord', 'pt-BR': 'Ela respondeu', 'nb-NO': 'Hun har svart', 'sv-SE': 'Hon har svarat' };
+  const old = /\bready\b|fertig zum|bereit zum|\bprête? à|\blista para|\bpronta (?:da|para)|\bklaar om|\bklar (?:til|att) /i;
+  for (const [l, says] of Object.entries(all)) {
+    const said = ['novie', 'nextTasks'].flatMap((area) => { const f = path.join(dir, area, `${l}.ts`); return fs.existsSync(f) ? [...fs.readFileSync(f, 'utf8').matchAll(/^ {2}"((?:novie\.task|nextTasks)\.[^"]+)": "(.*)",$/gm)].map((m) => [m[1], m[2]]) : []; });
+    const ready = said.filter(([k]) => /\.ready$/.test(k)); assert.ok(ready.length >= 2, l); for (const [k, v] of ready) assert.equal(v, says, `${l} ${k}`); for (const [k, v] of said) assert.doesNotMatch(v, old, `${l} ${k}`);
+  }
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'I would rather not.'); const tab = await show(d, m, 'NovieTasks'), page = () => d.w.document.body.textContent + d.qa('[aria-label]').map((x) => x.getAttribute('aria-label')).join(' ');
+    assert.match(d.q('[data-task-group=ready]').textContent, /She answered/); assert.doesNotMatch(page(), /\bReady\b/i); await show(d, m, 'NovieTask', { id }, tab); assert.match(d.q('[data-task-stands]').textContent, /She answered/); assert.equal(d.q('[data-novie-task]').dataset.state, 'ready', 'its name in the code stays'); assert.doesNotMatch(page(), /\bReady\b/i); tab.close();
   });
 });
 

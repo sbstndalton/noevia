@@ -13,7 +13,7 @@ export interface TaskRow {
   task: string; /** His own first words. */ title: string; state: TaskState; why: string | null; /** Which message of his it stands at: her question belongs to it. */ round: number;
   question: string | null; choices: string[]; /** The beginning of what she said. Null: it stands in the talk of the task only. */ result: string | null; cut: boolean;
   /** Her words are written down here, too. `false` once the Diary may have been touched. */ kept: boolean;
-  /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number;
+  /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number; /** When he last allowed a command in it, since his last message. Null: he hasn't, or an older server. */ allowed: number | null;
   can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
 }
 /** One message of the task's own talk. `along`: what was sent before and after his words, letter for letter. */
@@ -111,7 +111,7 @@ export function rowOf(raw: unknown): TaskRow | null {
   const state = typeof r.state === 'string' && Object.hasOwn(IN, r.state) ? r.state as TaskState : 'unknown', may = (x: unknown) => state !== 'unknown' && x === true, time = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
   return {
     task: r.task, title: r.title, state, why: word(r.why), round: typeof r.round === 'number' ? r.round : 0, question: word(r.question), choices: Array.isArray(r.choices) ? r.choices.filter((c): c is string => word(c) !== null).slice(0, 8) : [],
-    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
+    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), allowed: time(r.allowed) || null, can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
   };
 }
 function lineOf(raw: unknown): TaskLine | null {
