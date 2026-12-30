@@ -125,7 +125,7 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
 
 // More choices than buttons: none is one, and her words stand there as she wrote them.
 for (const name of ['320-de-black', '1280-black']) CASES.push((b) => one(b, `${name}-four`, SIZES[name], async ({ page, door, go, shot, id, say, fits }) => {
-  const four = [say.one, say.two, say.three, say.four]; await door({ tasks: [['asks', say.frost, say.ask, four, say.before]] }); await go(`#/agents/our-tasks/${await id(say.frost)}`); await page.locator('[data-task-question]').waitFor({ timeout: 8000 }); await wait(300);
+  const four = [say.one, say.two, say.three, say.four]; await door({ tasks: [['ends', say.folders, say.ready], ['asks', say.frost, say.ask, four, say.before]] }); await go(`#/agents/our-tasks/${await id(say.frost)}`); await page.locator('[data-task-question]').waitFor({ timeout: 8000 }); await wait(300);
   check(await page.locator('[data-task-choice]').count() === 0 && (await page.locator('.nk-record .nk-words').last().textContent()).endsWith(`${say.ask}\n- ${four.join('\n- ')}`), `${name}: four choices, no button, and her words whole`); await fits('four choices'); await shot('four');
   await page.locator('[data-task-box] textarea').fill(say.four); await page.locator('[data-task-send]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 }); check(true, `${name}: he answers in his words`);
 }));
@@ -141,12 +141,14 @@ for (const name of ['320-de-black', '393-light', '768-black', '1280-black', '128
   check(await page.locator(ALLOW).isDisabled() && !(await page.evaluate(() => window.__allow)).includes('on'), `${name}: F: unread, it can't be allowed`); check(await line.count() === 0, `${name}: F: and here it is said once`);
   check(await page.locator('[data-task-choice], [data-task-box]').count() === 0, `${name}: F: nothing here could answer it but the card`); await fits('a command'); await shot('1-asks');
   const read = async () => { for (let i = 0; i < 8 && await page.locator(ALLOW).isDisabled(); i += 1) { await page.locator('[data-novie-more]').evaluate((x) => x.click(), null, { timeout: 1500 }).catch(() => {}); await wait(700); } };
+  // Something lies over it: led to its end he still hasn't had it before him, however long he waits.
+  const lid = (on) => page.evaluate((x) => { document.getElementById('qa-lid')?.remove(); if (!x) return; const e = document.createElement('div'); e.id = 'qa-lid'; e.style.cssText = 'position:fixed;inset:0;background:#000;z-index:2147483647'; document.body.append(e); }, on);
+  await lid(true); await read(); check(await page.locator(ALLOW).isDisabled() && !(await page.evaluate(() => window.__allow)).includes('on'), `${name}: F: with something over it, it waits`); await lid(false);
   await read(); check(await page.locator(ALLOW).isEnabled(), `${name}: F: read to its end, it can be`); await shot('2-read');
-  // Something over its end: it waits again.
-  await page.evaluate(() => { const lid = document.createElement('div'); lid.id = 'qa-lid'; lid.style.cssText = 'position:fixed;inset:0;background:#000;z-index:2147483647'; document.body.append(lid); }); await wait(700); check(await page.locator(ALLOW).isDisabled(), `${name}: F: with something over it, it waits`); await page.evaluate(() => document.getElementById('qa-lid').remove()); await wait(700); await read();
   // Away and back: off, and to be read anew.
   await go('#/agents/our-tasks'); await page.locator(LIST).waitFor(); await page.evaluate(() => { window.__allow.length = 0; }); await go(`#/agents/our-tasks/${mine}`); await card.waitFor({ timeout: 8000 }); await wait(1200); check((await page.evaluate(() => window.__allow))[0] === 'off', `${name}: F: after coming back it is off`);
-  await read(); const { touches } = await door(); await page.locator(ALLOW).click(); await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); const after = await door(), asked = after.heard.filter((h) => h.do === 'approval');
+  // Like a person: a press on a button that has only just moved there counts for nothing.
+  await read(); await page.locator(ALLOW).scrollIntoViewIfNeeded(); await wait(900); const { touches } = await door(); await page.locator(ALLOW).click(); await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); const after = await door(), asked = after.heard.filter((h) => h.do === 'approval');
   check(after.touches === touches + 1 && asked.length === 2 && asked.every((h) => h.own?.endsWith(mine) && h.choice === 'once'), `${name}: F: allowed once, with a touch, in that task's talk`, JSON.stringify(asked.map((h) => [h.own, h.choice]))); await shot('3-done');
 }));
 
