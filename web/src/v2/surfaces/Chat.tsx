@@ -56,6 +56,8 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { isNext } from '../front';
+import '../next/model-chat.css';
 import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
@@ -954,7 +956,7 @@ function ChatScreen() {
 
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
-      <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
+      <div className="relative flex min-h-0 flex-1 flex-col" data-model-chat={isNext() ? '' : undefined} data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
           <p>{t('chat.missing')}</p>

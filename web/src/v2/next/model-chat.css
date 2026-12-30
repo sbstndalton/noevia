@@ -1,0 +1,329 @@
+/* Model chat in the next front end (everyday bar -> Chat): today's ChatSurface with concept v61 clothes,
+ * matching next/chat's sizes, bubbles, floating panel, "+", Send, and groundless header.
+ * Scoped strictly to html[data-front="next"] [data-model-chat] so today's face and other surfaces never see a rule.
+ * Logic, model picker, tools, files, sources, and approvals (ApprovalCard.tsx) stay byte-for-byte untouched. */
+
+/* Groundless page & composer foot: only the single floating .composer panel is glass.
+ * High contrast keeps its plain solid grounds. */
+@media not (forced-colors: active) {
+  html[data-front="next"] [data-model-chat] :is(.run-foot, .dock, [data-home-docked] .home-box) {
+    border-color: transparent !important;
+    background: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* Talk column: exact sizes of next/chat (680 px phone, 720 px desktop, 14 px gap, 1 rem / 1.45). */
+html[data-front="next"] [data-model-chat] .run-talk {
+  scrollbar-width: none;
+}
+html[data-front="next"] [data-model-chat] .thread {
+  gap: 14px;
+  max-width: none;
+  padding: 14px max(16px, calc((100% - 680px) / 2)) 16px;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-model-chat] .thread {
+    padding-inline: max(24px, calc((100% - 720px) / 2));
+  }
+}
+html[data-front="next"] [data-model-chat] .thread > :first-child { margin-top: 0; }
+html[data-front="next"] [data-model-chat] .thread:has([data-approval="open"]) { padding-bottom: 28px; }
+
+/* User bubble & assistant reply (same shapes and sizes as next/chat). */
+html[data-front="next"] [data-model-chat] [data-role="user"] { max-width: 82%; }
+html[data-front="next"] [data-model-chat] .msg-u {
+  width: fit-content;
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--nx-radius-bubble);
+  background: var(--nx-me);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.45;
+}
+html[data-front="next"] [data-model-chat] .msg-a {
+  font-size: 1rem;
+  line-height: 1.45;
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-model-chat] .msg-a :is(a, button) { text-shadow: none; }
+
+/* Sources chips, cloud notice, collapsed tool rows & jump button as concept tinted cards/chips. */
+html[data-front="next"] [data-model-chat] .msg-a [role="group"] > :is(span, a).rounded-full,
+html[data-front="next"] [data-model-chat] [data-testid="answered-by-cloud"] {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-model-chat] .msg-a li.nv-list-item {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-model-chat] .msg-a :is([data-stopped], [role="alert"]) {
+  border-radius: var(--nx-radius-card);
+}
+html[data-front="next"] [data-model-chat] .chat-jump button {
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+
+/* Empty home screen: concept heading glow, card-grouped starters, floating composer above the bar. */
+html[data-front="next"] [data-model-chat] .chat-home {
+  max-width: calc(720px + var(--gutter) * 2);
+}
+html[data-front="next"] [data-model-chat] .greet h1 {
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-model-chat] .suggest {
+  gap: 0;
+  padding: 2px 14px;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+html[data-front="next"] [data-model-chat] .suggest > li {
+  border-bottom: 1px solid var(--nx-line);
+}
+html[data-front="next"] [data-model-chat] .suggest > li:last-child { border-bottom-color: transparent; }
+html[data-front="next"] [data-model-chat] .suggest button {
+  min-height: var(--tap);
+  padding: 11px 0;
+  border-radius: 0;
+  color: var(--text);
+}
+html[data-front="next"] [data-model-chat] [data-home-docked] .home-box {
+  padding: 0 0 calc(var(--nx-bar, 71px) + 8px);
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-model-chat] [data-home-docked] .home-box {
+    padding-bottom: 14px;
+  }
+}
+
+/* Floating composer panel: matches next/chat's .nx-box (700 px max, 7 px padding, blurred pane glass). */
+html[data-front="next"] [data-model-chat] .dock {
+  padding: 0;
+}
+html[data-front="next"] [data-model-chat] .dock > * {
+  width: calc(100% - 20px);
+  max-width: 700px;
+  margin-inline: auto;
+}
+html[data-front="next"] [data-model-chat] .composer {
+  width: calc(100% - 20px);
+  max-width: 700px;
+  margin: 0 auto;
+  padding: 7px;
+  border: 0;
+  border-radius: var(--nx-radius-pane);
+  background: var(--nx-pane);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  --text-muted: color-mix(in oklab, var(--text) 94%, var(--nx-base));
+  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--nx-base));
+}
+html[data-front="next"] [data-model-chat] .dock .composer { width: 100%; max-width: none; }
+@media (min-width: 900px) {
+  html[data-front="next"] [data-model-chat] .dock .composer { margin-bottom: 14px; }
+}
+html[data-front="next"] [data-model-chat] .composer:focus-within {
+  box-shadow: var(--nx-focus-ring), var(--nx-drop);
+}
+html[data-front="next"] [data-model-chat] .composer textarea {
+  min-height: var(--tap);
+  padding: 10px;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+html[data-front="next"] [data-model-chat] .composer textarea::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row {
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row > div {
+  gap: 6px;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row :is(.icon-btn, .chip-btn, .send) {
+  width: auto;
+  height: auto;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  margin-left: 0;
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-on-pane);
+  background-clip: border-box;
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row .chip-btn {
+  padding: 0 12px;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row .chip-btn:is(.on, [aria-pressed="true"]) {
+  background: var(--nx-on2-pane);
+}
+
+/* "+" button (keeps Composer's attach button, aria-label, title, disabled, and click untouched). */
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="attach"] {
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: var(--tap);
+  padding: 0;
+  color: var(--nx-placeholder);
+  font-size: 1.375rem;
+  font-weight: 400;
+  line-height: 1;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="attach"] > svg {
+  display: none;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="attach"]::before {
+  content: "+" / "";
+}
+
+/* Concept "Send" pill: uses button's localized aria-label so all 9 locales work without changing Composer. */
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="send"] {
+  flex: none;
+  padding: 0 14px;
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="send"] > svg {
+  display: none;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="send"]::after {
+  content: attr(aria-label) / "";
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row [data-control="send"][disabled] {
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text-muted);
+  opacity: 0.55;
+  cursor: default;
+}
+html[data-front="next"] [data-model-chat] .composer .comp-row .send.stop {
+  flex: none;
+  width: var(--tap);
+  padding: 0;
+  background: var(--nx-on2-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+
+/* Blur only on the floating composer panel (never on bubbles, cards, or buttons). */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) [data-model-chat] .composer {
+    -webkit-backdrop-filter: var(--nx-filter-pane);
+    backdrop-filter: var(--nx-filter-pane);
+  }
+}
+html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) [data-model-chat] .composer {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-front="next"] [data-model-chat] .composer {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Approval cards: clothes only (ApprovalCard.tsx, use-seen.ts, use-armed.ts, answer-guard.ts untouched).
+ * Solid backing under --nx-pane so nothing moving behind the page ever shows through a command. */
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] {
+  isolation: isolate;
+  padding: 15px;
+  border: 0;
+  border-radius: var(--nx-radius-pane);
+  background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.45;
+  --text-muted: color-mix(in oklab, var(--text) 94%, var(--nx-base));
+  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--nx-base));
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 20%, transparent), transparent 78%);
+  pointer-events: none;
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] p.text-warning {
+  gap: 8px;
+  color: color-mix(in oklab, var(--text) 90%, transparent);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] p.text-warning > svg {
+  display: none;
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] p.text-warning::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 15px;
+  border-radius: var(--radius-full);
+  background: var(--warning);
+  box-shadow: var(--nx-mark-glow-needs);
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] :is(dl[data-approval-call], div[data-approval-call] > [data-approval-text]) {
+  border-radius: var(--nx-radius-code);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] [data-slot="button"] {
+  min-height: var(--tap);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] [data-allow-around] [data-slot="button"].bg-brand {
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+}
+html[data-front="next"] [data-model-chat] [data-approval="answered"] {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+@media (forced-colors: active) {
+  /* design-lint: allow side-tab — high-contrast approval edge */
+  html[data-front="next"] [data-model-chat] .nv-approval[data-approval="open"] { border: 1px solid CanvasText; border-left-width: 4px; background: Canvas; }
+}
