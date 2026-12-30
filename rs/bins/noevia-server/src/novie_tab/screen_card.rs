@@ -327,3 +327,184 @@ pub(super) async fn serve(
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     out
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const UUID: &str = "e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c04";
+
+    fn pass(s: &str) -> Pass {
+        Pass::try_from(s.to_owned()).unwrap()
+    }
+
+    fn state_event(json_val: serde_json::Value) -> Event {
+        serde_json::from_value(json_val).unwrap()
+    }
+
+    #[test]
+    fn parse_task_accepts_empty_or_single_uuid_only() {
+        assert_eq!(parse_task(""), Ok(None));
+        assert_eq!(parse_task(&format!("task={UUID}")), Ok(Some(UUID.into())));
+        for bad in [
+            "task=",
+            "task=not-a-uuid",
+            "other=1",
+            &format!("task={UUID}&extra=1"),
+            &format!("task={UUID}&task={UUID}"),
+        ] {
+            assert_eq!(parse_task(bad), Err(()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn state_allows_card_is_strict_and_fail_closed() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"event": "state", "unlocked": true});
+            if let (Some(dst), Some(src)) = (v.as_object_mut(), extra.as_object()) {
+                for (k, val) in src {
+                    dst.insert(k.clone(), val.clone());
+                }
+            }
+            state_event(v)
+        };
+        assert!(state_allows_card(base(json!({"screen": {"shown": true}})), false));
+        assert!(!state_allows_card(base(json!({})), false));
+        assert!(!state_allows_card(base(json!({"screen": {"shown": false}})), false));
+        assert!(!state_allows_card(base(json!({"screen": {"shown": "true"}})), false));
+        assert!(!state_allows_card(base(json!({"screen": {"shown": true, "extra": 1}})), false));
+        assert!(!state_allows_card(base(json!({"screen": true})), false));
+        assert!(!state_allows_card(base(json!({"unlocked": false, "screen": {"shown": true}})), false));
+
+        // Task-scoped requires own_has to name screen_card.
+        assert!(!state_allows_card(base(json!({"screen": {"shown": true}})), true));
+        assert!(!state_allows_card(
+            base(json!({"screen": {"shown": true}, "own_has": ["stop_helpers"]})),
+            true
+        ));
+        assert!(state_allows_card(
+            base(json!({"screen": {"shown": true}, "own_has": ["screen_card"]})),
+            true
+        ));
+    }
+
+    #[test]
+    fn memory_percent_is_strict_integer_zero_to_hundred() {
+        let parse = |v: serde_json::Value| -> Option<u8> {
+            let ev = state_event(json!({"event": "state", "unlocked": true, "memory_percent": v}));
+            match ev {
+                Event::State { memory_percent, .. } => memory_percent,
+                _ => None,
+            }
+        };
+        assert_eq!(parse(json!(0)), Some(0));
+        assert_eq!(parse(json!(42)), Some(42));
+        assert_eq!(parse(json!(100)), Some(100));
+        for bad in [
+            json!(-1),
+            json!(101),
+            json!(42.5),
+            json!(42.0),
+            json!("42"),
+            json!(true),
+            json!(null),
+            json!({}),
+            json!([42]),
+        ] {
+            assert_eq!(parse(bad.clone()), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn until_over_cuts_on_taken_back_late_session_and_lock() {
+        // Taken back on 2nd poll.
+        let cuts = Cuts::new();
+        let mine = pass_digest(&pass("pass-one-0123456789abcdef"));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = Arc::clone(&polls);
+        let started = Instant::now();
+        until_over(
+            cuts.subscribe(),
+            mine,
+            Duration::from_millis(25),
+            Duration::from_millis(120),
+            || async { true },
+            move |_| {
+                let n = p.fetch_add(1, Ordering::SeqCst);
+                async move { n == 0 }
+            },
+        )
+        .await;
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+        assert!(started.elapsed() < Duration::from_millis(300));
+
+        // Late answer hits deadline and fails closed.
+        let started = Instant::now();
+        until_over(
+            cuts.subscribe(),
+            mine,
+            Duration::from_millis(20),
+            Duration::from_millis(100),
+            || async { true },
+            |_| async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                true
+            },
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_millis(250));
+
+        // Session revoked cuts immediately on next poll without calling door.
+        let door_calls = Arc::new(AtomicUsize::new(0));
+        let d = Arc::clone(&door_calls);
+        until_over(
+            cuts.subscribe(),
+            mine,
+            Duration::from_millis(20),
+            Duration::from_millis(100),
+            || async { false },
+            move |_| {
+                d.fetch_add(1, Ordering::SeqCst);
+                async { true }
+            },
+        )
+        .await;
+        assert_eq!(door_calls.load(Ordering::SeqCst), 0);
+
+        // Lock for matching pass cuts immediately; unrelated pass is ignored.
+        let other = pass("pass-two-0123456789abcdef");
+        let same = pass("pass-one-0123456789abcdef");
+        let rx = cuts.subscribe();
+        let handle = tokio::spawn(async move {
+            until_over(
+                rx,
+                mine,
+                Duration::from_millis(400),
+                Duration::from_millis(800),
+                || async { true },
+                |_| async { true },
+            )
+            .await;
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cuts.cut(&other);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!handle.is_finished(), "unrelated pass must not cut this line");
+        cuts.cut(&same);
+        timeout(Duration::from_millis(150), handle)
+            .await
+            .expect("matching pass must cut immediately")
+            .unwrap();
+    }
+
+    #[test]
+    fn screen_card_source_contains_no_logging_calls() {
+        let src = include_str!("screen_card.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        for forbidden in ["eprintln!", "println!", "tracing::", "log::", "note("] {
+            assert!(!code.contains(forbidden), "found {forbidden} in screen_card.rs");
+        }
+    }
+}
