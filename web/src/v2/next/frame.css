@@ -57,7 +57,7 @@ html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
   html:not([data-motion="reduce"]) .nx-face[data-turns="in"] { animation: nx-turn-in var(--nx-dur-turn) var(--nx-ease-slide) both }
   html:not([data-motion="reduce"]) .nx-face[data-turns="out"] { animation: nx-turn-out var(--nx-dur-turned) ease-out both }
 }
-.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.6vw) }
+.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.4vw) }
 .nx-place > span:not(.sr-only, .nx-face), .nx-face > span:not(.sr-only, .nx-place-logo) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 :is(.nx-place, .nx-face) > .nx-icon { width: 22px; height: 22px }
 .nx-place[aria-current] { color: var(--text); font-weight: 600 }

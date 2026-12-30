@@ -52,13 +52,15 @@ const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
   const rect = (e) => e.getBoundingClientRect(), text = (e) => (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30);
   const parts = [...document.querySelectorAll('[data-next-place], [data-next-line], [data-menu-button]')].filter(seen);
+  // How wide the words want to be: a word half a pixel too wide is cut already.
+  const wide = (e) => { const was = e.style.cssText; e.style.cssText += ';max-width:none;width:max-content;justify-self:start'; const w = e.getBoundingClientRect().width; e.style.cssText = was; return w; };
   const scrolls = (e) => !!e.closest('.nx-menu-panel, .nx-side');
   const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only, .nx-face), .nx-face:not([data-turns="out"]) > span:not(.sr-only, .nx-place-logo), .nx-word')].filter(seen);
   const bar = document.querySelector('[data-next-bar], [data-next-side]'), name = document.querySelector('main .nx-name');
   const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
   return {
     over: document.documentElement.scrollWidth - innerWidth,
-    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1 && !(e.matches('.nx-word') && parseFloat(document.documentElement.style.fontSize) > 100)).map((e) => e.textContent),
+    cut: words.filter((e) => (e.scrollWidth > e.clientWidth + 1 || (e.closest('[data-next-place]') && wide(e) > e.getBoundingClientRect().width + 0.05)) && !(e.matches('.nx-word') && parseFloat(document.documentElement.style.fontSize) > 100)).map((e) => e.textContent),
     small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
