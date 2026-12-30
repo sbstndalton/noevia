@@ -138,20 +138,27 @@ test('point 6: checklist renders local-only note and saves ticks locally across 
   await d.mount(null);
   await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), at: yesterday }));
   assert.equal(d.qa('input[type="checkbox"]')[1].checked, false, 'yesterday list stays separate');
-  // Two different lists in two asides on the same day never share ticks.
+  // Two different lists in two asides on the same day, swapped straight over each other WITHOUT unmounting in between, never share ticks.
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), at: today }));
+  assert.equal(d.qa('input[type="checkbox"]')[1].checked, true, 'first list has its tick on today');
   const otherList = { v: 1, nodes: [{ type: 'checklist', id: 'shed', title: 'Shed check', items: [{ id: 'x', label: 'Lock door' }, { id: 'y', label: 'Sweep floor' }] }], fallback: 'Shed check' };
-  await d.mount(null);
   await d.mount(d.React.createElement(NovieRichText, { text: fence(otherList), at: today }));
   assert.equal(d.qa('input[type="checkbox"]')[0].checked, false, 'second aside list starts clean');
   assert.equal(d.qa('input[type="checkbox"]')[1].checked, false, 'second aside list does not inherit first list tick');
 }));
 
-test('broken JSON with only a title shows the title AND the card-could-not-be-shown note; inline triple backticks do not swallow following cards', () => withDom(server, {}, async (d) => {
+test('broken JSON or unknown card with only a title shows the title AND the card-could-not-be-shown note; inline triple backticks do not swallow following cards', () => withDom(server, {}, async (d) => {
   const { NovieRichText } = await d.ssr('/src/v2/surfaces/NovieCards.tsx');
   await d.mount(d.React.createElement(NovieRichText, { text: fence('{"v":1,"nodes":[{"type":"chart","title":"Water use", broken') }));
   const plainText = d.q('[data-novie-card="plain"]')?.textContent || '';
   assert.ok(plainText.includes('Water use'), plainText);
   assert.ok(plainText.includes('This card couldn’t be shown.'), plainText);
+
+  // Valid JSON with an unknown card type and only a title must also append novie.card.bad.
+  await d.mount(d.React.createElement(NovieRichText, { text: fence({ v: 1, nodes: [{ type: 'mystery', title: 'Water use' }] }) }));
+  const mysteryText = d.q('[data-novie-card="plain"]')?.textContent || '';
+  assert.ok(mysteryText.includes('Water use'), mysteryText);
+  assert.ok(mysteryText.includes('This card couldn’t be shown.'), mysteryText);
 
   // Inline triple-backtick span on one line must NOT open a fenced code block.
   await d.mount(null);

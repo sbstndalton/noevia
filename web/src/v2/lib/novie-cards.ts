@@ -56,12 +56,13 @@ function hintOf(raw: string): AllowedCardType | null {
   return m ? (m[1] as AllowedCardType) : null;
 }
 
-function summarizeNode(n: Record<string, unknown>): string[] {
+function summarizeNode(n: Record<string, unknown>): { lines: string[]; hasBody: boolean } {
   const lines: string[] = [];
   if (typeof n.title === 'string' && n.title.trim()) lines.push(n.title.trim());
   if (typeof n.heading === 'string' && n.heading.trim()) lines.push(n.heading.trim());
   if (typeof n.prompt === 'string' && n.prompt.trim()) lines.push(n.prompt.trim());
   if (typeof n.question === 'string' && n.question.trim()) lines.push(n.question.trim());
+  const headCount = lines.length;
   const t = n.type;
   if (t === 'checklist' && Array.isArray(n.items)) {
     for (const it of n.items as Record<string, unknown>[]) {
@@ -122,7 +123,7 @@ function summarizeNode(n: Record<string, unknown>): string[] {
       if (f && typeof f.label === 'string') lines.push(`- ${f.label}`);
     }
   }
-  return lines;
+  return { lines, hasBody: lines.length > headCount };
 }
 
 /** Short deterministic FNV-1a (two 32-bit lanes = 16 hex chars) hash over the day, card position, and canonical validated spec JSON.
@@ -143,15 +144,16 @@ export function cardTickKey(spec: UiSpec, index: number, at?: string): string {
 }
 
 /** Readable plain text for any `noevia-card` block (valid, disallowed, invalid, over-cap, or cut). Never returns raw JSON.
- *  `complete`: true when the whole fallback or structured summary was read cleanly; false when JSON could not be read or only a title remained. */
+ *  `complete`: true when the whole fallback was read or every node yielded body lines beyond titles; false when JSON could not be read or only titles remained. */
 export function cardPlainInfo(raw: string, spec?: UiSpec): { text: string; complete: boolean } {
   if (spec) {
     if (spec.fallback) {
       const cleaned = cleanPlain(spec.fallback);
       if (cleaned) return { text: cleaned, complete: true };
     }
-    const out = cleanPlain(spec.nodes.flatMap((n) => summarizeNode(n as unknown as Record<string, unknown>)).join('\n'));
-    if (out) return { text: out, complete: true };
+    const parts = spec.nodes.map((n) => summarizeNode(n as unknown as Record<string, unknown>));
+    const out = cleanPlain(parts.flatMap((p) => p.lines).join('\n'));
+    if (out) return { text: out, complete: parts.length > 0 && parts.every((p) => p.hasBody) };
   }
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -162,11 +164,11 @@ export function cardPlainInfo(raw: string, spec?: UiSpec): { text: string; compl
         if (fb) return { text: fb, complete: true };
       }
       const list = Array.isArray(obj.nodes) ? obj.nodes : obj.root && typeof obj.root === 'object' ? [obj.root] : [];
-      const rows = list
+      const parts = list
         .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && !Array.isArray(x)))
-        .flatMap((n) => summarizeNode(n));
-      const out = cleanPlain(rows.join('\n'));
-      if (out) return { text: out, complete: true };
+        .map((n) => summarizeNode(n));
+      const out = cleanPlain(parts.flatMap((p) => p.lines).join('\n'));
+      if (out) return { text: out, complete: parts.length > 0 && parts.every((p) => p.hasBody) };
     }
   } catch {
     // Broken or truncated JSON: try safely extracting `fallback` or `title` strings only — never raw JSON.

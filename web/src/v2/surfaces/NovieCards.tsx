@@ -56,7 +56,7 @@ export function NovieRichText({
         }
         const types = [...new Set(part.spec.nodes.map((n) => n.type))].join(' ');
         return (
-          <Fragment key={i}>
+          <Fragment key={`${i} ${part.hash}`}>
             <div className="nt-card" data-novie-card={types}>
               <GenUi uiId={part.hash} spec={part.spec} fallback={part.spec.fallback} />
               {part.hasChecklist && (
