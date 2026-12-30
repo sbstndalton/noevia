@@ -710,7 +710,11 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                     "task-act",
                     tasks::act(&settings, &kept, pass, body).await,
                 ),
-                _ => return reply::error(StatusCode::NOT_FOUND, "Not found", true),
+                // Not here, by one switch or the other. The page knows the word as "no tasks".
+                _ => {
+                    let none = json!({"event": "error", "code": "bad_request", "retry_after": null});
+                    return reply::json(StatusCode::NOT_FOUND, &none, true);
+                }
             };
             let (how, res) = match answer {
                 Ok(v) => ("ok", reply::json(StatusCode::OK, &v, true)),

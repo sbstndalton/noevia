@@ -41,6 +41,10 @@ pub const RESULT: usize = 500;
 const WORDS: usize = 16 * 1024;
 const QUESTION: usize = 300;
 const CHOICE: usize = 80;
+/// So many of her choices become buttons. The others are shown as text, and he can write one of them himself.
+const BUTTONS: usize = 3;
+/// More lines than these are no list of choices.
+const CHOICES: usize = 8;
 /// How many finished tasks the page gets.
 const OLD: i64 = 50;
 /// Her door is asked at most so often about tasks nobody reads along with, and about one nobody could say more of.
@@ -96,9 +100,21 @@ pub struct Said {
     pub question: Option<(String, Vec<String>)>,
 }
 
+/// A line without what can't be seen and with single spaces, to tell whether two say the same.
+fn bare_line(line: &str) -> String {
+    let seen: String = line
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !door::is_invisible(*c))
+        .collect();
+    seen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Her question, when her whole answer ends with exactly the block she was told about, outside of a quote and of code.
-/// Anything else is simply her answer. It is shown as text, and a press on a choice sends that choice as his answer.
-pub fn read(text: &str, cut: bool) -> Said {
+/// Anything else is simply her answer. `his`: his own messages in this task. A question that stands in one of them is
+/// one she gives back, and not hers. What she copies from a page she has opened herself can't be told apart: then a
+/// wrong question stands there, and its buttons can only answer.
+pub fn read(text: &str, cut: bool, his: &[String]) -> Said {
     let plain = || Said {
         text: text.trim().to_owned(),
         question: None,
@@ -136,6 +152,14 @@ pub fn read(text: &str, cut: bool) -> Said {
     let (Some(question), None) = (asked, fence) else {
         return plain();
     };
+    let mark = bare_line(line);
+    if his
+        .iter()
+        .flat_map(|m| m.lines())
+        .any(|l| bare_line(l).contains(&mark))
+    {
+        return plain();
+    }
     let choices: Option<Vec<String>> = lines
         .get(at + 1..)
         .unwrap_or_default()
@@ -148,7 +172,7 @@ pub fn read(text: &str, cut: bool) -> Said {
             .any(|(i, c)| all.iter().take(i).any(|d| d == c))
     };
     match choices {
-        Some(choices) if choices.len() <= 3 && !twice(&choices) => Said {
+        Some(choices) if choices.len() <= CHOICES && !twice(&choices) => Said {
             text: above.join("\n").trim().to_owned(),
             question: Some((question, choices)),
         },
@@ -451,6 +475,19 @@ impl Tasks {
             .map(|_| ())
         })
         .await
+    }
+
+    /// Everything he has said in this task, as far as it is known here.
+    async fn his(self: &Arc<Self>, id: &str) -> Vec<String> {
+        let which = id.to_owned();
+        let kept = self.with(move |c| {
+            let mut q = c.prepare("SELECT request FROM tasks WHERE id=?1 UNION ALL SELECT words FROM turns WHERE task_id=?1 AND words IS NOT NULL")?;
+            let all: rusqlite::Result<Vec<String>> = q.query_map([which], |r| r.get(0))?.collect();
+            all
+        });
+        let mut all = kept.await.unwrap_or_default();
+        self.live(id, |l| all.extend(l.words.values().cloned()));
+        all
     }
 
     async fn stops(self: &Arc<Self>, id: &str, how: i64) -> Result<(), Unkept> {
@@ -877,7 +914,7 @@ pub async fn act(
             }
             let words = match (choice, text) {
                 (None, Some(text)) => his_words(&text)?,
-                (Some(i), None) => {
+                (Some(i), None) if i < BUTTONS => {
                     let live = |l: &mut Live| {
                         let (_, said, _) = l.said.as_ref().filter(|(n, ..)| *n == t.n)?;
                         said.question.as_ref()?.1.get(i).cloned()
@@ -1160,7 +1197,8 @@ async fn follow(
             } => {
                 tasks.live(id, |l| l.card = None);
                 diary |= said != Some(false);
-                let now = ended(&result, code, read(&text, cut), cut, diary);
+                let said = read(&text, cut, &tasks.his(id).await);
+                let now = ended(&result, code, said, cut, diary);
                 let _ = tasks.put(id, n, now).await;
                 return "ok";
             }
@@ -1335,12 +1373,12 @@ async fn settle(
         Became::Answered | Became::Failed
             if matches!(state, Became::Answered) || code == Some(Why::Limit) =>
         {
-            let (text, cut) = her_answer(settings, pass, t).await?;
+            let (text, cut, his) = her_answer(settings, pass, t).await?;
             let (how, code) = match state {
                 Became::Answered => (Ending::Completed, None),
                 _ => (Ending::Failed, code),
             };
-            ended(&how, code, read(&text, cut), cut, touched)
+            ended(&how, code, read(&text, cut, &his), cut, touched)
         }
         // After these she may still finish: then it becomes an answer by itself.
         Became::Failed if matches!(code, Some(Why::Away | Why::Door)) => {
@@ -1381,14 +1419,16 @@ async fn asks(settings: &Settings, pass: &Pass, own: &str) -> Result<Option<Card
     }
 }
 
-/// What she said to the last message of this task: her last words after it that are no small note before a tool.
+/// What she said to the last message of this task, her last words after it that are no small note before a tool, and
+/// everything he has said in it.
 async fn her_answer(
     settings: &Settings,
     pass: &Pass,
     t: &Task,
-) -> Result<(String, bool), Refusal> {
+) -> Result<(String, bool, Vec<String>), Refusal> {
     let fields = json!({"pass": pass.secret(), "own": t.own, "limit": 100});
     let (mut mine, mut hers) = (false, None);
+    let mut his = vec![t.request.clone()];
     for event in door::once(settings, Ask::new("history", fields)).await? {
         if let Event::Message {
             who,
@@ -1401,6 +1441,7 @@ async fn her_answer(
         {
             match who {
                 Who::Him => {
+                    his.push(unframed(&text).map_or(text.as_str(), |(_, w, _)| w).to_owned());
                     let this = message_id.map(String::from);
                     // Something he told her in the middle of it has a number of its own, and her answer comes after that.
                     mine |= this.as_deref() == Some(&t.message_id);
@@ -1410,7 +1451,8 @@ async fn her_answer(
             }
         }
     }
-    Ok(hers.unwrap_or_default())
+    let (text, cut) = hers.unwrap_or_default();
+    Ok((text, cut, his))
 }
 
 #[cfg(test)]

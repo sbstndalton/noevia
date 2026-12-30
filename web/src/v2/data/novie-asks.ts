@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
 import { asksOver, herIsHeld, tellAsks } from './novie-mood';
+import { switchedOn } from './try-new';
 
 /** How often: while she is unlocked here or nobody could say, and after a clear "locked". One asking is given up after `patience`, or one that hangs would end them all. A question waits
  *  five minutes at most. Tests shorten them. */
@@ -16,6 +17,9 @@ export function asksUntil(status: unknown, serverDate: string | null, now: numbe
   const left = Date.parse(String(approval.expires)) - (now + skew);
   return left > 0 ? now + Math.min(left, ASKS_MS.most) : 0;
 }
+
+/** The task in whose talk she asks, or null for her open one. */
+const taskOf = (status: unknown): string | null => { const task = (status as { approval?: { task?: unknown } | null } | null)?.approval?.task; return typeof task === 'string' ? task : null; };
 
 /** What her door says now; null when it gave no answer in time. One that comes too late counts no more. */
 async function status(): Promise<{ said: { unlocked?: unknown }; date: string | null } | null> {
@@ -43,7 +47,9 @@ export function useNovieAsks(on: boolean, userId: string): void {
         out = false;
         // What gave no answer takes nothing back (a question that was there ends with its own time), and is asked again soon.
         if (live && got) {
-          tellAsks(asksUntil(got.said, got.date, Date.now()));
+          const task = taskOf(got.said);
+          // Where he has tasks switched off, nothing of one is said.
+          tellAsks(task && !switchedOn('tasks', userId) ? 0 : asksUntil(got.said, got.date, Date.now()), task);
           if (got.said.unlocked === false) next = ASKS_MS.shut;
         }
       }

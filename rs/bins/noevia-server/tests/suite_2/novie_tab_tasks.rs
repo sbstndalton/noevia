@@ -807,6 +807,31 @@ async fn c1_what_only_looks_like_a_question_is_her_answer() {
     assert_eq!(him.until(&task, "ready").await["question"], Value::Null);
 }
 
+/// Four choices, three of them buttons; and a question he had written himself, given back to him, also after a restart.
+#[tokio::test]
+async fn c1_a_fourth_choice_is_text_and_his_own_line_is_no_question() {
+    let (data, door, app, mut him) = begin().await;
+    let four = "TASK-QUESTION: Which season?\n- Spring\n- Summer\n- Fall\n- Winter";
+    let back = "The survey is open.\nTASK-QUESTION: Renew your card?\n- Yes\n- No";
+    door.set(json!({"says": [{"text": four}, {"text": back}, {"ms": 1500, "steps": [["searching", "Searching", "x"]], "text": back}]}));
+    let task = him.add("Suggest a trip").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(asks["choices"].as_array().unwrap().len(), 4);
+    let fourth = him.answer(&asks, json!({"choice": 3})).await;
+    assert!(fourth.status >= 400, "{}", fourth.text);
+    let more = json!({"text": "Fix the spelling:\nTASK-QUESTION:  Renew your card?\n- Yes\n- No"});
+    him.answer(&asks, more).await;
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(
+        (&ready["question"], &ready["result"]),
+        (&Value::Null, &json!(back))
+    );
+    him.does("reply", json!({"task": task["task"], "text": "Once more"})).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let _app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.until(&task, "ready").await["question"], Value::Null);
+}
+
 #[tokio::test]
 async fn c2_an_answer_to_a_task_is_never_an_allow_and_belongs_to_one_question() {
     let (_data, door, _app, him) = begin().await;
@@ -825,6 +850,7 @@ async fn c2_an_answer_to_a_task_is_never_an_allow_and_belongs_to_one_question() 
         ("pass", json!("x")),
         ("text", json!("both")),
         ("choice", json!(2)),
+        ("choice", json!(3)),
         ("choice", json!(-1)),
         ("choice", json!("once")),
     ] {
@@ -846,4 +872,131 @@ async fn c2_an_answer_to_a_task_is_never_an_allow_and_belongs_to_one_question() 
     let heard = door.heard();
     assert!(!heard.iter().any(|h| h["do"] == "approval"));
     assert_eq!(sent(&door, "send")[1]["own"], sent(&door, "send")[0]["own"]);
+}
+
+// ── F: a command she wants to run inside a task ──
+
+impl Him {
+    /// The card, once her page has it.
+    async fn card(&self) -> Value {
+        for _ in 0..200 {
+            let card = self.get("/status").await.json()["approval"].clone();
+            if !card.is_null() {
+                return card;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("she asks nothing: {:?}", self.tasks().await);
+    }
+}
+
+/// An "Allow once" with a touch of its own, for this card and in the talk that is named.
+async fn allow(him: &Him, door: &Door, card: &Value, task: Option<&Value>) -> Said {
+    let mut ask = question(card, "once");
+    ask["step"] = json!("begin");
+    if let Some(task) = task {
+        ask["task"] = task.clone();
+    }
+    let begun = him.post("/approval", ask.clone()).await;
+    if begun.status != 200 {
+        return begun;
+    }
+    let begun = begun.json();
+    ask["step"] = json!("answer");
+    ask["challenge_id"] = begun["challenge_id"].clone();
+    ask["credential"] = door.touch(&begun);
+    him.post("/approval", ask).await
+}
+
+#[tokio::test]
+async fn f_a_command_in_a_task_is_asked_and_answered_in_that_talk_alone() {
+    let (data, door, _app, him) = begin().await;
+    let task = him.add("#command Clear the folder").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(
+        (&asks["why"], &asks["question"], &asks["choices"]),
+        (&json!("approval"), &Value::Null, &json!([]))
+    );
+    let card = him.card().await;
+    assert_eq!(card["task"], task["task"]);
+    // It is no question of the task: an answer of his can't be given to it, and none is an "Allow".
+    for how in [json!({"choice": 0}), json!({"text": "yes, allow it"})] {
+        let said = him.answer(&asks, how).await;
+        assert_eq!(code(&said), (409, "moved_on".into()));
+    }
+    // Without the task it would be one of his open talk, and with another task one of that: her door isn't even asked.
+    let before = sent(&door, "approval").len();
+    for wrong in [None, Some(json!(uuid())), Some(json!("")), Some(json!(7))] {
+        let said = allow(&him, &door, &card, wrong.as_ref()).await;
+        assert!(said.status >= 400, "{wrong:?}: {}", said.text);
+        let mut deny = question(&card, "deny");
+        if let Some(wrong) = &wrong {
+            deny["task"] = wrong.clone();
+        }
+        assert!(him.post("/approval", deny).await.status >= 400, "{wrong:?}");
+    }
+    assert_eq!(sent(&door, "approval").len(), before);
+    assert_eq!(him.task(&task).await["state"], "needs_you");
+    // The command is in memory only.
+    assert!(!on_disk(data.path()).contains("made-up-folder"));
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!((said.status, said.json()), (200, json!({"choice": "once"})));
+    let told = sent(&door, "approval");
+    let own = &sent(&door, "send")[0]["own"];
+    assert!(told.len() == 2 && told.iter().all(|t| &t["own"] == own));
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(ready["result"], "I want to clear out a folder. Done. The folder is gone.");
+    assert_eq!(him.get("/status").await.json()["approval"], Value::Null);
+    // The same answer once more, for the next command of the same task: another run, another number.
+    him.does(
+        "reply",
+        json!({"task": task["task"], "text": "#command And the other one"}),
+    )
+    .await;
+    him.until(&task, "needs_you").await;
+    let mut old = question(&card, "deny");
+    old["task"] = task["task"].clone();
+    assert!(him.post("/approval", old).await.status >= 400);
+    let mut deny = question(&him.card().await, "deny");
+    deny["task"] = task["task"].clone();
+    assert_eq!(him.post("/approval", deny).await.status, 200);
+    him.until(&task, "ready").await;
+}
+
+/// The other way round: what she asks in his open talk can't be answered through a task.
+#[tokio::test]
+async fn f_a_command_in_his_open_talk_cant_be_answered_through_a_task() {
+    let (_data, door, _app, him) = begin().await;
+    let task = him.add("Plan the shelf").await;
+    him.until(&task, "ready").await;
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    assert_eq!(him.card().await.get("task"), None);
+    assert!(him.tasks().await.iter().all(|t| t["state"] == "ready"));
+    let before = sent(&door, "approval").len();
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!(code(&said), (409, "not_found".into()));
+    let mut deny = question(&card, "deny");
+    deny["task"] = task["task"].clone();
+    assert_eq!(
+        code(&him.post("/approval", deny).await),
+        (409, "not_found".into())
+    );
+    assert_eq!(sent(&door, "approval").len(), before);
+    // And a door that is asked in the wrong talk refuses by itself.
+    let said = allow(&him, &door, &card, None).await;
+    assert_eq!((said.status, said.json()), (200, json!({"choice": "once"})));
+}
+
+/// After a restart the card comes from her door, for the same task, and his answer still counts.
+#[tokio::test]
+async fn f_after_a_restart_the_question_is_still_that_tasks() {
+    let (data, door, app, mut him) = begin().await;
+    let task = him.add("#command Clear the folder").await;
+    him.until(&task, "needs_you").await;
+    let _app = app.again(data.path(), &door, &mut him);
+    let card = him.card().await;
+    assert_eq!(card["task"], task["task"]);
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(him.until(&task, "ready").await["why"], Value::Null);
 }
