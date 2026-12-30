@@ -89,6 +89,7 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.emptyMatch": "Ingenting med det ordet.",
   "nextMenu.channels.runsUnknown": "Kan ikke si akkurat nå hvilke som jobber.",
   "nextMenu.screen.oldBrowser": "Nettleseren til de gamle agentene",
+  "nextMenu.screen.sheIsOn": "Hun holder på med",
   "nextMenu.place.subtitle": "Det Novie har på sin egen side.",
   "nextMenu.place.thingsHeading": "Ting hun viser",
   "nextMenu.projects.subtitle": "Mapper for arbeid som hører sammen.",

@@ -157,3 +157,76 @@ test('channels: shows only the first non-empty line of specialty, single-line tr
   assert.equal(noteCss['text-overflow'], 'ellipsis');
   assert.equal(noteCss.overflow, 'hidden');
 });
+
+test('her screen: ScreenUnder shows working task and last talk lines only when unlocked, nothing when empty, with zero new requests', async () => {
+  const server = await startServer();
+  try {
+    await withDom(server, { hash: '#/workspace/novie-computer' }, async (d) => {
+      const { ScreenUnder } = await d.ssr('/src/v2/next/menu/screen/index.tsx');
+      const E = d.React.createElement;
+      const makeTab = (at, lines, tasksState) => {
+        const snap = { at, lines };
+        const tSnap = { on: true, lost: false, list: null, ...tasksState };
+        return {
+          subscribe: () => () => {},
+          snapshot: () => snap,
+          open: () => { throw new Error('must not call open()'); },
+          tasks: {
+            subscribe: () => () => {},
+            snapshot: () => tSnap,
+            watch: () => { throw new Error('must not call watch()'); },
+          },
+        };
+      };
+
+      // Locked: nothing rendered even if memory holds a task and lines.
+      const lockedTab = makeTab(
+        'locked',
+        [{ kind: 'said', id: 'm1', who: 'him', at: '2026-12-30T10:00:00Z', text: 'Hidden message', cut: false, pictures: 0 }],
+        { list: { rows: [{ task: 't1', title: 'Hidden task', state: 'working' }], needs: 0, number: 1, at: 1 } },
+      );
+      await d.mount(E(ScreenUnder, { tab: lockedTab }));
+      assert.equal(d.q('[data-next-screen-under]'), null);
+
+      // Unlocked, empty: nothing rendered.
+      await d.mount(E(ScreenUnder, { tab: makeTab('open', [], { list: { rows: [], needs: 0, number: 1, at: 1 } }) }));
+      assert.equal(d.q('[data-next-screen-under]'), null);
+
+      // Unlocked with working task + recent talk lines (capped at last 4 non-empty said lines).
+      const lines = [
+        { kind: 'said', id: 'm0', who: 'him', at: '2026-12-30T10:00:00Z', text: 'Too old', cut: false, pictures: 0 },
+        { kind: 'said', id: 'm1', who: 'him', at: '2026-12-30T10:01:00Z', text: 'Line one', cut: false, pictures: 0 },
+        { kind: 'said', id: 'm2', who: 'novie', at: '2026-12-30T10:02:00Z', text: 'Line two', cut: false, pictures: 0 },
+        { kind: 'said', id: 'm3', who: 'him', at: '2026-12-30T10:03:00Z', text: 'Line three', cut: false, pictures: 0 },
+        { kind: 'said', id: 'm4', who: 'novie', at: '2026-12-30T10:04:00Z', text: 'Line four', cut: false, pictures: 0 },
+      ];
+      const openTab = makeTab('open', lines, {
+        list: {
+          rows: [
+            { task: 't0', title: 'Waiting task', state: 'waiting' },
+            { task: 't1', title: 'Compare backup plans', state: 'working' },
+          ],
+          needs: 0,
+          number: 1,
+          at: 1,
+        },
+      });
+      await d.mount(E(ScreenUnder, { tab: openTab }));
+      const working = d.q('[data-next-screen-working="t1"]');
+      assert.ok(working);
+      assert.equal(working.querySelector('h2').textContent, 'She is on');
+      assert.equal(working.querySelector('a').getAttribute('href'), '#/agents/our-tasks/t1');
+      assert.equal(working.querySelector('.nx-mark').getAttribute('data-state'), 'working');
+      assert.equal(working.querySelector('b').textContent, 'Compare backup plans');
+      const talk = d.qa('[data-next-screen-talk] p').map((p) => p.textContent);
+      assert.deepEqual(talk, ['Line one', 'Line two', 'Line three', 'Line four']);
+    });
+  } finally {
+    await server.close();
+  }
+  const en = read('src/v2/i18n/nextMenu/en-GB.ts');
+  assert.ok(en.includes('"nextMenu.screen.sheIsOn": "She is on"'));
+  for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    assert.ok(read(`src/v2/i18n/nextMenu/${loc}.ts`).includes('"nextMenu.screen.sheIsOn"'), `${loc} missing sheIsOn`);
+  }
+});
