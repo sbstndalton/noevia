@@ -82,7 +82,7 @@ async function waitUp(base) {
   throw new Error('stub did not start');
 }
 
-async function unlockWithPasskey(ctx, page, base) {
+async function unlockWithPasskey(ctx, page, base, expectNovieTab = true) {
   const { key } = await (await fetch(`${base}/api/qa-novie-tab`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -103,11 +103,18 @@ async function unlockWithPasskey(ctx, page, base) {
       signCount: 0,
     },
   });
-  await page.waitForTimeout(700);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(800);
   const lock = page.locator('[data-novie-unlock]');
-  if (await lock.count()) await lock.last().click({ timeout: 3000 }).catch(() => {});
-  await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 }).catch(() => {});
-  await page.waitForTimeout(400);
+  if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
+    await lock.last().click({ timeout: 5000 }).catch(() => {});
+  }
+  if (expectNovieTab) {
+    await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
+  } else {
+    await page.locator('[data-novie-unlock]').waitFor({ state: 'detached', timeout: 15000 });
+  }
+  await page.waitForTimeout(500);
 }
 
 async function routeDiarySentinel(ctx) {
@@ -168,8 +175,26 @@ async function runDesktop(browser) {
     await routeDiarySentinel(ctx);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => check(false, `desktop pageerror: ${e.message}`));
+    // LOCKED check across ALL 6 places BEFORE unlocking: zero requests to Diary/channels/tasks, zero private rows!
+    const lockedHits = [];
+    const onReq = (req) => {
+      const u = req.url();
+      if (/\/api\/diary\/(source|today)|\/api\/agents\/channels|\/api\/channels(?:\?|$)|\/api\/novie-tab\/tasks/.test(u)) lockedHits.push(u);
+    };
+    page.on('request', onReq);
     await page.goto(`${base}/next#/agents`);
     await page.locator('[data-next-side]').waitFor({ timeout: 20000 });
+    for (const [lname, lhash] of [['novie', '#/agents'], ['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
+      await page.evaluate((h) => { location.hash = h; }, lhash);
+      await page.waitForTimeout(300);
+      const leakCount = await page.locator('[data-next-side] :is([data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for])').count();
+      check(leakCount === 0, `desktop locked ${lname} side bar renders ZERO private rows/dates/counts/state`, leakCount);
+    }
+    check(lockedHits.length === 0, 'desktop locked side bar makes ZERO requests to Diary, channels, or her tasks', lockedHits);
+    page.off('request', onReq);
+
+    await page.evaluate(() => { location.hash = '#/agents'; });
+    await page.waitForTimeout(400);
     await unlockWithPasskey(ctx, page, base);
 
     const sideWidth = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
@@ -294,10 +319,8 @@ async function runDesktop(browser) {
     check(solidFilter === 'none', 'desktop side bar turns solid with transparency off', solidFilter);
     await page.evaluate(() => { document.documentElement.dataset.transparency = 'tinted'; });
 
-    // Planted fault checks on contrast & diary sentinel
-    const badSheetWidth = 310;
-    const isFullScreen = (w, innerW) => w >= innerW;
-    check(!isFullScreen(badSheetWidth, 390), 'planted fault caught: page showing at side of phone sheet');
+    // Real rendered phone sheet width is already asserted in runPhone against window.innerWidth.
+    check(await page.locator('[data-next-side] [data-her-stop]').count() === 0, 'desktop side bar has no duplicate data-her-stop button');
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -318,10 +341,16 @@ async function runPhone(browser) {
     await routeDiarySentinel(ctx);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => check(false, `phone pageerror: ${e.message}`));
+    const lockedHits = [];
+    const onReq = (req) => {
+      const u = req.url();
+      if (/\/api\/diary\/(source|today)|\/api\/agents\/channels|\/api\/channels(?:\?|$)|\/api\/novie-tab\/tasks/.test(u)) lockedHits.push(u);
+    };
+    page.on('request', onReq);
     await page.goto(`${base}/next#/agents`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
 
-    // LOCKED check FIRST (before unlocking!)
+    // LOCKED check FIRST across ALL 6 places (before unlocking!)
     await page.locator('[data-menu-button]').click();
     await page.waitForTimeout(400);
     const lockedPanel = page.locator('.nx-menu-panel');
@@ -344,28 +373,9 @@ async function runPhone(browser) {
     check(pageFade.opacity === '0', 'phone page and bottom bar fade completely out while sheet is open', pageFade);
     check(pageFade.gap <= 24, 'phone sheet list begins right under the search field', pageFade);
     check(await lockedPanel.locator('.nx-side-places').count() === 0, 'phone sheet omits 5-icon place switcher (bar below already chooses)');
-    const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-next-menu-foot], [data-task-count-for]').count();
-    check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, task counts, or mood footer', lockedCount);
+    const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
+    check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, diary dates, task counts, or mood footer', lockedCount);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-locked-dark.png') });
-
-    // Row height >= 48px on phone
-    const smallRows = await lockedPanel.locator('.nx-side-line, .nx-side-foot .nx-line').evaluateAll((els) =>
-      els.filter((e) => e.getClientRects().length > 0 && e.getBoundingClientRect().height < 47.5).map((e) => `${e.dataset.nextLine}:${Math.round(e.getBoundingClientRect().height)}`),
-    );
-    check(smallRows.length === 0, 'phone sheet rows are at least 48 px high', smallRows);
-
-    // Logo closes phone sheet
-    await page.locator('[data-side-logo]').click();
-    await page.waitForTimeout(300);
-    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'tapping logo closes phone sheet');
-
-    // Escape closes phone sheet
-    await page.locator('[data-menu-button]').click();
-    await page.waitForTimeout(300);
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(300);
-    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'Escape closes phone sheet');
-
     const openPhoneMenu = async () => {
       for (let i = 0; i < 20; i += 1) {
         const opened = await page.evaluate(() => {
@@ -380,7 +390,49 @@ async function runPhone(browser) {
       throw new Error('no visible menu button');
     };
 
-    // Unlock and screenshot every place sheet
+    // Navigation closes phone sheet automatically; re-open on each locked place so each sheet is really checked open.
+    for (const [lname, lhash] of [['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
+      await page.evaluate((h) => { location.hash = h; }, lhash);
+      await page.waitForTimeout(250);
+      if (await page.locator('[data-next-menu][data-open="true"]').count() === 0) {
+        await openPhoneMenu();
+        await page.waitForTimeout(200);
+      }
+      const leakCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
+      check(leakCount === 0, `phone locked ${lname} sheet renders ZERO private rows/dates/counts/state`, leakCount);
+    }
+    check(lockedHits.length === 0, 'phone locked sheets make ZERO requests to Diary, channels, or her tasks', lockedHits);
+    page.off('request', onReq);
+    await page.evaluate(() => { location.hash = '#/agents'; });
+    await page.waitForTimeout(250);
+    if (await page.locator('[data-next-menu][data-open="true"]').count() === 0) {
+      await openPhoneMenu();
+      await page.waitForTimeout(250);
+    }
+
+    // Row height >= 48px on phone
+    const smallRows = await lockedPanel.locator('.nx-side-line, .nx-side-foot .nx-line').evaluateAll((els) =>
+      els.filter((e) => e.getClientRects().length > 0 && e.getBoundingClientRect().height < 47.5).map((e) => `${e.dataset.nextLine}:${Math.round(e.getBoundingClientRect().height)}`),
+    );
+    check(smallRows.length === 0, 'phone sheet rows are at least 48 px high', smallRows);
+
+    // Logo closes phone sheet
+    await page.locator('[data-side-logo]').click();
+    await page.waitForTimeout(300);
+    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'tapping logo closes phone sheet');
+
+    // Escape closes phone sheet
+    await openPhoneMenu();
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'Escape closes phone sheet');
+
+    // Unlock and screenshot every place sheet (close sheet first if it was left open on Settings while locked!)
+    if (await page.locator('[data-next-menu][data-open="true"]').count()) {
+      await page.locator('[data-menu-close]').click();
+      await page.waitForTimeout(250);
+    }
     await unlockWithPasskey(ctx, page, base);
     // Also take Settings phone sheet after verifying planet dark/light while already on #/agents/our-tasks.
     for (const [name, hash] of [['novie', '#/agents'], ['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
@@ -400,6 +452,18 @@ async function runPhone(browser) {
       await page.locator('[data-menu-close]').click();
       await page.waitForTimeout(250);
     }
+
+    // Phone Settings Appearance page carries the frosted veil over the living sky.
+    await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+    await page.waitForTimeout(600);
+    const phoneSettingsVeil = await page.evaluate(() => {
+      const m = document.querySelector('[data-shell="phone"] main');
+      if (!m) return null;
+      const cs = getComputedStyle(m);
+      return { bg: cs.backgroundColor, backdrop: cs.backdropFilter || cs.webkitBackdropFilter || 'none' };
+    });
+    check(phoneSettingsVeil && phoneSettingsVeil.backdrop !== 'none', 'phone Settings Appearance page carries frosted veil over sky', phoneSettingsVeil);
+    await page.screenshot({ path: path.join(OUT, 'phone-settings-appearance-dark.png') });
 
     // Landscape 844x390 (on wide landscape breakpoint, either the 236px side bar is shown or the phone sheet opens).
     await page.setViewportSize({ width: 844, height: 390 });
@@ -469,7 +533,7 @@ async function runPlanetMotion(browser) {
     }));
     await page.goto(`${base}/next#/agents/our-tasks`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
-    await unlockWithPasskey(ctx, page, base);
+    await unlockWithPasskey(ctx, page, base, false);
     await page.waitForTimeout(1000);
     await page.locator('[data-menu-button]').click();
     await page.waitForTimeout(450);

@@ -73,7 +73,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
       if (phone) await d.click(d.q('[data-menu-button]'));
       const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line').filter((x) => !/^(channel|talk):/.test(x));
       assert.deepEqual(lines.slice(0, 1), ['our-talk'], 'Novie place starts with Our talk');
-      for (const must of ['our-talk', 'earlier', 'channels', 'made', 'screen', 'activity-log', 'opens', 'search', 'settings', 'account']) assert.ok(lines.includes(must), must);
+      for (const must of ['our-talk', 'earlier', 'channels', 'made', 'screen', 'opens', 'search', 'settings', 'account']) assert.ok(lines.includes(must), must);
       assert.ok(d.q(`${phone ? '[data-next-menu]' : '[data-next-side]'} [data-next-menu-foot] b`), 'her state stands at the foot of the menu');
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
       assert.ok(d.q('[data-next-side], [data-next-menu]'), 'side bar or phone sheet is present');

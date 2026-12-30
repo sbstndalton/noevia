@@ -47,7 +47,7 @@ test('sidePlaceOf maps every route to its exact place', () => {
   assert.equal(model.sidePlaceOf('settings', ['appearance'], null, true), 'settings');
 });
 
-test('diaryDatesOnly strictly keeps valid ISO dates and rejects words/titles/counts', () => {
+test('diaryDatesOnly strictly keeps valid ISO dates and SidePlaces never renders Diary text + planted fault', () => {
   const input = [
     '2026-12-30',
     '2026-12-29',
@@ -60,10 +60,21 @@ test('diaryDatesOnly strictly keeps valid ISO dates and rejects words/titles/cou
     '  2026-12-25  ',
   ];
   assert.deepEqual(model.diaryDatesOnly(input), ['2026-12-30', '2026-12-29', '2026-12-25']);
-  // Planted fault: leaking a word in the Diary list is caught by strict validator
-  const checkClean = (list) => list.every((item) => /^\d{4}-\d{2}-\d{2}$/.test(item));
-  assert.equal(checkClean(model.diaryDatesOnly(input)), true);
-  assert.equal(checkClean(['2026-12-30', 'PRIVATE_SENTINEL_WORD']), false);
+  const src = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const diarySlice = src.slice(src.indexOf('function DiaryRecentDays'), src.indexOf('/** Chat (a model)'));
+  const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  const noDiaryText = (code) => {
+    const clean = stripComments(code);
+    const loop = clean.match(/for\s*\([^)]*newestMonths\)\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    return !/Object\.values\s*\(/.test(clean) &&
+      !/corpus\.todayLog(?!\s*\?\?\s*''\s*\))/.test(clean) &&
+      /if\s*\(!live\)\s*return;[\s\S]*fetchDiaryMonth[\s\S]*if\s*\(!live\)\s*return;/.test(loop);
+  };
+  assert.equal(noDiaryText(diarySlice), true, 'DiaryRecentDays extracts only date keys and checks live inside the loop');
+  // Real planted fault against the actual SidePlaces.tsx source: rendering Object.values(splitDays(...)) must fail.
+  assert.equal(noDiaryText(diarySlice.replace('Object.keys(splitDays(', 'Object.values(splitDays(')), false);
+  // Real planted fault: dropping live check inside loop must fail.
+  assert.equal(noDiaryText(diarySlice.replace('if (!live) return;\n          const corpus = await fetchDiaryMonth', 'const corpus = await fetchDiaryMonth')), false);
 });
 
 test('taskCountsOf returns null whenever state is unknown or locked', () => {
@@ -131,16 +142,23 @@ test('every line of today\'s menu exists in SidePlaces.tsx or NextSideBar.tsx (0
   assert.deepEqual(missingLines(tampered), ['today']);
 });
 
-test('locked guard in SidePlaces.tsx never mounts unlocked hooks when locked + planted fault', () => {
+test('locked guard in SidePlaces.tsx never mounts unlocked hooks or DiaryRecentDays when locked + planted faults', () => {
   const src = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
-  assert.ok(src.includes('{!locked && <UnlockedEarlierTalks'), 'earlier talks gated behind !locked');
-  assert.ok(src.includes('{!locked && <UnlockedChannels'), 'channels gated behind !locked');
-  assert.ok(src.includes('{!locked && <UnlockedHerFoot'), 'her state footer gated behind !locked');
-  assert.ok(src.includes('!locked && userId ? novieTabOf(userId) : null'), 'novieTabOf not started while locked');
-  // Planted fault check: a detector catches removing !locked guard
-  const leakCheck = (code) => /\{!locked && <UnlockedEarlierTalks/.test(code) && /\{!locked && <UnlockedChannels/.test(code);
-  assert.equal(leakCheck(src), true);
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const leakCheck = (code) =>
+    /\{!locked && <UnlockedEarlierTalks/.test(code) &&
+    /\{!locked && <UnlockedChannels/.test(code) &&
+    /\{!locked && <UnlockedHerFoot/.test(code) &&
+    /\{!locked && <DiaryRecentDays/.test(code) &&
+    /!locked && userId \? novieTabOf\(userId\) : null/.test(code);
+  assert.equal(leakCheck(src), true, 'every unlocked/private reader is gated behind !locked');
+  // Real planted faults against SidePlaces.tsx source.
   assert.equal(leakCheck(src.replace('{!locked && <UnlockedEarlierTalks', '{<UnlockedEarlierTalks')), false);
+  assert.equal(leakCheck(src.replace('{!locked && <DiaryRecentDays', '{<DiaryRecentDays')), false);
+  // Single proper Stop control (AgentStopSection), no duplicate data-her-stop button, no misleading #/agents/tasks row.
+  assert.ok(!barSrc.includes('data-her-stop'), 'duplicate data-her-stop button must stay removed');
+  assert.ok(barSrc.includes('<DiarySideBody locked={hers && locked}'), 'DiarySideBody receives locked={hers && locked}');
+  assert.ok(!src.includes('id="activity-log"'), 'untrue #/agents/tasks activity-log row stays out until next/log');
 });
 
 test('all 9 languages define every next.side.* key', () => {

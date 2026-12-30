@@ -3,8 +3,7 @@
 // Body: place-specific list with per-place scroll memory, quiet 180/300 ms movement, and quiet Stop line at the end while running.
 // Foot (always the same): Search everything, Settings, his account (one row of 3 small icon+label items on a phone).
 import { useContext, useLayoutEffect, useRef, useState } from 'react';
-import { OctagonX, Search, Settings, X } from 'lucide-react';
-import { useHer } from '../../data/novie-mood';
+import { Search, Settings, X } from 'lucide-react';
 import { SessionContext } from '../../data/session';
 import { useT } from '../../i18n';
 import { formatCount } from '../../i18n/format';
@@ -71,7 +70,6 @@ export function NextSideBar({
   tasksCount,
 }: Omit<NextSideBarProps, 'query'>) {
   const t = useT();
-  const her = useHer();
   const session = useContext(SessionContext);
   const place = sidePlaceOf(page, sub, app, hers);
   const heading = placeHeading(place, t);
@@ -114,7 +112,7 @@ export function NextSideBar({
 
   const bodyProps: SidePlacesProps = { hers, locked, page, sub, app, places, apps, query, onGo };
   const userName = session?.user.displayName || session?.user.username || '';
-  const searchPlaceholder = t('next.side.searchIn', { place: heading });
+  const searchPlaceholder = place === 'diary' ? t('next.side.findDay') : t('next.side.searchIn', { place: heading });
 
   return (
     <div className="nx-side-shell" data-side-place={place} aria-label={heading}>
@@ -186,28 +184,16 @@ export function NextSideBar({
         onScroll={(e) => setSideScroll(place, e.currentTarget.scrollTop)}
       >
         <div className="nx-side-body" data-next-lines="" data-entering={entering ? 'true' : undefined}>
-          {place === 'diary' && <DiarySideBody page={page} sub={sub} query={query} onGo={onGo} />}
+          {place === 'diary' && <DiarySideBody locked={hers && locked} page={page} sub={sub} query={query} onGo={onGo} />}
           {place === 'chat' && <ChatSideBody {...bodyProps} />}
           {place === 'novie' && <NovieSideBody {...bodyProps} />}
           {place === 'tasks' && <TasksSideBody locked={locked} query={query} onGo={onGo} />}
           {place === 'code' && <CodeSideBody page={page} sub={sub} query={query} onGo={onGo} />}
           {place === 'settings' && <SettingsSideBody query={query} onBack={handleBack} onGo={onGo} />}
 
-          {/* Quiet Stop line at the end of the list, rendered only while something really runs. */}
+          {/* Quiet Stop line at the end of the list, rendered only while something really runs. AgentStopSection stops both her answer and tasks, asks first, and reports failures. */}
           <div className="nx-side-stop-line">
             <AgentStopSection collapsed={false} />
-            {!locked && her.running && her.stop && (
-              <button
-                type="button"
-                className="nav-i"
-                data-next-line="stopall"
-                data-her-stop=""
-                onClick={() => { void her.stop?.(); onGo?.(); }}
-              >
-                <OctagonX className="i" strokeWidth={1.6} aria-hidden="true" />
-                <span>{t('next.side.stopEverything')}</span>
-              </button>
-            )}
           </div>
         </div>
       </div>

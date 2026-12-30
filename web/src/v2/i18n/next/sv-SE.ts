@@ -66,6 +66,7 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.side.searchIn": "Sök i {place}",
   "next.side.searchAll": "Sök överallt",
   "next.side.searchDiary": "Sök i Dagboken",
+  "next.side.findDay": "Hitta en dag",
   "next.side.onThisDay": "På den här dagen",
   "next.side.recentDays": "Senaste dagar",
   "next.side.noDays": "Inga dagar än",

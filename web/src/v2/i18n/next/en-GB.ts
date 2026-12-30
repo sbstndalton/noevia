@@ -65,6 +65,7 @@ export const EN_GB_NEXT = {
   "next.side.searchIn": "Search in {place}",
   "next.side.searchAll": "Search everything",
   "next.side.searchDiary": "Search in the Diary",
+  "next.side.findDay": "Find a day",
   "next.side.onThisDay": "On this day",
   "next.side.recentDays": "Recent days",
   "next.side.noDays": "No days yet",

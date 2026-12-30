@@ -66,6 +66,7 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.side.searchIn": "Søk i {place}",
   "next.side.searchAll": "Søk i alt",
   "next.side.searchDiary": "Søk i dagboken",
+  "next.side.findDay": "Finn en dag",
   "next.side.onThisDay": "På denne dagen",
   "next.side.recentDays": "Siste dager",
   "next.side.noDays": "Ingen dager ennå",
