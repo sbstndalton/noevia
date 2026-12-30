@@ -1,0 +1,39 @@
+/* Her question above the message box, one surface with it (lib/question-room.ts gives it its height). It grows upwards, and the talk gives way. What he reads scrolls by itself; the answers and
+   every line that is said stand below that and can never lie over it, and the row with the answers is the lowest, so that no such line moves it. */
+html[data-front="next"] .nt-docked { --ask-most: 50dvh; --reads-most: none; flex: none; width: auto; max-width: calc(var(--prose-max) - 2 * var(--sp-3)); max-height: var(--ask-most); margin-inline: var(--sp-3); padding-bottom: var(--sp-3); border-end-end-radius: 0 }
+@media (min-width: 768px) { html[data-front="next"] .nt-docked { width: calc(100% - 2 * var(--sp-3)); margin-inline: auto } }
+@media (max-width: 767px) { html[data-front="next"] .nt-docked { margin-inline: var(--sp-2) } }
+@media (max-width: 359px) { html[data-front="next"] .nt-docked { margin-inline: var(--sp-1) } }
+html[data-front="next"] .nt-docked > [data-approval-reads] { flex: 0 1 auto; max-height: var(--reads-most); padding-bottom: 2px; overscroll-behavior: contain }
+/* Nothing in it gives way: the mark of its end would shrink to nothing, and what is nothing is never seen. */
+html[data-front="next"] .nt-docked > [data-approval-reads] > * { flex: none }
+html[data-front="next"] .nt-docked .nt-foot { position: static; flex: none; flex-direction: column; align-items: stretch; margin: 0; padding: 0; border-radius: 0; background: none }
+html[data-front="next"][data-short-viewport] .nt[data-asks] .nt-docked .nt-foot { padding-block: 0 }
+html[data-front="next"] .nt-docked .nt-acts { order: 9 }
+/* A phone on its side is wide: the lines share one, and the text has the height. */
+@media (max-height: 480px) { html[data-front="next"] .nt-docked .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) } html[data-front="next"] .nt-docked .nt-acts { width: 100% } }
+html[data-front="next"] .nt-docked + .nt-box .composer { border-start-start-radius: 0; border-start-end-radius: 0 }
+/* On a low view today's page hides the box while she asks (surfaces/novie-chat.css). Here the question itself says whether it waits. */
+html[data-front="next"] .nt[data-asks] .nt-docked + .nt-box { display: block }
+/* No room for both: the box waits, unless he is writing in it. Then it is one line high; and where not even three lines of the command would fit, only what it is about stands there. */
+html[data-front="next"] .nt[data-asks] .nt-docked:is([data-room="alone"], [data-room="low"]) + .nt-box, html[data-front="next"] .nt-docked:is([data-room="alone"], [data-room="low"]) + .nt-box { display: none }
+html[data-front="next"]:root .nt-docked:is([data-room="typing"], [data-room="compact"]) + .nt-box .composer > textarea { max-height: calc(1lh + 20px) }
+html[data-front="next"] .nt-docked[data-room="compact"] > [data-approval-reads] > :not(:nth-child(2)) { display: none }
+/* Very large letters, or hardly any height: everything scrolls together, and only "Deny" stays in reach from the first moment. A row that stood there whole would leave no room to read a long command to
+   its end, and nothing could ever be allowed. */
+html[data-front="next"] .nt-docked[data-room="low"] { overflow-y: auto; overscroll-behavior: contain }
+html[data-front="next"] .nt-docked[data-room="low"] > * { flex: none }
+html[data-front="next"] .nt-docked[data-room="low"] > [data-approval-reads] { max-height: none; overflow: visible }
+html[data-front="next"] .nt-docked[data-room="low"] :is(.nt-foot, .nt-foot > .nt-acts) { display: contents }
+html[data-front="next"] .nt-docked[data-room="low"] :is(.nt-foot, .nt-acts) > * { flex: none }
+html[data-front="next"] .nt-docked[data-room="low"] [data-allow-around] { align-self: flex-start }
+html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny] { position: sticky; bottom: 0; align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }
+/* While he writes and there is no room to read: what it is about, "Read it" and "Deny", in as little height as they need. */
+html[data-front="next"] .nt-docked[data-room="compact"] { gap: var(--sp-1); padding-block: var(--sp-2) }
+html[data-front="next"] .nt-docked[data-room="compact"] > [data-approval-reads] > :nth-child(2) > :last-child, html[data-front="next"] .nt-docked[data-room="compact"] .nt-left { display: none }
+/* The box has one row of buttons then: what he writes goes to her when she is done, and she waits for his answer anyway. */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box :is([data-novie-tell], [data-novie-stop]) { display: none }
+html[data-front="next"] .nt-docked[data-room="compact"] .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) }
+/* What is new in the talk is said over the talk, as without a question: she asks further down, and nothing of that can lie under it. */
+html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below:has([data-novie-below="new"]) { height: 0 }
+html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below button[data-novie-below="new"] { position: absolute; margin: 0; transform: translateX(-50%) }

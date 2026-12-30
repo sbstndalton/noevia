@@ -30,6 +30,9 @@ import { front } from '../front';
 import { ChatBoxEnd, ChatTools, notNow, type When } from '../next/chat/ChatTools';
 import { ChatWaiting } from '../next/chat/ChatWaiting';
 import { MessageActs } from '../next/chat/MessageActs';
+import { questionAbove } from '../next/chat/place';
+import '../next/chat/box.css';
+import '../next/chat/question.css';
 import { NoviePictures } from './NoviePictures';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
@@ -255,10 +258,13 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const t = useT();
   const scroll = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const asked = useRef<string | null>(null);
   const metFirst = useRef<string | null>(null);
   const followed = useRef(state.sent);
   const top = useRef(0);
   const { lines, live, card, waiting, sent, told, unread } = state;
+  // The new front end shows her question above the message box (next/chat/place.ts). `here`: it stands in the talk, as on today's page.
+  const above = questionAbove(), here = above ? null : card;
   const saw = useCallback((id: string) => tab.saw(id), [tab]);
   const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
@@ -275,7 +281,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
   const sleeps = useStillAhead(live?.asleepUntil ?? null, tab), asleep = live && !live.lost && live.began === false ? sleeps : null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
-  const [below, setBelow] = useState<'new' | null>(null);
+  const [below, setBelow] = useState<'question' | 'new' | null>(null);
   const fresh = useRef(false);
   const words = live?.text;
   const started = useRef(false);
@@ -298,7 +304,11 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     if (atEnd.current) fresh.current = false;
     top.current = el.scrollTop;
     shape.current = shapeOf(el);
-    setBelow(fresh.current ? 'new' : null);
+    const ask = el.querySelector('[data-novie-ask]')?.getBoundingClientRect(), view = el.getBoundingClientRect();
+    const hidden = !!ask && (ask.top > view.bottom - 48 || ask.bottom < view.top + 48);
+    // The line lies over the talk. Where the top of her question shows already, it stands right above that, never on a button of it.
+    way.current?.style.setProperty('--shows', `${ask && ask.top > view.bottom - 48 ? Math.max(0, Math.ceil(view.bottom - ask.top)) : 0}px`);
+    setBelow(hidden ? 'question' : fresh.current ? 'new' : null);
     const up = stillBelow(el) >= 48, before = !!hisBefore(el);
     setWays((was) => (was.up === up && was.before === before ? was : { up, before }));
   }, []);
@@ -324,19 +334,40 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   // down, or have shrunk, with the place cut to the new end: that is not him scrolling away.
   const put = useRef<number | null>(null);
   const toEnd = (el: HTMLElement) => { const was = el.scrollTop; el.scrollTop = el.scrollHeight; if (el.scrollTop !== was || put.current !== null) put.current = el.scrollTop; };
+  // A question is met at its beginning; but where the row of buttons doesn't fit below that (large letters, the keyboard), "Deny" comes first. Also when the row grows by its line
+  // afterwards, as long as he hasn't moved.
+  const metAt = useRef<number | null>(null);
+  const wholeRow = useCallback((el: HTMLElement) => {
+    const row = el.querySelector('[data-novie-ask] .nt-foot'), cut = row ? Math.ceil(row.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom) : 0;
+    if (cut > 0) el.scrollTop += cut;
+    metAt.current = el.scrollTop;
+  }, []);
   const scrolled = (el: HTMLElement) => {
     movedAway();
     // Or the box has changed since the page last looked, and the place was cut in between.
     const own = atEnd.current && ((put.current !== null && Math.abs(el.scrollTop - put.current) < 1) || (shapeOf(el) !== shape.current && !byHand()));
     put.current = null;
-    if (!own) atEnd.current = stillBelow(el) < 48; else if (stillBelow(el) > 0) toEnd(el);
+    if (!own) atEnd.current = stillBelow(el) < 48; else if (!here && stillBelow(el) > 0) toEnd(el);
     lookBelow();
     remember();
   };
-  // Follows her words while he is at the end; never pulls him down when he has scrolled up. Her question stands above the message box, not in here.
+  // Follows her words while he is at the end; never pulls him down when he has scrolled up, and never past a question to its end (it must be read there).
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
+    if (here && covered) return; // it stands on the list; when that is closed, it is met here
+    if (here) { // once for each question: he may be reading its end
+      const ask = asked.current === here.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
+      if (ask) metAt.current = null; // that was another question
+      asked.current = here.request;
+      if (ask && atEnd.current) {
+        el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight);
+        wholeRow(el);
+        atEnd.current = false;
+        remember();
+      }
+      return;
+    }
     const justSent = followed.current !== sent;
     followed.current = sent;
     // What she writes first and is longer than the view is met at its beginning, once: at its end he would not see how it begins. With several, at the first he hasn't seen.
@@ -350,9 +381,11 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       return;
     }
     if (atEnd.current || justSent) { toEnd(el); atEnd.current = true; }
-  }, [newest, last, live, sent, waiting.length, unread, remember]); // the list above the box takes room from the talk
+  }, [newest, last, live, here, sent, waiting.length, unread, remember, covered]); // the list above the box takes room from the talk
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   // Further up, whatever is drawn leaves in its place what he reads.
+  const asks = useRef(false);
+  asks.current = !!here;
   const touched = useRef(-Infinity);
   const touch = (e: { target: EventTarget }) => { byHim(); if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
   const loads = useRef(false);
@@ -372,17 +405,19 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const { top: from, bottom } = el.getBoundingClientRect(), was = edges.current;
     edges.current = { top: from, bottom };
     if (!atEnd.current && was?.bottom === bottom && was.top !== from) el.scrollTop += from - was.top;
-    // The keyboard of a phone, or a box that grows, takes room from the talk: Safari sends no resize of the window for it. Its end stays in view, also when her question comes above the box.
+    // The keyboard of a phone, or a box that grows, takes room from the talk: Safari sends no resize of the window for it. Its end stays in view, her question's too.
+    // More room (the message box goes away for her question) must not take him from the beginning of that to its end.
     const had = room.current, has = el.clientHeight;
     room.current = has;
-    if (atEnd.current && has !== had) toEnd(el);
+    if (atEnd.current && (asks.current ? has < had : has !== had)) toEnd(el);
     // What he opens or folds himself at the end moves nothing.
     else if (atEnd.current && performance.now() - touched.current < 1000) atEnd.current = stillBelow(el) < 48;
-    else if (atEnd.current) toEnd(el);
+    else if (atEnd.current && !asks.current) toEnd(el);
+    else if (asks.current && metAt.current !== null && Math.abs(el.scrollTop - metAt.current) < 1) wholeRow(el);
     else if (!atEnd.current) keep();
     lookBelow();
     remember();
-  }, [keep, remember, lookBelow]);
+  }, [keep, remember, lookBelow, wholeRow]);
   useLayoutEffect(() => { if (!atEnd.current || loads.current) keep(); else remember(); top.current = scroll.current?.scrollTop ?? 0; });
   // And what is ready later: a picture, a font, long Markdown.
   useEffect(() => {
@@ -409,7 +444,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const el = scroll.current;
     if (!el) return;
     byHim();
-    el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
+    el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
   const toHis = () => {
     const el = scroll.current, his = el && hisBefore(el);
@@ -480,6 +516,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           <DoingSaid state={state} tab={tab} />
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
+          {here && !covered && <Ask key={here.request} card={here} state={state} tab={tab} />}
         </div>
       </div>
       <div ref={foot} className="run-foot nt-foot-run"
@@ -487,7 +524,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
         onBlur={(e) => { const was = e.target; window.setTimeout(() => { if (was.isConnected && held.current === was) held.current = null; }, 0); }}>
       <p role="status" className="sr-only" data-novie-waits-said="">{waitingFor > 0 && t.plural('novie.waits.short', waitingFor)}</p>
       <div ref={way} className="nt-below">
-        {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t('novie.new')}</button>}
+        {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
       {!card && (ways.up || ways.before || (state.older && lines.length > 0)) && (
         <div className="nt-jump">
@@ -501,7 +538,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       {!card && <QuoteButton talk={scroll} foot={way} quote={quote} />}
       <NovieThingClosedNotice store={tab.things} />
       {!next && <Queue state={state} tab={tab} id={listId} open={listOpen} />}
-      {!covered && <AskAboveBox state={state} tab={tab} />}
+      {above && !covered && <AskAboveBox state={state} tab={tab} />}
       <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 && !next ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
     </>
@@ -902,7 +939,8 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');
   const speak = mayHear && !answering && (listening || !something);
   // What stands beside his words takes width from them.
-  useTallBox(form, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
+  const none = useRef<HTMLFormElement>(null); // today's box keeps its height
+  useTallBox(next ? form : none, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
     <div className="nt-box" data-novie-hears={at}>
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
@@ -948,7 +986,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
-          className="overflow-y-auto px-0.5"
+          className={next ? 'overflow-y-auto px-0.5' : 'max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5'}
           onChange={(e) => tab.type(e.target.value)}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData?.files ?? []); if (state.takesFiles && pasted.length) { e.preventDefault(); add(pasted); } }}
           onKeyDown={(e) => {

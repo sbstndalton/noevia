@@ -492,7 +492,7 @@ test('the line brings her question into view; when it is gone meanwhile the focu
   const talk = d.q('.nt-scroll'), top = d.w.HTMLElement.prototype; Object.defineProperty(top, 'offsetTop', { configurable: true, get() { return this.hasAttribute('data-novie-ask') ? 900 : 0; } });
   await open(); asks(300000); await d.act(() => tab.open()); talk.scrollTop = 0;
   await d.click(line()); await shut(); await d.waitFor(() => d.w.document.activeElement?.hasAttribute('data-novie-ask'), { what: 'the focus' });
-  assert.equal(talk.scrollTop, 0, 'it stands above the message box: the talk needs no move for it');
+  assert.equal(talk.scrollTop, 876);
   delete top.offsetTop;
   // It goes in the moment of the press.
   await open(); const ask = d.q('[data-novie-ask]'); ask.removeAttribute('data-novie-ask');
