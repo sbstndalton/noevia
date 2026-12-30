@@ -33,6 +33,8 @@ use zeroize::Zeroizing;
 
 const ROUTER_TIMEOUT_MS: u64 = 8000;
 const ROUTER_CAP: usize = 2 * 1024 * 1024;
+/// The engine stayed taken for as long as the transport waits (its 409). A sentence for the person.
+pub const MODEL_BUSY: &str = "The model was not free in time. Start the task again later.";
 const MACHINE_UNREACHABLE: &str = "The Code role\u{2019}s machine is unreachable.";
 
 /// A cancel (Node's `AbortSignal`); clones share it, and a cancel is permanent.
@@ -40,6 +42,28 @@ const MACHINE_UNREACHABLE: &str = "The Code role\u{2019}s machine is unreachable
 pub struct Cancel {
     me: Arc<watch::Sender<bool>>,
     parent: Option<Arc<watch::Sender<bool>>>,
+    waits: Option<Waits>,
+}
+
+/// Told `true` when the call begins to wait for the model's turn and `false` when that ends.
+#[derive(Clone)]
+struct Waits(Arc<dyn Fn(bool) + Send + Sync>);
+
+impl std::fmt::Debug for Waits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Waits")
+    }
+}
+
+/// The call only waits for the model's turn while this lives ([`Cancel::waiting`]).
+pub struct Waiting(Option<Waits>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(w) = &self.0 {
+            (w.0)(false);
+        }
+    }
 }
 
 impl Default for Cancel {
@@ -47,6 +71,7 @@ impl Default for Cancel {
         Cancel {
             me: Arc::new(watch::channel(false).0),
             parent: None,
+            waits: None,
         }
     }
 }
@@ -54,6 +79,19 @@ impl Default for Cancel {
 impl Cancel {
     pub fn new() -> Cancel {
         Cancel::default()
+    }
+    /// The caller wants to know when the call stands in the queue for the model (noevia#4659).
+    #[must_use]
+    pub fn on_waiting(mut self, told: Arc<dyn Fn(bool) + Send + Sync>) -> Cancel {
+        self.waits = Some(Waits(told));
+        self
+    }
+    /// For the transport: the request stands in a queue and nobody works on it, until the answer is dropped.
+    pub fn waiting(&self) -> Waiting {
+        if let Some(w) = &self.waits {
+            (w.0)(true);
+        }
+        Waiting(self.waits.clone())
     }
     pub fn cancel(&self) {
         self.me.send_replace(true);
@@ -82,6 +120,7 @@ impl Cancel {
         Cancel {
             me: Arc::new(watch::channel(false).0),
             parent: Some(self.me.clone()),
+            waits: self.waits.clone(),
         }
     }
 }
@@ -1006,6 +1045,10 @@ impl<D: Deps> Session<D> {
                     return f("machineUnreachable", &text);
                 }
                 self.log(vec![("event", "role.call_failed".into()), ("role", role.into()), ("status", opt_status(status)), ("code", code.into())]);
+                // The transport waited for this machine's engine as long as it may.
+                if status == Some(409) && !on_machine {
+                    return f("busy", MODEL_BUSY);
+                }
                 f("error", "The model could not be reached.")
             }
         }

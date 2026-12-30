@@ -96,6 +96,12 @@ pub fn parse_ticket(answer: &Value) -> Option<TicketState> {
     })
 }
 
+/// Whether the gate's per-ticket answer says that the request waits for its turn (or for its model to be
+/// loaded). Once it is admitted, reading its prompt included, it does not.
+pub fn waits(answer: &Value) -> bool {
+    parse_ticket(answer).is_some_and(|t| matches!(t.state.as_str(), "queued" | "switching"))
+}
+
 /// The stream event for a request the gate tracks: `queued` while it waits, `swapping` while its model
 /// loads, `prefill` once it is admitted and reads the prompt. `None` for any other gate state.
 pub fn queue_event(state: &TicketState, lane: Lane, model: Option<&str>) -> Option<JValue> {
