@@ -161,7 +161,10 @@ test('stopped, and a helper she sent goes on: that is said beside "Stopped", tog
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), at = Date.now(); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null;
     assert.match(d.q('[data-task-stands]').textContent, /Stopped/); assert.equal(line(), 'A helper she sent is still at it.'); assert.ok(!d.q('[data-task-stop]')); assert.ok(!d.q('[data-task-chat-waits]'));
-    m.hers.is(TITLE, 'stopped', { why: 'helpers', allowed: at }); await look(d, tab); assert.match(line(), /^A helper she sent is still at it\. What you allowed at .+ may already have run\.$/); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); await look(d, tab); assert.ok(line()); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.equal(line(), null, 'out of reach nobody knows'); m.line.cut = null;
+    m.hers.is(TITLE, 'stopped', { why: 'helpers', allowed: at }); await look(d, tab); assert.match(line(), /^A helper she sent is still at it\. What you allowed at .+ may already have run\.$/); const away = async () => { m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); };
+    // What he had allowed is a fact and stays true out of reach. Of the helper nobody knows then.
+    await away(); assert.match(line(), /^What you allowed at .+ may already have run\.$/); m.line.cut = null; m.hers.is(TITLE, 'stopped', { why: 'helpers', allowed: null }); await look(d, tab); assert.equal(line(), 'A helper she sent is still at it.');
+    await away(); assert.equal(line(), null, 'out of reach nobody knows'); m.line.cut = null;
     m.hers.is(TITLE, 'stopped'); await look(d, tab); assert.equal(line(), null); tab.close();
   });
 });
