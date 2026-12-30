@@ -93,9 +93,14 @@ export class NovieMadeStore {
     this.set({ ...this.state, cards: how ? { ...cards, [it.made]: how } : cards });
   }
 
-  /** He pressed it: large, over the talk. */
+  /** He pressed it: large, over the talk. Types that can't be previewed open the window without fetching so Save fetches only on demand. */
   async look(it: Made): Promise<void> {
     this.looking?.abort();
+    if (LOOKS[it.type] === null) {
+      this.looking = null;
+      this.set({ ...this.state, open: { it, how: 'here', got: null } });
+      return;
+    }
     const mine = this.looking = new AbortController();
     this.card(it, null);
     this.set({ ...this.state, open: { it, how: 'fetching', got: null } });

@@ -93,7 +93,32 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
       {seen.how === 'none' && <div><p className="nx-prose m-0">{t('nextMenu.made.inTalks')}</p><div className="nx-actions"><a href="#/agents" className="nx-btn" data-next-made-open-chat="">{t('rail.hers.talk')}</a></div></div>}
       {!!page?.list.length && (
         <ul ref={list} tabIndex={-1} className="nxm-grid nxm-made" data-sky-glass="" aria-label={t('novie.made.list')}>
-          {page.list.map((it) => <NovieMadeTile key={it.made} it={it} gone={it.gone} store={store} />)}
+          {page.list.map((it) => (
+            <NovieMadeTile
+              key={it.made}
+              it={it}
+              gone={it.gone}
+              store={store}
+              goneFooter={(
+                <p className="nt-made-says nxm-where">
+                  <time dateTime={it.at}>{formatDateTime(new Date(it.at))}</time>
+                  {hasTasks && it.task && (
+                    <a
+                      href={`#/agents/${TASKS_SUB}/${it.task}`}
+                      data-next-made-task=""
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        goPath('agents', TASKS_SUB, it.task!);
+                      }}
+                    >
+                      {t('nextMenu.made.inTask')}
+                    </a>
+                  )}
+                </p>
+              )}
+            />
+          ))}
         </ul>
       )}
       {page?.older && <div className="nx-actions"><button type="button" className="nx-btn" data-next-made-more="" aria-disabled={seen.how === 'here' && seen.more === 'loading' || undefined} onClick={() => { if (seen.how === 'here' && seen.more !== 'loading') void further(page); }}>{t('nextMenu.made.more')}</button></div>}

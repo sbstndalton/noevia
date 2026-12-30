@@ -121,6 +121,9 @@ html[data-front="next"] .nxm-art-unknown {
   place-items: center;
   color: var(--text-muted);
 }
+html[data-front="next"] .nxm-where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sp-2); margin-top: 2px; }
+html[data-front="next"] .nxm-where > a { display: inline-flex; align-items: center; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+@media (pointer: coarse) { html[data-front="next"] .nxm-where > a { min-height: 44px; } }
 
 /* Projects, Spaces and Assistants inside the next sky ground: same starting height, title, glass cards, tabs and one main New button. */
 html[data-front="next"] .nxm-ground[data-sky-on] [data-column="page"] { padding-top: 0; }

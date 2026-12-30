@@ -217,6 +217,37 @@ test('all she made: tiles with drawn sheets, newest first, a page at a time; dat
   });
 });
 
+test('all she made: a file that turns out gone stays gone after closing, keeps date and task link, and a PDF waits for Save', async () => {
+  await withDom(server, {}, async (d) => {
+    const p = await hers(d, [page([file(1, { name: 'late.md', task: 't_5' }), file(2, { gone: true, task: 't_7', type: 'application/octet-stream', size: 0 }), file(3, { name: 'doc.pdf', type: 'application/pdf', size: 4 })]), jsonRes({ code: 'not_found' }, 409), new Response('%PDF', { status: 200, headers: { 'content-type': 'application/pdf' } })]);
+    // Already-gone file from a task keeps its date and task link outside the button.
+    const goneTile = d.qa('.nxm-made > li')[1];
+    assert.ok(goneTile.querySelector('time'), 'gone tile keeps date');
+    assert.equal(goneTile.querySelector('[data-next-made-task]').getAttribute('href'), '#/agents/our-tasks/t_7');
+    assert.equal(goneTile.querySelector('.nxm-tile').contains(goneTile.querySelector('[data-next-made-task]')), false);
+    assert.match(goneTile.querySelector('.nxm-tile').getAttribute('aria-label'), /This file is gone\./);
+    // File that turns out gone on press keeps gone state, aria-disabled, aria-label, date and task link after closing.
+    await d.click(d.qa('.nxm-made > li .nxm-tile')[0]); await d.settle(30);
+    assert.ok(d.q('[data-novie-made-open="gone"]'));
+    await d.act(async () => { p.made.shut(); }); await d.settle(20);
+    const turnedGone = d.qa('.nxm-made > li')[0], turnedBtn = turnedGone.querySelector('.nxm-tile');
+    assert.match(turnedBtn.textContent, /This file is gone\./);
+    assert.equal(turnedBtn.getAttribute('aria-disabled'), 'true');
+    assert.match(turnedBtn.getAttribute('aria-label'), /This file is gone\./);
+    assert.ok(turnedGone.querySelector('time'));
+    assert.equal(turnedGone.querySelector('[data-next-made-task]').getAttribute('href'), '#/agents/our-tasks/t_5');
+    // PDF opens without fetching; bytes are fetched only when Save is pressed.
+    const beforePdf = p.asked.length;
+    await d.click(d.qa('.nxm-made > li .nxm-tile')[2]); await d.settle(30);
+    const dialog = d.q('[data-novie-made-open="here"]');
+    assert.ok(dialog && /can’t be shown here/.test(dialog.textContent));
+    assert.equal(p.asked.length, beforePdf, 'PDF is not fetched before Save');
+    await p.press('[data-novie-made-open] [data-novie-made-save]');
+    assert.equal(p.asked.length, beforePdf + 1, 'Save fetches the PDF once');
+    assert.deepEqual(p.saved, [['doc.pdf', '%PDF']]);
+  });
+});
+
 test('all she made says only what is so: nothing yet, not all of it, not known, an older door, a place in the list that is gone', async () => {
   const says = async (answers, look) => withDom(server, {}, async (d) => look(d, await hers(d, answers)));
   await says([page([])], (d) => { assert.match(d.q('[data-next-made-nothing]').textContent, /hasn’t given you a file yet/); assert.ok(!d.q('[data-next-made-older]')); });

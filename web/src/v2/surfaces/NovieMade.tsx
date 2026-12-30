@@ -60,23 +60,24 @@ function Card({ it, how, store, nameless = false, children }: { it: Made; how: M
 }
 
 /** The same card as a tile in "What she made" (next/menu/made): concept's drawn sheet, name and kind only. Never fetches bytes before he presses. */
-export function NovieMadeTile({ it, gone, store }: { it: Made; gone: boolean; store: NovieMadeStore }) {
+export function NovieMadeTile({ it, gone, store, goneFooter }: { it: Made; gone: boolean; store: NovieMadeStore; /** Shown under the tile when it is gone (date and task link), outside the button. */ goneFooter?: ReactNode }) {
   const { cards } = useMade(store);
-  const t = useT(), name = showDirectionControls(it.name), how = gone ? 'gone' : cards[it.made], kind = t(KIND[it.type].word);
+  const t = useT(), name = showDirectionControls(it.name), how = gone ? 'gone' : cards[it.made], isGone = how === 'gone', kind = t(KIND[it.type].word);
   return (
     <li data-novie-made-file={it.type} data-how={how}>
       <button
         type="button"
         className="nt-made-look nxm-tile"
-        aria-disabled={gone || undefined}
-        aria-label={gone ? name : `${t('novie.made.open', { name })}, ${kind}`}
-        onClick={() => { if (!gone) void store.look(it); }}
+        aria-disabled={isGone || undefined}
+        aria-label={isGone ? `${name}, ${t('novie.made.gone')}` : `${t('novie.made.open', { name })}, ${kind}`}
+        onClick={() => { if (!isGone) void store.look(it); }}
       >
-        <MadeArt type={it.type} gone={gone} />
+        <MadeArt type={it.type} gone={isGone} />
         <b><bdi>{short(name)}</bdi></b>
-        <small>{gone ? t('novie.made.gone') : kind}</small>
+        <small>{isGone ? t('novie.made.gone') : kind}</small>
         {(how === 'fetching' || how === 'lost') && <small role="status">{t(how === 'fetching' ? 'novie.made.fetching' : 'novie.made.lost')}</small>}
       </button>
+      {isGone && goneFooter}
     </li>
   );
 }
@@ -109,19 +110,22 @@ function MadeArt({ type, gone }: { type: MadeType; gone: boolean }) {
 
 /** The one that is open. It stands beside the talk, not in it: a line that is drawn anew must not shut what he reads. */
 export function NovieMadeOpen({ store, extra }: { store: NovieMadeStore; extra?: (it: Made) => { about?: ReactNode; acts?: ReactNode } | undefined }) {
-  const t = useT(), about = useAbout(), { open } = useMade(store);
+  const t = useT(), about = useAbout(), { open, cards } = useMade(store);
   // He leaves her page: it doesn't stand there again when he comes back, and its bytes go.
   useEffect(() => () => store.shut(), [store]);
   const more = open ? extra?.(open.it) : undefined;
+  const noPreview = open ? LOOKS[open.it.type] === null && !open.got : false;
+  const openHow = open && noPreview && cards[open.it.made] === 'gone' ? 'gone' : open?.how;
   return (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) store.shut(); }}>
       {open && (
-        <NovieView data-novie-made-open={open.how} className="sm:max-w-5xl" title={<bdi className="nt-made-title">{showDirectionControls(open.it.name)}</bdi>} about={<>{t('novie.preview.title')} · {about(open.it)}{more?.about ? <> · {more.about}</> : null}</>} close={() => store.shut()}>
+        <NovieView data-novie-made-open={openHow} className="sm:max-w-5xl" title={<bdi className="nt-made-title">{showDirectionControls(open.it.name)}</bdi>} about={<>{t('novie.preview.title')} · {about(open.it)}{more?.about ? <> · {more.about}</> : null}</>} close={() => store.shut()}>
           {open.got ? <Shown key={open.it.made} it={open.it} got={open.got} store={store} acts={more?.acts} /> : (
             <>
-              <p role={open.how === 'fetching' ? 'status' : 'alert'} className="text-sm text-fg-muted">{t(open.how === 'gone' ? 'novie.made.gone' : open.how === 'lost' ? 'novie.made.lost' : 'novie.made.fetching')}</p>
+              <p role={openHow === 'fetching' ? 'status' : 'alert'} className="text-sm text-fg-muted">{t(openHow === 'gone' ? 'novie.made.gone' : openHow === 'lost' ? 'novie.made.lost' : noPreview ? 'novie.made.cannot' : 'novie.made.fetching')}</p>
               <div className="nt-acts">
-                {open.how === 'lost' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button>}
+                {noPreview && openHow !== 'gone' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-save="" onClick={() => void store.save(open.it)}><Download aria-hidden /> {t('novie.picture.save')}</Button>}
+                {openHow === 'lost' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button>}
                 {more?.acts}
               </div>
             </>
