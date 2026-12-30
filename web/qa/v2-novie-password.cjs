@@ -192,7 +192,7 @@ const CASES = [
     await page.addInitScript(() => {
       const real = window.fetch; window.qaPause = {};
       window.fetch = async (...a) => { const r = await real(...a); if (String(a[0]).endsWith('/api/novie-tab/password') && r.status === 403) window.qaPause = { from: Date.now() }; return r; };
-      new MutationObserver(() => { const b = document.querySelector('[data-novie-password-open]'), q = window.qaPause; if (!b || !q.from) return; if (b.disabled) q.shut = true; else if (q.shut && !q.to) q.to = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled'] });
+      new MutationObserver(() => { const b = document.querySelector('[data-novie-password-open]'), q = window.qaPause; if (b && !b.disabled && q.from && !q.to) q.to = Date.now(); }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled'] });
     });
     await open(page, base); await word(page).waitFor({ timeout: 10000 });
     for (let i = 0; i < 3; i += 1) { await enter(page, `wrong number ${i}`); await page.waitForFunction((n) => document.querySelector('[data-novie-password-why="wrong"]') && (n < 2 || document.querySelector('[data-novie-pause]')), i, { timeout: 8000 }); }
