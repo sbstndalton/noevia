@@ -54,10 +54,12 @@ async function open(browser, base, size, { focus = true, one = true } = {}) {
 const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const box = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(innerWidth - r.right) }; };
-  const parts = [...document.querySelectorAll('[data-one-bar] button, [data-one-settings], [data-one-back], [data-one-place], main [data-menu-button]')].filter(seen);
+  // While the phone's menu is out, the page beside it is only a picture.
+  const parts = [...document.querySelectorAll('[data-one-bar] button, [data-one-settings], [data-one-back], [data-one-place], main [data-menu-button]')].filter((e) => seen(e) && !e.closest('[inert]'));
   const words = [...document.querySelectorAll('.one-word, .one-row > span:not(.sr-only)')].filter(seen);
-  const bar = document.querySelector('[data-one-bar]'), end = [...document.querySelectorAll('main :is([data-one-settings], [data-one-back])')].filter(seen);
-  const rect = (e) => e.getBoundingClientRect(), hit = (a, b) => { const x = rect(a), y = rect(b); return Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1; };
+  const bar = document.querySelector('[data-one-bar]'), end = [...document.querySelectorAll('main :is([data-one-settings], [data-one-back])')].filter((e) => seen(e) && !e.closest('[inert]'));
+  // A heading is as wide as the page: what counts is where its words stand.
+  const rect = (e) => { if (e.tagName !== 'H1') return e.getBoundingClientRect(); const w = document.createRange(); w.selectNodeContents(e); return w.getBoundingClientRect(); }, hit = (a, b) => { const x = rect(a), y = rect(b); return Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1; };
   // Anything to press or to read as a heading that lies under the header's end.
   const under = end.flatMap((e) => [...document.querySelectorAll('main :is(button, a, h1, input, textarea)')].filter((x) => seen(x) && x !== e && !e.contains(x) && !x.contains(e) && hit(e, x)).map((x) => (x.getAttribute('aria-label') || x.textContent || x.tagName).trim().slice(0, 40)));
   return {
@@ -100,7 +102,7 @@ async function walk(browser, size) {
     await one.page.goto(`${base}/`);
     await one.page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     let l = await fits(one.page, 'locked');
-    check(await one.page.locator('.one-badge, [data-one-side] .badge').count() === 0, `${at}: locked: no number`);
+    check(await one.page.locator('[data-phone-tab="agent"] .one-badge, [data-phone-tab="tasks"] .one-badge, [data-one-place="agent"] .badge, [data-one-place="tasks"] .badge').count() === 0, `${at}: locked: no number of hers`);
     await shot(one.page, '1-locked');
     if (size.phone) {
       await one.page.locator('main [data-menu-button]').tap(); await one.page.locator('[role="dialog"][data-phone-menu]').waitFor({ timeout: 5000 });
@@ -129,7 +131,7 @@ async function walk(browser, size) {
       check(l.bar.text.join() === (de ? 'Novie,Bildschirm,Code' : 'Novie,Screen,Code'), `${at}: its words`, l.bar.text);
       const free = await page.evaluate(() => { const box = document.querySelector('[data-novie-box]')?.getBoundingClientRect(), bar = document.querySelector('[data-one-bar]').getBoundingClientRect(); return box && Math.round(bar.top - box.bottom); });
       check(free !== undefined && free >= 0, `${at}: her box stands above the bar`, free);
-      const off = await page.evaluate(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.nt-bar b')); const b = r.getBoundingClientRect(); return b.x + b.width / 2 - innerWidth / 2; });
+      const off = await page.evaluate(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.nt-bar b')); const b = r.getBoundingClientRect(); const page = document.querySelector('.top[data-mobile]').getBoundingClientRect(); return b.x + b.width / 2 - page.x - page.width / 2; });
       check(Math.abs(off) <= 1, `${at}: her name is in the middle`, off);
     }
     await shot(page, '4-talk');
@@ -164,7 +166,8 @@ async function walk(browser, size) {
     l = await fits(page, 'Code'); await shot(page, '10-code');
     check(l.bar === null, `${at}: Code: no bar`);
     if (size.phone) check(await page.locator('main [data-one-back]').count() === 1, `${at}: Code: one way back`);
-    await page.evaluate(() => { location.hash = '#/code/garden/g1'; }); await page.locator('[data-question]').first().waitFor({ timeout: 10000 });
+    const row = page.locator(size.phone ? 'main [data-task-id]' : '[data-one-side] [data-task-id]').first(); if (size.phone) await row.tap(); else await row.click();
+    await page.waitForFunction(() => /^#\/code\/[^/]+\/[^/]+/.test(location.hash), null, { timeout: 8000 }); await page.waitForTimeout(700);
     l = await fits(page, 'a task in Code'); await shot(page, '11-code-task');
     check(l.bar === null, `${at}: a task in Code: no bar`);
     const back = size.phone ? page.locator('main [data-one-back]') : page.locator('.one-first [data-one-place="agent"]');

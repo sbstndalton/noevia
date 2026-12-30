@@ -3338,7 +3338,7 @@ test('the names: Novie only when the server says so for this account, never from
       d.w.localStorage.setItem('noevia:feature-flags', JSON.stringify({ novieTab: true }));
       (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
       const { SlimMenu } = await d.ssr('/src/v2/shell/SlimMenu.tsx');
-      await d.mount(d.React.createElement(SlimMenu, { modes: ['agent', 'classic'], pending: false, current: 'agent', onPage: true, needsYou: 0, onPick() {} }));
+      await d.mount(d.React.createElement(SlimMenu, { places: ['agent', 'classic'].map((id) => ({ id, lit: id === 'agent' })), current: 'agent', onPage: true, needsYou: 0, onPick() {} }));
       assert.match(d.q('.slim-item').textContent, /^Agents/, 'not before the server has said so');
       say();
       await d.settle();

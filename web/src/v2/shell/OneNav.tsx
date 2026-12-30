@@ -106,7 +106,8 @@ export function OneSide({ nav, surface, codeWaits, rail, agentNav, place, onPick
   const inCode = list === 'code';
   const lists: ReactNode = mode && (
     <>
-      <div className="side-top"><RailPrimary mode={mode} collapsed={false} /></div>
+      {/* Her talk is the first row above already. */}
+      {list !== 'hers' && <div className="side-top"><RailPrimary mode={mode} collapsed={false} /></div>}
       <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} sheet={mode === 'agents'} />
     </>
   );
