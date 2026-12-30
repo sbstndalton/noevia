@@ -25,7 +25,9 @@ pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
-use axum::http::{header, request::Parts, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use axum::http::{
+    header, request::Parts, HeaderMap, HeaderValue, Method, Request, Response, StatusCode,
+};
 use bytes::Bytes;
 use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Picture, Purpose, Refusal};
 use http_body_util::BodyExt;

@@ -362,18 +362,22 @@ test('opened with the password he sets nothing, allows nothing, adds nothing, an
 }));
 
 /** Her question on his page, from a door that takes the password for it. */
-async function question(d, more = {}, opts) {
+async function question(d, more = {}, read = true) {
+  const ends = [];
+  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn) { this.fn = fn; } observe(el) { if (el.hasAttribute('data-novie-end')) ends.push(this); this.fn([{ target: el, isIntersecting: read || el.hasAttribute('data-request-start') }]); } unobserve() {} disconnect() {} };
   const m = madeUp({ set: true, does: ['sessions'], runs: ['r_1'], approval: { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon(300000) }, ...more });
   m.answers['/approval answer'] = (b) => { m.she.approval = null; m.she.runs = []; return { choice: b.choice }; };
-  const tab = await page(d, m, opts);
+  const tab = await page(d, m);
   await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
   await d.settle(20);
-  return { m, tab, opener: () => d.q('[data-novie-ask] [data-novie-fresh-open="password"]'), why: () => d.q('[data-novie-fresh-why]')?.dataset.novieFreshWhy ?? null };
+  return { m, tab, toItsEnd: () => d.act(async () => { ends.at(-1).fn([{ isIntersecting: true }]); }), opener: () => d.q('[data-novie-ask] [data-novie-fresh-open="password"]'), why: () => d.q('[data-novie-fresh-why]')?.dataset.novieFreshWhy ?? null };
 }
 
 test('her question on a page the password has opened: typed again it allows this one, with his yes in the same request', () => withDom(server, {}, async (d) => {
-  const { m, tab, opener, why } = await question(d, { how: 'password' });
+  const { m, tab, opener, why, toItsEnd } = await question(d, { how: 'password' }, false);
   assert.deepEqual([!!d.q('[data-novie-allow]'), !!d.q('[data-novie-deny]'), !!d.q('[data-novie-ask-less]'), opener()?.textContent], [false, true, false, 'Allow once']);
+  assert.equal(opener().disabled, true, 'not before he has read it to its end');
+  await toItsEnd(); await d.waitFor(() => !opener().disabled, { what: 'the button' });
   await d.click(opener());
   assert.ok(d.w.document.activeElement === box(d, 'fresh'));
   assert.equal(m.steps('/approval').length, 0, 'the press alone allows nothing');

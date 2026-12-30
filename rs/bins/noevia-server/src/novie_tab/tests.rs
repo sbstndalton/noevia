@@ -615,6 +615,8 @@ fn a_page_can_say_nothing_else() {
     fn refused<T: serde::de::DeserializeOwned>(v: &Value) -> bool {
         serde_json::from_value::<T>(v.clone()).is_err()
     }
+    // It keeps to the request's own bytes, so it is read from those.
+    let no_answer = |v: &Value| serde_json::from_str::<Approval>(&v.to_string()).is_err();
     let message = json!({"message_id": "x", "text": "hello"});
     assert!(!refused::<Send>(&message));
     let touch = json!({"id": "a", "rawId": "a", "type": "public-key", "response":
@@ -623,7 +625,7 @@ fn a_page_can_say_nothing_else() {
     assert!(!refused::<Unlock>(&answer) && !refused::<Unlock>(&json!({"step": "begin"})));
     let deny =
         json!({"step": "answer", "run": "r", "request": "a", "generation": 7, "choice": "deny"});
-    assert!(!refused::<Approval>(&deny));
+    assert!(!no_answer(&deny));
     for (name, value) in [
         ("model", json!("other")),
         ("provider", json!("other")),
@@ -642,7 +644,7 @@ fn a_page_can_say_nothing_else() {
         };
         assert!(refused::<Send>(&with(&message)), "send {name}");
         assert!(refused::<Stop>(&with(&json!({"run": "r"}))), "stop {name}");
-        assert!(refused::<Approval>(&with(&deny)), "approval {name}");
+        assert!(no_answer(&with(&deny)), "approval {name}");
         for step in [
             json!({"step": "begin"}),
             json!({"step": "lock"}),
@@ -660,7 +662,7 @@ fn a_page_can_say_nothing_else() {
     for choice in ["always", "session", "ONCE", ""] {
         let mut v = deny.clone();
         v["choice"] = json!(choice);
-        assert!(refused::<Approval>(&v), "{choice}");
+        assert!(no_answer(&v), "{choice}");
     }
     for run in ["", "a/b", "r 1", &"r".repeat(65)] {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");

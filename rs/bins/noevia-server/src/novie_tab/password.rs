@@ -127,10 +127,7 @@ struct Said<'a> {
 }
 
 /// The body, in one place from the start, wiped afterwards. Where a piece is nobody else's, it is wiped too.
-pub(super) async fn bytes_of(
-    mut body: Body,
-    most: usize,
-) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+pub(super) async fn bytes_of(mut body: Body, most: usize) -> Result<Zeroizing<Vec<u8>>, Refusal> {
     let mut all = Zeroizing::new(Vec::with_capacity(most));
     while let Some(frame) = body.frame().await {
         let Ok(data) = frame.map_err(|_| bad_request())?.into_data() else {
