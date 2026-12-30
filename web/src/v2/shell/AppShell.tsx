@@ -315,12 +315,14 @@ function Shell() {
     if (!activeApp) lastNoevia.current = window.location.hash.startsWith('#/') ? window.location.hash : '#/chat';
     window.location.hash = workspaceHash(id);
   }, [activeApp]);
+  // An old link to her page while there is none: its own place says so, with the way back to the talk.
+  const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp]) return;
+    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, t]);
+  }, [activeApp, healthSettled, health, noPage, t]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -540,7 +542,7 @@ function Shell() {
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
               : activeApp
-              ? (healthSettled && health[activeApp] ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

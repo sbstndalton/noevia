@@ -98,7 +98,8 @@ async function walk(browser, size, scheme) {
     if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(400);
-    check(await page.locator('.nt-middle button').count() === 1 && await page.locator('.nt-stop button').count() === 1, `${at}: locked: one button, and below it what stops the old tasks`);
+    await page.locator('[data-novie-password]').waitFor({ timeout: 15000 }).catch(() => {}); // it comes once her door has said that it knows passwords; the check below says if it doesn't
+    check(JSON.stringify(await page.locator('.nt-middle button').evaluateAll((all) => all.map((b) => (b.hasAttribute('data-novie-unlock') ? 'passkey' : b.hasAttribute('data-novie-password') ? 'password' : b.textContent)))) === '["passkey","password"]' && await page.locator('.nt-stop button').count() === 1, `${at}: locked: the passkey first, then the password, and below them what stops the old tasks`);
     check(await page.locator('[data-novie-first]').isVisible(), `${at}: the sentence about the finger, before the first use`);
     if (!size.touch) check(/Novie/.test(await page.locator(size.phone ? '[data-phone-tab="agent"]' : '.slim-item').first().innerText()), `${at}: the tab is called Novie`);
     check(await page.locator('.second-menu, main [data-menu-button]').count() === 0, `${at}: locked: no menu`);
@@ -140,7 +141,7 @@ async function walk(browser, size, scheme) {
     await answered(1);
     check(/All good here\./.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: small talk gets an answer`);
     await say('#tool What is my lemon tree called?');
-    await page.getByText('Using: memory').waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-now]', { hasText: 'Looking into her memory' }).waitFor({ timeout: 8000 });
     await shot('3-uses');
     await answered(2);
     await say('#foreign show me');
@@ -195,7 +196,7 @@ async function walk(browser, size, scheme) {
     const words = await page.evaluate(() => [localStorage, sessionStorage].map((s) => JSON.stringify(s)).join('') + document.title + location.href + document.cookie);
     check(!words.includes(WORD) && !words.includes('lemon') && !words.includes('noevia_novie_pass'), `${at}: nothing of it in the browser's stores`);
     await page.reload();
-    await page.getByText('Still answering.').waitFor({ timeout: 15000 });
+    await page.locator('[data-novie-now]', { hasText: /^Answering · \d+:\d\d · thinking$/ }).waitFor({ timeout: 15000 }); // what her door says
     check(await page.locator('[data-novie-him]').count() === 6, `${at}: a reload finds the chat and the running answer again`, await page.locator('[data-novie-him]').count());
     await page.locator('[data-novie-stop]').click();
     await answered(6);
@@ -238,7 +239,7 @@ async function walk(browser, size, scheme) {
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 15000 });
-    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
+    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.locator('[data-novie-now]', { hasText: /nswering|hinking/ }).count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
     await door(base, { novie: 'awake' });
