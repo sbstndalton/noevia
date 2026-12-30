@@ -28,7 +28,6 @@ export const DE_DE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.retry": "Nochmal versuchen",
   "nextMenu.search.failedChats": "Chats konnten gerade nicht durchsucht werden.",
   "nextMenu.search.failedFiles": "Projektdateien konnten gerade nicht durchsucht werden.",
-  "nextMenu.search.failedWorkspace": "Deine Chats und Projekte konnten gerade nicht geladen werden.",
   "nextMenu.search.groupTasks": "Aufgaben",
   "nextMenu.search.groupChats": "Chats mit einem Modell",
   "nextMenu.search.groupProjects": "Projekte",
@@ -81,4 +80,10 @@ export const DE_DE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Lässt sich gerade nicht sagen, welche gerade arbeiten.",
   "nextMenu.screen.oldBrowser": "Der Browser der alten Agenten",
   "nextMenu.place.thingsHeading": "Dinge, die sie zeigt",
+  "nextMenu.opens.about": "Passkeys, Geräte und das Passwort.",
+  "nextMenu.opens.passkeys": "Passkeys",
+  "nextMenu.opens.add": "Um ein weiteres Gerät hereinzulassen, öffne dort Noevia und versuche, sie zu entsperren. Dann bietet es „{add}“ an und zeigt eine Nummer, die du hier eintippst.",
+  "nextMenu.opens.unknown": "Was sie öffnet, lässt sich gerade nicht sagen.",
+  "nextMenu.opens.locked": "Novie ist gesperrt",
+  "nextMenu.opens.locked.about": "Dein Passkey öffnet euer Gespräch, ihre Aufgaben und ihren Bildschirm.",
 };

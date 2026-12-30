@@ -28,7 +28,6 @@ export const ES_ES_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.retry": "Intentar de nuevo",
   "nextMenu.search.failedChats": "No se pudieron buscar los chats ahora mismo.",
   "nextMenu.search.failedFiles": "No se pudieron buscar los archivos de proyecto ahora mismo.",
-  "nextMenu.search.failedWorkspace": "No se pudieron cargar tus chats y proyectos ahora mismo.",
   "nextMenu.search.groupTasks": "Tareas",
   "nextMenu.search.groupChats": "Chats con un modelo",
   "nextMenu.search.groupProjects": "Proyectos",
@@ -81,4 +80,10 @@ export const ES_ES_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "No se puede saber ahora mismo cuáles están trabajando.",
   "nextMenu.screen.oldBrowser": "El navegador de los agentes antiguos",
   "nextMenu.place.thingsHeading": "Cosas que muestra",
+  "nextMenu.opens.about": "Llaves de acceso, dispositivos y la contraseña.",
+  "nextMenu.opens.passkeys": "Llaves de acceso",
+  "nextMenu.opens.add": "Para dejar entrar otro dispositivo, abre Noevia en él e intenta desbloquearla allí. Entonces ofrece “{add}” y muestra un número, que escribes aquí.",
+  "nextMenu.opens.unknown": "Ahora no se puede saber qué la abre.",
+  "nextMenu.opens.locked": "Novie está bloqueada",
+  "nextMenu.opens.locked.about": "Tu llave de acceso abre vuestra charla, sus tareas y su pantalla.",
 };

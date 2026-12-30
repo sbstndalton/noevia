@@ -3,12 +3,22 @@
 [data-nav="next"] .nx-logo { flex: none; width: 2.125rem; height: 2.125rem }
 .nx-mark-button { display: grid; flex: none; place-items: center; min-width: var(--tap); min-height: var(--tap); border-radius: var(--radius-full) }
 .nx-name { flex: 1 1 auto; min-width: 0; padding-inline: var(--sp-2) }
-.nx-name-page { overflow: hidden; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap }
+.nx-name-page { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+/* One rule for every page: the name right after the logo or the way back, and under it what she is doing. Today's talk brings both together, for the middle: here only its name counts. */
+.nx-name .nt-bar { display: contents }
+.nx-name .nt-bar b { font: inherit }
+.nx-name .nt-bar small { display: none }
 .nx-name p { margin: 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap }
-[data-nav="next"] .top { border-color: transparent }
-/* No ground of its own: what moves behind the page is seen through it. */
-[data-nav="next"] :is(.shell-row > main, .top) { background: transparent }
+/* No ground of its own: what moves behind the page is seen through it. So no page runs on beneath the header here, and it is no glass bar as today's: this comes after every rule of
+   the glass, also the solid ones (tokens.css). */
+[data-nav="next"] .shell-row > main { background: transparent }
+[data-nav="next"] .shell-row::before { content: none }
+:root:root:root:root:root:root:root [data-nav="next"] .top { border-color: transparent; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none }
+[data-nav="next"] .top::after { content: none }
+:root [data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
 
+/* A number, not a stressed word. */
+.nx-bar-badge { font-style: normal }
 .nx-bar .i { width: 1.375rem; height: 1.375rem }
 .nx-bar[data-next-bar] { flex: none }
 /* As many places as this account has. */
@@ -27,9 +37,9 @@
 [data-menu-out] > .nx-menu > * { transition: none }
 
 /* The side of a wide screen: the bar and the menu in one. */
-.nx-bar.nx-side { display: flex; flex: none; flex-direction: column; gap: 1px; width: 15rem; max-width: none; margin: var(--sp-2) 0 var(--sp-2) var(--sp-2); padding: var(--sp-3) var(--sp-2); overflow: hidden auto; border-radius: var(--nx-radius-top); scrollbar-width: none }
-.nx-side > .nx-bar-item { grid-template-columns: 1.375rem 1fr auto; flex: none; gap: var(--sp-3); place-content: center stretch; justify-items: start; align-items: center; min-height: 2.5rem; padding: 0 var(--sp-3); border-radius: var(--nx-radius-chip); font-size: 0.9375rem }
-.nx-side > .nx-bar-item > .nx-bar-badge { position: static; grid-column: 3 }
-.nx-side .nx-nav-item { min-height: 2.25rem; font-size: 0.9375rem }
-@media (pointer: coarse) { .nx-side :is(.nx-nav-item, .nx-bar-item) { min-height: var(--tap) } }
+[data-nav="next"] .nx-bar.nx-side { display: flex; flex: none; flex-direction: column; gap: 1px; width: 15rem; max-width: none; margin: var(--sp-2) 0 var(--sp-2) var(--sp-2); padding: var(--sp-3) var(--sp-2); overflow: hidden auto; border-radius: var(--nx-radius-top); scrollbar-width: none }
+[data-nav="next"] .nx-side > .nx-bar-item { grid-template-columns: 1.375rem 1fr auto; flex: none; gap: var(--sp-3); place-content: center stretch; justify-items: start; align-items: center; min-height: 2.5rem; padding: 0 var(--sp-3); border-radius: var(--nx-radius-chip); font-size: 0.9375rem }
+[data-nav="next"] .nx-side > .nx-bar-item > .nx-bar-badge { position: static; grid-column: 3 }
+[data-nav="next"] .nx-side .nx-nav-item { min-height: 2.25rem; font-size: 0.9375rem }
+@media (pointer: coarse) { [data-nav="next"] .nx-side :is(.nx-nav-item, .nx-bar-item) { min-height: var(--tap) } }
 @media (max-height: 480px) { .nx-name p { display: none } }

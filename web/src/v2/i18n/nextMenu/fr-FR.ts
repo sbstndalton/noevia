@@ -28,7 +28,6 @@ export const FR_FR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.retry": "Réessayer",
   "nextMenu.search.failedChats": "Impossible de rechercher dans les discussions pour le moment.",
   "nextMenu.search.failedFiles": "Impossible de rechercher dans les fichiers de projet pour le moment.",
-  "nextMenu.search.failedWorkspace": "Impossible de charger vos discussions et projets pour le moment.",
   "nextMenu.search.groupTasks": "Tâches",
   "nextMenu.search.groupChats": "Discussions avec un modèle",
   "nextMenu.search.groupProjects": "Projets",
@@ -81,4 +80,10 @@ export const FR_FR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Impossible à dire pour le moment lesquels travaillent.",
   "nextMenu.screen.oldBrowser": "Le navigateur des anciens agents",
   "nextMenu.place.thingsHeading": "Ce qu’elle montre",
+  "nextMenu.opens.about": "Clés d’accès, appareils et mot de passe.",
+  "nextMenu.opens.passkeys": "Clés d’accès",
+  "nextMenu.opens.add": "Pour laisser entrer un autre appareil, ouvrez-y Noevia et essayez de la déverrouiller. Il propose alors « {add} » et affiche un numéro, que vous tapez ici.",
+  "nextMenu.opens.unknown": "Impossible de dire pour l’instant ce qui l’ouvre.",
+  "nextMenu.opens.locked": "Novie est verrouillée",
+  "nextMenu.opens.locked.about": "Votre clé d’accès ouvre votre conversation, ses tâches et son écran.",
 };

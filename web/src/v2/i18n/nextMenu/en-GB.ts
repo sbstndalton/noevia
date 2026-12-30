@@ -27,7 +27,6 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.search.retry": "Try again",
   "nextMenu.search.failedChats": "Chats could not be searched right now.",
   "nextMenu.search.failedFiles": "Project files could not be searched right now.",
-  "nextMenu.search.failedWorkspace": "Your chats and projects could not be loaded right now.",
   "nextMenu.search.groupTasks": "Tasks",
   "nextMenu.search.groupChats": "Chats with a model",
   "nextMenu.search.groupProjects": "Projects",
@@ -80,5 +79,11 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.channels.runsUnknown": "Can’t tell right now which ones are at work.",
   "nextMenu.screen.oldBrowser": "The old agents’ browser",
   "nextMenu.place.thingsHeading": "Things she is showing",
+  "nextMenu.opens.about": "Passkeys, devices and the password.",
+  "nextMenu.opens.passkeys": "Passkeys",
+  "nextMenu.opens.add": "To let in another device, open Noevia on it and try to unlock her there. Then it offers “{add}” and shows a number, which you type here.",
+  "nextMenu.opens.unknown": "Can’t tell right now what opens her.",
+  "nextMenu.opens.locked": "Novie is locked",
+  "nextMenu.opens.locked.about": "Your passkey opens her talk, her tasks and her screen.",
 };
 export type NextMenuKey = keyof typeof EN_GB_NEXTMENU;

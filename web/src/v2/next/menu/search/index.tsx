@@ -274,7 +274,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
   }, [safeActive, flat.length]);
 
   const failures = [
-    workspaceError ? (loaded ? workspaceError : t('nextMenu.search.failedWorkspace')) : null,
+    workspaceError,
     chatAnswer?.failed ? t('nextMenu.search.failedChats') : null,
     fileAnswer?.failed ? t('nextMenu.search.failedFiles') : null,
   ].filter((x): x is string => x !== null);

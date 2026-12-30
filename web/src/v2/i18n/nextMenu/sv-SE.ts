@@ -28,7 +28,6 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.search.retry": "Försök igen",
   "nextMenu.search.failedChats": "Det gick inte att söka i chattar just nu.",
   "nextMenu.search.failedFiles": "Det gick inte att söka i projektfiler just nu.",
-  "nextMenu.search.failedWorkspace": "Det gick inte att ladda dina chattar och projekt just nu.",
   "nextMenu.search.groupTasks": "Uppgifter",
   "nextMenu.search.groupChats": "Chattar med en modell",
   "nextMenu.search.groupProjects": "Projekt",
@@ -81,4 +80,10 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Kan inte säga just nu vilka som arbetar.",
   "nextMenu.screen.oldBrowser": "De gamla agenternas webbläsare",
   "nextMenu.place.thingsHeading": "Saker hon visar",
+  "nextMenu.opens.about": "Passnycklar, enheter och lösenordet.",
+  "nextMenu.opens.passkeys": "Passnycklar",
+  "nextMenu.opens.add": "För att släppa in en annan enhet öppnar du Noevia på den och försöker låsa upp henne där. Då erbjuder den ”{add}” och visar ett nummer, som du skriver in här.",
+  "nextMenu.opens.unknown": "Det går inte att säga just nu vad som öppnar henne.",
+  "nextMenu.opens.locked": "Novie är låst",
+  "nextMenu.opens.locked.about": "Din passnyckel öppnar ert samtal, hennes uppgifter och hennes skärm.",
 };

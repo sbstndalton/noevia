@@ -76,7 +76,7 @@ test('search page: each source failing alone shows nx-unknown and never Nothing 
       await d.setValue(d.q('[data-next-search-input]'), 'zznomatch');
       await d.waitFor(() => d.q('[data-next-search-error]'), { what: `${which} failure` });
       assert.equal(d.q('[data-next-search-empty]'), null);
-      if (which === 'workspace') assert.match(d.q('[data-next-search-error]').textContent, /chats and projects could not be loaded/i);
+      if (which === 'workspace') assert.match(d.q('[data-next-search-error]').textContent, /Could not load your chats\./);
       if (which === 'chats') assert.match(d.q('[data-next-search-error]').textContent, /Chats could not be searched/i);
       if (which === 'files') assert.match(d.q('[data-next-search-error]').textContent, /Project files could not be searched/i);
     });

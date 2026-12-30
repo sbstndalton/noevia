@@ -74,7 +74,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
 
   const agentsFailed = !agentsAvailable && agentsProbeError.failed;
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
-  const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (agentsAvailable && channelState.loaded && !channelState.allowed);
+  const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (agentsAvailable && channelState.loaded && !channelState.allowed && !channelState.error);
 
   const needle = filterQuery.trim().toLowerCase();
   const visible = needle

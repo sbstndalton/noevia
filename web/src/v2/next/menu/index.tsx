@@ -9,6 +9,7 @@ import { NextEarlierPage } from './earlier';
 import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
 import type { MenuPage } from './pages';
+import { OpensHer } from './opens/OpensHer';
 import './menu.css';
 
 export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', dreams: 'next.menu.dreams', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
@@ -22,5 +23,6 @@ export function NextMenuPage({ page, rest }: { page: MenuPage; rest: readonly st
   if (page === 'channels') return <NextChannelsPage rest={rest} />;
   if (page === 'earlier') return <NextEarlierPage />;
   const name = t(PAGE_NAME[page]);
+  if (page === 'opens') return <SurfaceLayout title={name}><OpensHer /></SurfaceLayout>;
   return <SurfaceLayout title={name}><div className="nx-page"><h1 className="nx-title">{name}</h1><p className="nx-not-yet">{t('next.notYet', { what: name })}</p></div></SurfaceLayout>;
 }

@@ -44,7 +44,8 @@ import {
 import { FILTER_TAG_EVENT } from '../../../components/ChatLinks';
 import { clearGeneratedTitle } from '../../../data/chat-streams';
 import { useFeature } from '../../../data/features';
-import { shortAge, useWorkspace, type ChatRow, type Project } from '../../../data/workspace';
+import { shortAge, useWorkspace, type ChatRow } from '../../../data/workspace';
+import type { Project } from '../../../../shared/types';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../../../lib/entry-routes';
 import { plainError } from '../../../lib/errors';
 import { currentRoute, go } from '../../../shell/routes';
@@ -502,14 +503,14 @@ export function NextEarlierPage() {
           </div>
         )}
 
-        {error && loaded && (
-          <div className="nx-unknown" role="alert" data-earlier-save-error="">
+        {/* The lists count as loaded after a failed read, too (data/workspace.tsx): with no chat here nobody knows whether there is one. */}
+        {error && (
+          <div className="nx-unknown" role="alert" data-next-earlier={rows.length === 0 ? 'error' : undefined} data-earlier-save-error="">
+            {rows.length === 0 && <p className="nx-row-title">{t('nextMenu.earlier.unknown')}</p>}
             <p className="nx-row-meta">{error}</p>
             {again && (
               <div className="nx-actions">
-                <button type="button" className="nx-btn" onClick={again}>
-                  {t('nextMenu.earlier.retry')}
-                </button>
+                <button type="button" className="nx-btn" data-earlier-retry="" onClick={again}>{t('nextMenu.earlier.retry')}</button>
               </div>
             )}
           </div>
@@ -519,19 +520,6 @@ export function NextEarlierPage() {
           <p className="nx-empty" role="status" data-next-earlier="loading">
             {t('nextMenu.earlier.loading')}
           </p>
-        )}
-
-        {!loaded && error && (
-          <div className="nx-unknown" role="alert" data-next-earlier="error">
-            <p className="nx-row-title">{t('nextMenu.earlier.unknown')}</p>
-            <div className="nx-actions">
-              {again && (
-                <button type="button" className="nx-btn" data-earlier-retry="" onClick={again}>
-                  {t('nextMenu.earlier.retry')}
-                </button>
-              )}
-            </div>
-          </div>
         )}
 
         {loaded && (

@@ -166,8 +166,7 @@ test('channels list: delete Cancel sends nothing, refusal keeps row, Delete send
 
     const openDeleteDialog = async () => {
       const btn = d.q('[data-next-channel-row="ops"] [data-row-menu]');
-      btn.dispatchEvent(new d.w.PointerEvent('pointerdown', { button: 0, bubbles: true }));
-      btn.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true }));
+      await d.act(async () => { btn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
       await d.waitFor(() => d.q('[data-next-channel-delete="ops"]'), { what: 'delete menu item' });
       await d.click(d.q('[data-next-channel-delete="ops"]'));
       await d.waitFor(() => d.w.document.querySelector('[role="alertdialog"]'), { what: 'delete confirm dialog' });

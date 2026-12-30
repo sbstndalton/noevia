@@ -213,3 +213,47 @@ test('there, the archive and a tag open the page of earlier talks, which is told
   const { requestTag } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts');
   requestTag('garden'); assert.deepEqual([takeTagRequest(), takeTagRequest()], ['garden', '']);
 });
+
+/** Her door as the page's object sees it: made up, `at` changed at will. */
+const doorStandIn = (at, real) => { let state = { ...real.snapshot(), at }; const subs = new Set(); const tab = Object.assign(Object.create(real), { subscribe: (f) => { subs.add(f); return () => subs.delete(f); }, snapshot: () => state, open: async () => {} }); return { tab, to: (next) => { state = { ...state, at: next }; for (const f of [...subs]) f(); },  }; };
+
+test('the cover: while she is locked nothing of the page is there; not known yet, it waits, the Diary four seconds; can\'t be reached, the page says so itself; open, only the lock takes it away', async () => {
+  const { DIARY_WAITS_MS } = await server.ssrLoadModule('/src/v2/next/Cover.tsx');
+  assert.equal(DIARY_WAITS_MS, 4000);
+  const src = read('src', 'v2', 'next', 'Cover.tsx');
+  assert.match(src, /useNovieHome\(\)\.on \? <Covered/, 'without her nothing is asked');
+  const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
+  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', '<NovieComputer /></Cover>']) assert.ok(shell.includes(what), what);
+  assert.equal(shell.match(/<Cover /g).length, 4);
+});
+
+test('locked, the four pages show the lock and nothing of theirs; Code, Settings and the menu stay open', async () => {
+  for (const hash of ['#/agents/our-tasks', '#/agents/our-tasks/t1', '#/diary', '#/agents/more/made', '#/workspace/novie-computer']) await app({ hash, open: false }, async (d) => {
+    await d.settle(500);
+    assert.equal(d.qa('.run > [data-nx-locked]').length, 1, hash);
+    assert.equal(d.qa('main textarea, main iframe, main canvas').length, 0, `${hash}: nothing of the page`);
+    assert.equal(d.qa('[data-next-bar] [data-next-place]').length, 4);
+  });
+  for (const hash of ['#/code', '#/settings', '#/agents/more/dreams']) await app({ hash, open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-nx-locked], [data-next-checking]').length, 0, hash); });
+  await app({ next: false, hash: '#/diary', open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-checking], [data-nx-locked]').length, 0, 'today\'s Diary has no cover'); });
+  await app({ hash: '#/diary', flags: { ...BOTH, novieTab: false, agents: false } }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-checking], [data-nx-locked]').length, 0, 'without her there is no lock'); });
+});
+
+test('open again, the page is there again; locked while he is on it, it is gone at once', async () => {
+  await withDom(server, { hash: '#/diary' }, async (d) => {
+    markIt(d.w);
+    const { novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const door = doorStandIn('open', novieTabOf('u1')), E = d.React.createElement, load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name];
+    const Home = await load('shell/novie-home.ts', 'NovieHomeContext'), Shell = await load('shell/shell-context.tsx', 'ShellContext'), Cover = await load('next/Cover.tsx', 'Cover');
+    const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openSettings() {}, layout: {}, setLayout() {}, one: { end: null, back: 'agent', onEnd() {} } };
+    await d.mount(E(Home.Provider, { value: { on: true, known: true } }, E(Shell.Provider, { value: shell }, E(Cover, { title: 'Tasks', tab: door.tab }, E('p', { id: 'inside' }, 'Made-up words')))));
+    const there = () => [d.qa('#inside').length, d.q('[data-nx-locked]') ? 'locked' : d.q('[data-next-checking]') ? 'checking' : null];
+    const to = (at) => d.act(async () => door.to(at));
+    assert.deepEqual(there(), [1, null]);
+    await to('checking'); assert.deepEqual(there(), [1, null], 'asked again, it stays');
+    await to('locked'); assert.deepEqual(there(), [0, 'locked']);
+    await to('checking'); assert.deepEqual(there(), [0, 'checking'], 'after the lock it waits for the answer');
+    await to('open'); assert.deepEqual(there(), [1, null]);
+    await to('unreachable'); assert.deepEqual(there(), [1, null]);
+  });
+});

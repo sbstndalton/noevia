@@ -21,8 +21,9 @@ async function mountMade(d) {
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+  const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
   const E = d.React.createElement;
-  await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(AgentsAvailabilityProvider, null, E(NextMadePage, null)))));
+  await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(AgentsAvailabilityProvider, null, E(AreasProvider, null, E(NextMadePage, null))))));
 }
 
 test('made page: notice with Open Chat link; old agents results shown separately; two Spaces picks chosen one; Save turns into Open in Space link', async () => {
@@ -55,7 +56,7 @@ test('made page: notice with Open Chat link; old agents results shown separately
     assert.equal(d.q('[data-next-made-limit]'), null);
 
     await d.waitFor(() => d.q('[data-next-made-space-select]'), { what: 'space picker' });
-    await d.setValue(d.q('[data-next-made-space-select]'), 's2');
+    await d.act(async () => { const at = d.q('[data-next-made-space-select]'); at.value = 's2'; at.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
     await d.click(d.q('[data-next-made-save="o1"]'));
     await d.waitFor(() => d.q('[data-next-made-open-space="o1"]'), { what: 'Open in Space link' });
     assert.deepEqual(savedTo, ['/api/spaces/s2/pages']);
@@ -126,6 +127,7 @@ test('made page: old agents off shows unavailable; failed probe shows Can’t te
 test('made page: failed outputs read recovers; failed save keeps button; unreadable Spaces shows retry', async () => {
   let outputsFail = true;
   let spacesFail = true;
+  let asked = 0; // the first question is only whether there are Spaces at all (data/areas.tsx)
   const handler = (rel, method) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: { agents: true, spaces: true }, features: ['agents', 'spaces'] };
@@ -135,7 +137,7 @@ test('made page: failed outputs read recovers; failed save keeps button; unreada
         ? jsonRes({ error: 'down' }, 500)
         : { outputs: [{ id: 'o1', runId: 'r1', title: 'Report', body: 'Done', points: [], createdAt: Date.now() }] };
     }
-    if (rel === '/api/spaces') return spacesFail ? jsonRes({ error: 'down' }, 500) : { spaces: [{ id: 's1', name: 'Notes' }] };
+    if (rel === '/api/spaces') return spacesFail && (asked += 1) > 1 ? jsonRes({ error: 'down' }, 500) : { spaces: [{ id: 's1', name: 'Notes' }] };
     if (rel === '/api/spaces/s1/pages' && method === 'GET') return { pages: [] };
     if (rel === '/api/spaces/s1/pages' && method === 'POST') return jsonRes({ error: 'refused' }, 500);
     return undefined;

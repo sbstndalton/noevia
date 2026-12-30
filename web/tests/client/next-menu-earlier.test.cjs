@@ -48,7 +48,7 @@ test('earlier page: shows pinned and recent chats labelled as a model with no ta
       return {
         projects: [{ id: 'p1', name: 'Garden', files: [], chats: [] }],
         freeChats: [
-          { id: 'c1', title: 'Pinned chat', pinned: true, updatedAt: now - 1000, createdAt: now - 5000, tags: ['work/notes'] },
+          { id: 'c1', title: 'Pinned chat', pinned: true, updatedAt: now - 1000, createdAt: now - 5000, frame: { projectId: null, kind: 'question', tags: ['work/notes'], links: [], confirmed: true, source: 'user' } },
           { id: 'c2', title: 'Older chat', pinned: false, updatedAt: now - 5 * 86400000, createdAt: now - 6 * 86400000, projectId: 'p1' },
           { id: 'c3', title: 'Old archived', archived: true, updatedAt: now - 9 * 86400000, createdAt: now - 10 * 86400000 },
         ],
@@ -158,11 +158,10 @@ test('earlier page: rename saves on Enter and cancels on Escape; delete asks fir
     await mountEarlier(d);
     await d.waitFor(() => d.q('[data-chat-row="c1"] [data-row-menu]'), { what: 'row menu button' });
 
-    // Open row menu via pointerDown (Radix DropdownMenu) -> Rename -> Escape cancels.
+    // Open row menu by keyboard (Radix DropdownMenu) -> Rename -> Escape cancels.
     const openMenu = async () => {
       const btn = d.q('[data-chat-row="c1"] [data-row-menu]');
-      btn.dispatchEvent(new d.w.PointerEvent('pointerdown', { button: 0, bubbles: true }));
-      btn.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true }));
+      await d.act(async () => { btn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
       await d.waitFor(() => d.w.document.querySelector('[role="menuitem"]'), { what: 'menu open' });
     };
     const pickItem = async (re) => {
