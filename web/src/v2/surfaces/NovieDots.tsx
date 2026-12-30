@@ -3,7 +3,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MovingBackground, type MovingBackgroundRef } from '../components/ui/moving-background';
 import type { NovieState, NovieTab } from '../data/novie-tab';
-import { freeTop, pictureHeight } from '../lib/dots/room';
+import { isNext } from '../front';
+import { collectGlass } from '../lib/dots/glass';
+import { freeTop, pictureHeight, sky as skyHeight, start as wordStart } from '../lib/dots/room';
+import { useTaskLights } from '../lib/dots/task-lights';
 import { pictureOf, type Behind } from '../lib/dots/steps';
 import { measure, Words } from '../lib/dots/words';
 
@@ -38,6 +41,8 @@ function useShown(now: Behind): Behind {
 }
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
+  const nextFace = isNext();
+  const lights = useTaskLights();
   const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }), told = useRef<Behind['picture']>('rest');
   if (now) told.current = now.picture;
   const shown = useShown(now ?? { picture: told.current, works: false });
@@ -57,7 +62,8 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       // Below the place of a step, whether one stands there or not: the picture doesn't move when that comes and goes.
       top = sky?.width ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box ? Math.min(g.height, box.getBoundingClientRect().top - g.y) : g.height, free = floor - top;
     const low = document.documentElement.hasAttribute('data-short-viewport');
-    const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
+    const letter = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const want = nextFace ? (stands.current || low || letter > 20 ? 0 : wordStart(width, height)) : freeTop({ width, height, free, letter, asks: stands.current, low });
     const put = (h: number) => {
       // What is really there: the talk has a small room of its own at its top, and the free top stands instead of it.
       const col = scroll.querySelector('.nt-col'), above = () => (col ? parseFloat(getComputedStyle(col).paddingTop) || 0 : 0);
@@ -76,7 +82,14 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current + STEP;
     if (had.current === null || (want < had.current && !owed.current)) put(want);
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current && performance.now() - went.current > GOES_ON_MS) put(want); look.current(); }, QUIET_MS); // a swipe goes on by itself after his finger has left
-    it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
+    const sr = scroll.getBoundingClientRect();
+    it.current?.place({
+      ...(nextFace ? { x: sr.left - g.x, width: sr.width } : {}),
+      top,
+      height: nextFace ? (low || letter > 20 ? 0 : skyHeight(width, height)) : pictureHeight(width, height, free),
+      floor: nextFace && g.el.hasAttribute('data-sky-ground') ? g.height : floor,
+      edge,
+    });
   });
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
@@ -86,7 +99,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const { el } = g;
     let asked = 0, from = 0;
     // Once for each frame at most, and only what stands elsewhere than before is drawn again.
-    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
+    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (nextFace) it.current?.through(collectGlass(el, at.x, at.y, at.y, at.y + at.height)); if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
     const both = () => { look.current(); again(); };
     // The free top has gone or come: the same words at the same height again, as far as there is room above them. After the page's own way to hold his place, which can't know of it.
     const holds = () => { const r = reads.current; if (r?.due && Math.abs(scroll.scrollTop - r.at) >= 1) scroll.scrollTop = r.at; };
@@ -97,7 +110,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
-    const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (nextFace || Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
     const writes = () => document.documentElement.hasAttribute('data-short-viewport') && !!document.activeElement?.matches('input, textarea, [contenteditable="true"]');
@@ -132,5 +145,5 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} />;
+  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }
