@@ -94,15 +94,15 @@ export function NextMadePage() {
 
   return (
     <SurfaceLayout title={t('nextMenu.made.title')} ownHeading>
-      <div className="nx-page nxm-page" data-next-page="made">
-        <h1 className="nx-title nxm-big">{t('nextMenu.made.title')}</h1>
+      <div className="nx-page" data-next-page="made">
+        <h1 className="nx-title">{t('nextMenu.made.title')}</h1>
 
         <div className="nx-not-yet" data-next-made-not-yet="">
           <p className="m-0">{t('nextMenu.made.notYet')}</p>
-          <div className="nx-actions nxm-acts">
+          <div className="nx-actions">
             <a
               href="#/agents"
-              className="nx-btn nxm-chip"
+              className="nx-btn"
               data-next-made-open-chat=""
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -118,15 +118,15 @@ export function NextMadePage() {
         {/* NovieMadeCards / NovieMadeOpen plug in here once the server can list Novie's files. */}
 
         <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
-          <h2 className="nx-heading nxm-h2">{t('nextMenu.made.oldAgentsTitle')}</h2>
+          <h2 className="nx-heading">{t('nextMenu.made.oldAgentsTitle')}</h2>
 
           {facts.spacesAvailable && spacesState.error && (
             <div className="nx-unknown" role="alert" data-next-made-spaces-error="">
-              <p className="nx-row-title nxm-b m-0">{t('nextMenu.made.spacesFailed')}</p>
-              <div className="nx-actions nxm-acts">
+              <p className="nx-row-title m-0">{t('nextMenu.made.spacesFailed')}</p>
+              <div className="nx-actions">
                 <button
                   type="button"
-                  className="nx-btn nxm-chip"
+                  className="nx-btn"
                   data-next-made-spaces-retry=""
                   onClick={() => void spacesState.reload()}
                 >
@@ -137,11 +137,11 @@ export function NextMadePage() {
           )}
 
           {outputs.length > 0 && facts.spacesAvailable && spacesState.spaces.length > 1 && (
-            <div className="nx-actions nxm-acts">
+            <div className="nx-actions">
               <select
                 data-next-made-space-select=""
                 aria-label={t('shell.make.spacePickerLabel')}
-                className="nx-chip nxm-chip"
+                className="nx-chip"
                 value={selectedSpaceId}
                 onChange={(e) => setSelectedSpaceId(e.target.value)}
               >
@@ -160,11 +160,11 @@ export function NextMadePage() {
 
           {agentsFailed && (
             <div className="nx-unknown" role="alert" data-next-made="error">
-              <p className="nx-row-title nxm-b m-0">{t('nextMenu.made.unknown')}</p>
-              <div className="nx-actions nxm-acts">
+              <p className="nx-row-title m-0">{t('nextMenu.made.unknown')}</p>
+              <div className="nx-actions">
                 <button
                   type="button"
-                  className="nx-btn nxm-chip"
+                  className="nx-btn"
                   data-next-made-retry=""
                   onClick={agentsProbeError.retry}
                 >
@@ -188,11 +188,11 @@ export function NextMadePage() {
 
           {!agentsOff && !agentsFailed && !outputsState.loading && outputsState.error && (
             <div className="nx-unknown" role="alert" data-next-made="error">
-              <p className="nx-row-title nxm-b m-0">{t('nextMenu.made.unknown')}</p>
-              <div className="nx-actions nxm-acts">
+              <p className="nx-row-title m-0">{t('nextMenu.made.unknown')}</p>
+              <div className="nx-actions">
                 <button
                   type="button"
-                  className="nx-btn nxm-chip"
+                  className="nx-btn"
                   data-next-made-retry=""
                   onClick={() => void outputsState.reload()}
                 >
@@ -215,9 +215,9 @@ export function NextMadePage() {
                   const saved = savedOutputIds[out.id];
                   return (
                     <article key={out.id} className="nx-card nxm-pic" data-next-made-output={out.id}>
-                      <b className="nx-row-title nxm-b">{out.title}</b>
+                      <b className="nx-row-title">{out.title}</b>
                       {out.createdAt > 0 && (
-                        <small className="nx-row-meta nxm-small">{relativeTime(out.createdAt, locale)}</small>
+                        <small className="nx-row-meta">{relativeTime(out.createdAt, locale)}</small>
                       )}
                       {out.points.length > 0 ? (
                         <ul className="nx-prose list-disc pl-5 m-0 mt-1">
@@ -228,11 +228,11 @@ export function NextMadePage() {
                       ) : out.body ? (
                         <p className="nx-prose line-clamp-3 m-0 mt-1">{out.body}</p>
                       ) : null}
-                      <div className="nx-actions nxm-acts">
+                      <div className="nx-actions">
                         {out.runId && (
                           <a
                             href={`#/agents/tasks/${encodeURIComponent(out.runId)}`}
-                            className="nx-chip nxm-chip"
+                            className="nx-chip"
                             data-next-made-inspect={out.id}
                             onClick={(e) => {
                               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -246,7 +246,7 @@ export function NextMadePage() {
                         )}
                         <button
                           type="button"
-                          className="nx-chip nxm-chip"
+                          className="nx-chip"
                           data-next-made-download={out.id}
                           onClick={() => downloadMarkdown(out.title, formatOutputMarkdown(out))}
                         >
@@ -256,7 +256,7 @@ export function NextMadePage() {
                         {saved ? (
                           <a
                             href={`#/spaces/${encodeURIComponent(saved.spaceId)}/${encodeURIComponent(saved.pageId)}`}
-                            className="nx-chip nxm-chip"
+                            className="nx-chip"
                             data-next-made-open-space={out.id}
                             onClick={(e) => {
                               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -270,7 +270,7 @@ export function NextMadePage() {
                         ) : facts.spacesAvailable && selectedSpaceId ? (
                           <button
                             type="button"
-                            className="nx-chip nxm-chip"
+                            className="nx-chip"
                             data-next-made-save={out.id}
                             disabled={savingOutputId !== null}
                             onClick={() => void handleSaveOutputToSpace(out)}
