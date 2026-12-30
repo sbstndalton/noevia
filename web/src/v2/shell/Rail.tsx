@@ -38,7 +38,7 @@ import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { visibleRailSections, type RailEntry } from './layout-model';
-import { useAgentStop } from './AgentStop';
+import { useAgentStop, useStoppable } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
 import { TASKS_SUB, useNavTasks } from './nav-tasks';
 import { ShellContext } from './shell-context';
@@ -1041,6 +1041,9 @@ export interface RailPlace { name: string; open: boolean; go: () => void }
 export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   const t = useT();
   const stop = useAgentStop();
+  // In the one navigation only while there is something to stop, or to resume, and for as long as its question or its answer stands there.
+  const stoppable = useStoppable(!!useContext(ShellContext)?.one);
+  if (!stoppable && !stop.paused && !stop.busy && !stop.asking && !stop.note) return null;
   return stop.shown && (
     <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
       {stop.paused

@@ -14,12 +14,12 @@ const soon = () => new Date(Date.now() + 300000).toISOString();
 const BOTH = { agents: true, novieTab: true, tryNew: true, codeHarness: true, workspaceNovieComputer: true };
 
 /** The whole app. `flags`: the server's switches (a promise: not answered yet; 'none': no answer at all). */
-async function app({ flags = BOTH, phone = true, hash = '', store = { [WANTED]: true }, open = true, role = 'admin' }, fn) {
+async function app({ flags = BOTH, phone = true, hash = '', store = { [WANTED]: true }, open = true, role = 'admin', summary }, fn) {
   const status = open ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { unlocked: false };
   const handler = (p) => {
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
     if (p === '/api/features') return flags === 'none' ? new Response('{}', { status: 502 }) : Promise.resolve(flags).then((f) => ({ flags: f, features: [] }));
-    if (p.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null } };
+    if (p.startsWith('/api/agents/summary')) return summary ? summary() : { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null } };
     if (p.startsWith('/api/agents/runs')) return { runs: [] };
     if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
     if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
@@ -136,6 +136,21 @@ test('the menu: what is hers, the Diary, and one line to today\'s Chat and Code;
     assert.equal(menu.querySelector('[data-rail-list], .badge, [data-agent-stop]'), null);
     assert.deepEqual([rows(d, '[data-one-places]'), rows(d, '[data-one-line]')], [['diary'], ['classic', 'code']]);
   });
+});
+
+test('"Stop earlier tasks" stands there only while there is something to stop, or nobody knows', async () => {
+  const says = (more) => ({ needsYou: 0, unread: 0, running: 0, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null }, ...more });
+  const stop = (d) => d.w.document.querySelector('[data-one-side] [data-agent-stop]');
+  const look = async (d) => { await d.act(async () => { d.w.dispatchEvent(new d.w.Event('focus')); }); await d.settle(120); };
+  let now = says({});
+  await app({ hash: '#/agents', phone: false, summary: () => now }, async (d) => {
+    await d.waitFor(() => d.q('[data-one-side="hers"]'), { what: 'her menu' }); await look(d);
+    assert.equal(stop(d), null, 'nothing runs');
+    for (const some of [{ running: 1 }, { needsYou: 1 }]) { now = says(some); await look(d); assert.match(stop(d)?.textContent ?? '', /Stop/, JSON.stringify(some)); }
+    now = says({}); await look(d); assert.equal(stop(d), null, 'over');
+    now = new Response('{}', { status: 502 }); await look(d); assert.ok(stop(d), 'nobody can say: it stays within reach');
+  });
+  await app({ hash: '#/agents', phone: false, store: {}, summary: () => says({}) }, async (d) => assert.ok(d.w.document.querySelector('[data-agent-stop]'), 'today\'s look has it at all times'));
 });
 
 test('a wide screen: one menu, always open, and no slim menu beside it', async () => {
