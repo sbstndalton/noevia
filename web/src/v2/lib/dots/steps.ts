@@ -2,6 +2,8 @@
 // a step in his Diary too, looks like any quiet moment: the sun.
 import type { Doing, NovieState } from '../../data/novie-tab';
 import type { SceneName } from './pictures';
+import { isNext } from '../../front';
+import type { TaskLightsSnapshot } from './task-lights';
 
 const PICTURE_OF = {
   reading: 'read', memory: 'read', looking: 'look', searching: 'look', browsing: 'look', screen: 'look', writing: 'write', drawing: 'write', planning: 'weigh', thinking: 'weigh', asking: 'weigh',
@@ -10,12 +12,12 @@ const PICTURE_OF = {
 const of = (step: string | null | undefined): SceneName | null => (step && Object.hasOwn(PICTURE_OF, step) ? PICTURE_OF[step as keyof typeof PICTURE_OF] : null);
 
 /** `works`: the picture moves. Whatever isn't known for sure stands still. */
-export interface Behind { picture: SceneName; works: boolean }
-const REST: Behind = { picture: 'rest', works: false }, SLEEPS: Behind = { picture: 'sleep', works: false };
+export interface Behind { picture: SceneName; works: boolean; /** Between two steps, and while she writes. One without a word (his Diary) is the same, so the picture tells nothing of it. */ between?: true }
+const REST: Behind = { picture: 'rest', works: false }, SLEEPS: Behind = { picture: 'sleep', works: false }, TASK: Behind = { picture: 'planet', works: true }, ANSWERS: Behind = { picture: 'weigh', works: true, between: true };
 
 /** `doing`, `away` and `sure` as the page reads them (NovieTab.doing, awayUntil, sure): old news is none. null: nobody can tell just now (she is away without a time, or her line is
  *  gone). Then the last picture stays, still: the sun would say "nothing for you right now". */
-export function pictureOf(state: NovieState, { doing, away, sure }: { doing: Doing | null; away: string | null; sure: boolean }): Behind | null {
+export function pictureOf(state: NovieState, { doing, away, sure, tasks }: { doing: Doing | null; away: string | null; sure: boolean; /** The lights of his tasks (task-lights.ts), in the next face. */ tasks?: TaskLightsSnapshot }): Behind | null {
   const { live, card, mood } = state;
   if (state.at !== 'open') return REST;
   if (live) {
@@ -24,12 +26,14 @@ export function pictureOf(state: NovieState, { doing, away, sure }: { doing: Doi
     if (mood === 'away') return null; // "She isn't there"
     const step = live.steps.at(-1)?.kind ?? (!live.attached && doing?.kind === 'here' ? doing.step : null), picture = of(step);
     // She waits for him, or her line is gone: the picture stays what it was, and still.
-    return picture ? { picture, works: !card && !live.lost } : live.lost ? null : REST;
+    return picture ? { picture, works: !card && !live.lost } : live.lost ? null : !card && isNext() ? ANSWERS : REST; // the next face: never the sun while she answers
   }
   if (away) return SLEEPS;
   if (card) return REST;
   if (!sure || mood === 'away') return null;
   if (mood === 'asleep') return SLEEPS;
   if (mood === 'awake' && (doing?.kind === 'elsewhere' || doing?.kind === 'own')) { const picture = of(doing.step); if (picture) return { picture, works: true }; }
+  // She works at a task of his, and he is somewhere else: the planet, as on the page of the tasks. The sun would say that there is nothing for him. Which step it is isn't known here.
+  if (mood === 'awake' && isNext() && tasks?.tasks.some((k) => k.state === 'working')) return tasks.known ? TASK : null;
   return REST;
 }

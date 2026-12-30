@@ -47,8 +47,6 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.code.needs.one": "1 trenger deg",
   "next.code.needs.other": "{count} trenger deg",
   "next.code.none": "Ingenting kjører",
-  "next.waits.one": "1 venter",
-  "next.waits.other": "{count} venter",
   "next.waits.hers": "Hun spør",
   "next.menu.newChannel": "Ny kanal",
   "next.menu.live": "Direkte",

@@ -25,7 +25,7 @@ test.before(async () => {
   dust = await server.ssrLoadModule('/src/v2/lib/dots/dust.ts');
   theme = await server.ssrLoadModule('/src/v2/shell/theme.ts');
   for (const k of ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame']) had[k] = Object.getOwnPropertyDescriptor(global, k);
-  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas };
+  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas, querySelector: () => null };
   global.window = { devicePixelRatio: 2 };
   global.requestAnimationFrame = (f) => { made.raf = f; return 1; };
   global.cancelAnimationFrame = () => { made.raf = null; };
@@ -259,6 +259,9 @@ test('under words the horizon falls apart into dust, softly, and never behind th
   LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 256); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
   assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 257), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
 });
+test('dust that is given back always has a place it can reach: whatever the moment, the loop stops after her question', () => {
+  for (let n = 0; n < 60; n++) { const { e, run } = start(); run(300); e.sky = n * 1.7; e.asks(`q${n}`); run(900); e.asks(null); run(6000); assert.equal(made.raf, null, `question ${n}`); for (let i = 0; i < 2400; i++) assert.ok(e.tx[i] >= 3 && e.tx[i] <= 387 && e.ty[i] >= 3 && e.ty[i] <= 717, `${n}: dot ${i} at ${e.tx[i]}, ${e.ty[i]}`); }
+});
 test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
   let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));
   assert.ok(w.behind(30, 110)); assert.ok(!w.behind(210, 110)); assert.ok(!w.behind(30, 130)); at = 40; assert.ok(w.behind(30, 110), 'the place is read once for each drawing'); w.look(); assert.ok(!w.behind(30, 110)); assert.ok(w.behind(30, 70)); at = 80; w.look(); assert.ok(!w.behind(30, 30), 'scrolled out of view');
@@ -277,9 +280,9 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <OnlyForTheEye><Suspense fallback=\{null\}><NovieDots /);
   const files = (dir) => fs.readdirSync(path.join(V2, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
-  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
+  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('next', 'SkyBehind.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
-  assert.match(read('lib/moving-background.ts'), /const chosen = readPref<unknown>\(KEY, null\); return typeof chosen === 'boolean' \? chosen : isNext\(\);/, 'on today’s page it is off until he switches it on');
+  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
 });
 
 test('planet uses accent dots never behind words, turns only while working, and moons orbit behind it at 12 %', () => {
@@ -350,4 +353,9 @@ test('page change under 1.5 s sweeps from where dots were; after 1.5 s it jumps'
   } finally {
     performance.now = realNow;
   }
+});
+
+test('today\'s page: her question goes with the talk when the keyboard takes the room above it or gives it back, and "Deny" is never pushed under the edge', () => {
+  const page = read('surfaces/NovieDots.tsx');
+  assert.match(page, /ask = talk\.current\?\.querySelector\('\[data-novie-ask\]'\)/); assert.match(page, /holds\(\); follows\(\); both\(\); holds\(\);/); assert.match(page, /scroll\.scrollTop \+= was\.room - now\.room;/); assert.match(page, /if \(now\.room > was\.room && cut > 0\) scroll\.scrollTop \+= Math\.min\(cut, now\.room - was\.room\);/);
 });

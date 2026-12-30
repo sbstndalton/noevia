@@ -17,17 +17,17 @@ const soon = () => new Date(Date.now() + 300000).toISOString();
 const BOTH = { agents: true, novieTab: true, tryNew: true, nextPage: true, codeHarness: true, workspaceNovieComputer: true };
 const markIt = (w) => { const m = w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); w.document.head.append(m); };
 
-async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0 }, fn) {
+async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0, waits = {} }, fn) {
   const status = open ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { unlocked: false };
   const handler = (p) => {
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
     if (p === '/api/features') return { flags, features: [] };
     if (p.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null } };
-    if (p.startsWith('/api/agents/runs')) return { runs: [] };
+    if (p.startsWith('/api/agents/runs')) return { runs: waits.runs ?? [] };
     if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
     if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
     if (p === '/api/channels') return { channels: [] };
-    if (p.startsWith('/api/code/active')) return { tasks: [], total: 0 };
+    if (p.startsWith('/api/code/active')) return { tasks: waits.code ?? [], total: waits.total ?? waits.code?.length ?? 0 };
     if (p === '/api/novie-tab/status') return status;
     if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: soon(), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
     return undefined;
@@ -375,6 +375,22 @@ test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, 
     if (hash.endsWith('our-tasks')) { assert.equal(d.q('main .nx-name h1')?.textContent, 'Tasks'); assert.equal(d.qa('main [role="heading"][aria-level="1"]').length, 0); }
     if (hash.endsWith('/t1')) assert.equal(d.q('main .nx-name h1'), null, 'inside a task its own name is the heading');
     if (hash === '#/diary') assert.equal(d.q('[data-next-her]').textContent, 'Private');
+  });
+});
+
+test('what she is doing stands at her own places only: nowhere does it read as if she were in Settings or in a channel', async () => {
+  for (const [hash, hers] of [['#/agents', true], ['#/agents/our-tasks', true], ['#/agents/more/made', true], ['#/settings', false], ['#/agents/channels/ops', false], ['#/agents/more/earlier', false], ['#/agents/more/search', false], ['#/agents/more/code', false], ['#/chat', false]]) await app({ hash, flags: { ...BOTH } }, async (d) => {
+    await d.settle(300); assert.ok(d.q('main .nx-word'), hash);
+    const said = d.qa('main [data-next-her]').map((e) => e.dataset.nextHer).filter((id) => id.startsWith('next.')); assert.equal(said.length, hers ? 1 : 0, `${hash}: ${said}`);
+  });
+});
+
+test('the chip in the header names what it counts, so its number never seems to be the one on Tasks; nothing waits, no chip', async () => {
+  const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
+  const runs = [1, 2].map((n) => ({ id: `r${n}`, title: 'x', channel: 'tasks', state: 'needs-input', bucket: 'needs-you', elapsedMs: 5, createdAt: n, trigger: 'manual', kind: 'task', archived: false }));
+  for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, 'Code 1', BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Code 1 · Earlier 2', BOTH], [{ code, total: 9 }, 'Code 1+', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
+    await d.settle(500); const chip = d.q('main .nx-waits a'); assert.equal(chip?.textContent, said, JSON.stringify(said));
+    if (chip) { assert.equal(chip.getAttribute('href'), '#/waiting'); assert.ok(chip.getAttribute('aria-label').startsWith(`${said}. `), 'its name begins with what is seen'); assert.match(chip.getAttribute('aria-label'), /wait/); }
   });
 });
 

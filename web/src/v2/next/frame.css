@@ -23,10 +23,13 @@ html[data-front="next"] [data-nav="next"].shell-row::before, html[data-front="ne
 html[data-front="next"] [data-nav="next"] .top.top { display: flex; align-items: center; gap: 10px; min-height: 54px; border: 0; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 0 }
 html[data-front="next"] [data-nav="next"] .top::after { content: none }
 html[data-front="next"] [data-nav="next"] .top + .run { --bar-top: 0px; margin-top: 0 }
+/* On a computer the tasks stand beside the talk from the very top of the window (.nxc-side, 340 px): the header is as wide as the talk, and its chip stands at the talk's end. */
+html[data-front="next"] [data-nav="next"] .top.top:has(+ .run .nxc-side > [data-next-beside]) { margin-inline-end: 340px }
+html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { margin-top: calc(-54px - env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
 /* 34 px to look at, 44 to press. */
 .nx-mark-button { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: -5px -1px -5px -5px; border-radius: var(--radius-full) }
 .nx-name { flex: 1 1 0; min-width: 0 }
-.nx-word { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.1875rem; font-weight: 600; line-height: 1.1; overflow-wrap: anywhere; text-shadow: var(--nx-text-glow); -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+.nx-word { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.1875rem; font-weight: 600; line-height: 1.1; /* It is cut after two lines; what hangs below the line needs this much room. */ padding-block: 0.12em; margin-block: -0.12em; overflow-wrap: anywhere; hyphens: auto; text-shadow: var(--nx-text-glow); -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
 .nx-name p { margin: 1px 0 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap }
 /* Today's talk brings its name and her state for the middle of a header: here only the name counts. */
 .nx-name .nt-bar { display: contents }
@@ -71,9 +74,9 @@ html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
 .nx-place > span:not(.sr-only, .nx-face), .nx-face > span:not(.sr-only, .nx-place-logo) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 :is(.nx-place, .nx-face) > .nx-icon { width: 22px; height: 22px }
 .nx-place[aria-current] { color: var(--text); font-weight: 600 }
-.nx-place em { position: absolute; top: 3px; left: calc(50% + 9px); min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--warning); box-shadow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent); color: var(--bg); font-size: 0.75rem; font-style: normal; font-weight: 600; line-height: 1.125rem; text-align: center }
+.nx-place em { position: absolute; top: 3px; left: calc(50% + 9px); min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--warning); box-shadow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent); color: var(--bg); font-size: min(0.75rem, 13px); font-style: normal; font-weight: 600; line-height: min(1.125rem, 20px); text-align: center }
 /* A phone on its side: the words stand beside the signs. */
-@media (max-height: 480px) { .nx-bar[data-next-bar] > .nx-place { min-height: 44px } .nx-face { grid-auto-flow: column; gap: var(--sp-2); align-items: center } .nx-name p { display: none } }
+@media (max-height: 480px) { .nx-bar[data-next-bar] > .nx-place { min-height: 44px } .nx-face { grid-auto-flow: column; gap: var(--sp-2); align-items: center } .nx-place em { position: static } .nx-name p { display: none } }
 
 /* Her menu, in the drawer and at the side. */
 .nx-brand { display: flex; flex: none; align-items: center; gap: 10px; padding: 4px 12px 10px; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600 }
