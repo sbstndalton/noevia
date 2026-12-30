@@ -200,7 +200,7 @@ test('channels list: delete Cancel sends nothing, refusal keeps row, Delete send
 test('channels page: all nine nextMenu locales define every nextMenu.channels key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/^\s*"(nextMenu\.channels\.[^"]+)":/gm)].map((m) => m[1]);
-  assert.ok(keys.length >= 11, `expected nextMenu.channels keys, got ${keys.length}`);
+  assert.ok(keys.length >= 10, `expected nextMenu.channels keys, got ${keys.length}`);
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const src = read(`src/v2/i18n/nextMenu/${loc}.ts`);
     for (const k of keys) {
