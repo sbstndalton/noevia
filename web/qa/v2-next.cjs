@@ -188,6 +188,8 @@ async function walk(browser, size) {
     const lies = await sky(); if (lies.n) check(lies.n === 1 && lies.root && Math.abs(lies.bottom) <= 1, `${at}: one sky, on the app's root, down to the bottom`, lies); else console.log(`     ${at}: no [data-sky-canvas] on this head`);
     await page.evaluate(() => { localStorage.setItem('noevia.v2.movingBackground', 'false'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); }); await page.waitForTimeout(2600);
     check((await sky()).n === 0, `${at}: switched off, nothing of the dots is left`, await sky());
+    // And no empty room is left where the picture was.
+    const room = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-sky-stage]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)))); check(room === 0, `${at}: nor an empty room for the picture`, room); await shot(page, '9-tasks-no-dots');
     await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackground'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackground' })); });
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
