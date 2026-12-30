@@ -4,15 +4,13 @@
 .nxt-ws { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .nxt-list, .nxt-one { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 
-/* Concept: main scrolls under the sky and fades out before the message box. */
+/* What scrolls runs on under the box (.run-foot) and has faded out before that ends: the frame does it (next/frame.css, data-sky-scroll). */
 .nxt-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(#0000, #000 34px, #000 calc(100% - 26px), #0000 calc(100% - 2px));
-  mask-image: linear-gradient(#0000, #000 34px, #000 calc(100% - 26px), #0000 calc(100% - 2px));
 }
 .nxt-board-page {
   width: 100%;
@@ -40,7 +38,7 @@
   min-width: 0;
   min-height: 44px;
   border: 0;
-  border-radius: 14px;
+  border-radius: var(--nx-radius-chip);
   padding: 0 14px;
   background: var(--nx-card);
   box-shadow: var(--nx-edge);
@@ -68,7 +66,7 @@
   position: relative;
   isolation: isolate;
   list-style: none;
-  border-radius: 20px;
+  border-radius: var(--nx-radius-card);
   padding: 2px 14px;
   margin: 8px -4px 4px;
   background: var(--nx-card);
@@ -99,7 +97,7 @@
   grid-row: 1;
   width: 3px;
   height: 15px;
-  border-radius: 2px;
+  border-radius: var(--nx-radius-mark);
   align-self: center;
   justify-self: center;
 }
@@ -135,7 +133,7 @@
 }
 .nxt-row[aria-current="true"] {
   background: var(--nx-on2);
-  border-radius: 14px;
+  border-radius: var(--nx-radius-chip);
   margin: 2px -8px;
   width: calc(100% + 16px);
   padding-inline: 8px;
@@ -151,7 +149,7 @@
 }
 
 /* Concept one task (.tv, .tk, .ask, .acts) */
-.nxt-tv { padding-top: 14px; }
+.nxt-tv { width: 100%; max-width: 760px; margin-inline: auto; padding: 14px max(16px, calc((100% - 680px) / 2)) 18px; }
 .nxt-top {
   display: flex;
   align-items: center;
@@ -178,6 +176,8 @@
   color: var(--text-muted);
 }
 .nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
+.nxt-em[data-state="needs_you"] { color: var(--warning); }
+.nxt-em[data-state="ready"] { color: var(--success); }
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; }
@@ -205,7 +205,15 @@
   padding: 8px 16px 16px;
 }
 
+/* The message box is the look's (.nx-box), as in Chat; here only that it grows with his words. */
+html[data-front="next"] .nxt-box .nx-box-row { align-items: flex-end; }
+html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.5; }
+
+/* No word here is pink: what folds out or leads on stands back. */
+html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }
+
 /* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
+.nxt-beside-name { margin: 4px 0; font-family: var(--display-font); font-size: 1.375rem; font-weight: 600; line-height: 1.1; }
 .nxt-beside .nxt-cols { display: block; }
 .nxt-beside .nxt-board-page { padding-inline: 16px; }
 
@@ -226,6 +234,7 @@
     justify-content: center;
   }
   .nxt[data-inside] .nxt-list { display: flex; }
+  .nxt[data-inside] .nxt-top .nx-chip { display: none; }
   .nxt[data-inside] .nxt-cols { display: block; }
   .nxt[data-inside] .nxt-board-page { padding-inline: 16px; }
   .nxt[data-inside] .nxt-big,
