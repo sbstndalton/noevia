@@ -106,15 +106,29 @@ test('what he writes stays in the Diary: no other request, address, title or key
   });
 });
 
+test('the moon behind every place of it is one fixed line: it gets nothing from the Diary', async () => {
+  const src = fs.readFileSync(path.join(SRC, 'next', 'diary', 'index.tsx'), 'utf8');
+  assert.deepEqual(src.match(/<Sky\b[^>]*>/g), ['<Sky picture="moon" />']);
+  await next(play(), async (t) => {
+    const { NextDiary } = await t.ssr('/src/v2/next/diary/index.tsx');
+    await t.mount(t.React.createElement(NextDiary)); await t.waitFor(() => t.box());
+    const ground = t.q('[data-diary-ground]'), scrolls = () => ground.querySelectorAll('[data-sky-scroll]');
+    assert.equal(scrolls().length, 1); assert.ok(scrolls()[0].firstElementChild.querySelector('[data-sky-stage]'));
+    await press(t, '[data-diary-top] [data-diary-calendar]'); await t.waitFor(() => place(t) === 'calendar'); assert.equal(t.q('[data-diary-ground]'), ground, 'the same ground, the same moon');
+    assert.equal(scrolls().length, 1); assert.ok(scrolls()[0].firstElementChild.querySelector('[data-sky-stage]'));
+  });
+});
+
 test('nothing in the Diary’s files knows the dots, the tasks or the search in the menu', () => {
   const files = ['next/diary', 'surfaces', 'data', 'lib'].flatMap((dir) => fs.readdirSync(path.join(SRC, dir)).filter((f) => dir === 'next/diary' || /^diary/i.test(f)).map((f) => path.join(SRC, dir, f))).filter((f) => /\.tsx?$/.test(f));
   assert.ok(files.length > 20, `${files.length} files`);
   for (const f of files) {
     const uses = [...fs.readFileSync(f, 'utf8').matchAll(/(?:from|import\()\s*'([^']+)'/g)].map((m) => m[1]);
+    if (path.basename(f) === 'index.tsx') { assert.deepEqual(uses, ['../../surfaces/Diary', '../Sky']); continue; }
     assert.deepEqual(uses.filter((u) => /dots|NovieDots|moving-background|\/tasks?|nav-tasks|palette|next\/(?!diary)/i.test(u)), [], path.relative(SRC, f));
   }
   // And the other way round: what draws and what searches asks the Diary for nothing.
   const dots = fs.readdirSync(path.join(SRC, 'lib', 'dots')).map((f) => path.join(SRC, 'lib', 'dots', f)).filter((f) => f.endsWith('.ts'));
   assert.ok(dots.length > 0);
-  for (const f of dots) assert.equal(/from '[^']*diary|\/api\/diary/i.test(fs.readFileSync(f, 'utf8')), false, path.basename(f));
+  for (const f of [...dots, path.join(SRC, 'next', 'Sky.tsx'), path.join(SRC, 'next', 'SkyBehind.tsx')]) assert.equal(/from '[^']*diary|\/api\/diary/i.test(fs.readFileSync(f, 'utf8')), false, path.basename(f));
 });

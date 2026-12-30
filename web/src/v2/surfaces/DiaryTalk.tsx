@@ -80,6 +80,9 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
   };
   useLayoutEffect(() => { end.current = true; setBelow(false); pin(); }, [day, pin]);
   useLayoutEffect(pin, [state.turns, pin]);
+  // In the new front the moon behind the page has to know what scrolls (next/Sky).
+  const over = !!top;
+  useLayoutEffect(() => { view.current?.toggleAttribute('data-sky-scroll', over); }, [over]);
 
   /** Words belong to the day in which he presses send. True: the page moves on to the new day. */
   const turnOver = (words: string | null): boolean => {
