@@ -1345,7 +1345,7 @@ async fn lock(settings: &Settings, pass: &Pass) -> Result<(), Refusal> {
 async fn stop(settings: &Settings, body: Body) -> Reply {
     let Stop { run } = body_of(body).await?;
     let _place = place(&settings.urgent).await?;
-    match only(door::once(settings, Ask::new("stop", json!({"run": run}))).await?)? {
+    match door::first(settings, Ask::new("stop", json!({"run": run}))).await? {
         Event::Stopping { .. } => ok(json!({"stopping": true})),
         _ => Err(Refusal::Odd),
     }
