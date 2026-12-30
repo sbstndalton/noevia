@@ -73,10 +73,10 @@ test('a fourth choice: none is a button; "Not yet" and "You find out" stand apar
   const { HIS_WORDS } = await server.ssrLoadModule('/src/v2/next/HisAnswer.tsx'); assert.deepEqual({ ...HIS_WORDS }, { notYet: 'Not yet', findOut: 'You find out' });
 });
 
-test('the dots go behind the glass of a card, never behind what she asks; and a mere step gives no notice, no number and no sound', async () => {
+test('the dots are soft behind every card, also behind her question; and a mere step gives no notice, no number and no sound', async () => {
   await withDom(server, answers([...PLANS]), async (d) => {
     const m = madeUp(); for (const x of ['Shelf', 'Photos', TITLE]) m.its.add(x); m.hers.ends('Photos', 'Sorted.'); m.hers.asks(TITLE, 'Which one?', ['Lemon']); let rang = 0; d.w.Notification = class { constructor() { rang += 1; } }; d.w.Audio = class { play() { rang += 1; } };
-    const tab = await show(d, m); assert.ok(d.q('[data-task-group=ready] [data-sky-glass]')); assert.ok(!d.q('[data-task-group=needs_you] [data-sky-glass]')); const before = m.told.at(-1), lines = tab.snapshot().lines.length;
+    const tab = await show(d, m); assert.ok(d.q('[data-task-group=ready] [data-sky-glass]')); assert.ok(d.q('[data-task-group=needs_you] [data-sky-glass]')); const before = m.told.at(-1), lines = tab.snapshot().lines.length;
     m.hers.is('Shelf', 'working', { since: Date.now() - 90_000 }); await d.act(async () => { await tab.open(); await tick(40); }); assert.deepEqual(m.told.at(-1), before, 'the number in the menu stays'); assert.equal(tab.snapshot().lines.length, lines, 'nothing in Our talk'); assert.equal(rang, 0); tab.close();
   });
 });
