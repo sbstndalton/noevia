@@ -15,6 +15,7 @@ export const DE_DE_PASSWORD: Record<PasswordKey, string> = {
   "password.now": "Du kannst es jetzt wieder versuchen.",
   "password.shut": "Das Passwort öffnet sie im Moment nicht. Öffne Novie einmal mit einem Passkey, dann kann es wieder gehen.",
   "password.code": "Novies Tür fragt nach einem zweiten Schritt, den dieses Noevia noch nicht kennt. Nimm einen Passkey.",
+  "password.https": "Öffne Noevia über die https-Adresse, um hier ein Passwort zu benutzen.",
   "password.show": "Passwort zeigen",
   "password.hide": "Passwort verbergen",
   "password.set.title": "Passwort",

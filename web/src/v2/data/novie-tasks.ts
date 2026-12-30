@@ -77,6 +77,8 @@ export interface TasksDeps {
   /** This tab's name. */ tab: () => string;
   /** Whether he tries tasks at all on this device. Without it nothing of them is fetched. */ tries: () => boolean;
   uuid: () => string; now: () => number; clock: () => number;
+  /** Stop at a task: pressed, refused, or nobody knows what became of it. */
+  stops?: (task: string, how: 'pressed' | 'refused' | 'unknown') => void;
   /** Tells the shell what the bar and the menu may know: whether her door has tasks, and the one count. Null: this account is gone from here. */
   shell?: (said: { on: boolean; count: number | null } | null) => void;
   later: (fn: () => void, ms: number) => () => void; visible: () => boolean; locked: () => void;
@@ -348,6 +350,8 @@ export class NovieTasksStore {
 
   /** Whether this is under way already: a second press is the same press. */
   busy(act: TaskAct, task: string | null = null): boolean { return this.state.tries.some((x) => x.act === act && x.task === task && x.how === 'going'); }
+  /** He has pressed Stop, or her door has taken one: she hasn't ended yet. */
+  stopping(task: string): boolean { return this.busy('stop', task) || !!this.state.tasks[task]?.it?.stopping || !!this.state.list?.rows.some((r) => r.task === task && r.stopping); }
   add(text: string): void { this.words('add', null, text); }
   reply(task: string, text: string): void { this.words('reply', task, text); }
   /** By a button: `choice` is its place among them. In his words: `text`. */
@@ -368,6 +372,7 @@ export class NovieTasksStore {
     const it: TaskTry = { write: this.deps.uuid(), act, task, body: { ...(task ? { task } : {}), ...fields }, at: this.deps.now(), how: 'going' };
     this.set({ tries: [...this.state.tries.filter((x) => typeof x.body.text === 'string' || !(x.act === act && x.task === task)), it], why: without(this.state.why, task ?? '') });
     this.keep();
+    if (act === 'stop' && task) this.deps.stops?.(task, 'pressed');
     void this.go(it.write);
   }
   /** The same write once more, after nobody could say what became of it. */
@@ -398,7 +403,7 @@ export class NovieTasksStore {
     if (!it) return;
     const { act, task, body } = it, name = task ?? '', long = typeof body.text === 'string' ? WORDS_MS : PRESS_MS;
     if (it.how === 'lost') return;
-    const refused = (why: TaskWhy) => { this.drop(write); this.set({ why: { ...this.state.why, [name]: why } }); this.giveBack(it); };
+    const refused = (why: TaskWhy) => { this.drop(write); this.set({ why: { ...this.state.why, [name]: why } }); this.giveBack(it); if (act === 'stop' && task) this.deps.stops?.(task, why === 'stop' ? 'unknown' : 'refused'); };
     if (this.deps.now() - it.at > long) {
       // She was only ever busy, or nobody knows.
       if (it.unsure) this.swap({ ...it, how: 'lost' }); else refused('wrong');

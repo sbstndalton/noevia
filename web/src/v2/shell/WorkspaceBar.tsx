@@ -4,6 +4,7 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { EMBEDDED, NO_APPS_UP, probeAll, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { HeaderEnd } from './HeaderEnd';
 import { MenuButton } from './MenuButton';
 import { useNovieHome } from './novie-home';
 import { goPath } from './routes';
@@ -78,6 +79,7 @@ export function WorkspaceHead({ workspace }: { workspace: Workspace }) {
       <a data-workspace-new-tab="" href={workspace.sandboxed ? workspaceHash(workspace.id) : workspace.path} target="_blank" rel="noopener">
         <ExternalLink className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden /> {t('shell.workspaces.newTab')}
       </a>
+      <HeaderEnd />
     </div>
   );
 }
@@ -285,6 +287,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           {isMobile && (
             <a data-workspace-new-tab="" href={workspaceHash(workspace.id)} target="_blank" rel="noopener" className="icon-btn" aria-label={t('shell.workspaces.newTab')}><ExternalLink className="i s" strokeWidth={1.75} aria-hidden /></a>
           )}
+          <HeaderEnd />
         </div>
         {longCaption ? (
           <button

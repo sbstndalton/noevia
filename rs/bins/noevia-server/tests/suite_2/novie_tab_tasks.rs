@@ -533,6 +533,15 @@ async fn d3_a_write_that_is_too_long_or_a_strangers_gets_nowhere() {
         assert_ne!(stranger.post("/task", add).await.status, 200, "{cookie}");
         assert_ne!(stranger.get("/tasks").await.status, 200, "{cookie}");
     }
+    // One who only announces something hears no at once: nobody waits for the rest of it, and it takes no place.
+    let mut line = TcpStream::connect(him.at).await.unwrap();
+    let half =
+        "POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\ncontent-length: 90\r\n\r\n{";
+    line.write_all(half.as_bytes()).await.unwrap();
+    let mut said = [0; 12];
+    let heard = tokio::time::timeout(Duration::from_secs(5), line.read_exact(&mut said)).await;
+    assert!(heard.is_ok_and(|read| read.is_ok()), "a stranger is waited for");
+    assert_ne!(&said, b"HTTP/1.1 200");
     assert!(sent(&door, "send").is_empty());
     assert!(him.tasks().await.is_empty());
 }
@@ -559,6 +568,27 @@ async fn an_app_that_goes_in_the_middle_finds_the_task_again() {
     assert_eq!(him.until(&task, "ready").await["result"], "Ordered.");
     assert_eq!(sent(&door, "send").len(), 2, "nothing was sent to find out");
     drop(app);
+}
+
+/// Her door has said that she has it, and not a word of hers has come: she hasn't begun, and nobody says that she works.
+#[tokio::test]
+async fn that_she_has_it_is_no_sign_that_she_works() {
+    let (data, _door, _app, him) = begin().await;
+    let task = him.add("#silent Plan the shelf").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let has = "SELECT run IS NOT NULL FROM turns";
+    let mut known = false;
+    for _ in 0..200 {
+        known = c.query_row(has, [], |r| r.get(0)).unwrap();
+        if known {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(known, "her door has said that she has it");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["why"]), (&json!("waiting"), &Value::Null));
 }
 
 /// "Working" comes with her first sign. Before that she has it and hasn't begun, and it says why where her door does.
@@ -685,13 +715,14 @@ async fn an_answer_whose_words_cant_be_found_is_said_to_be_that() {
     for there in [true, false] {
         let (data, door, app, mut him) = begin().await;
         door.set(json!({"noMessage": true, "says": [{"text": "A coat."}]}));
-        let task = him.add("Plan the shelf").await;
+        // A small note of hers stands there, too, before the answer: that is none, also when nothing else is left there.
+        let task = him.add("#notes Plan the shelf").await;
         him.until(&task, "ready").await;
         let c = Connection::open(data.path().join(FILE)).unwrap();
         c.execute("UPDATE tasks SET state='working',result=NULL", [])
             .unwrap();
         if !there {
-            // Her talk has lost it.
+            // Her talk has lost the answer. His words and her note are still there.
             c.execute("UPDATE tasks SET own=?1", ["k".repeat(43)])
                 .unwrap();
             door.set(json!({"moved": "k".repeat(43)}));
@@ -1090,6 +1121,35 @@ async fn a_file_without_the_time_of_an_allow_goes_on() {
     assert_eq!(number, 1, "an app from before this still takes the file");
 }
 
+/// His Stop has looked, and no run was known. Before it is written down that he wants it, her first word comes, and whoever
+/// reads it sees no Stop either. Between two looks it isn't lost: the file is held until both wait for it, one behind the
+/// other.
+#[tokio::test]
+async fn a_stop_between_two_looks_is_not_lost() {
+    let (data, door, _app, him) = begin().await;
+    let him_locked = Him::new(him.at);
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    door.set(json!({"yesMs": 700}));
+    for round in 0..5 {
+        let task = him.add("#tillstop Run it").await;
+        c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        // The first to ask waits for the file, and all others wait for the first.
+        let first = him.get("/status");
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            him_locked.press("stop", &task).await.status
+        };
+        let free = async {
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+            c.execute_batch("COMMIT").unwrap();
+        };
+        let (_, stopped, ()) = tokio::join!(first, stop, free);
+        assert_eq!(stopped, 200, "{round}");
+        him.until(&task, "stopped").await;
+    }
+}
+
 /// He presses Stop while her door hasn't said yet that she has it: nobody knows the run then. With her first word she is
 /// stopped, once, and not before.
 #[tokio::test]
@@ -1446,6 +1506,24 @@ async fn b_after_a_restart_her_question_and_her_answer_are_there_again() {
     let last = sent(&door, "send").pop().unwrap();
     assert!(last["text"].as_str().unwrap().contains("]\nWarm\n"), "{last}");
     drop(app);
+}
+
+/// And a later round in which she didn't look into it changes nothing of that: none of its words are written down either.
+#[tokio::test]
+async fn b_a_later_round_without_the_diary_takes_nothing_of_that_back() {
+    let (data, door, _app, him) = begin().await;
+    let task = him.add("#diary Make a list").await;
+    him.until(&task, "ready").await;
+    door.set(json!({"diary": false, "says": [{"text": "LATERword."}, {"text": ASKS}]}));
+    for (words, state) in [("And NOWword?", "ready"), ("Once more", "needs_you")] {
+        him.does("reply", json!({"task": task["task"], "text": words})).await;
+        assert_eq!(him.until(&task, state).await["kept"], false, "{words}");
+    }
+    let disk = on_disk(data.path());
+    for not in ["LATERword", "NOWword", "Once more", "Cold or warm"] {
+        assert!(!disk.contains(not), "{not}");
+    }
+    assert!(disk.contains("Make a list"));
 }
 
 // ── C: her question ──

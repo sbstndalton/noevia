@@ -157,6 +157,7 @@ function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }
                       size="sm"
                       variant="brand"
                       disabled={Boolean(p.submitting)}
+                      data-answers=""
                       aria-label={t('spaces.asst.run.approveAria', { tool: p.toolCallName })}
                       onClick={() => { void run.respondInterrupt(p.interruptId, true); }}
                     >
@@ -167,6 +168,7 @@ function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }
                       size="sm"
                       variant="outline"
                       disabled={Boolean(p.submitting)}
+                      data-answers=""
                       aria-label={t('spaces.asst.run.declineAria', { tool: p.toolCallName })}
                       onClick={() => { void run.respondInterrupt(p.interruptId, false); }}
                     >

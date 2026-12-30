@@ -725,6 +725,9 @@ pub enum Code {
     WeakBy(Weakness),
     /// A second step, which this version doesn't have.
     CodeNeeded,
+    /// This server's own word: a password isn't taken on a page that isn't https.
+    #[serde(skip_deserializing)]
+    NeedHttps,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -757,6 +760,7 @@ impl Code {
             Code::Wrong => "wrong",
             Code::Weak | Code::WeakBy(_) => "weak",
             Code::CodeNeeded => "code_needed",
+            Code::NeedHttps => "need_https",
             Code::DoorFailed => "door_failed",
         }
     }

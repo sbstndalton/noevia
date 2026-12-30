@@ -6,44 +6,14 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
-const { madeUpTasks, HEAD, FOOT } = require('../../qa/made-up-tasks.cjs');
+const { HEAD, FOOT } = require('../../qa/made-up-tasks.cjs');
+const { madeUp, tick } = require('../../qa/made-up-tab.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
-const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
 const TITLE = 'Frost plan for the balcony';
 
-/** `line.cut` breaks the line: `before` nothing arrives, `after` the server has it and the answer is lost. `stuck`: whether a write arrived gets no answer. `hangs`: no answer ever comes. */
-function madeUp() {
-  let now = null;
-  const clock = () => now ?? Date.now(), its = madeUpTasks({ now: clock }), line = { cut: null, refuse: null, hangs: false, stuck: false, tries: true, away: null }, posts = [], timers = [], visible = { now: true };
-  let unlocked = true, card = null;
-  const say = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { date: new Date(clock()).toUTCString() } });
-  const deps = {
-    fetch: async (url, init = {}) => {
-      const [p, query = ''] = url.replace('/api/novie-tab', '').split('?'), q = Object.fromEntries(new URLSearchParams(query)), method = init.method ?? 'GET', b = init.body ? JSON.parse(init.body) : {};
-      if (method === 'POST') posts.push({ p, b });
-      if (line.cut === 'before') throw new Error('offline');
-      if (line.away) return say({ event: 'error', code: line.away, retry_after: null }, 503);
-      if (p === '/status') return say(unlocked ? { unlocked: true, until: new Date(clock() + 3600_000).toISOString(), novie: 'awake', wakes: null, runs: [], waiting: [], doing: null, chat: 't_1', files: false, steer: false, added: [], approval: card, ...(its.on ? { tasks: its.number } : {}) } : { unlocked: false });
-      if (p === '/history') return say({ messages: [], older: null });
-      if (p === '/approval') { const mine = card && b.task === card.task && b.request === card.request && b.run === card.run; if (!mine) return say({ event: 'error', code: 'not_found' }, 409); if (b.step === 'begin') return say({ challenge_id: 'c_1', options: {}, expires: card.expires }); card = null; return say({ choice: b.choice }); }
-      if (line.refuse && p === '/task' && method === 'POST') { const no = line.refuse; line.refuse = null; return say({ event: 'error', retry_after: null, ...no }, no.code === 'locked' ? 423 : 409); }
-      if (p === '/task-write' && line.stuck) return say({ event: 'error', code: 'door_failed' }, 503);
-      const [status, v] = its.handle(method, p, q, b, unlocked);
-      if (line.hangs && method === 'POST') { line.hangs = false; return new Promise(() => {}); }
-      if (line.cut === 'after') throw new Error('offline');
-      return say(v, status);
-    },
-    touch: async () => ({ id: 'k' }), uuid: () => crypto.randomUUID(), tab: () => 't1', now: clock, visible: () => visible.now, opening: { take: () => false, still: () => false },
-    later: (fn, ms) => { const it = { fn, ms }; timers.push(it); return () => { const i = timers.indexOf(it); if (i >= 0) timers.splice(i, 1); }; },
-  };
-  const told = []; deps.shell = (said) => told.push(said); deps.tries = () => line.tries;
-  /** Lets what waits for a while happen now. */
-  const later = async () => { for (const it of timers.splice(0)) it.fn(); await tick(30); };
-  return { its, told, line, posts, deps, later, visible, hers: its.hers, tasks: its.all, writes: (act) => posts.filter((x) => x.p === '/task' && x.b.act === act).map((x) => x.b), lock: () => { unlocked = false; }, unlock: () => { unlocked = true; }, ask: (c) => { card = c; }, goes: (ms) => { now = clock() + ms; } };
-}
 async function hersTab(d, m, user = 'u1') {
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = new NovieTab(user, m.deps);
   await tab.open(); await tick(20);
@@ -548,5 +518,15 @@ test('a task put off by her has no light, no count, keeps her words out of brows
     await press(d, d.q('[data-task-done]'));
     assert.equal(d.q('[data-novie-task]').dataset.state, 'done');
     tab.close();
+  });
+});
+
+test('Stop at a task and her command in it: from the press on nothing is allowed here; refused or unknown, he is not stuck', async () => {
+  await withDom(server, {}, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), start = async () => { const m = madeUp(), one = m.its.add(TITLE); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task }); const tab = new NovieTab('u1', m.deps); await tab.open(); await tick(30); assert.equal(tab.snapshot().card.task, one.task); return { m, tab, id: one.task, said: () => m.posts.filter((x) => x.p === '/approval').map((x) => [x.b.step, x.b.choice].join(' ')) }; };
+    { const { m, tab, id, said } = await start(); m.line.hangs = true; tab.tasks.stop(id); assert.equal(tab.halts(tab.snapshot().card), true, 'at once'); await tab.allow(); await tick(20); assert.deepEqual(said(), []); await tab.deny(); assert.deepEqual(said(), ['answer deny']); tab.close(); }
+    { const { m, tab, id, said } = await start(); m.line.refuse = { code: 'moved_on' }; tab.tasks.stop(id); await tick(30); assert.equal(tab.halts(tab.snapshot().card), false); await tab.allow(); assert.deepEqual(said(), ['begin once', 'answer once']); tab.close(); }
+    { const { m, tab, id, said } = await start(); let go; const finger = new Promise((r) => { go = r; }); m.deps.touch = () => finger; const yes = tab.allow(); await tick(20); m.line.refuse = { code: 'moved_on' }; tab.tasks.stop(id); await tick(30); go({ id: 'k' }); await yes; assert.deepEqual(said(), ['begin once'], 'an older yes stays here'); tab.close(); }
+    { const { m, tab, id, said } = await start(); m.line.cut = 'before'; tab.tasks.stop(id); await tick(30); assert.equal(tab.halts(tab.snapshot().card), true); await tab.allow(); assert.deepEqual(said(), []); m.line.cut = null; await tab.status(); assert.equal(tab.halts(tab.snapshot().card), false); tab.close(); }
   });
 });

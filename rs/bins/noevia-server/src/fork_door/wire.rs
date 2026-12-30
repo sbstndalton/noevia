@@ -2,7 +2,7 @@
 //! (holding pooled line AND semaphore permit until EOF), 50 MB streaming uploads with idle-progress
 //! timeout and `413`, and WebSocket relay (binary allowed ONLY on `/ws/voice`).
 
-use super::handover::{is_top_level_doc_nav, origin_equals, same_origin_ok, signed_out_response};
+use super::handover::{is_bare_root_nav, is_top_level_doc_nav, origin_equals, same_origin_ok, signed_out_response};
 use super::headers::{sanitize_request_headers, sanitize_response_headers, single_cookie, single_header};
 use super::session::{ensure_t3_door_session, session_still_live_sync, DoorSession, LiveSet, LiveToken};
 use super::settings::{
@@ -383,18 +383,28 @@ pub async fn serve_proxied(
         };
         if !ok { note("proxy", "bad_origin", since); return not_found_response(); }
     }
-    // Rule 2: no session = bare not_found_response() (no Set-Cookie).
+    // Rule 2: no valid session = bare not_found_response() (no Set-Cookie). The one exception is
+    // the bare address opened as a page, which is sent to the sign-in.
+    let bare_root = is_bare_root_nav(req.method(), req.uri(), req.headers());
+    // A session that is known here but no longer valid gets that same exception.
+    let ended = || {
+        if bare_root {
+            signed_out_response(settings, state, rate_key, true)
+        } else {
+            not_found_response()
+        }
+    };
     let Some(token) = single_cookie(req.headers(), DOOR_COOKIE).ok().flatten()
         .filter(|t| decode_canonical_b64url_32(t).is_some()) else {
         note("proxy", "no_cookie", since);
-        return signed_out_response(settings, state, rate_key, req.method(), &req_path, req.headers());
+        return signed_out_response(settings, state, rate_key, bare_root);
     };
     let hash = sha256_bytes(&token);
     let Some(session) = state.sessions.lock().ok().and_then(|m| m.get(&hash).cloned()) else {
-        return signed_out_response(settings, state, rate_key, req.method(), &req_path, req.headers());
+        return signed_out_response(settings, state, rate_key, bare_root);
     };
     if session.revoked.load(Ordering::Acquire) || session.live.is_closed() || identity::now_ms() >= session.expires_at_ms {
-        return not_found_response();
+        return ended();
     }
     // Rule 1: check Noevia DB on EVERY request before forwarding.
     let (app_c, sid_c, acc_c, ep) = (Arc::clone(app), session.main_session_id_hash.clone(), session.account_id.clone(), session.credential_epoch);
@@ -405,7 +415,7 @@ pub async fn serve_proxied(
     if !db_alive {
         session.cut(Some(settings), Some(state), "closed_recheck");
         note("proxy", "db_revoked", since);
-        return not_found_response();
+        return ended();
     }
     match ensure_t3_door_session(settings, &session, false).await {
         Ok(true) => {}

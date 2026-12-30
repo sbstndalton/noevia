@@ -2,7 +2,7 @@
 // Browser check and pictures of the moving background behind Novie's talk (src/v2/surfaces/NovieDots.tsx), on the stub server with the made-up Novie.
 // - each step has its picture, within two seconds of the words; it lies behind the talk, without a box or an edge, and behind every word the dots are as faint as they have to be
 // - the picture moves only while she works: a minute without one drawing is counted in every state, and on a hidden page
-// - her question: a small yellow dot where there is room, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
+// - her question: one yellow light with a short tail, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
 // - ten quick changes of the page, reduced motion, and "Count the dots": 2,400 and 2,400
 // - switched off, nothing of it is on the page and nothing of it is fetched
 // - switched on or off in Settings it comes and goes without a reload; without a canvas, with an error or without its file her page works as without it
@@ -45,6 +45,10 @@ const COUNT = () => {
   const clear = CanvasRenderingContext2D.prototype.clearRect;
   CanvasRenderingContext2D.prototype.clearRect = function counted(...a) { if (this.canvas.dataset.dots === 'back') { window.qa.pictures += 1; if (window.qa.log) window.qa.log.push([performance.now(), document.querySelector('.nt-scroll')?.scrollTop]); } return clear.apply(this, a); };
 };
+/** Every listener for touch and pointer, and whether it could hold something back. */
+const HEARS = () => { window.hears = []; const add = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (type, f, o) { if (/^(touch|pointer|gesture|wheel)/.test(type) && !(o && typeof o === 'object' && o.passive)) window.hears.push(`${type} on ${this === window ? 'window' : this === document ? 'document' : this.className || this.tagName}`); return add.call(this, type, f, o); }; };
+/** What the page says about panning and zooming, from her talk up to the root. */
+const PANS = () => { const out = []; for (let e = document.querySelector('.nt-col'); e; e = e.parentElement) out.push(getComputedStyle(e).touchAction); return JSON.stringify([out, document.querySelector('meta[name="viewport"]').content]); };
 /** The picture, and how strong the dots are right behind the words: every line on the bare ground is found here another way than the page does it. */
 const LOOK = () => {
   const here = document.querySelector('[data-moving-background]'), c = document.querySelector('[data-dots="back"]');
@@ -94,12 +98,13 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     await ctx.request.post(`${server.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     await ctx.request.put(`${server.base}/api/account/preferences`, { data: { locale: size.locale ?? 'en-GB' } }).catch(() => {});
     await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s.scheme)); localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: true, ...s.look })); if (s.on && localStorage.getItem('noevia.v2.movingBackground') === null) localStorage.setItem('noevia.v2.movingBackground', 'true'); } catch { /* none */ } Document.prototype.hasFocus = () => false; }, { scheme, on, look });
-    await ctx.addInitScript(COUNT); if (same) await ctx.addInitScript(INPAGE);
+    await ctx.addInitScript(COUNT); await ctx.addInitScript(HEARS); if (same) await ctx.addInitScript(INPAGE);
     await unlock(ctx, server); await before(ctx);
     const page = await ctx.newPage(), wrong = [], fetched = []; page.on('pageerror', (e) => wrong.push(String(e))); page.on('request', (r) => fetched.push(new URL(r.url()).pathname));
     await page.goto(`${server.base}/ui-v2.html#/agents`); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20_000 });
     if (on === true) await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 10_000 });
     await wait(600);
+    await page.evaluate(() => { window.hearsFirst = window.hears.slice(); });
     /** What her door says of her comes with the next look; coming back to the page is one. */
     const says = async (more) => { await server.door(more); await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')); }); };
     const say = async (words) => { await page.locator('[data-novie-box]').fill(words); const send = page.locator('[data-novie-send]'); if (size.phone) await send.tap(); else await send.click(); };
@@ -129,6 +134,9 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       for (const y of [0, 60, 200, 9999, 30, 9999]) { await page.evaluate((to) => { document.querySelector('.nt-scroll').scrollTop = to; }, y); await page.evaluate(() => new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); })); const l = await it.look(); check(!l.strong.length, `${at}: scrolled to ${y}: every word can be read`, l.strong); }
       await it.says(doing(null)); await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: she is done: the sun, and it stands still`);
       await it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 }); await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: asleep, the boat lies still`); await good('asleep', 'sleep'); await it.shot('8-boat');
+      // Away without a time: nobody can tell, so the last picture stays, and stands still.
+      await it.says({ ...doing('reading'), novie: 'awake', wakes: null }); await page.locator('[data-moving-background="read"][data-works]').waitFor({ state: 'attached', timeout: 25_000 }); await it.says({ ...doing(null), novie: 'away', wakes: null });
+      await page.locator('[data-moving-background="read"]:not([data-works])').waitFor({ state: 'attached', timeout: 25_000 }).catch(() => {}); await wait(2500); check((await it.look()).picture === 'read' && await settled(page), `${at}: away, and nobody knows until when: the last picture, still`, (await it.look()).picture);
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
@@ -147,7 +155,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
           if (on) {
             const l = await it.look(), tops = [...new Set((await page.evaluate(() => window.seen)).slice(3))];
             got.moves = tops; check(l.free === 0 && l.drawn, `${at}: nothing is kept free for the picture, and it is there`, l);
-            check(l.yellow > 4 && l.yellow < 60, `${at}: a small yellow dot`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
+            check(l.yellow > 30 && l.yellow < 1200, `${at}: one yellow light`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
             const solid = await page.locator('[data-novie-ask]').evaluate((e) => getComputedStyle(e).backgroundColor); check(/^rgb\(/.test(solid), `${at}: her card has a solid ground`, solid);
             await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`);
           }
@@ -202,6 +210,11 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       await wait(1500); check(await page.locator('[data-novie-ask]').count() === 1 && await page.locator('[data-novie-answered]').count() === 0, `${at}: a press in that moment answers nothing`);
       if (where === 'its top') { const after = await page.evaluate(() => [...new Set(window.tops.map((x) => x[1]))]); check(after.length === 1, `${at}: the words stay where he reads them`, after); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 400; }); await wait(300); check((await it.look()).free === 0, `${at}: further down the free top has gone`); }
       else check((await it.look()).free === 0, `${at}: and it has gone`);
+      if (where === 'a long talk') { // answered, she goes on, and the free top comes back by itself: the end stays the end, and the dots know where the words stand
+        await page.locator('[data-novie-deny]').scrollIntoViewIfNeeded(); await wait(700); await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 20_000 }); await wait(600);
+        const end = () => page.evaluate(() => { const e = document.querySelector('.nt-scroll'), l = [...document.querySelectorAll('.nt-col [data-line]')].at(-1); return [Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), Math.round(l.getBoundingClientRect().bottom)]; }), was = await end(), before = (await it.look()).free;
+        await wait(3500); const is = await end(), l = await it.look(); check(before === 0 && l.free === 243 && is[0] < 2 && Math.abs(is[1] - was[1]) <= 1, `${at}: the free top comes back, and the newest words stay where they are`, { before, free: l.free, was, is }); check(!l.strong.length, `${at}: and the dots behind them are faint`, l.strong);
+      }
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
@@ -219,6 +232,41 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     } finally { await it.end(); }
   };
 
+  /** The keyboard comes and goes: he finds the same words at the same height, wherever he was. */
+  const returns = async () => {
+    const it = await open(PHONE, { set: { history: Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
+    try {
+      for (const place of [0, 100, 260, 700]) {
+        await page.evaluate((y) => { document.querySelector('.nt-scroll').scrollTop = y; }, place); await wait(500);
+        const where = () => page.evaluate(() => { const s = document.querySelector('.nt-scroll'); return [Math.round(s.scrollTop), Math.round(document.querySelector('.nt-col [data-line]').getBoundingClientRect().top)]; }), was = await where();
+        for (let twice = 0; twice < 2; twice += 1) { await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(3200); }
+        const is = await where(); check(Math.abs(is[0] - was[0]) <= 1 && Math.abs(is[1] - was[1]) <= 1, `returns/${place}: the same words at the same height after the keyboard`, [was, is]);
+      }
+      check(!it.wrong.length, 'returns: no errors', it.wrong);
+    } finally { await it.end(); }
+  };
+  /** He scrolls while the keyboard is open: then that is his place, with the dots as without them. */
+  const stays = async () => {
+    const went = {}, seen = {};
+    for (const on of [false, true]) {
+      const it = await open(PHONE, { on, set: { history: Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
+      try {
+        const line = () => page.evaluate(() => { const l = window.line ??= [...document.querySelectorAll('.nt-col [data-line]')].find((e) => e.getBoundingClientRect().top > 100); return [Math.round(l.getBoundingClientRect().top), Math.round(document.querySelector('.nt-scroll').getBoundingClientRect().top)]; });
+        await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 260; }); await wait(400); await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop += 500; }); await wait(400);
+        const was = await line(); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(3200); const is = await line(); went[on] = is[0] - was[0]; seen[on] = { was, is };
+      } finally { await it.end(); }
+    }
+    console.log(`     stays: ${went[true]} px with the dots, ${went[false]} without`); check(Math.abs(went[true] - went[false]) <= 1, 'returns: scrolled while the keyboard was open, he stays there as he does without the dots', seen);
+  };
+  /** The talk still scrolls by itself (a swipe, or the way to the end) when the free top is due: it waits until that is over, and stops nothing. */
+  const drifts = async () => {
+    const it = await open(PHONE, { set: { history: Array.from({ length: 12 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
+    try {
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 700; }); await wait(400); await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(300);
+      const said = await page.evaluate(() => new Promise((ok) => { const e = document.querySelector('.nt-scroll'), from = performance.now(); let was = e.scrollTop, most = 0, n = 0; const step = () => { most = Math.max(most, Math.abs(e.scrollTop - was)); if (performance.now() - from > 3400) { ok([n, Math.round(most)]); return; } e.scrollTop += 2; was = e.scrollTop; n += 1; requestAnimationFrame(step); }; step(); }));
+      check(said[0] > 40 && said[1] <= 3, `drifts: ${said[0]} steps of the talk, and nothing jumps while it goes on`, said); await wait(3200); check((await it.look()).free === 243, 'drifts: and once it is quiet the top is free again'); check(!it.wrong.length, 'drifts: no errors', it.wrong);
+    } finally { await it.end(); }
+  };
   /** What stands in the fade at the top doesn't count as seen. And the planted fault: with the strip over the fade taken away it does, or this check would prove nothing. */
   const fades = (size) => async () => {
     const said = {};
@@ -266,7 +314,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); const all = []; for (let i = 0; i < 30; i += 1) { all.push(await places()); await wait(80); } return all;
       };
       const plain = slow ? [was] : await visit(false), all = slow ? [] : await visit(true);
-      await page.locator('[data-dots]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.push(await places()); await wait(100); }
+      await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.push(await places()); await wait(100); }
       const tops = (list) => list.flatMap((x) => x.split(' ').map((b) => Number(b.split(',')[1]))), near = [Math.min(...tops(plain)) - 0.5, Math.max(...tops(plain)) + 0.5]; // her page glides in by a few px, with the dots and without
       check(tops(all).every((y) => y >= near[0] && y <= near[1]) && all.at(-1) === plain.at(-1), `${at}: Allow and Deny stay on the pixel`, { was, plain: [...new Set(plain)], all: [...new Set(all)] }); check((await it.look()).yellow > 4, `${at}: and the dots are there`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
@@ -285,6 +333,85 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     }
     console.log(`     writes: in each second ${cost[true].ms} ms of frames with the dots, ${cost[false].ms} without; the longest ${cost[true].most} ms; ${cost[true].letters} and ${cost[false].letters} letters came in`); console.log(`     writes: where the words stand is measured ${cost[true].times} times a second, ${cost[true].words.toFixed(1)} ms each in the middle`); check(cost[true].words <= 4, 'writes: measuring the words takes no more than 4 ms', cost[true].words); check(cost[true].letters > 20 && cost[true].ms < 300, 'writes: the dots leave most of the processor to the answer', cost);
   };
+  /** His finger: the dots make way where there is only ground. It presses nothing, holds nothing back, and two fingers zoom as ever. */
+  const finger = (size) => async () => {
+    const it = await open(size, { set: { history: Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it, at = `finger/${size.name}`;
+    // What is drawn in a circle around a place.
+    const near = (x, y) => page.evaluate(([px, py]) => { const c = document.querySelector('[data-dots="back"]'), b = c.getBoundingClientRect(), k = c.width / b.width, d = c.getContext('2d').getImageData(Math.round((px - b.left - 18) * k), Math.round((py - b.top - 18) * k), Math.round(36 * k), Math.round(36 * k)).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return Math.round(n / 255); }, [x, y]);
+    // A touch as the page hears it, in every engine; what a real one does on the glass comes below, in Chromium.
+    const touch = (type, points, x, y) => page.evaluate(([t, ps, cx, cy]) => { const on = document.elementFromPoint(cx, cy), e = new Event(t, { bubbles: true, cancelable: true }), make = ([a, b]) => ({ clientX: a, clientY: b, identifier: 0, target: on }); Object.defineProperty(e, 'touches', { value: ps.map(make) }); Object.defineProperty(e, 'changedTouches', { value: [make([cx, cy])] }); on.dispatchEvent(e); return e.defaultPrevented; }, [type, points, x, y]);
+    try {
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; window.pressed = 0; document.addEventListener('click', () => { window.pressed += 1; }, true); }); await wait(1500); await settled(page);
+      // The fullest place of the picture that is only ground.
+      const spot = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'), b = c.getBoundingClientRect(), k = c.width / b.width, g = c.getContext('2d'), s = document.querySelector('.nt-scroll').getBoundingClientRect(); let best = null, most = 0; for (let py = s.top + 50; py < s.bottom - 120; py += 14) for (let px = b.left + 40; px < b.right - 40; px += 14) { const e = document.elementFromPoint(px, py); if (!e || !e.closest('.nt') || e.closest('button, a, .msg-u, .nt-foot-run, .nt-bar')) continue; const d = g.getImageData(Math.round((px - b.left - 18) * k), Math.round((py - b.top - 18) * k), Math.round(36 * k), Math.round(36 * k)).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; if (n > most) { most = n; best = [Math.round(px), Math.round(py)]; } } return best; }), [x, y] = spot, before = await near(x, y);
+      let held = await touch('touchstart', [[x, y]], x, y); for (let i = 0; i < 14; i += 1) { held = await touch('touchmove', [[x + (i % 3), y]], x, y) || held; await wait(40); }
+      const under = await near(x, y); check(before > 60 && under < before / 2, `${at}: the dots make way, ${before} then ${under}`); check(!held, `${at}: nothing is held back`); await it.shot('finger'); await touch('touchend', [], x, y); check(await settled(page), `${at}: they come back and it stops`); const after = await near(x, y); check(Math.abs(after - before) < before * 0.2, `${at}: as before, ${after}`);
+      // On a message of his, a link and the strip at the top: nothing.
+      const count = () => page.evaluate(() => window.qa.pictures); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; }); await settled(page);
+      for (const [what, q] of [['a message of his', '.nt-col .msg-u'], ['a link', '.nt-col a'], ['the message box', '.nt-box textarea'], ['a button', '.nt-foot-run button']]) {
+        const on = await page.evaluate((sel) => { for (const e of document.querySelectorAll(sel)) { e.scrollIntoView({ block: 'center' }); const b = e.getClientRects()[0]; if (!b) continue; const p = [b.left + b.width / 2, b.top + b.height / 2]; if (e.contains(document.elementFromPoint(...p))) return p; } return null; }, q);
+        await wait(300); await settled(page); if (!on) { check(false, `${at}: ${what} is there`); continue; } const n = await count(); await touch('touchstart', [on], ...on); await wait(400); check(await count() === n, `${at}: on ${what} nothing stirs`); await touch('touchend', [], ...on); await wait(100);
+      }
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; }); await wait(300); await settled(page);
+      const top = await page.evaluate(() => document.querySelector('.nt-scroll').getBoundingClientRect().top + 10), n = await count(); await touch('touchstart', [[x, top]], x, top); await wait(400); check(await count() === n, `${at}: in the fade nothing stirs`); await touch('touchend', [], x, top); await wait(100);
+      const two = await count(); await touch('touchstart', [[x, y], [x + 60, y + 60]], x, y); await wait(400); check(await count() === two, `${at}: two fingers move no dots`); await touch('touchend', [], x, y); await wait(400);
+      if (!WEBKIT && size.phone) {
+        const cdp = await it.ctx.newCDPSession(page), send = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([px, py]) => ({ x: px, y: py })) });
+        // On the glass, sideways from free ground over a button and off it again.
+        await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 900; }); await page.locator('[data-novie-jump="end"]').waitFor({ timeout: 8000 }); await wait(500); const b = await page.locator('[data-novie-jump="end"]').boundingBox(), by = b.y + b.height / 2; await page.evaluate(() => { window.pressed = 0; }); const was = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop);
+        await send('touchStart', [[20, by]]); for (let px = 20; px <= size.w - 8; px += 14) { await send('touchMove', [[px, by]]); await wait(12); } await send('touchMove', [[b.x + b.width / 2, by]]); await send('touchEnd', []); await wait(700);
+        check(await page.evaluate(() => window.pressed) === 0 && Math.abs(await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop) - was) < 3, `${at}: a stroke from free ground over a button presses nothing`);
+        // Up and down it scrolls, as ever, and the dots go along.
+        const from = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop); await send('touchStart', [[x, 500]]); for (let py = 500; py >= 260; py -= 16) { await send('touchMove', [[x, py]]); await wait(12); } await send('touchEnd', []); await wait(900); const moved = await page.evaluate(() => document.querySelector('.nt-scroll').scrollTop) - from; check(moved > 150, `${at}: scrolling goes on under it, ${moved} px`);
+        const wide = () => page.evaluate(() => window.visualViewport.scale); const pinch = async (p, c) => { const put = (type, half) => c.send('Input.dispatchTouchEvent', { type, touchPoints: half === null ? [] : [{ x: size.w / 2 - half, y: 400, id: 1 }, { x: size.w / 2 + half, y: 400, id: 2 }] }); await put('touchStart', 30); for (let half = 30; half <= 140; half += 10) { await put('touchMove', half); await wait(16); } await put('touchEnd', null); await wait(700); return p.evaluate(() => window.visualViewport.scale); };
+        const with60 = await pinch(page, cdp); let without = null; const plain = await open(size, { on: false }); try { check(await page.evaluate(PANS) === await plain.page.evaluate(PANS), `${at}: the page says the same about panning and zooming as without the dots`); /* As the page is opened: what a touch brings along later is the page's own, with the dots and without. */ const more = await page.evaluate(() => window.hearsFirst), had = await plain.page.evaluate(() => window.hearsFirst.slice()), extra = more.filter((x) => { const i = had.indexOf(x); if (i < 0) return true; had.splice(i, 1); return false; }); check(!extra.some((x) => /^(touch|gesture|wheel)/.test(x)), `${at}: no listener of the dots could hold a touch back`, extra); without = await pinch(plain.page, await plain.ctx.newCDPSession(plain.page)); } finally { await plain.end(); }
+        check(with60 > 1.3 && Math.abs(with60 - without) < 0.05, `${at}: two fingers zoom as without the dots, ${with60.toFixed(2)} and ${without.toFixed(2)}`); await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 }).catch(() => {}); await wait(500);
+      }
+      check(await settled(page), `${at}: no loop is left`);
+      if (!size.phone) { // a mouse moves them without a press; at rest it lets them stop
+        const n = await count(); await page.mouse.move(x - 40, y); await page.mouse.move(x, y, { steps: 6 }); await wait(300); check(await count() > n + 3, `${at}: a mouse moves the dots`); await wait(4500); const m = await count(); await wait(3000); check(await count() === m, `${at}: a mouse that rests there lets them stop`);
+      }
+      // While her question stands there is no finger, not even beside the card.
+      await page.evaluate(() => { const e = document.querySelector('.nt-scroll'); e.scrollTop = e.scrollHeight; }); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(3500);
+      const free = await page.evaluate(() => { const s = document.querySelector('.nt-scroll').getBoundingClientRect(); for (let py = s.top + 60; py < s.bottom - 40; py += 12) for (let px = 60; px < s.right - 60; px += 20) { const e = document.elementFromPoint(px, py); if (e && e.closest('.nt') && !e.closest('button, a, .msg-u, [data-approval], .nt-foot-run')) return [px, py]; } return null; });
+      if (free) { const a = await near(...free); await touch('touchstart', [free], ...free); for (let i = 0; i < 12; i += 1) { await touch('touchmove', [[free[0] + i % 2, free[1]]], ...free); await wait(50); } const z = await near(...free); check(z >= a * 0.7 - 6, `${at}: beside her question the dots stay where they are, ${a} then ${z}`); await touch('touchend', [], ...free); }
+      check(await page.locator('[data-novie-ask]').count() === 1 && await page.locator('[data-novie-answered]').count() === 0, `${at}: and nothing is answered`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
+  /** What a finger costs while he scrolls, on a processor slowed down four times: without the dots, with them and no finger on them (it begins on a message of his), and with one. */
+  const strokes = async () => {
+    const said = {};
+    for (const [how, on] of [['no dots', false], ['dots', true], ['a finger on them', true]]) {
+      const it = await open(PHONE, { on, set: { history: Array.from({ length: 12 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
+      try {
+        const cdp = await it.ctx.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 }); await wait(1500);
+        await page.evaluate(() => { window.gaps = []; window.cost = []; let was = 0; const raf = window.requestAnimationFrame.bind(window), tick = (t) => { if (window.goes && was) window.gaps.push(t - was); was = t; raf(tick); }; raf(tick); window.requestAnimationFrame = (f) => raf((t) => { const n = window.qa.pictures, from = performance.now(); f(t); if (window.goes && window.qa.pictures > n) window.cost.push(performance.now() - from); }); });
+        const n = await page.evaluate(() => window.qa.pictures), top = () => page.evaluate(() => document.querySelector('.nt-scroll').scrollTop), from = await top(); let way = 0;
+        for (let k = 0; k < 5; k += 1) {
+          const x = await page.evaluate((hold) => { for (let y = 600; y > 420; y -= 6) for (let px = 30; px < 380; px += 12) { const e = document.elementFromPoint(px, y); if (!e?.closest('.nt-scroll') || e.closest('a, button')) continue; if (hold ? !!e.closest('.msg-u') : !e.closest('.msg-u')) return [px, y]; } return null; }, how === 'dots'), [px, py] = x ?? [196, 600], send = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: y === null ? [] : [{ x: px, y }] }), was = await top();
+          await page.evaluate(() => { window.goes = true; }); await send('touchStart', py); for (let i = 1; i <= 40; i += 1) { await send('touchMove', py - i * (k % 2 ? 6 : -6)); await wait(8); } await send('touchEnd', null); await page.evaluate(() => { window.goes = false; }); await wait(500); way += Math.abs(await top() - was);
+        }
+        said[how] = await page.evaluate(() => { const at = (list, p) => { const s = [...list].sort((a, b) => a - b); return Math.round((s[Math.floor(s.length * p)] ?? 0) * 10) / 10; }; return { gap: at(window.gaps, 0.5), late: at(window.gaps, 0.95), cost: at(window.cost, 0.5), most: at(window.cost, 0.95), pictures: window.cost.length, frames: window.gaps.length }; }); said[how].way = Math.round(way); void n; void from;
+      } finally { await it.end(); }
+    }
+    for (const [how, v] of Object.entries(said)) console.log(`     stroke, ${how}: ${v.gap} ms from frame to frame in the middle, ${v.late} at most for 95 of 100; ${v.pictures} pictures in ${v.frames} frames, ${v.cost} ms each, ${v.most} for 95 of 100; ${v.way} px scrolled`);
+    check(said['a finger on them'].way > 600 && said['a finger on them'].gap <= said.dots.gap * 1.25 && said['a finger on them'].late <= Math.max(34, said.dots.late * 1.25), 'stroke: scrolling keeps its rhythm with a finger on the dots', said);
+  };
+  /** For him to look at: every picture, large, dark and light. And each ends above the first words, with none of its bright dots in or beside them. */
+  const gallery = (scheme, size = { name: '390-v60', w: 390, h: 844, phone: true, dpr: 3 }) => async () => {
+    const it = await open(size, { scheme }), { page } = it, shot = it.shot;
+    it.shot = async (what) => {
+      let most = 0; for (let i = 0; i < 8; i += 1) { most = Math.max(most, await page.evaluate(() => {
+        const s = document.querySelector('.nt-scroll'), words = [...document.querySelectorAll('.nt-col .nt-day, .nt-col [data-line]')].map((e) => e.getBoundingClientRect().top), first = Math.min(...words), c = document.querySelector('[data-dots="back"]'), b = c.getBoundingClientRect(), k = c.width / b.width;
+        if (s.scrollTop > 1) return -1; const d = c.getContext('2d').getImageData(0, Math.round((first - b.top - 2) * k), c.width, Math.round(90 * k)).data; let n = 0; for (let j = 3; j < d.length; j += 4) if (d[j] > 115) n += 1; return Math.round(n / k / k); })); await wait(150); }
+      check(most >= 0 && most < 12, `gallery/${size.name}/${scheme}: the ${what} ends above the words, ${most} bright px among them`); await shot(what);
+    };
+    try {
+      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 0; }); await settled(page); await it.shot('sun');
+      for (const [step, picture] of [['reading', 'read'], ['writing', 'write'], ['planning', 'weigh'], ['searching', 'look'], ['terminal', 'code'], ['listening', 'voice']]) { await it.says(doing(step)); await page.locator(`[data-moving-background="${picture}"]`).waitFor({ state: 'attached', timeout: 25_000 }); await wait(3200); await it.shot(picture); }
+      await it.says({ doing: null, novie: 'asleep', wakes: Date.now() + 3_600_000 }); await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(2500); await it.shot('boat'); check(!it.wrong.length, `gallery/${scheme}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
   // The most important one: at rest nothing is drawn, for a whole minute, in every state.
   const rest = (what, before, more) => async () => {
     const it = await open(PHONE, more), { page } = it;
@@ -302,7 +429,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       const star = () => page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0, x = 0, y = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) { n += 1; x += (i / 4) % c.width; y += Math.floor(i / 4 / c.width); } return n ? [x / n / 2, y / n / 2].map((v) => Math.round(v * 10) / 10) : null; });
       const tops = new Set(), a = await star();
       for (let i = 0; i < 40; i += 1) { tops.add(await page.evaluate(() => ['allow', 'deny'].map((n) => { const r = document.querySelector(`[data-novie-${n}]`).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(); }).join(' '))); await wait(200); }
-      check(tops.size === 1, `${at}: Allow and Deny stand where they stood, to the pixel`, [...tops]); const b = await star(); check(a && b && Math.hypot(a[0] - b[0], a[1] - b[1]) > 1, `${at}: the star has wandered from ${a} to ${b}`); await it.shot('sky-2');
+      check(tops.size === 1, `${at}: Allow and Deny stand where they stood, to the pixel`, [...tops]); const b = await star(); check(a && b && Math.hypot(a[0] - b[0], a[1] - b[1]) > 0.1, `${at}: the light has wandered from ${a} to ${b}`); await it.shot('sky-2');
       if (!WEBKIT) { const cdp = await it.ctx.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 }); }
       await wait(1000); const from = await page.evaluate(() => { window.cost = []; return window.qa.pictures; }); await wait(20_000); const [n, cost] = await page.evaluate(() => [window.qa.pictures, window.cost.sort((x, y) => x - y)]), per = (n - from) / 20;
       check(per > 5 && per <= 16, `${at}: ${per} pictures in a second`); console.log(`     ${at}: a picture takes ${cost[cost.length >> 1]?.toFixed(1)} ms in the middle, ${cost[Math.floor(cost.length * 0.95)]?.toFixed(1)} ms at most for 95 of 100${WEBKIT ? '' : ', processor slowed down four times'}`);
@@ -326,7 +453,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       for (let i = 0; i < 10; i += 1) { await page.evaluate((h) => { window.location.hash = h; }, i % 2 ? '#/agents' : '#/diary'); await wait(120 + (i % 3) * 130); }
       await page.locator('[data-moving-background]').waitFor({ state: 'attached', timeout: 10_000 }); await it.say('#search the balcony'); await wait(2500); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 20_000 }); await wait(1500);
       const settings = async () => { await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const r = page.locator('[data-ap-dots]'); await r.waitFor({ timeout: 15_000 }); if (!(await r.locator('[data-dots-counted]').count())) await r.locator('[data-count-dots]').click(); return r.locator('[data-dots-counted]').innerText(); };
-      const asked = await settings(); check(/2,400.*2,400.*one yellow dot/s.test(asked), `${at}: while she asks: ${asked}`); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-deny]').waitFor({ timeout: 15_000 }); await wait(900);
+      const asked = await settings(); check(/2,400.*2,400/.test(asked) && !/yellow/.test(asked), `${at}: while she asks: ${asked}`); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-deny]').waitFor({ timeout: 15_000 }); await wait(900);
       await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 }); await wait(2500);
       await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const row = page.locator('[data-ap-dots]'); await row.waitFor({ timeout: 15_000 });
       await row.locator('[data-count-dots]').click(); const says = await row.locator('[data-dots-counted]').innerText(); check(/2,400.*2,400/.test(says) && !/yellow/.test(says), `${at}: ${says}`); await row.scrollIntoViewIfNeeded(); await it.shot(`count${reduced ? '-reduced' : ''}`);
@@ -350,7 +477,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const sharp = async () => {
     for (const points of [2, 3]) {
       let changed = 0;
-      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(this\.points,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
+      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/\.js$/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(this\.points,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
       try {
         await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(3000); await it.shot('book');
         const has = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); return [c.width / c.getBoundingClientRect().width, c.width * c.height * 4 / 1e6]; }); check(changed === 1 && Math.abs(has[0] - points) < 0.02, `sharp: ${points} points drawn for each`, [changed, has]);
@@ -443,8 +570,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [long('dark'), long('light'), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, ...BROKEN()]
-    : [long('dark'), long('light'), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
+    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, stays, drifts, counting(false), off, switching, inARow, ...BROKEN()]
+    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, stays, drifts, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
@@ -452,8 +579,14 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   if (process.env.QA_PART === 'keys') jobs.splice(0, Infinity, question(PHONE, true, '#command'), question(PHONE, true, '#long #command'), question(SMALL, false, '#long #command'), question(SMALL, true, '#command'), question(SMALL, true, '#long #command'));
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
+  if (process.env.QA_PART === 'returns') jobs.splice(0, Infinity, returns, stays, drifts, goes('a long talk'), long('dark'));
+  // QA_PART=late: they come while her question stands already.
+  if (process.env.QA_PART === 'late') jobs.splice(0, Infinity, late('a slow line'), late('switched on'));
+  // How a stroke runs is measured alone: with other pages beside it, it would be their load. QA_PART=stroke: only that.
+  const alone = !WEBKIT && (!process.env.QA_PART || process.env.QA_PART === 'stroke'); if (process.env.QA_PART === 'stroke') jobs.splice(0);
   const left = jobs.entries();
   await Promise.all(Array.from({ length: Number(process.env.QA_AT_ONCE || 4) }, async () => { for (const [i, job] of left) await job().catch((e) => check(false, `job ${i}: ${String(e).split('\n')[0]}`)); }));
+  if (alone) await strokes().catch((e) => check(false, `stroke: ${String(e).split('\n')[0]}`));
   await browser.close();
   console.log(`${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();
