@@ -122,15 +122,19 @@ const look = (page) => page.evaluate(() => {
     mark: (() => { const b = document.querySelector('[data-next-bar=""]'); if (!b) return null; const c = getComputedStyle(b, '::before'), at = b.querySelector('[aria-current]'), x = at && new DOMMatrixReadOnly(c.transform).m41 + parseFloat(c.left) + rect(b).left; return { shown: c.display !== 'none' && c.opacity !== '0', wants: !!at, off: at ? Math.round(x - rect(at).left) : 0, own: at ? getComputedStyle(at).backgroundColor : '' }; })(),
     turns: document.querySelector('[data-next-bar]') ? document.querySelectorAll('[data-turns]').length : null,
     slots: [...document.querySelectorAll('[data-next-bar] > button')].map((e) => Math.round(rect(e).left)), bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
-    // The 5 place icons stand in one horizontal row at the top; every list line stands on a line of its own below; and the page has the rest of the window.
+    // The 5 place icons stand in one horizontal row at the top; list lines inside the scroll area and pinned foot each stand strictly line under line with no overlap; and the page has the rest of the window.
     side: (() => {
       const s = document.querySelector('[data-next-side]');
       if (!s) return null;
       const places = [...s.querySelectorAll('[data-next-place]')].filter(seen).map(rect);
-      const lines = [...s.querySelectorAll('[data-next-line]')].filter(seen).map(rect);
+      const body = [...s.querySelectorAll('.nx-side-body [data-next-line]')].filter(seen).map(rect);
+      const foot = [...s.querySelectorAll('.nx-side-foot [data-next-line]')].filter(seen).map(rect);
+      const scroller = s.querySelector('.nx-side-scroll'), footEl = s.querySelector('.nx-side-foot');
       const placesOk = places.every((r, i) => i === 0 || (Math.abs(r.top - places[0].top) <= 2 && r.left >= places[i - 1].right - 1));
-      const linesOk = lines.every((r, i) => i === 0 || r.top >= lines[i - 1].bottom - 1);
-      return { ok: placesOk && linesOk, placesOk, linesOk, share: rect(s).width / innerWidth };
+      const stacked = (arr) => arr.every((r, i) => i === 0 || r.top >= arr[i - 1].bottom - 1);
+      const bodyOk = stacked(body), footOk = stacked(foot);
+      const noOverlap = !scroller || !footEl || rect(scroller).bottom <= rect(footEl).top + 1;
+      return { ok: placesOk && bodyOk && footOk && noOverlap, placesOk, bodyOk, footOk, noOverlap, share: rect(s).width / innerWidth };
     })(),
     band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
     // The page fades before the bar; the talk under the header as well.
