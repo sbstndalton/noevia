@@ -526,7 +526,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   const [peeked, peek] = useState<Look | null>(null);
   const [ownGlass, setOwnGlass] = useState<'works' | 'solid' | null>(null);
   const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
-  const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
+  const modOverrides = useMemo(() => (next ? null : peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [next, peeked, savedMods]);
   const { custom } = appearance;
   const nxOwn = next && typeof appearance.nxOwn === 'string' && parseHex(appearance.nxOwn) ? (toHex(parseHex(appearance.nxOwn)!) ?? null) : null;
   const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : nxOwn ? 'dark' : themeMode;

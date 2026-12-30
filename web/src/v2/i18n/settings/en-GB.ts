@@ -99,6 +99,7 @@ export const EN_GB_SETTINGS = {
   "settings.preset.short.paper": "Paper",
   "settings.mods.colorsOff": "A theme sets the colours now.",
   "settings.mods.colorsOn": "Use its colours",
+  "settings.mods.onlyToday": "Only in today’s Noevia.",
   "settings.preset.burgundy": "Noevia Burgundy",
   "settings.preset.cobalt": "Midnight Cobalt",
   "settings.preset.terracotta": "Warm Terracotta",

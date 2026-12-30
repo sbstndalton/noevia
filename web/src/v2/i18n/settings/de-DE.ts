@@ -100,6 +100,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.short.paper": "Papier",
   "settings.mods.colorsOff": "Die Farben kommen gerade vom Design.",
   "settings.mods.colorsOn": "Ihre Farben verwenden",
+  "settings.mods.onlyToday": "Nur im heutigen Noevia.",
   "settings.preset.burgundy": "Noevia Bordeaux",
   "settings.preset.cobalt": "Mitternachtskobalt",
   "settings.preset.terracotta": "Warmes Terrakotta",

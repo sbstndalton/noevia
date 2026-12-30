@@ -100,6 +100,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.short.paper": "Papir",
   "settings.mods.colorsOff": "Nå bestemmer et tema fargene.",
   "settings.mods.colorsOn": "Bruk fargene",
+  "settings.mods.onlyToday": "Bare i dagens Noevia.",
   "settings.preset.burgundy": "Noevia Burgunder",
   "settings.preset.cobalt": "Midnattskobolt",
   "settings.preset.terracotta": "Varm terrakotta",
