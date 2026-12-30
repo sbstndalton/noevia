@@ -153,7 +153,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
           }
           if (size.phone) {
             await page.locator('[data-novie-box]').focus().catch(() => {}); await openKeyboard(page, size.h <= 640 ? 315 : 516); await wait(900); got.typing = await page.evaluate(REACH);
-            if (on) await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}-keyboard`);
+            await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}-keyboard${on ? '' : '-without'}`);
             await openKeyboard(page, 0); await wait(600);
           }
           await page.locator('[data-novie-deny]').scrollIntoViewIfNeeded(); await wait(700); await page.locator('[data-novie-deny]').click(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 15_000 });
@@ -448,6 +448,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
+  // QA_PART=keys: her question with the keyboard open, a minute before all the rest.
+  if (process.env.QA_PART === 'keys') jobs.splice(0, Infinity, question(PHONE, true, '#command'), question(PHONE, true, '#long #command'), question(SMALL, false, '#long #command'), question(SMALL, true, '#command'), question(SMALL, true, '#long #command'));
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
   const left = jobs.entries();
