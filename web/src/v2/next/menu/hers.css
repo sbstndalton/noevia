@@ -7,7 +7,7 @@ html[data-front="next"] .her-screen-act .her-screen-go { border: 0; border-radiu
 html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-room { order: -1 }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge), var(--nx-drop) }
 html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: stretch }
-html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 1rem }
+html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 0.9375rem }
 html[data-front="next"] .her-screen-back { text-align: center }
 @media (max-width: 767px) and (min-height: 480.16px) {
   html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room { flex: 0 1 auto; aspect-ratio: var(--screen-w) / var(--screen-h) }
