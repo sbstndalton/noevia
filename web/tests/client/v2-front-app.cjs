@@ -68,7 +68,7 @@ module.exports = (getServer) => {
       // isn't finished ("Cannot access ... before initialization"); a browser waits for the whole of it.
       for (const file of ['surfaces/NovieChat.tsx', 'next/chat/Beside.tsx', 'next/tasks/NextTasks.tsx', 'next/diary/index.tsx', 'surfaces/Code.tsx', 'next/menu/index.tsx', 'next/menu/place/index.tsx', 'next/menu/screen/index.tsx', 'next/Cover.tsx', 'next/KeepsLights.tsx', 'next/SkyBehind.tsx']) await d.ssr(`/src/v2/${file}`);
       const E = d.React.createElement;
-      const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
+      const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider'), ...(areas ? [await load('data/areas.tsx', 'AreasProvider')] : [])];
       await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
       await quiet(d);
       try { await fn(d); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); (await d.ssr('/src/v2/data/novie-mood.ts')).tellHer(null); }
