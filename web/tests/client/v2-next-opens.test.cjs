@@ -90,6 +90,24 @@ test('without passkeys the password stands there at once and no button that can�
   assert.deepEqual([!!d.q('[data-novie-unlock]'), !!d.q('[data-novie-password]')], [true, false]);
 }));
 
+test('without https one sentence says where it works, and nothing stands beside it that can’t work here or says something else', () => withDom(server, {}, async (d) => {
+  const says = () => d.q('.nx-lock-middle').textContent.trim();
+  Object.defineProperty(d.w, 'isSecureContext', { value: false, configurable: true });
+  for (const passkeys of [false, true]) {
+    await mount(d, madeUp(), covered(d), { passkeys });
+    await d.waitFor(() => d.q('[data-novie-password-https]'), { what: 'the sentence' });
+    assert.equal(says(), 'Novie is lockedOpen Noevia by its https address to use a password here.', `passkeys: ${passkeys}`);
+    assert.equal(d.qa('.nx-lock-middle :is(button, input)').length, 0);
+  }
+  // An older door knows no password: as it was.
+  await mount(d, madeUp({ can: false }), covered(d));
+  assert.deepEqual([!!d.q('[data-novie-password-https]'), !!d.q('[data-novie-unlock]')], [false, true]);
+  // This very computer counts as safe, and the browser says so.
+  Object.defineProperty(d.w, 'isSecureContext', { value: true, configurable: true });
+  await mount(d, madeUp(), covered(d));
+  assert.ok(d.q('[data-novie-unlock]') && !d.q('[data-novie-password-https]'));
+}));
+
 test('that she can’t be reached is no lock: the page behind says that itself', () => withDom(server, {}, async (d) => {
   await mount(d, madeUp({ down: true }), covered(d));
   assert.deepEqual([!!d.q('[data-hers]'), !!d.q('[data-nx-locked]')], [true, false]);

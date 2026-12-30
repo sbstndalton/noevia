@@ -11,7 +11,7 @@ import { useT } from '../../i18n';
 import { AgentStopSection } from '../../shell/Rail';
 import { Ask, WHY, usePhoneKey } from '../../surfaces/NovieChat';
 import { AddThisDevice, useKeys } from '../../surfaces/NovieKeys';
-import { UsePassword, canPasskey, usePassword } from '../../surfaces/NoviePassword';
+import { UsePassword, canPasskey, mayType, usePassword } from '../../surfaces/NoviePassword';
 import './locked.css';
 
 export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
@@ -20,30 +20,32 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting';
   const why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   // A browser without passkeys: her password is the first way then, where her door has that.
-  const only = usePassword(tab.password).can === true && !canPasskey();
+  const can = usePassword(tab.password).can === true, only = can && !canPasskey();
+  // Not https: neither of the two works here, and one sentence (in `UsePassword`) says where they do.
+  const elsewhere = can && !mayType();
   return (
     <div className="nx-lock" data-nx-locked="">
       <div className="nx-lock-middle">
         <h2 className="nx-title">{t('nextMenu.opens.locked')}</h2>
         {/* While this device shows its number there is nothing to unlock with yet. */}
-        {!asks && <p role="status" className="nx-subtitle">{state.unlocking ? t('novie.lock.now') : only ? '' : t('nextMenu.opens.locked.about')}</p>}
-        {first && !told && !only && <p className="nx-lock-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
-        {!asks && !only && (
+        {!asks && <p role="status" className="nx-subtitle">{state.unlocking ? t('novie.lock.now') : only || elsewhere ? '' : t('nextMenu.opens.locked.about')}</p>}
+        {first && !told && !only && !elsewhere && <p className="nx-lock-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
+        {!asks && !only && !elsewhere && (
           <Button type="button" className="nx-btn nx-btn-main" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nx-lock-why">{why && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
+        <p role="alert" className="nx-lock-why">{why && !elsewhere && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
         {!asks && (
           <div className="nx-lock-ways">
-            {phone && !only && <Button type="button" className="nx-btn nx-btn-quiet" data-novie-phone="" disabled={state.unlocking} onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
+            {phone && !only && !elsewhere && <Button type="button" className="nx-btn nx-btn-quiet" data-novie-phone="" disabled={state.unlocking} onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
             <UsePassword password={tab.password} first={only} />
           </div>
         )}
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
-        {(stuck || only) && !adding && <p className="nx-lock-key" data-novie-key="">{t(why === 'no_passkey' || only ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>}
-        {!told && <AddThisDevice keys={tab.keys} offered={stuck} />}
+        {(stuck || only) && !adding && !elsewhere && <p className="nx-lock-key" data-novie-key="">{t(why === 'no_passkey' || only ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>}
+        {!told && !elsewhere && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" className="nx-btn" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </div>

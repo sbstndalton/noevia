@@ -69,6 +69,13 @@ async function walk(browser, size) {
     await looks(there, at, 'locked without passkeys');
     await there.page.locator('[data-novie-word="open"]').fill(WORD); await there.page.locator('[data-novie-password-open]').click(); await there.page.locator('[data-nx-opens]').waitFor({ timeout: 10000 });
     check(true, `${at}: the password opens the page behind`); await looks(there, at, 'opened with the password');
+    // Without https, in a browser with passkeys and in one without: one sentence and nothing else.
+    for (const how of ['hers', 'none']) {
+      const plain = await make(how); await plain.page.addInitScript(() => { Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true }); });
+      await plain.page.goto(`${base}${OPENS}`); await plain.page.locator('[data-nx-locked] [data-novie-password-https]').waitFor({ timeout: 20000 }); await plain.page.waitForTimeout(300);
+      check(await plain.page.locator('.nx-lock-middle :is(button, input)').count() === 0 && await plain.page.locator('.nx-lock-middle > [data-novie-key]').count() === 0, `${at}: without https one sentence, nothing beside it (${how})`, await plain.page.locator('.nx-lock-middle').innerText());
+      await looks(plain, at, `locked without https ${how}`);
+    }
     // With a passkey: three ways, and the page itself.
     const his = await make('hers'), page = his.page;
     await page.goto(`${base}${OPENS}`); await page.locator('[data-nx-locked] [data-novie-unlock]').waitFor({ timeout: 20000 }); await page.locator('[data-novie-password]').waitFor({ timeout: 10000 });
