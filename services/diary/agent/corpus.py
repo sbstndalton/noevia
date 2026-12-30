@@ -269,10 +269,12 @@ def _exchange_bounds(text: str, xid: str):
     struct_re = re.compile(r"^(#{2,3} |\*\*Me:\*\*)")
     me_start = None
     for i in range(marker_idx - 1, -1, -1):
+        if MARKER_RE.search(lines[i]):
+            return None  # asked before the opener: someone may have put both on one line
         if me_re.match(lines[i]):
             me_start = i
             break
-        if struct_re.match(lines[i]) or MARKER_RE.search(lines[i]) or _DAY_TITLE_RE.match(lines[i]):
+        if struct_re.match(lines[i]) or _DAY_TITLE_RE.match(lines[i]):
             return None  # malformed: no Me: opener between the header (or the exchange above) and the marker
     if me_start is None:
         return None

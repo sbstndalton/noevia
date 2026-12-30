@@ -358,16 +358,15 @@ fn exchange_bounds<'a>(text: &'a str, xid: &str) -> Option<(Vec<&'a str>, usize,
     let marker_idx = lines.iter().position(|line| line.contains(&marker))?;
     for index in (0..marker_idx).rev() {
         let line = lines.get(index)?;
+        // The exchange above ends at its mark, also when that stands on the line of its opener.
+        if any_marker(line) {
+            return None;
+        }
         if line.starts_with("**Me:**") {
             return Some((lines, index, marker_idx));
         }
-        // The exchange above ends at its mark, and another day begins at its title: the next
-        // opener on the way up is not this one's.
-        if line.starts_with("## ")
-            || line.starts_with("### ")
-            || any_marker(line)
-            || day_title(line)
-        {
+        // Another day begins at its title: the next opener on the way up is not this one's.
+        if line.starts_with("## ") || line.starts_with("### ") || day_title(line) {
             return None;
         }
     }

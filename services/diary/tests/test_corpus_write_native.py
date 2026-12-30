@@ -275,7 +275,7 @@ def test_an_exchange_without_its_beginning_is_not_found(case):
 
 def test_the_native_half_finds_the_same_in_the_table_and_in_random_files(rust):
     a, b = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-    lines = ["**Me:** words", "**Assistant:** note", f"<!-- xid:{b} -->", f"<!--xid:{b}-->", "<!-- xid:zz -->", "## Garden", "### 09:00", "# 2026-09-03", "# Thursday, September 3, 2026",
+    lines = ["**Me:** words", f"**Me:** words <!-- xid:{b} -->", "**Assistant:** note", f"<!-- xid:{b} -->", f"<!--xid:{b}-->", "<!-- xid:zz -->", "## Garden", "### 09:00", "# 2026-09-03", "# Thursday, September 3, 2026",
              "# S\u00f8ndag 2026-09-03", "# \u00b2\u00b3 2026-09-03", "# \u0663 2026-09-03", "# Key points", "# May 4, 20305", "# x. May 4, 2030 (rain)", "his line", "", "his line\r"]
     rnd, found = random.Random(11), 0
     texts = [(c["text"], c["xid"]) for c in TABLE] + [("\n".join([*rnd.choices(lines, k=rnd.randint(0, 7)), f"<!-- xid:{a} -->", *rnd.choices(lines, k=2)]), a) for _ in range(400)]

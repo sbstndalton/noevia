@@ -270,6 +270,18 @@
    "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
    "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n## Garden\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
    "found": false
+  },
+  {
+   "name": "the entry above has its mark on the line of its beginning",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "### 09:15\n\n**Me:** the words of the entry above <!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\nwhat is left of the entry\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the entry above has its mark before its beginning, on the same line as other words",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** <!--xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb--> the words of the entry above\nwhat is left of the entry\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
   }
  ]
 }
