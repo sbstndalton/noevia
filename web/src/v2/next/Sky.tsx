@@ -12,6 +12,8 @@ export interface SkyProps {
   works?: boolean;
   /** It hardly moves: she writes. */
   calm?: boolean;
+  /** Open task row: resolved inside SkyBehind so pages do not import dots/steps when dots are off. */
+  task?: { state?: string; why?: string | null; step?: string | null } | null;
   tasks?: readonly TaskItem[];
   done?: readonly string[];
   known?: boolean;
