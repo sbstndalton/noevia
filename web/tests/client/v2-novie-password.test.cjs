@@ -252,7 +252,7 @@ test('a wrong one and none at all are the same words, and the pause is never sho
   await d.waitFor(() => /You can try again now/.test(timer()), { what: 'the end of the pause' });
   assert.equal(button().disabled, false);
   await tries(refuse('too_many', {}, 429));
-  assert.match(why(), /Open Novie with a passkey once/);
+  assert.match(why(), /didn’t look at it: too many tries\. Once a passkey has opened Novie/);
   assert.equal(!!timer(), false, 'no time is made up');
   await tries(refuse('code_needed', {}, 403));
   assert.match(why(), /second step/);
