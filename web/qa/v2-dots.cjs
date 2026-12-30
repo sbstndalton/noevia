@@ -267,7 +267,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       };
       const plain = slow ? [was] : await visit(false), all = slow ? [] : await visit(true);
       await page.locator('[data-dots]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.push(await places()); await wait(100); }
-      check(all.every((x) => plain.includes(x)) && all.at(-1) === was, `${at}: Allow and Deny stay on the pixel`, { was, plain: [...new Set(plain)], all: [...new Set(all)] }); check((await it.look()).yellow > 4, `${at}: and the dots are there`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
+      check(all.every((x) => plain.includes(x)) && all.at(-1) === plain.at(-1), `${at}: Allow and Deny stay on the pixel`, { was, plain: [...new Set(plain)], all: [...new Set(all)] }); check((await it.look()).yellow > 4, `${at}: and the dots are there`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
   /** A long answer comes in, on a processor slowed down four times: what the page's own frames cost with the dots and without. */
