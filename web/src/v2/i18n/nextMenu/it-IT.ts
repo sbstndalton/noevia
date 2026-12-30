@@ -1,6 +1,6 @@
-// NEXT MENU strings, it-IT.
+// NEXTMENU strings, it-IT.
 import type { NextMenuKey } from './en-GB';
-export const IT_IT_NEXT_MENU: Record<NextMenuKey, string> = {
+export const IT_IT_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.about": "Passkey, dispositivi e password.",
   "nextMenu.opens.passkeys": "Passkey",
   "nextMenu.opens.add": "Per far entrare un altro dispositivo, apri Noevia lì e prova a sbloccarla. Allora propone “{add}” e mostra un numero, che scrivi qui.",

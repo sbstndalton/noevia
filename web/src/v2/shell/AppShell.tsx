@@ -45,6 +45,8 @@ import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } from './novie-home';
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
 import { navLook } from './nav-look';
+import { isNext } from '../front';
+import { menuPageOf } from '../next/menu/pages';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
@@ -64,6 +66,10 @@ const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurfa
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
+const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
+const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
+const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
+const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -109,6 +115,12 @@ function AgentsRoute() {
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
+  if (novie.on && isNext()) {
+    const page = menuPageOf(parts);
+    if (plain) return <NextChat />;
+    if (parts[0] === TASKS_SUB) return <NextTasks id={parts[1]} />;
+    if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
+  }
   if (novie.on && plain) return <NovieChat />;
   if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;
   // Not said yet: the old page doesn't flash first.
@@ -133,7 +145,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
     case 'projects': return <ProjectsSurface />;
-    case 'diary': return <DiarySurface />;
+    case 'diary': return isNext() ? <NextDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
     case 'spaces': return <SpacesSurface />;

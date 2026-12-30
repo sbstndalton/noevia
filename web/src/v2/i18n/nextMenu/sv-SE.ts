@@ -1,6 +1,6 @@
-// NEXT MENU strings, sv-SE.
+// NEXTMENU strings, sv-SE.
 import type { NextMenuKey } from './en-GB';
-export const SV_SE_NEXT_MENU: Record<NextMenuKey, string> = {
+export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.about": "Passnycklar, enheter och lösenordet.",
   "nextMenu.opens.passkeys": "Passnycklar",
   "nextMenu.opens.add": "För att släppa in en annan enhet öppnar du Noevia på den och försöker låsa upp henne där. Då erbjuder den ”{add}” och visar ett nummer, som du skriver in här.",
