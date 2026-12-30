@@ -533,6 +533,15 @@ async fn d3_a_write_that_is_too_long_or_a_strangers_gets_nowhere() {
         assert_ne!(stranger.post("/task", add).await.status, 200, "{cookie}");
         assert_ne!(stranger.get("/tasks").await.status, 200, "{cookie}");
     }
+    // One who only announces something hears no at once: nobody waits for the rest of it, and it takes no place.
+    let mut line = TcpStream::connect(him.at).await.unwrap();
+    let half =
+        "POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\ncontent-length: 90\r\n\r\n{";
+    line.write_all(half.as_bytes()).await.unwrap();
+    let mut said = [0; 12];
+    let heard = tokio::time::timeout(Duration::from_secs(5), line.read_exact(&mut said)).await;
+    assert!(heard.is_ok_and(|read| read.is_ok()), "a stranger is waited for");
+    assert_ne!(&said, b"HTTP/1.1 200");
     assert!(sent(&door, "send").is_empty());
     assert!(him.tasks().await.is_empty());
 }
@@ -706,7 +715,8 @@ async fn an_answer_whose_words_cant_be_found_is_said_to_be_that() {
     for there in [true, false] {
         let (data, door, app, mut him) = begin().await;
         door.set(json!({"noMessage": true, "says": [{"text": "A coat."}]}));
-        let task = him.add("Plan the shelf").await;
+        // A small note of hers stands there, too, before the answer: that is none.
+        let task = him.add("#notes Plan the shelf").await;
         him.until(&task, "ready").await;
         let c = Connection::open(data.path().join(FILE)).unwrap();
         c.execute("UPDATE tasks SET state='working',result=NULL", [])
@@ -1467,6 +1477,24 @@ async fn b_after_a_restart_her_question_and_her_answer_are_there_again() {
     let last = sent(&door, "send").pop().unwrap();
     assert!(last["text"].as_str().unwrap().contains("]\nWarm\n"), "{last}");
     drop(app);
+}
+
+/// And a later round in which she didn't look into it changes nothing of that: none of its words are written down either.
+#[tokio::test]
+async fn b_a_later_round_without_the_diary_takes_nothing_of_that_back() {
+    let (data, door, _app, him) = begin().await;
+    let task = him.add("#diary Make a list").await;
+    him.until(&task, "ready").await;
+    door.set(json!({"diary": false, "says": [{"text": "LATERword."}, {"text": ASKS}]}));
+    for (words, state) in [("And NOWword?", "ready"), ("Once more", "needs_you")] {
+        him.does("reply", json!({"task": task["task"], "text": words})).await;
+        assert_eq!(him.until(&task, state).await["kept"], false, "{words}");
+    }
+    let disk = on_disk(data.path());
+    for not in ["LATERword", "NOWword", "Once more", "Cold or warm"] {
+        assert!(!disk.contains(not), "{not}");
+    }
+    assert!(disk.contains("Make a list"));
 }
 
 // ── C: her question ──
