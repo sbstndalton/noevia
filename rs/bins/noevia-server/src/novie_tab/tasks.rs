@@ -604,6 +604,24 @@ impl Tasks {
         })
     }
 
+    /// Which of his tasks these talks belong to, by their keys. One that is no task of his any more, or that can't be
+    /// looked up now, is not in it.
+    pub async fn named(self: &Arc<Self>, user: &str, owns: Vec<String>) -> HashMap<String, String> {
+        let user = user.to_owned();
+        let found = self.with(move |c| {
+            let mut q = c.prepare("SELECT id FROM tasks WHERE user_id=?1 AND own=?2")?;
+            let mut named = HashMap::new();
+            for own in owns {
+                let id: Option<String> = q.query_row([&user, &own], |r| r.get(0)).optional()?;
+                if let Some(id) = id {
+                    named.insert(own, id);
+                }
+            }
+            Ok(named)
+        });
+        found.await.unwrap_or_default()
+    }
+
     /// The talk an answer to a command belongs to. `Ok(None)`: his open talk. A run of a task without that task, a task
     /// without its own run, and a task of somebody else are nothing at all, before her door is even asked.
     pub async fn talk_of(

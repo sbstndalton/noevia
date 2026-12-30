@@ -301,7 +301,7 @@ pub(super) fn is_invisible(c: char) -> bool {
 }
 
 /// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
-fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub(super) fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -958,6 +958,12 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
+    /// One page of everything she gave him, the newest first. Each entry is read in `made.rs`.
+    MadeAll {
+        list: Vec<Value>,
+        older: Option<Id>,
+        complete: bool,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -1010,6 +1016,9 @@ pub enum Event {
         /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
         #[serde(default, deserialize_with = "if_good")]
         own: Option<bool>,
+        /// She can say in one list what she gave him. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        made_all: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -1142,6 +1151,7 @@ impl Event {
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }
+            | Event::MadeAll { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }

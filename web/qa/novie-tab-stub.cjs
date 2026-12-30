@@ -160,6 +160,11 @@ module.exports = (on, port, hears = false) => {
       res.end(bytes);
       return;
     }
+    if (route === 'GET /made-all') {
+      if (!pass) { locked(); return; }
+      await one({ do: 'made_all', pass, limit: Number(query.get('limit') || 30), ...(query.get('before') ? { before: query.get('before') } : {}) }, ({ list, ...more }) => said(200, { ...more, list: list.map(({ own, chat: _, diary: __, ...x }) => ({ ...x, task: own?.replace('made-up-key-of-', '') ?? null })) }));
+      return;
+    }
     if (route === 'GET /made') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'made', pass, made: query.get('made') });
