@@ -14,6 +14,8 @@ export interface TaskLight {
   loud: boolean;
   aside: boolean;
   behind: boolean;
+  /** Which of the places across the sky it has taken, because words stand at its own. */
+  shift: number;
 }
 /** 0 ink (white), 1 accent, 2 yellow (needs you), 3 green (ready). */
 export type DotColour = 0 | 1 | 2 | 3;
@@ -83,10 +85,15 @@ export interface DotTargets {
 
 /** Sets targets and colours for one task's lent dots: white swarm, yellow meteor, or green comet. */
 export function steerTask(k: TaskLight, box: SkyBox, out: DotTargets): void {
-  const { sky: t, words, planet } = box;
+  const { sky: t, words, planet, stage: s, W } = box, lo = Math.max(16, s.x + 16), wide = Math.min(W, s.x + s.w) - 38 - lo;
   const one = k.state !== 'working';
   const head = taskSpot(k.place, k.state, one, box);
-  const beside = words.beside(head[0], head[1]);
+  // On a page whose words begin at its top there is little sky: it looks for a place across it where none stands, and stays there. Only when there is none, beside them all.
+  const at = (n: number): number => (n && wide > 0 ? lo + (((head[0] - lo + n * 0.381966 * wide) % wide) + wide) % wide : head[0]), free = (x: number): boolean => words.beside(x, head[1], s.x, s.x + s.w) === x;
+  if (!planet && !free(at(k.shift))) for (let n = 1; n < 9; n++) if (free(at((k.shift + n) % 9))) { k.shift = (k.shift + n) % 9; break; }
+  if (planet) k.shift = 0;
+  head[0] = at(k.shift);
+  const beside = words.beside(head[0], head[1], s.x, s.x + s.w);
   k.aside = beside !== head[0];
   k.behind = !one && head[2];
   const hx = beside;

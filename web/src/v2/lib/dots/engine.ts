@@ -204,7 +204,7 @@ export class NoeviaDots {
   /** Where a light is: a star among the stars, with a region of the sky in which it wanders, above the words where there is room. Where words stand it goes beside them. */
   private steer(w: { crew: number[]; aside: boolean }): void {
     const { x: sx, y: sy, w: sw, h: sh } = this.stage, t = this.sky, room = Math.max(36, Math.min(sh * 0.62, (this.cover ?? Infinity) - sy - 56));
-    const x = clamp(sx + sw * (0.07 + 0.86 * 0.17) + 30 * Math.sin(t * 0.13) + 9 * Math.sin(t * 0.31), 16, this.W - 38), y = Math.max(40, sy + 14 + room * 0.13 + 12 * Math.cos(t * 0.11)), beside = this.words.beside(x, y);
+    const x = clamp(sx + sw * (0.07 + 0.86 * 0.17) + 30 * Math.sin(t * 0.13) + 9 * Math.sin(t * 0.31), 16, this.W - 38), y = Math.max(40, sy + 14 + room * 0.13 + 12 * Math.cos(t * 0.11)), beside = this.words.beside(x, y, sx, sx + sw);
     w.aside = beside !== x;
     w.crew.forEach((i, n) => {
       const f = n / (LIGHT - 1), d = 4 + 22 * f;
@@ -295,7 +295,7 @@ export class NoeviaDots {
     const taken = new Set(this.taskList.filter((k) => seen.has(k.id)).map((k) => k.place));
     for (const w of want) {
       let k = old.get(w.id); const was = k ? k.state : null;
-      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false }; }
+      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false, shift: 0 }; }
       k.state = w.state; next.push(k);
       if (was === w.state) continue;
       if (w.state === 'working') {
