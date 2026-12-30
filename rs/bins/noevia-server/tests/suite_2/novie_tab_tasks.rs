@@ -1090,6 +1090,94 @@ async fn b_whatever_her_door_says_only_his_words_and_the_state_are_kept() {
     }
 }
 
+/// The real program with its real log, a whole task long: of all that was said only his request is on the disk, beside
+/// the state, the runs, the times and the time of his Allow, and nothing at all is in the log.
+#[tokio::test]
+async fn b_only_his_request_is_on_the_disk_and_nothing_in_the_log() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let logs = tempfile::tempdir().unwrap();
+    let log = |name: &str| std::fs::File::create(logs.path().join(name)).unwrap();
+    let port = test_ports::free_port();
+    let mut env = with_tasks(data.path(), &door);
+    env.insert("UI_PORT", port.to_string());
+    env.insert("UI_HOST", "127.0.0.1".into());
+    let app = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+        .env_clear()
+        .envs(&env)
+        .stdin(Stdio::null())
+        .stdout(log("out"))
+        .stderr(log("err"))
+        .spawn()
+        .unwrap();
+    let app = Program(app);
+    let at = SocketAddr::from(([127, 0, 0, 1], port));
+    for _ in 0..200 {
+        if TcpStream::connect(at).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut him = Him::new(at);
+    him.unlock(&door).await;
+    let pass = him.cookie.rsplit('.').next().unwrap().to_owned();
+    let asks = "BEFOREword\n\nTASK-QUESTION: QUESTIONword?\n- CHOICEword\n- OTHERword";
+    door.set(json!({"diary": false, "says": [
+        {"steps": [["terminal", "Running", "STEPword"]], "text": asks}, {"text": "RESULTword"}]}));
+    let task = him.add("REQUESTword").await;
+    let asked = him.until(&task, "needs_you").await;
+    assert_eq!(asked["choices"][0], "CHOICEword");
+    him.answer(&asked, json!({"choice": 0})).await;
+    assert_eq!(him.until(&task, "ready").await["result"], "RESULTword");
+    let more = json!({"task": task["task"], "text": "ANSWERword #command"});
+    him.does("reply", more).await;
+    him.until(&task, "needs_you").await;
+    let said = allow(&him, &door, &him.card().await, Some(&task["task"])).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert!(him.until(&task, "ready").await["allowed"].is_i64());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(app);
+
+    let read = |name: &str| std::fs::read_to_string(logs.path().join(name)).unwrap();
+    let logged = read("err") + &read("out");
+    assert!(logged.contains("[novie-tab] task"), "{logged}");
+    for word in [
+        "BEFOREword",
+        "QUESTIONword",
+        "CHOICEword",
+        "OTHERword",
+        "STEPword",
+        "RESULTword",
+        "ANSWERword",
+        "made-up-folder",
+        "The folder is gone",
+        pass.as_str(),
+    ] {
+        assert!(!logged.contains(word), "{word} is in the log");
+        let found = files_with(data.path().to_path_buf(), word);
+        assert_eq!(found, Vec::<PathBuf>::new(), "{word}");
+    }
+    assert!(!logged.contains("REQUESTword"));
+    let found = files_with(data.path().to_path_buf(), "REQUESTword");
+    assert_eq!(found, vec![data.path().join(FILE)]);
+    // Column by column: whatever has something in it is one of these.
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    for (table, may) in [
+        ("tasks", "id user_id own request state why cut touched stopping since created_at updated_at"),
+        ("turns", "task_id n message_id run at allowed"),
+        ("writes", "id task_id at"),
+    ] {
+        let mut q = c.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+        let names = q.query_map([], |r| r.get::<_, String>(1)).unwrap();
+        for name in names.map(Result::unwrap) {
+            let count = format!("SELECT count({name}) FROM {table}");
+            let filled: i64 = c.query_row(&count, [], |r| r.get(0)).unwrap();
+            assert!(filled == 0 || may.split(' ').any(|m| m == name), "{table}.{name}");
+        }
+    }
+}
+
 /// What an app from before this rule had written down goes with the first start of this one.
 #[tokio::test]
 async fn b_what_was_written_down_before_goes() {

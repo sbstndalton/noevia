@@ -59,6 +59,8 @@ const COMES_MS: i64 = 60_000;
 /// Whether her door vouches that nothing of the Diary can be in a task's talk. None does: its `diary: false` knows only
 /// what was opened in that talk, and her own memory may bring lines of Our talk into it (Dec 30, 2026). So every task
 /// counts as touched from its first moment. A word of the door's own for this isn't agreed yet; until then it is no.
+///
+/// ONLY SECURITY'S WORD FLIPS THIS, and not before they have checked that new word at her door themselves.
 const VOUCHED: bool = false;
 
 const SCHEMA_SQL: &str = "

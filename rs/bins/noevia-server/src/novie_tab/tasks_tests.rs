@@ -139,3 +139,10 @@ fn the_frame_holds_only_the_note() {
     let (one, two) = (own_key(), own_key());
     assert!(door_takes(&one) && one.len() == 43 && one != two);
 }
+
+/// Red here means: somebody has flipped it. Security says when, after they have checked the door's own word for it.
+#[test]
+fn only_securitys_word_lets_a_task_count_as_untouched() {
+    let vouched = VOUCHED;
+    assert!(!vouched);
+}
