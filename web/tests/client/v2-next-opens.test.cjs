@@ -24,7 +24,7 @@ function madeUp(more = {}) {
       asked.push({ step, body });
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (she.down) throw new TypeError('Failed to fetch');
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null, ...(she.keys ? { keys: she.keys } : {}), password: { set: she.set }, with: 'passkey', session: 's_me', signins: 0 } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null, ...(she.keys ? { keys: she.keys } : {}), ...(she.can ? { password: { set: she.set } } : {}), with: 'passkey', session: 's_me', signins: 0 } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (step === '/unlock begin') return ok({ challenge_id: 'c_0', options: {} });
       if (step === '/unlock answer') { she.unlocked = true; return ok({ until: soon() }); }

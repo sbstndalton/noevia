@@ -21,7 +21,7 @@ test('what she is doing stands under her own pages, and "Locked" under each that
 test('what she is doing stands under every page when known, never on Diary ("Private") or Code', async () => {
   const { SURFACES } = await server.ssrLoadModule('/src/v2/shell/routes.ts'), { MENU_PAGES } = await server.ssrLoadModule('/src/v2/next/menu/pages.ts');
   for (const hash of ['#/agents/more/search', '#/agents/more/earlier', '#/agents/more/channels', '#/agents/more/opens', '#/projects', '#/spaces', '#/assistants']) {
-    assert.deepEqual(await said(hash), ['next.her.awake'], hash);
+    assert.deepEqual(await said(hash, true, hash === '#/spaces' || hash === '#/assistants' ? { areas: true } : {}), ['next.her.awake'], hash);
   }
   assert.deepEqual(await said('#/diary'), [], 'diary keeps Private instead of her state');
   assert.deepEqual(await said('#/code'), [], 'code keeps its own status line');
