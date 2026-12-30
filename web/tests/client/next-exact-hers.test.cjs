@@ -80,3 +80,14 @@ test('her screen: matches concept column padding, 14px button radius, left align
   });
   assert.equal(wideScreenPadding, 'max(24px, calc((100% - 860px) / 2))');
 });
+
+test('made & menu pages: subtitle uses dark-bg halo token; tile art matches concept 18px radius, drop shadow, min-height 0 and 1.45 line height', () => {
+  const css = parse('src/v2/next/menu/menu.css');
+  assert.equal(declsFor(css, 'html[data-front="next"] .nx-page > .nx-subtitle')['text-shadow'], 'var(--nx-text-halo)');
+  assert.equal(declsFor(css, 'html[data-front="next"] .nxm-tile')['min-height'], '0');
+  assert.equal(declsFor(css, 'html[data-front="next"] .nxm-tile > b')['line-height'], '1.45');
+  assert.equal(declsFor(css, 'html[data-front="next"] :is(.nxm-tile > small, .nxm-tile-status)')['line-height'], '1.45');
+  const art = declsFor(css, 'html[data-front="next"] .nxm-art');
+  assert.equal(art['border-radius'], 'var(--nx-radius-art)');
+  assert.equal(art['box-shadow'], 'var(--nx-edge), var(--nx-drop)');
+});

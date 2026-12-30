@@ -8,7 +8,7 @@ html[data-front="next"] [data-chat-row][data-restored] .nx-row { border-radius: 
 html[data-front="next"] .nxm-ground { position: relative; isolation: isolate; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 /* Where the picture has its room, the words begin at --start, and the page adds nothing to it. */
 html[data-front="next"] .nxm-ground[data-sky-on] .nx-page { padding-top: 0; }
-html[data-front="next"] .nx-page > .nx-subtitle { text-shadow: var(--nx-text-glow); }
+html[data-front="next"] .nx-page > .nx-subtitle { text-shadow: var(--nx-text-halo); }
 /* What scrolls on a page with the message box under it. */
 html[data-front="next"] .nx-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 /* A row with a button beside it is wrapped: the last one still has no line under it. */
@@ -85,6 +85,7 @@ html[data-front="next"] .nxm-tile {
   align-items: stretch;
   gap: 0;
   width: 100%;
+  min-height: 0;
   padding: 0;
   border: 0;
   background: none;
@@ -98,6 +99,7 @@ html[data-front="next"] .nxm-tile > b {
   display: block;
   margin-top: 7px;
   font-weight: 600;
+  line-height: 1.45;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -106,16 +108,16 @@ html[data-front="next"] :is(.nxm-tile > small, .nxm-tile-status) {
   display: block;
   color: var(--text-muted);
   font-size: 0.875rem;
-  line-height: 1.35;
+  line-height: 1.45;
 }
 html[data-front="next"] .nxm-art {
   display: block;
   width: 100%;
   aspect-ratio: 150 / 96;
-  border-radius: var(--nx-radius-chip);
+  border-radius: var(--nx-radius-art);
   overflow: hidden;
   background: var(--nx-card);
-  box-shadow: var(--nx-edge);
+  box-shadow: var(--nx-edge), var(--nx-drop);
 }
 html[data-front="next"] .nxm-art-small { object-fit: cover; }
 html[data-front="next"] .nxm-art-unknown {
