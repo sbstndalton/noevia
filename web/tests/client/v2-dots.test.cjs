@@ -197,21 +197,27 @@ test('every step has its picture, the newest one counts, and she moves it', () =
     for (const kind of ['elsewhere', 'own']) assert.deepEqual(steps.pictureOf(state(), { ...NOW, doing: { kind, step } }), { picture, works: true }, `${kind} ${step}`);
   }
 });
-test('what the page has no word for is the sun, and still: his Diary, a word nobody knows, the night, what isn\'t sure', () => {
+test('what the page has no word for is the sun, and still: his Diary, a word nobody knows, the night', () => {
   const REST = { picture: 'rest', works: false }, is = (want, s, now) => assert.deepEqual(steps.pictureOf(state(s), { ...NOW, ...now }), want, JSON.stringify([s, now]));
   is(REST, {}); is(REST, { live: LIVE });
   for (const kind of ['diary', 'juggling', 'constructor', '__proto__', 'private']) { is(REST, { live: at('reading', kind) }); is(REST, {}, { doing: { kind: 'own', step: kind } }); }
   is(REST, {}, { doing: { kind: 'night', step: 'reading' } }); is(REST, {}, { doing: { kind: 'own', step: null } });
-  is(REST, {}, { sure: false, doing: { kind: 'own', step: 'reading' } }); is(REST, { mood: 'asleep' }, { sure: false });
-  is(REST, { live: { ...at('reading'), stopping: true } }); is(REST, { live: { ...at('reading'), run: null } }); is(REST, { live: { ...at('reading'), began: false } }); is(REST, { mood: 'away', live: at('reading') });
+  is(REST, { live: { ...at('reading'), stopping: true } }); is(REST, { live: { ...at('reading'), run: null } }); is(REST, { live: { ...at('reading'), began: false } });
   is(REST, { at: 'locked', live: at('reading') });
 });
 test('the boat is there only where the page says asleep, or away with the time she is back; and it lies still', () => {
   const SLEEPS = { picture: 'sleep', works: false };
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep' }), NOW), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), { ...NOW, away: '2027-01-01T07:00:00Z' }), SLEEPS);
-  assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), NOW), { picture: 'rest', works: false }, 'away, and nobody knows until when');
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep', live: { ...LIVE, asleepUntil: '2027-01-01T07:00:00Z' } }), NOW), SLEEPS);
+});
+test('away without a time, or her line gone: nobody can tell, so it is no picture of its own, and the last one stays, still', () => {
+  const unknown = (s, now) => assert.equal(steps.pictureOf(state(s), { ...NOW, ...now }), null, JSON.stringify([s, now]));
+  unknown({ mood: 'away' }); unknown({ mood: 'away', live: at('reading') }); unknown({ live: { ...LIVE, lost: true } });
+  unknown({}, { sure: false }); unknown({}, { sure: false, doing: { kind: 'own', step: 'reading' } }); unknown({ mood: 'asleep' }, { sure: false });
+  assert.deepEqual(steps.pictureOf(state({ card: { request: 'a' } }), { ...NOW, sure: false }), { picture: 'rest', works: false }, 'her question stands as before');
+  const page = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  assert.match(page, /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;\n {2}const shown = useShown\(now \?\? \{ picture: told\.current, works: false \}\);/, 'the last one, the sun if there was none');
 });
 test('while she waits for him, or her line is gone, the picture stays what it was and stands still', () => {
   assert.deepEqual(steps.pictureOf(state({ live: at('terminal'), card: { request: 'a' } }), NOW), { picture: 'code', works: false });
@@ -250,8 +256,8 @@ test('the letters of the code picture never stand in one line with a word of the
   assert.ok(beside.length < 25, `${beside.length} bright dots beside the words`); assert.equal(last.length, 2400); LINES.at = 0;
 });
 test('under words the horizon falls apart into dust, softly, and never behind the message box', () => {
-  LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 270); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
-  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 271), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
+  LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 256); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);
+  assert.ok(line.length > 200); assert.ok(last.every((d) => d.y <= 257), `${Math.max(...last.map((d) => d.y))}`); const there = last.filter((d) => d.y > 206 && d.y < 226).length; assert.ok(there < 150, `no line runs through the words: ${there} dots where it was`); LINES.at = -1000; const free = start(); free.run(4000, 60, (d) => { last = d; }); assert.ok(last.filter((d) => d.y > 206 && d.y < 226).length > 290, 'and without words it is there'); LINES.at = 0;
 });
 test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
   let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));

@@ -2,14 +2,13 @@
    next/look.css and tokens.css (nx-); here is what this page has alone (nxc-). Every rule stands under the mark of that front end, so today's page never sees one. */
 /* The ground. The dots lie behind everything on it (lib/dots). */
 html[data-front="next"] .nt { position: relative; isolation: isolate; background: none; --text-prose--line-height: 1.45 }
-/* #page: 680 px of words on a phone, 720 on a computer; below the picture, and out from under the box by its height. */
-html[data-front="next"] .nt-col { gap: 14px; max-width: none; padding: var(--dots-top, 14px) max(16px, calc((100% - 680px) / 2)) 16px; font-size: 1rem; line-height: 1.45 }
-@media (min-width: 900px) { html[data-front="next"] .nt-col { padding-inline: max(24px, calc((100% - 720px) / 2)) } }
+/* #page: 680 px of words on a phone, 720 on a computer; they begin over the lowest quarter of the picture (--start), also while she asks, so nothing jumps. */
+html[data-front="next"] .nt > .nt-scroll > .nt-col { gap: 14px; max-width: none; padding: var(--start, 14px) max(16px, calc((100% - 680px) / 2)) 16px; font-size: 1rem; line-height: 1.45 }
+@media (min-width: 900px) { html[data-front="next"] .nt > .nt-scroll > .nt-col { padding-inline: max(24px, calc((100% - 720px) / 2)) } }
 html[data-front="next"] .nt-col > :first-child { margin-top: 0 }
-/* It runs on under the box and is gone before the box ends. While she asks for a permission it ends above that. */
-html[data-front="next"] .nt > .nt-scroll { --nxc-end: calc(var(--bar-bottom, 0px) + 2px); scrollbar-width: none; -webkit-mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - var(--nxc-end) - 24px), transparent calc(100% - var(--nxc-end))); mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - var(--nxc-end) - 24px), transparent calc(100% - var(--nxc-end))) }
-@media (min-width: 900px) { html[data-front="next"] .nt > .nt-scroll { --nxc-end: calc(var(--bar-bottom, 0px) + 16px) } }
-html[data-front="next"] .nt[data-asks] > .nt-scroll { -webkit-mask-image: linear-gradient(transparent, #000 34px); mask-image: linear-gradient(transparent, #000 34px) }
+/* What scrolls fades in under the header and out before the box ends: that is the frame's (next/frame.css, data-sky-scroll). While she asks for a permission the talk ends above the panel, and its last words above the fade. */
+html[data-front="next"] .nt > .nt-scroll { scrollbar-width: none }
+html[data-front="next"] .nt[data-asks] > .nt-scroll > .nt-col { padding-bottom: 28px }
 /* .me and .her */
 html[data-front="next"] .nt .msg-u { width: fit-content; max-width: 82%; padding: 10px 14px; border: 0; border-radius: var(--nx-radius-bubble); font-size: 1rem; line-height: 1.45 }
 html[data-front="next"] .nt-msg > .msg-u { max-width: 82% }

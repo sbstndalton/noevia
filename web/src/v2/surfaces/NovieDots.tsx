@@ -34,15 +34,15 @@ function useShown(now: Behind): Behind {
 }
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
-  const shown = useShown(pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }));
+  const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }), told = useRef<Behind['picture']>('rest');
+  if (now) told.current = now.picture;
+  const shown = useShown(now ?? { picture: told.current, works: false });
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
   /** Which words stand at the top of the view while the free top goes or comes: how far they are below its end, less than nothing where he sees some of it. `at`: where the talk stands
    *  for that; where it stands elsewhere, he has moved it since. `due`: the page still has to be put there. */
   const reads = useRef<{ words: number; at: number; due: boolean } | null>(null);
-  /** Where her question was last, and the room above it (tokens.css). */
-  const stood = useRef<{ y: number; room: number } | null>(null);
   const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   stands.current = !!state.card;
   const look = useRef(() => {
@@ -55,13 +55,17 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
     const put = (h: number) => {
-      const was = had.current ? parseFloat(g.el.style.getPropertyValue('--dots-top')) || 0 : 0, first = had.current === null, before = reads.current;
+      // What is really there: the talk has a small room of its own at its top, and the free top stands instead of it.
+      const col = scroll.querySelector('.nt-col'), above = () => (col ? parseFloat(getComputedStyle(col).paddingTop) || 0 : 0);
+      const was = above(), first = had.current === null, before = reads.current, words = before && Math.abs(scroll.scrollTop - before.at) < 1 ? before.words : scroll.scrollTop - was;
       had.current = h; if (h) h += Math.round(sky?.width ? STEP : 0);
-      const words = before && Math.abs(scroll.scrollTop - before.at) < 1 ? before.words : scroll.scrollTop - was;
-      reads.current = first || atEnd.current ? null : { words, at: Math.max(0, words + h), due: true };
+      g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0);
+      const is = above(), to = Math.max(0, words + is);
+      reads.current = first || atEnd.current ? null : { words, at: to, due: true };
       // For two frames: the page puts his place right by itself meanwhile, more than once.
       const mine = reads.current; if (mine) requestAnimationFrame(() => { requestAnimationFrame(() => { mine.due = false; mine.at = scroll.scrollTop; }); });
-      g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0);
+      // It comes back by itself, two seconds later: nobody else puts the talk right then, at its end neither.
+      if (!first && is > was) scroll.scrollTop = to;
     };
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
@@ -70,10 +74,6 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
     it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
   });
-  const standing = (): { y: number; room: number } | null => {
-    const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
-    return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
-  };
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
   useEffect(() => {
@@ -82,27 +82,15 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const { el } = g;
     let asked = 0, from = 0;
     // Once for each frame at most, and only what stands elsewhere than before is drawn again.
-    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; const now = standing(); if (!now || !stood.current || now.room === stood.current.room) stood.current = now; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
+    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
     const both = () => { look.current(); again(); };
-    // The keyboard takes the room above her question away or gives it back. Without the dots the edge of the talk moves then, and the question with it; here the edge stays, and the
-    // page holds the question where it was: it goes the same way, once the page has done that. The page's own observer comes first, because this one is made a frame later.
-    const follows = () => {
-      const was = stood.current, now = standing();
-      if (was && now && was.room !== now.room && !atEnd.current && Math.abs(now.y - was.y) < 1) {
-        scroll.scrollTop += was.room - now.room;
-        // Never so far down that "Deny" is under the edge.
-        const row = scroll.querySelector('[data-novie-ask] .nt-foot'), cut = row ? row.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom : 0;
-        if (now.room > was.room && cut > 0) scroll.scrollTop += Math.min(cut, now.room - was.room);
-      }
-      stood.current = standing();
-    };
     // The free top has gone or come: the same words at the same height again, as far as there is room above them. After the page's own way to hold his place, which can't know of it.
     const holds = () => { const r = reads.current; if (r?.due && Math.abs(scroll.scrollTop - r.at) >= 1) scroll.scrollTop = r.at; };
     let sizes: ResizeObserver | null = null;
     const changes = new MutationObserver(again);
     const first = requestAnimationFrame(() => {
-      sizes = new ResizeObserver(() => { holds(); follows(); both(); holds(); });
-      for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
+      sizes = new ResizeObserver(() => { holds(); both(); holds(); });
+      for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
     const scrolls = () => { went = performance.now(); it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };

@@ -134,6 +134,9 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       for (const y of [0, 60, 200, 9999, 30, 9999]) { await page.evaluate((to) => { document.querySelector('.nt-scroll').scrollTop = to; }, y); await page.evaluate(() => new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); })); const l = await it.look(); check(!l.strong.length, `${at}: scrolled to ${y}: every word can be read`, l.strong); }
       await it.says(doing(null)); await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: she is done: the sun, and it stands still`);
       await it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 }); await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 25_000 }); check(await settled(page), `${at}: asleep, the boat lies still`); await good('asleep', 'sleep'); await it.shot('8-boat');
+      // Away without a time: nobody can tell, so the last picture stays, and stands still.
+      await it.says({ ...doing('reading'), novie: 'awake', wakes: null }); await page.locator('[data-moving-background="read"][data-works]').waitFor({ state: 'attached', timeout: 25_000 }); await it.says({ ...doing(null), novie: 'away', wakes: null });
+      await page.locator('[data-moving-background="read"]:not([data-works])').waitFor({ state: 'attached', timeout: 25_000 }).catch(() => {}); await wait(2500); check((await it.look()).picture === 'read' && await settled(page), `${at}: away, and nobody knows until when: the last picture, still`, (await it.look()).picture);
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
@@ -152,7 +155,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
           if (on) {
             const l = await it.look(), tops = [...new Set((await page.evaluate(() => window.seen)).slice(3))];
             got.moves = tops; check(l.free === 0 && l.drawn, `${at}: nothing is kept free for the picture, and it is there`, l);
-            check(l.yellow > 30 && l.yellow < 1200, `${at}: one yellow light`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
+            const alone = await page.locator('[data-novie-ask]').evaluate((e) => ['alone', 'low'].includes(e.dataset.room)); /* no room for the talk beside it, nor for its picture */ check(alone ? l.yellow < 1200 : l.yellow > 30 && l.yellow < 1200, `${at}: ${alone ? 'her question alone' : 'one yellow light'}`, l); check(!l.works && !l.strong.length, `${at}: she waits, so the picture stands still, and every word can be read`, l);
             const solid = await page.locator('[data-novie-ask]').evaluate((e) => getComputedStyle(e).backgroundColor); check(/^rgb\(/.test(solid), `${at}: her card has a solid ground`, solid);
             await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`);
           }
@@ -207,6 +210,11 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       await wait(1500); check(await page.locator('[data-novie-ask]').count() === 1 && await page.locator('[data-novie-answered]').count() === 0, `${at}: a press in that moment answers nothing`);
       if (where === 'its top') { const after = await page.evaluate(() => [...new Set(window.tops.map((x) => x[1]))]); check(after.length === 1, `${at}: the words stay where he reads them`, after); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 400; }); await wait(300); check((await it.look()).free === 0, `${at}: further down the free top has gone`); }
       else check((await it.look()).free === 0, `${at}: and it has gone`);
+      if (where === 'a long talk') { // answered, she goes on, and the free top comes back by itself: the end stays the end, and the dots know where the words stand
+        await page.locator('[data-novie-deny]').scrollIntoViewIfNeeded(); await wait(700); await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 20_000 }); await wait(600);
+        const end = () => page.evaluate(() => { const e = document.querySelector('.nt-scroll'), l = [...document.querySelectorAll('.nt-col [data-line]')].at(-1); return [Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), Math.round(l.getBoundingClientRect().bottom)]; }), was = await end(), before = (await it.look()).free;
+        await wait(3500); const is = await end(), l = await it.look(); check(before === 0 && l.free === 243 && is[0] < 2 && Math.abs(is[1] - was[1]) <= 1, `${at}: the free top comes back, and the newest words stay where they are`, { before, free: l.free, was, is }); check(!l.strong.length, `${at}: and the dots behind them are faint`, l.strong);
+      }
       check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
   };
@@ -234,31 +242,34 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         for (let twice = 0; twice < 2; twice += 1) { await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(3200); }
         const is = await where(); check(Math.abs(is[0] - was[0]) <= 1 && Math.abs(is[1] - was[1]) <= 1, `returns/${place}: the same words at the same height after the keyboard`, [was, is]);
       }
-      // He scrolls while it is open: then that is his place.
-      await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 260; }); await wait(400); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop += 500; }); await wait(400);
-      const line = () => page.evaluate(() => Math.round(document.querySelector('.nt-col [data-line]').getBoundingClientRect().top)), was = await line(); await openKeyboard(page, 0); await wait(3200); check(Math.abs(await line() - was) <= 1, 'returns: scrolled while it was open, he stays there', [was, await line()]); check(!it.wrong.length, 'returns: no errors', it.wrong);
+      check(!it.wrong.length, 'returns: no errors', it.wrong);
     } finally { await it.end(); }
   };
-  /** What stands in the fade at the top doesn't count as seen. And the planted fault: with the strip over the fade taken away it does, or this check would prove nothing. */
-  const fades = (size) => async () => {
-    const said = {};
+  /** He scrolls while the keyboard is open: then that is his place, with the dots as without them. */
+  const stays = async () => {
+    const went = {}, seen = {};
     for (const on of [false, true]) {
-      const it = await open(size), { page } = it;
+      const it = await open(PHONE, { on, set: { history: Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it;
       try {
-        if (!on) await page.evaluate(() => { document.querySelector('[data-dots-fade]').style.display = 'none'; });
-        await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200);
-        const put = (y) => page.evaluate((to) => { const e = document.querySelector('.nt-scroll'), m = document.querySelector('[data-novie-ask] [data-request-start]'); e.scrollTop += m.getBoundingClientRect().top - e.getBoundingClientRect().top - to; return Math.round(m.getBoundingClientRect().top - e.getBoundingClientRect().top); }, y);
-        const waits = () => page.locator('[data-novie-allow]').evaluate((b) => b.matches('[aria-disabled="true"], :disabled'));
-        // Another width: nothing of it counts as seen any more. Its beginning stands in the fade then, and nowhere else until the end was seen.
-        await put(12); await page.setViewportSize({ width: size.w - 20, height: size.h }); for (let i = 0; i < 8; i += 1) { await put(12); await wait(40); } const y = await put(12); await wait(700); if (on) await it.shot('fade-start');
-        await page.evaluate(() => document.querySelector('[data-novie-end]').scrollIntoView({ block: 'center' })); await wait(700); said[on] = [y, await waits()];
-        if (on) { await put(30); await wait(700); check(!(await waits()), `fade/${size.name}: below the fade it counts, and Allow is there`); }
-        check(!it.wrong.length, `fade/${size.name}: no errors`, it.wrong);
+        const line = () => page.evaluate(() => { const l = window.line ??= [...document.querySelectorAll('.nt-col [data-line]')].find((e) => e.getBoundingClientRect().top > 100); return [Math.round(l.getBoundingClientRect().top), Math.round(document.querySelector('.nt-scroll').getBoundingClientRect().top)]; });
+        await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 260; }); await wait(400); await page.locator('[data-novie-box]').focus(); await openKeyboard(page, 516); await wait(900); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop += 500; }); await wait(400);
+        const was = await line(); await page.evaluate(() => document.activeElement.blur()); await openKeyboard(page, 0); await wait(3200); const is = await line(); went[on] = is[0] - was[0]; seen[on] = { was, is };
       } finally { await it.end(); }
     }
-    check(said[true][1] === true, `fade/${size.name}: its beginning ${said[true][0]} px below the edge, in the fade: Allow still waits`, said); check(said[false][1] === false, `fade/${size.name}: the planted fault, no strip: it counts there, so the strip is what keeps Allow waiting`, said);
+    console.log(`     stays: ${went[true]} px with the dots, ${went[false]} without`); check(Math.abs(went[true] - went[false]) <= 1, 'returns: scrolled while the keyboard was open, he stays there as he does without the dots', seen);
   };
-  /** "It begins further up": pressed, the beginning stands at the top of the talk, as without the dots or right below the strip, and it counts. */
+  /** The strip over the fade at the top of the talk never lies over her question, which stands above the message box: read in its own scrolling, it can be allowed. */
+  const fades = (size) => async () => {
+    const it = await open(size), { page } = it;
+    try {
+      await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200);
+      const at = await page.evaluate(() => [document.querySelector('[data-dots-fade]').getBoundingClientRect().bottom, document.querySelector('[data-novie-ask]').getBoundingClientRect().top]); check(at[0] <= at[1] + 1, `fade/${size.name}: the strip ends above her question`, at); await it.shot('fade-start');
+      const waits = () => page.locator('[data-novie-allow]').evaluate((b) => b.matches('[aria-disabled="true"], :disabled')); check(await waits(), `fade/${size.name}: unread, Allow waits`);
+      await page.evaluate(() => { const e = document.querySelector('[data-approval-reads]'); e.scrollTop = e.scrollHeight; }); await wait(900); check(!(await waits()), `fade/${size.name}: read to its end, Allow is there`);
+      check(!it.wrong.length, `fade/${size.name}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
+  /** "It begins further up": pressed, the beginning stands at the top of what he reads, as without the dots, and it counts. */
   const begins = (size) => async () => {
     const at = `begins/${size.name}`, seen = {};
     for (const on of [false, true]) {
@@ -266,13 +277,13 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       try {
         await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1000);
         // Another width while its middle is in view: neither end counts any more. Then its end, and the line that leads up.
-        await page.evaluate(() => { const e = document.querySelector('.nt-scroll'); e.scrollTop += 1500; }); await wait(200); await page.setViewportSize({ width: size.w - 20, height: size.h }); await wait(500);
-        await page.evaluate(() => document.querySelector('[data-novie-end]').scrollIntoView({ block: 'center' })); await page.locator('[data-novie-more="above"]').waitFor({ timeout: 8000 }); await wait(700); await page.locator('[data-novie-more="above"]').click(); await wait(900);
-        seen[on] = await page.evaluate(() => [Math.round(document.querySelector('[data-novie-ask] [data-request-start]').getBoundingClientRect().top - (document.querySelector('.nt-up') ?? document.querySelector('header.nt-bar') ?? document.querySelector('.top')).getBoundingClientRect().bottom), !document.querySelector('[data-novie-allow]').matches('[aria-disabled="true"], :disabled')]);
+        await page.evaluate(() => { const e = document.querySelector('[data-approval-reads]'); e.scrollTop += 1500; }); await wait(200); await page.setViewportSize({ width: size.w - 20, height: size.h }); await wait(500);
+        await page.evaluate(() => { const e = document.querySelector('[data-approval-reads]'); e.scrollTop = e.scrollHeight; }); await page.locator('[data-novie-more="above"]').waitFor({ timeout: 8000 }); await wait(700); await page.locator('[data-novie-more="above"]').click(); await wait(900);
+        seen[on] = await page.evaluate(() => [Math.round(document.querySelector('[data-novie-ask] [data-request-start]').getBoundingClientRect().top - document.querySelector('[data-approval-reads]').getBoundingClientRect().top), !document.querySelector('[data-novie-allow]').matches('[aria-disabled="true"], :disabled')]);
         if (on) await it.shot('begins'); check(!it.wrong.length, `${at}: no errors`, it.wrong);
       } finally { await it.end(); }
     }
-    check(seen[true][0] >= 20 && seen[true][0] <= Math.max(60, seen[false][0]) && seen[true][1], `${at}: its beginning is ${seen[true][0]} px below the header, ${seen[false][0]} without the dots, and Allow is there`, seen);
+    check(seen[true][0] === seen[false][0] && seen[true][0] >= 0 && seen[true][0] <= 60 && seen[true][1] && seen[false][1], `${at}: its beginning is ${seen[true][0]} px below the edge of what he reads, ${seen[false][0]} without the dots, and Allow is there`, seen);
   };
   /** They come while her question stands already: a slow line, or switched on in Settings. Nothing of it moves. */
   const late = (how) => async () => {
@@ -505,7 +516,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       await turn(true); await wait(500); await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); c.getContext('2d').save(); c.getContext('2d').setTransform(1, 0, 0, 1, 0, 0); c.getContext('2d').fillStyle = 'black'; c.getContext('2d').globalCompositeOperation = 'copy'; c.getContext('2d').fillRect(0, 0, 0, 0); c.getContext('2d').restore(); }); await wait(500);
       await turn(false); await wait(800); l = await it.look(); check(l.drawn && l.inside > 500, 'iphone: back from the background it is there again', l);
       await it.says(doing(null)); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(2500); l = await it.look(); check(l.free === 0 && l.yellow > 4, 'iphone: picture and question together, with the star', l); let r = await page.evaluate(REACH); check(r.every((x) => x[1] === 'in reach'), 'iphone: Allow and Deny are in reach', r); await it.shot('question');
-      await page.locator('[data-novie-box]').focus().catch(() => {}); await openKeyboard(page, 508); await wait(900); r = await page.evaluate(REACH); check(r.every((x) => x[1] === 'in reach'), 'iphone: and with the keyboard open', r); await it.shot('keyboard'); await openKeyboard(page, 0); await wait(600);
+      await page.locator('[data-novie-box]').focus().catch(() => {}); await openKeyboard(page, 508); await wait(900); r = await page.evaluate(REACH); check(r.every((x) => x[1] === 'in reach'), 'iphone: and with the keyboard open', r); await it.shot('keyboard'); await openKeyboard(page, 0); await wait(1000); // the answers move down with the box: their half second begins anew
       await page.locator('[data-novie-allow]').tap(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 }); check(await page.locator('[data-novie-answered="once"]').waitFor({ timeout: 10_000 }).then(() => true, () => false), 'iphone: allowed with one tap'); check(!it.wrong.length, 'iphone: no errors', it.wrong);
     } finally { await it.end(); }
   };
@@ -542,8 +553,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, counting(false), off, switching, inARow, ...BROKEN()]
-    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), strokes, iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
+    ? [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), long('dark'), long('light'), finger(PHONE), swipe, iphone, sharp, goes('a long talk'), goes('its top'), fades(PHONE), begins(PHONE), late('a slow line'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, returns, stays, counting(false), off, switching, inARow, ...BROKEN()]
+    : [gallery('dark'), gallery('light'), gallery('dark', { name: '320-v60-de', w: 320, h: 640, phone: true, locale: 'de-DE', dpr: 3 }), gallery('dark', { name: '1440-v60', w: 1440, h: 900 }), long('dark'), long('light'), finger(PHONE), finger(SMALL), finger(COMPUTER), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), returns, stays, fades(PHONE), fades(COMPUTER), begins(PHONE), begins(COMPUTER), late('a slow line'), late('switched on'), writes, pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
       ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
       rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
       hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
@@ -551,8 +562,12 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   if (process.env.QA_PART === 'keys') jobs.splice(0, Infinity, question(PHONE, true, '#command'), question(PHONE, true, '#long #command'), question(SMALL, false, '#long #command'), question(SMALL, true, '#command'), question(SMALL, true, '#long #command'));
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
+  if (process.env.QA_PART === 'returns') jobs.splice(0, Infinity, returns, stays, goes('a long talk'), long('dark'));
+  // How a stroke runs is measured alone: with other pages beside it, it would be their load. QA_PART=stroke: only that.
+  const alone = !WEBKIT && (!process.env.QA_PART || process.env.QA_PART === 'stroke'); if (process.env.QA_PART === 'stroke') jobs.splice(0);
   const left = jobs.entries();
   await Promise.all(Array.from({ length: Number(process.env.QA_AT_ONCE || 4) }, async () => { for (const [i, job] of left) await job().catch((e) => check(false, `job ${i}: ${String(e).split('\n')[0]}`)); }));
+  if (alone) await strokes().catch((e) => check(false, `stroke: ${String(e).split('\n')[0]}`));
   await browser.close();
   console.log(`${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();

@@ -4,6 +4,8 @@
 //! - The password goes from the page's request into one line to her door and nowhere else. [`Secret`] has neither `Debug`
 //!   nor `Serialize`, and what held it here is wiped: the body, the text, the line. It is in no address, header, answer,
 //!   file or log.
+//! - It is taken only from a page that came over https, or from this very computer. Any other request with one ends here,
+//!   before the door.
 //! - Her door keeps it, counts the tries, sets the pauses and decides what a session may do. This side adds no second
 //!   count and passes on what the door says.
 //! - The one thing the door can't know is his Noevia password. Setting that one is refused here, only after the door has
@@ -19,6 +21,7 @@ use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use server_auth::Creds;
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -129,6 +132,7 @@ pub async fn serve(
     app: &Arc<App>,
     settings: &Settings,
     him: &Him,
+    creds: &Creds,
     pass: Option<Pass>,
     parts: &Parts,
     body: Body,
@@ -142,6 +146,9 @@ pub async fn serve(
     };
     let (step, device, name) = (said.step, said.device, said.name);
     drop(bytes);
+    if secret.is_some() && !identity::IdentityLayer::typed_unread(creds) {
+        return Err(Refusal::code(Code::NeedHttps));
+    }
     match (step, secret, device, name) {
         (Step::Can, None, None, None) => can(settings).await,
         (Step::Open, Some(secret), Some(device), Some(name)) => {
