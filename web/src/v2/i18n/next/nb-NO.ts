@@ -58,4 +58,5 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.menu.devices.other": "{count} veier inn",
   "next.bar.made": "Laget",
   "next.bar.back": "Tilbake til Noevia",
+  "next.menu.allChannels": "Alle kanaler",
 };

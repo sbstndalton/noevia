@@ -58,4 +58,5 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.menu.devices.other": "{count} vägar in",
   "next.bar.made": "Gjort",
   "next.bar.back": "Tillbaka till Noevia",
+  "next.menu.allChannels": "Alla kanaler",
 };

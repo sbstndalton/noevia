@@ -58,4 +58,5 @@ export const ES_ES_NEXT: Record<NextKey, string> = {
   "next.menu.devices.other": "{count} accesos",
   "next.bar.made": "Hecho",
   "next.bar.back": "Volver a Noevia",
+  "next.menu.allChannels": "Todos los canales",
 };
