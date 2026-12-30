@@ -382,6 +382,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.noWords": "Ha risposto, ma ora le sue parole non si trovano.",
   "novie.task.r.unclear": "Nessuno può dire come sia finita. Guarda la conversazione. Se riprovi, forse lo fa due volte.",
   "novie.task.r.allowed": "Ciò che hai consentito alle {time} potrebbe essere già stato eseguito.",
+  "novie.task.r.allowedOn": "Ciò che hai consentito il {day} alle {time} potrebbe essere già stato eseguito.",
   "novie.task.why.one_at_a_time": "Novie è su un’altra attività. Le tue parole restano qui finché non ha finito.",
   "novie.task.why.not_kept": "Non è stato possibile salvarla, quindi non è stata inviata.",
 };

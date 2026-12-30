@@ -532,6 +532,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (bare && (!door.byTap || door.needKey)) throw new Problem('need_passkey');
       if (body.choice === 'once' && !bare) touched(body, 'once', bound);
       a.answer(body.choice);
+      // The yes was passed on, and nothing came back: hers says the same word then as when it can't reach her at all.
+      if (door.yesLost) throw new Problem('away');
       return [{ event: 'answered', request: a.request, choice: body.choice, ...door.falsely?.answered }];
     },
     /** What became of one message of a task. Its state alone, never its words. */
@@ -545,6 +547,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     },
     history(body) {
       needPass(body);
+      if (door.noTalk && body.own) throw new Problem('door_failed');
       const { history } = talkOf(body.own);
       if (body.before && pages.get(body.before)?.own !== (body.own ?? null)) throw new Problem('not_found');
       const end = body.before ? pages.get(body.before).start : history.length, start = Math.max(0, end - body.limit);
@@ -809,7 +812,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'diary', 'noMessage', 'helpers', 'full']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if ('misses' in what) misses = what.misses;

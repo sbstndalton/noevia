@@ -502,12 +502,12 @@ impl Tasks {
         all
     }
 
-    /// When he allowed a command in this run, and what stood there before: `None` takes it back.
+    /// He allows a command in this run at `at`. What stood there before comes back, for a clear no.
     pub async fn allowed(
         self: &Arc<Self>,
         id: &str,
         run: &Id,
-        at: Option<i64>,
+        at: i64,
     ) -> Result<Option<i64>, Refusal> {
         let (id, run) = (id.to_owned(), String::from(run.clone()));
         let was = self.with(move |c| {
@@ -521,6 +521,22 @@ impl Tasks {
         let was = was.await.map_err(|_| Refusal::Lost)?;
         self.changed();
         Ok(was)
+    }
+
+    /// Her door has clearly said no to the one of `mine`. If another device has allowed since, that time stays.
+    pub async fn not_allowed(
+        self: &Arc<Self>,
+        id: &str,
+        run: &Id,
+        mine: i64,
+        was: Option<i64>,
+    ) -> Result<(), Refusal> {
+        let (id, run) = (id.to_owned(), String::from(run.clone()));
+        let back = "UPDATE turns SET allowed=?4 WHERE task_id=?1 AND run=?2 AND allowed=?3";
+        let done = self.with(move |c| c.execute(back, params![id, run, mine, was]).map(|_| ()));
+        done.await.map_err(|_| Refusal::Lost)?;
+        self.changed();
+        Ok(())
     }
 
     /// She has said something in this task that he should see, and this process doesn't know it.
@@ -1392,7 +1408,7 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
     let (settings, tasks, pass) = (settings.clone(), Arc::clone(tasks), pass.clone());
     egress::spawn_in_context(async move {
         let _over = Over(Arc::clone(&tasks));
-        let open = "t.state IN ('waiting','working','checking','needs_you','unclear','ready') ORDER BY t.updated_at";
+        let open = "t.state IN ('waiting','working','checking','needs_you','unclear') ORDER BY t.updated_at";
         for t in tasks.all(&settings.account, open).await.unwrap_or_default() {
             let old = identity::now_ms() - t.updated_at > LATER_MS;
             let lost = t.with_her() && !tasks.live(&t.id, |l| l.followed);
@@ -1401,6 +1417,10 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
             {
                 return;
             }
+        }
+        // Only after that, and the newest first: one that is still with her keeps every new one waiting.
+        let said = "t.state IN ('needs_you','ready') ORDER BY t.updated_at DESC";
+        for t in tasks.all(&settings.account, said).await.unwrap_or_default() {
             if tasks.lacks(&t) && remember(&settings, &tasks, &pass, &t).await.is_err() {
                 return;
             }
@@ -1416,7 +1436,11 @@ async fn remember(
     t: &Task,
 ) -> Result<(), Refusal> {
     let _place = place(&settings.shorts).await?;
-    let (hers, his) = her_answer(settings, pass, t, None).await?;
+    let (hers, his) = match her_answer(settings, pass, t, None).await {
+        // This one talk can't be read, now or later: looked at. Whatever else goes wrong is tried again.
+        Err(Refusal::Odd) => (None, Vec::new()),
+        read => read?,
+    };
     let said = hers.map(|(text, cut)| (read(&text, cut, &his), cut));
     tasks.live(&t.id, |l| {
         l.looked = Some(t.n);

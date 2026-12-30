@@ -887,6 +887,43 @@ async fn a_stop_after_an_allow_wins_and_the_time_of_the_allow_stays() {
     drop(app);
 }
 
+/// Her door passed the Allow on and heard nothing: it says `away`, and nobody knows. The time stays, also when he presses
+/// once more and hears that the question is over.
+#[tokio::test]
+async fn an_allow_nobody_can_answer_for_keeps_its_time() {
+    let (_data, door, _app, him) = begin().await;
+    let task = him.add("#command #holds Clear the folder").await;
+    him.until(&task, "needs_you").await;
+    let card = him.card().await;
+    door.set(json!({"yesLost": true}));
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!(code(&said).1, "away");
+    let at = him.task(&task).await["allowed"].clone();
+    assert!(at.is_i64());
+    door.set(json!({"yesLost": false}));
+    assert!(allow(&him, &door, &card, Some(&task["task"])).await.status >= 400);
+    assert_eq!(him.task(&task).await["allowed"], at);
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    assert_eq!(him.until(&task, "stopped").await["allowed"], at);
+}
+
+/// After a restart: how the one she has stands comes before what she said in others, and doesn't wait for it.
+#[tokio::test]
+async fn what_she_said_before_holds_up_no_task_that_is_with_her() {
+    let (data, door, app, mut him) = begin().await;
+    let first = him.add("Pack the coat").await;
+    him.until(&first, "ready").await;
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    door.set(json!({"noTalk": true}));
+    let _app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&task).await["state"], "checking");
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+}
+
 /// The file of an app from before that: everything in it is there.
 #[tokio::test]
 async fn a_file_without_the_time_of_an_allow_goes_on() {

@@ -309,7 +309,7 @@ those switches them on for a device in Settings. Without both the routes answer 
 
 Of the talk, nothing. Of a task that he adds: his first words, the state, the runs and the times, in `novie-tasks.db` in the data folder (`0600`, in its backups,
 deleted with the account). Her question with its choices, his later answers and what she said are never in it, whatever her door says of the Diary: it knows what was opened in that talk,
-and not what her own memory brings into it (`VOUCHED`). They are in this process's memory; after a restart they are read from the task's talk at her door with the first look at her.
+and not what her own memory brings into it (`VOUCHED`). Her question and her answer are in this process's memory; after a restart they are read from the task's talk at her door with the first look at her. His later answers aren't: then "Try again" is there for the first message of a task only.
 Deleting the account deletes the keys, too; the talks at her door stay with her.
 No unlock, and no word of a task in a log or in the browser's storage. The browser keeps the random number, the kind and the time of a write under way
 (`noevia.v2.novieTasks.`), five for each tab at most and for a day at most, until he has heard what became of it.

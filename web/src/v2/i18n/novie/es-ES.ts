@@ -382,6 +382,7 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.noWords": "Ha respondido, pero ahora no se encuentran sus palabras.",
   "novie.task.r.unclear": "Nadie puede decir cómo terminó. Mira la conversación. Si lo intentas de nuevo, puede que lo haga dos veces.",
   "novie.task.r.allowed": "Lo que permitiste a las {time} quizá ya se haya ejecutado.",
+  "novie.task.r.allowedOn": "Lo que permitiste el {day} a las {time} quizá ya se haya ejecutado.",
   "novie.task.why.one_at_a_time": "Novie está con otra tarea. Tus palabras se quedan aquí hasta que termine.",
   "novie.task.why.not_kept": "No se pudo guardar, así que no se envió.",
 };
