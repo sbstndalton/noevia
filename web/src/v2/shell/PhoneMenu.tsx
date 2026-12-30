@@ -140,6 +140,7 @@ export function PhoneSettingsLinks({ apps, onAccount, onEngine, onApp }: {
             </button>
           );
         })}
+        <TryNext />
       </div>
     </nav>
   );
