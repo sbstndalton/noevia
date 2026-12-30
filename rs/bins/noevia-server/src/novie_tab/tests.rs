@@ -1121,3 +1121,27 @@ fn a_file_is_named_once_and_whole() {
         assert!(Named::of(&bad).is_none(), "{bad}");
     }
 }
+
+/// What goes on by itself ends by itself: with its answer, or after its time when her door hangs, and gives its place back.
+#[tokio::test]
+async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
+    let places = Arc::new(Semaphore::new(2));
+    let place = || Arc::clone(&places).try_acquire_owned();
+    let ask = || Request::new(Body::from("{}"));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let hangs = |_| std::future::pending::<Response<Body>>();
+    let most = Duration::from_millis(80);
+    let said = goes_on_for(most, place().unwrap(), ask(), quick).await;
+    assert_eq!((said.status(), places.available_permits()), (StatusCode::OK, 2));
+    // His app is shut at once, both times: the work goes on, and there is no third place meanwhile.
+    for _ in 0..2 {
+        let one = tokio::spawn(goes_on_for(most, place().unwrap(), ask(), hangs));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        one.abort();
+    }
+    assert!(place().is_err());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places.available_permits(), 2, "nothing is left behind");
+    let said = goes_on_for(most, place().unwrap(), ask(), hangs).await;
+    assert_eq!(said.status(), StatusCode::SERVICE_UNAVAILABLE, "nobody knows");
+}

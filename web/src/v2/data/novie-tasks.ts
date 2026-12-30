@@ -113,8 +113,8 @@ export type TaskWhy = 'lost' | 'stop' | 'settled' | 'moved_on' | 'gone' | 'too_l
 export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop' | 'opened';
 /** One write that is under way. It keeps its id until the door has said what became of it. */
 export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost'; /** Once nobody could say whether it had arrived. From then on a refusal that comes before her door looks at the id says nothing about it. */ unsure?: boolean }
-/** A write of the page before this one: its words are gone with that page. `asking`: nobody here knows yet whether it arrived. */
-export interface Left { write: string; act: TaskAct; how: 'asking' | 'arrived' | 'not' }
+/** A write of the page before this one: its words are gone with that page. `asking`: nobody here knows yet whether it arrived; `unknown`: it was asked, and nobody can say just now. */
+export interface Left { write: string; act: TaskAct; how: 'asking' | 'unknown' | 'arrived' | 'not' }
 /** What is his alone: words he hasn't sent, what is under way, and what a reload has left open. */
 export type Mine = Pick<TasksState, 'drafts' | 'tries' | 'left'>;
 export interface TasksState {
@@ -253,15 +253,16 @@ export class NovieTasksStore {
     try {
       // He has duplicated a tab: what is under way there is that one's to tell.
       if (this.from !== null) { const other = await tabLives(this.from); this.from = null; if (this.closed) return; if (other) { this.set({ left: [] }); this.keep(); return; } }
-      for (const { write } of this.state.left.filter((x) => x.how === 'asking')) {
+      const now = (write: string, how: Left['how']) => this.set({ left: this.state.left.map((x) => (x.write === write ? { ...x, how } : x)) });
+      for (const { write } of this.state.left.filter((x) => x.how === 'asking' || x.how === 'unknown')) {
         // Only a question that went out when nothing could be on its way any more can say "not there".
         const late = this.deps.now() - this.born > LEFT_MS;
         let arrived: unknown;
-        try { ({ arrived } = await this.within(this.deps.ask<{ arrived: boolean }>('GET', `/task-write?write=${encodeURIComponent(write)}`), ANSWER_MS)); } catch (e) { if (UNKNOWN.has(codeOf(e)) || codeOf(e) === 'locked') return; continue; }
+        try { ({ arrived } = await this.within(this.deps.ask<{ arrived: boolean }>('GET', `/task-write?write=${encodeURIComponent(write)}`), ANSWER_MS)); } catch (e) { if (this.closed || codeOf(e) === 'locked') return; now(write, 'unknown'); if (UNKNOWN.has(codeOf(e))) return; continue; }
         if (this.closed) return;
-        const how = arrived === true ? 'arrived' as const : arrived === false && late ? 'not' as const : null;
-        if (!how) continue;
-        this.set({ left: this.state.left.map((x) => (x.write === write ? { ...x, how } : x)) });
+        const how = arrived === true ? 'arrived' as const : arrived === false && late ? 'not' as const : 'asking' as const;
+        now(write, how);
+        if (how === 'asking') continue;
         this.keep();
         if (how === 'arrived') void this.load();
       }

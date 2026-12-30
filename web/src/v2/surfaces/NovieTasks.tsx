@@ -316,7 +316,7 @@ function LeftOpen({ store, state: { left, lost } }: { store: NovieTasksStore; st
       {left.map(({ write, act, how }) => (
         <div key={write} className="nk-left" data-task-left={how === 'asking' && lost ? 'unknown' : how}>
           <p className="nt-note">{t(`novie.task.left.${how === 'asking' && lost ? 'unknown' : how}`, { what: what[act] })}</p>
-          {how !== 'asking' && <HerButton kind="text" data-task-left-read="" onClick={() => store.readLeft(write)}>{t('common.close')}</HerButton>}
+          {(how === 'arrived' || how === 'not') && <HerButton kind="text" data-task-left-read="" onClick={() => store.readLeft(write)}>{t('common.close')}</HerButton>}
         </div>
       ))}
     </div>

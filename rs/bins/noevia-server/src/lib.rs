@@ -1422,8 +1422,8 @@ async fn handle(
         uses_model(req.method(), path).then(|| agents.interactive_guard())
     });
     // What he does with a task of Novie's goes on when he shuts the app: all of it, so that nothing it is checked with is left behind.
-    let res = if novie_tab::goes_on(&app, &req) {
-        novie_tab::on_its_own(req, move |req| {
+    let res = if let Some(place) = novie_tab::goes_on(&app, &req) {
+        novie_tab::on_its_own(place, req, move |req| {
             handle_request(State(app), ConnectInfo(conn), req)
         })
         .await

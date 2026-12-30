@@ -448,6 +448,19 @@ async fn whether_a_write_arrived_can_be_asked_and_asking_changes_nothing() {
     drop(door);
 }
 
+/// The phone sends the same write twice at the same moment, and none of them has counted yet.
+#[tokio::test]
+async fn the_same_write_twice_in_the_same_breath_is_one_task() {
+    let (_data, _door, him) = with_tasks().await;
+    let add = act("add", json!({"text": "A packing list"}));
+    let sent = || him.post("/task", add.clone());
+    let (one, two, three) = tokio::join!(sent(), sent(), sent());
+    let all = [one, two, three].map(|s| s.json()["task"].clone());
+    assert!(all.iter().all(|t| *t == all[0] && t.is_string()), "{all:?}");
+    let list = him.get("/tasks").await.json();
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+}
+
 /// His second check: he shuts the app in the middle of sending. The task is there, and it is there once.
 #[tokio::test]
 async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
@@ -457,20 +470,44 @@ async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
     }
 }
 
+/// The request as it stands on the line.
+fn as_sent(headers: &[(&str, &str)], body: &Value) -> String {
+    let body = body.to_string();
+    let head: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    let long = body.len();
+    format!("POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\n{head}content-length: {long}\r\n\r\n{body}")
+}
+
+/// Somebody without a sign-in sends many and leaves each at once. Her door hears nothing of them, and there is a place for him at once.
+#[tokio::test]
+async fn many_strangers_who_leave_at_once_leave_nothing_behind() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, door, him) = with_tasks().await;
+    let strange = [
+        vec![],
+        vec![("cookie", "cowork_session=nobody; cowork_csrf=csrf"), ("origin", OURS)],
+    ];
+    for n in 0..80 {
+        let raw = as_sent(&strange[n % 2], &act("add", json!({"text": MARKER})));
+        let mut line = TcpStream::connect(him.at).await.unwrap();
+        line.write_all(raw.as_bytes()).await.unwrap();
+    }
+    let since = std::time::Instant::now();
+    him.does("add", json!({"text": "his own"})).await;
+    assert!(since.elapsed() < Duration::from_secs(10));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let list = him.get("/tasks").await;
+    assert_eq!(list.json()["tasks"].as_array().unwrap().len(), 1);
+    let adds = door.heard().iter().filter(|h| h["do"] == "task-add").count();
+    assert_eq!(adds, 1, "only his own");
+    assert!(!door.heard().iter().any(|h| h.to_string().contains(MARKER)));
+}
+
 async fn shut_after(ms: u64) {
     use tokio::io::AsyncWriteExt;
     let (_data, door, him) = with_tasks().await;
     let add = act("add", json!({"text": "A packing list"}));
-    let body = add.to_string();
-    let head: String = him
-        .headers()
-        .iter()
-        .map(|(k, v)| format!("{k}: {v}\r\n"))
-        .collect();
-    let raw = format!(
-        "POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\n{head}content-length: {}\r\n\r\n{body}",
-        body.len()
-    );
+    let raw = as_sent(&him.headers(), &add);
     let mut line = TcpStream::connect(him.at).await.unwrap();
     line.write_all(raw.as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -487,8 +524,14 @@ async fn shut_after(ms: u64) {
         }
     }
     assert_eq!(there.len(), 1, "his words were with us, {ms} ms");
-    // The page that comes back sends the same write once more.
-    assert_eq!(him.post("/task", add).await.json()["repeated"], true);
+    // The page that comes back sends the same write once more, and twice in the same breath.
+    let (one, two) = tokio::join!(
+        him.post("/task", add.clone()),
+        him.post("/task", add.clone())
+    );
+    for said in [one, two, him.post("/task", add).await] {
+        assert_eq!(said.json()["repeated"], true, "{}", said.text);
+    }
     let list = him.get("/tasks").await.json();
     assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
     drop(door);
