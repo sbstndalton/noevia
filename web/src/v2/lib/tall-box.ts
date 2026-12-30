@@ -13,6 +13,11 @@ export function isTall(form: HTMLElement, box: HTMLTextAreaElement): boolean {
   return tall;
 }
 
+/** Where he writes at the end of his words, a box that got lower (the keyboard, a question of hers) still shows that end. Somewhere in the middle nothing is moved. */
+export function keepsEnd(box: HTMLTextAreaElement, was: number): void {
+  if (box.clientHeight < was && box.selectionStart === box.value.length && box.selectionEnd === box.value.length) box.scrollTop = box.scrollHeight;
+}
+
 /** Keeps `data-tall` right, before anything is painted: with every letter, and when the box gets another width or his letters another size. */
 export function useTallBox(form: RefObject<HTMLFormElement | null>, box: RefObject<HTMLTextAreaElement | null>, ...changes: unknown[]): void {
   const look = useCallback(() => {
@@ -28,6 +33,10 @@ export function useTallBox(form: RefObject<HTMLFormElement | null>, box: RefObje
     const watch = new ResizeObserver(() => { if (Math.abs(f.clientWidth - wide.current) < 1) return; wide.current = f.clientWidth; look(); });
     watch.observe(f);
     void document.fonts?.ready.then(look);
-    return () => watch.disconnect();
-  }, [form, look]);
+    const field = box.current;
+    let high = field?.clientHeight ?? 0;
+    const lower = field ? new ResizeObserver(() => { keepsEnd(field, high); high = field.clientHeight; }) : null;
+    if (field) lower?.observe(field);
+    return () => { watch.disconnect(); lower?.disconnect(); };
+  }, [form, box, look]);
 }
