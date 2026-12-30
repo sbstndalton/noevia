@@ -238,7 +238,16 @@ async function walk(browser, size) {
       // With very large letters and on a phone on its side the picture has no room, and then there is none of it, nor a light.
       const seen = await yellows(page), wants = size.letters || size.height <= 480 ? 0 : n;
       const on = await covered(page); check(on.length === 0, `${at}: the number on Tasks covers no word: ${id}`, on);
-      check((seen?.length ?? 0) === wants, `${at}: two tasks need him, ${wants} yellow lights: ${id}`, seen); await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
+      check((seen?.length ?? 0) === wants, `${at}: two tasks need him, ${wants} yellow lights: ${id}`, seen);
+      // Apart from each other, in the page's own column and so not under the menu, and behind no word.
+      if (wants === 2 && seen?.length === 2) {
+        const at2 = await page.evaluate((two) => {
+          const e = [...document.querySelectorAll('main [data-sky-scroll], main .nt-scroll')].find((x) => x.getClientRects().length), c = e.getBoundingClientRect(), words = [], w = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) { if (!w.currentNode.data.trim() || w.currentNode.parentElement.closest('.sr-only')) continue; const r = document.createRange(); r.selectNodeContents(w.currentNode); words.push(...r.getClientRects()); }
+          return { apart: Math.round(Math.hypot(two[0].x - two[1].x, two[0].y - two[1].y)), col: [Math.round(c.left), Math.round(c.right)], under: two.filter((p) => words.some((b) => p.x > b.left && p.x < b.right && p.y > b.top && p.y < b.bottom)).length };
+        }, seen);
+        check(at2.apart >= 24 && seen.every((p) => p.x >= at2.col[0] && p.x <= at2.col[1]) && at2.under === 0, `${at}: the two lights stand apart, in the page's column and behind no word: ${id}`, { seen, ...at2 });
+      } await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
     }
     try { await sheAsks(page, base, at, size, shot); } catch (e) { check(false, `${at}: she asks: stopped: ${String(e.message).split('\n')[0]}`); await shot(page, '9-asks-stopped').catch(() => {}); }
     // The dots lie behind the whole app, on its root, down to the bottom; switched off, nothing of them is left.
