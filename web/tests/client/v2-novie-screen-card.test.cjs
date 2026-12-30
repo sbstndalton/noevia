@@ -52,7 +52,10 @@ test('strict parsing for screen card and memory percent', async () => {
   assert.equal(M.memoryPercentOf(0), 0);
   assert.equal(M.memoryPercentOf(42), 42);
   assert.equal(M.memoryPercentOf(100), 100);
-  for (const bad of [undefined, null, -1, 101, 42.5, '42', true, {}, [42]]) {
+  for (let v = 101; v <= 255; v += 1) {
+    assert.equal(M.memoryPercentOf(v), null, String(v));
+  }
+  for (const bad of [undefined, null, -1, 256, 42.5, '42', true, {}, [42]]) {
     assert.equal(M.memoryPercentOf(bad), null, JSON.stringify(bad));
   }
 });
@@ -102,10 +105,11 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     assert.equal(d.q('[data-novie-screen-card]') !== null, true);
     assert.ok(!/take over|paused|keyboard|paste/i.test(d.w.document.body.textContent));
 
-    // Attempted key/pointer/clipboard through line.send is blocked before hitting socket.
+    // Attempted key (4), pointer (5), and clipboard (6) through line.send are each blocked before hitting socket.
     v1.line.send(new Uint8Array([...Buffer.from('RFB 003.008\n'), 1, 1]));
     v1.line.send(new Uint8Array([4, 1, 0, 0, 0, 0, 0, 65]));
     v1.line.send(new Uint8Array([5, 1, 0, 10, 0, 20]));
+    v1.line.send(new Uint8Array([6, 0, 0, 0, 0, 0, 0, 2, 65, 66]));
     assert.equal(v1.line.sent.length, 1, 'only opening reached socket');
 
     // Close wipes canvas (clearRect + 0x0 + remove), removes card completely, no reconnect while shown stays true.
@@ -116,19 +120,31 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     assert.equal(d.q('[data-novie-screen-card]'), null);
     assert.equal(d.q('canvas'), null);
     assert.equal(d.w.document.body.textContent.trim(), '');
-    assert.equal(views.length, 1, 'must not auto-reconnect');
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(views.length, 1, 'must not auto-reconnect after close');
 
-    // Reset happens only after shown transitions false -> true.
+    // Reset happens only after shown transitions false -> true; error also never reconnects.
     await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: false, task: 't-1', tools })));
     await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools })));
     await d.waitFor(() => views.length === 2, { what: 'second card viewer', timeout: 3000 });
-
-    // Hiding the tab immediately wipes and removes the card.
-    Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'hidden' });
-    await d.act(() => d.w.document.dispatchEvent(new d.w.Event('visibilitychange')));
+    await d.act(() => views[1].line.fail());
     assert.equal(views[1].canvas.width, 0);
     assert.equal(views[1].canvas.height, 0);
     assert.equal(d.q('[data-novie-screen-card]'), null);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(views.length, 2, 'must not auto-reconnect after error');
+
+    // Reset again, then hiding the tab immediately wipes and removes the card.
+    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: false, task: 't-1', tools })));
+    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools })));
+    await d.waitFor(() => views.length === 3, { what: 'third card viewer', timeout: 3000 });
+    Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'hidden' });
+    await d.act(() => d.w.document.dispatchEvent(new d.w.Event('visibilitychange')));
+    assert.equal(views[2].canvas.width, 0);
+    assert.equal(views[2].canvas.height, 0);
+    assert.equal(d.q('[data-novie-screen-card]'), null);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(views.length, 3, 'must not auto-reconnect after hide');
     Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'visible' });
   });
 });

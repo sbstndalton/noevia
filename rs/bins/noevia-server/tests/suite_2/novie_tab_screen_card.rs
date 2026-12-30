@@ -285,11 +285,13 @@ async fn card_status_fields_and_uniform_refusals() {
     assert_eq!(s, json!({"unlocked": false}));
     assert_eq!(open_card_ws(at, "/api/novie-tab/screen-card", &cookie).await.0, 404);
 
-    // Invalid fields dropped; absent screen refused with 404.
-    door.set(json!({"event": {"event": "state", "unlocked": true, "screen": {"shown": false}, "memory_percent": 101}}));
-    let s = status_get(at, &cookie).await;
-    assert!(s.get("screen").is_none());
-    assert!(s.get("memory_percent").is_none());
+    // Invalid fields dropped (including every memory_percent 101..=255 spot-checked on wire); absent screen refused with 404.
+    for bad_pct in [101u64, 150, 255] {
+        door.set(json!({"event": {"event": "state", "unlocked": true, "screen": {"shown": false}, "memory_percent": bad_pct}}));
+        let s = status_get(at, &cookie).await;
+        assert!(s.get("screen").is_none(), "pct={bad_pct}");
+        assert!(s.get("memory_percent").is_none(), "pct={bad_pct}");
+    }
     assert_eq!(open_card_ws(at, "/api/novie-tab/screen-card", &cookie).await.0, 404);
 
     // Bad query refused.
@@ -335,16 +337,67 @@ async fn card_opens_rejects_input_and_cuts_on_taken_back_late_and_door_gone() {
     door.set(json!({"die": true}));
     assert_eq!(wait_close(&mut ws, Duration::from_secs(3)).await, (1000, String::new()));
 
-    // 4. Key / pointer / clipboard bytes close immediately and never reach screen.
-    door.set(json!({"event": {"event": "state", "unlocked": true, "screen": {"shown": true}}}));
-    let (status, ws) = open_card_ws(at, "/api/novie-tab/screen-card", &cookie).await;
-    assert_eq!(status, 101);
-    let mut ws = ws.unwrap();
-    let _ = ws.next().await;
-    let before = screen.heard.lock().unwrap().len();
-    ws.send(Message::binary([OPENING, &[4, 1, 0, 0, 0, 0, 0, b'x']].concat())).await.unwrap();
-    assert_eq!(wait_close(&mut ws, Duration::from_secs(2)).await, (1000, String::new()));
-    assert!(!screen.heard.lock().unwrap()[before..].contains(&b'x'));
+    // 4. Key (4), pointer (5), and clipboard (6) frames each close immediately and never reach screen.
+    for (label, frame, marker) in [
+        ("key", vec![4u8, 1, 0, 0, 0, 0, 0, b'x'], b'x'),
+        ("pointer", vec![5u8, 1, 0, 10, 0, 20], 20u8),
+        ("clipboard", vec![6u8, 0, 0, 0, 0, 0, 0, 2, b'Q', b'Z'], b'Q'),
+    ] {
+        door.set(json!({"event": {"event": "state", "unlocked": true, "screen": {"shown": true}}}));
+        let calls_before = *screen.calls.lock().unwrap();
+        let (status, ws) = open_card_ws(at, "/api/novie-tab/screen-card", &cookie).await;
+        assert_eq!(status, 101, "{label}");
+        let mut ws = ws.unwrap();
+        let _ = ws.next().await;
+        let before = screen.heard.lock().unwrap().len();
+        ws.send(Message::binary([OPENING, frame.as_slice()].concat()))
+            .await
+            .unwrap();
+        assert_eq!(
+            wait_close(&mut ws, Duration::from_secs(2)).await,
+            (1000, String::new()),
+            "{label}"
+        );
+        assert!(
+            !screen.heard.lock().unwrap()[before..].contains(&marker),
+            "{label} marker reached picture server"
+        );
+        let calls_after_close = *screen.calls.lock().unwrap();
+        assert_eq!(calls_after_close, calls_before + 1, "{label}: exactly one dial");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            *screen.calls.lock().unwrap(),
+            calls_after_close,
+            "{label}: server must never retry screen port by itself"
+        );
+    }
+
+    // 5. After taken back / late answer / door gone, server never reconnects to the screen port by itself.
+    for (label, next_state) in [
+        ("taken-back", json!({"event": {"event": "state", "unlocked": true}})),
+        ("late", json!({"delay_ms": 2500, "event": {"event": "state", "unlocked": true, "screen": {"shown": true}}})),
+        ("door-gone", json!({"die": true})),
+    ] {
+        door.set(json!({"event": {"event": "state", "unlocked": true, "screen": {"shown": true}}}));
+        let calls_before = *screen.calls.lock().unwrap();
+        let (status, ws) = open_card_ws(at, "/api/novie-tab/screen-card", &cookie).await;
+        assert_eq!(status, 101, "{label}");
+        let mut ws = ws.unwrap();
+        let _ = ws.next().await;
+        door.set(next_state);
+        assert_eq!(
+            wait_close(&mut ws, Duration::from_secs(3)).await,
+            (1000, String::new()),
+            "{label}"
+        );
+        assert_eq!(*screen.calls.lock().unwrap(), calls_before + 1, "{label}: one dial");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            *screen.calls.lock().unwrap(),
+            calls_before + 1,
+            "{label}: must never retry screen port by itself"
+        );
+    }
 }
 
 #[tokio::test]

@@ -402,9 +402,12 @@ mod tests {
         assert_eq!(parse(json!(0)), Some(0));
         assert_eq!(parse(json!(42)), Some(42));
         assert_eq!(parse(json!(100)), Some(100));
+        for v in 101u64..=255u64 {
+            assert_eq!(parse(json!(v)), None, "{v}");
+        }
         for bad in [
             json!(-1),
-            json!(101),
+            json!(256),
             json!(42.5),
             json!(42.0),
             json!("42"),
