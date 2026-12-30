@@ -1261,6 +1261,45 @@ async fn a_stop_never_fails_because_of_the_count() {
     }
 }
 
+/// What kind of step she is at, for a picture, and nothing else of it: no title, no words, nothing on the disk, and of the Diary
+/// not even the kind. It is gone with the step.
+#[tokio::test]
+async fn of_a_step_only_its_kind_is_said_and_only_while_she_is_at_it() {
+    let (data, door, _app, him) = begin().await;
+    for (kind, says) in [
+        ("searching", json!("searching")),
+        ("drawing", json!("drawing")),
+        ("diary", Value::Null),
+        ("juggling", Value::Null),
+    ] {
+        door.set(json!({"says": [{"steps": [[kind, "TITLEword", "DETAILword"]], "ms": 1200, "text": "Done."}]}));
+        let task = him.add("Plan the shelf").await;
+        assert_eq!(task["step"], Value::Null, "{kind}: she hasn't begun");
+        let mut seen = Value::Null;
+        for _ in 0..200 {
+            let now = him.task(&task).await;
+            for not in ["TITLEword", "DETAILword"] {
+                assert!(!now.to_string().contains(not), "{kind}: {not}");
+            }
+            if now["state"] == "ready" {
+                break;
+            }
+            if !now["step"].is_null() {
+                assert_eq!(now["state"], "working", "{kind}");
+                seen = now["step"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen, says, "{kind}");
+        assert_eq!(him.until(&task, "ready").await["step"], Value::Null, "{kind}: it is over");
+        him.just("done", &task).await;
+    }
+    let disk = on_disk(data.path());
+    for not in ["TITLEword", "DETAILword", "searching", "drawing"] {
+        assert!(!disk.contains(not), "{not}");
+    }
+}
+
 /// He has gone on when the count comes: it is about the message before, and nothing of it stands beside the new one.
 #[tokio::test]
 async fn a_count_that_comes_late_is_not_about_his_next_message() {

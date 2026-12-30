@@ -16,7 +16,7 @@
 //!   would be in the file only if her door vouched that nothing of the Diary can be in that talk ([`VOUCHED`]).
 
 use super::door::{
-    self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words,
+    self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Progress, Refusal, Who, Why, Words,
 };
 use super::{body_of, is_uuid, need, only, place, too_many, Settings};
 use crate::{egress, identity, reply};
@@ -230,6 +230,8 @@ struct Live {
     asks_helps: bool,
     /// What his Stop did to her helpers, as her door said it, and at which message of his that was.
     count: Option<(i64, Count)>,
+    /// What kind of step she is at, and in which message's answer: for a picture, never her words. It is gone with the step.
+    step: Option<(i64, Id, Kind)>,
 }
 
 /// How many helpers a Stop ended, and how many still work for that task. `None`: nobody can say, and that is never "none".
@@ -440,6 +442,24 @@ impl Tasks {
 
     fn live<T>(&self, id: &str, f: impl FnOnce(&mut Live) -> T) -> T {
         f(held(&self.live).entry(id.to_owned()).or_default())
+    }
+
+    /// One step at a time: the newest that has begun, until that one is over.
+    fn at_step(&self, id: &str, n: i64, step: Id, kind: Kind, state: &Progress) {
+        let over = matches!(state, Progress::Done | Progress::Failed);
+        let news = self.live(id, |l| {
+            let was = l.step.take().filter(|(at, ..)| *at == n);
+            let before = was.as_ref().map(|(_, _, kind)| *kind);
+            l.step = match was {
+                // Another one is over, and she is still at this.
+                Some(was) if over && was.1 != step => Some(was),
+                _ => (!over).then_some((n, step, kind)),
+            };
+            before != l.step.as_ref().map(|(_, _, kind)| *kind)
+        });
+        if news {
+            self.changed();
+        }
     }
 
     /// What a Stop did to her helpers. Late it comes in any case, and it is about that message of his alone.
@@ -935,9 +955,16 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     let none = count.is_some_and(|c| c.left == Some(0));
     let why = t.why.as_ref().filter(|_| !t.stopped_helped() || helps && !none);
     let helpers = count.map(|c| json!({"ended": c.ended, "left": c.left}));
+    // Only while somebody reads along and she works. Of the Diary not even that much, and of a kind without a name nothing.
+    let step = tasks.live(&t.id, |l| {
+        let at = l.step.as_ref().filter(|(n, ..)| l.followed && *n == t.n);
+        at.map(|(_, _, kind)| *kind)
+    });
+    let shown = t.state == "working" && !t.only_helpers();
+    let step = step.filter(|kind| shown && !matches!(kind, Kind::Diary | Kind::Tool));
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
     json!({"task": t.id, "title": t.request, "state": t.state, "why": why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
-        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed, "helpers": helpers,
+        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed, "helpers": helpers, "step": step,
         "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
 
@@ -1154,7 +1181,7 @@ async fn begin(
         .await?;
     // Only now: when it couldn't be saved, her question is still there.
     tasks.live(id, |l| {
-        (l.said, l.card) = (None, None);
+        (l.said, l.card, l.step) = (None, None, None);
         if n > 1 {
             l.words.insert(n, words.clone());
         }
@@ -1315,7 +1342,7 @@ impl Followed {
 
 impl Drop for Followed {
     fn drop(&mut self) {
-        self.tasks.live(&self.id, |l| l.followed = false);
+        self.tasks.live(&self.id, |l| (l.followed, l.step) = (false, None));
     }
 }
 
@@ -1388,7 +1415,10 @@ async fn follow(
                 tasks.live(id, |l| l.card = None);
                 bare("working", None)
             }
-            Event::Step { kind, .. } => {
+            Event::Step {
+                step, kind, state, ..
+            } => {
+                tasks.at_step(id, n, step, kind, &state);
                 let first = matches!(kind, Kind::Diary) && !diary;
                 diary |= first;
                 let woke = std::mem::take(&mut asleep);

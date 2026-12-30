@@ -157,6 +157,11 @@ test('stopped after he had allowed something: it says since when that may have r
   });
 });
 
+test('the kind of her step: from the fixed list and only while she works; anything else is none', async () => {
+  const { rowOf } = await server.ssrLoadModule('/src/v2/data/novie-tasks.ts'), row = (state, step) => rowOf({ task: '11111111-2222-4333-8444-555555555555', title: 'x', state, step })?.step;
+  assert.equal(row('working', 'searching'), 'searching'); for (const no of ['diary', 'tool', 'juggling', 'constructor', '', null, 1, ['searching'], undefined]) assert.equal(row('working', no), null, String(no)); for (const state of ['waiting', 'ready', 'stopped', 'needs_you', 'odd']) assert.equal(row(state, 'searching'), null, state);
+});
+
 test('what a Stop did to her helpers: how many ended stays said, one that works only while that is known, and none only at a clear 0', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.is(TITLE, 'stopped', { helpers: null }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null; assert.equal(line(), null, 'nothing is known of helpers, and nothing is said');

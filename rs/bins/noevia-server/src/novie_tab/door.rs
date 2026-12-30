@@ -231,7 +231,7 @@ pub enum Why {
 }
 
 /// What kind of thing she is doing.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Planning,
