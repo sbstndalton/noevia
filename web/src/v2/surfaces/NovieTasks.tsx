@@ -54,6 +54,12 @@ export function standing(r: TaskRow, now: number | null, t: Translate): string {
   return t(`novie.task.s.${r.state}`);
 }
 const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
+/** What his Stop did to her helpers. How many it ended is a fact and stays; whether one still works is said only while it is known, and that none does only when her door has said exactly that. */
+function helped(r: TaskRow, t: Translate, known: boolean): (string | false)[] {
+  if (!r.helpers) return [known && r.why === 'helpers' && t('novie.task.r.helperGoesOn')];
+  const { ended, left } = r.helpers;
+  return [ended > 0 && t.plural('novie.task.r.helpersEnded', ended), left === 0 ? t('novie.task.r.nothingRuns') : known && (left === null ? t('novie.task.r.helpersUnknown') : t.plural('novie.task.r.helpersLeft', left))];
+}
 /** Why it stands so, where there is more to say than the state. */
 export function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goes on right now. */ known = true): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
@@ -66,7 +72,7 @@ export function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows w
   if (r.state === 'stopped') {
     const at = r.allowed ? new Date(r.allowed) : null, time = at ? formatTime(at) : '';
     const ran = at && (at.toDateString() === new Date().toDateString() ? t('novie.task.r.allowed', { time }) : t('novie.task.r.allowedOn', { day: formatMonthDay(at), time }));
-    return [known && r.why === 'helpers' && t('novie.task.r.helperGoesOn'), ran].filter(Boolean).join(' ') || null;
+    return [...helped(r, t, known), ran].filter(Boolean).join(' ') || null;
   }
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }

@@ -374,7 +374,7 @@ async fn a_stop_held_between_its_look_and_its_mark_still_goes_out() {
         .unwrap();
     tasks.live("t", |l| l.followed = true);
 
-    let pressed = stop(&settings, &tasks, None, "w", "t");
+    let pressed = stop(&settings, &tasks, None, false, "w", "t");
     tokio::pin!(pressed);
     // It looks. What it saw, a task without a run, lies there, and it goes no further until it is asked again.
     let come = Arc::new(Come::default());
@@ -398,4 +398,26 @@ async fn a_stop_held_between_its_look_and_its_mark_still_goes_out() {
     );
     let heard = std::fs::read_to_string(at("heard")).unwrap_or_default();
     assert!(heard.contains("\"stop\"") && heard.contains("r_1"), "{heard}");
+}
+
+/// Her door's word that nothing of the Diary can be in a talk: only a clear yes is one, and it switches nothing on by itself.
+#[test]
+fn only_a_clear_yes_says_that_a_talk_is_clean() {
+    let clean = |field: &str| {
+        let line = format!("{{\"event\":\"reply\",\"run\":\"r_1\",\"result\":\"completed\",\"text\":\"x\",\"cut\":false,\"pictures\":0,\"diary\":false{field}}}");
+        match serde_json::from_str::<Event>(&line).unwrap() {
+            Event::Reply { clean, diary, .. } => (diary, clean),
+            _ => (None, None),
+        }
+    };
+    let yes = clean(",\"clean\":true");
+    assert_eq!(yes, (Some(false), Some(true)));
+    assert!(untouched(true, yes.0, yes.1));
+    for no in ["", ",\"clean\":false", ",\"clean\":null", ",\"clean\":\"true\"", ",\"clean\":1", ",\"clean\":[true]"] {
+        let (diary, clean) = clean(no);
+        assert_eq!(diary, Some(false), "{no}");
+        assert!(!untouched(true, diary, clean), "{no}");
+    }
+    assert!(!untouched(true, None, Some(true)) && !untouched(true, Some(true), Some(true)));
+    assert!(!untouched(VOUCHED, Some(false), Some(true)), "not before Security has said so");
 }

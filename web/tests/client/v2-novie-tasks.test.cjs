@@ -157,6 +157,25 @@ test('stopped after he had allowed something: it says since when that may have r
   });
 });
 
+test('the kind of her step: from the fixed list and only while she works; anything else is none', async () => {
+  const { rowOf } = await server.ssrLoadModule('/src/v2/data/novie-tasks.ts'), row = (state, step) => rowOf({ task: '11111111-2222-4333-8444-555555555555', title: 'x', state, step })?.step;
+  assert.equal(row('working', 'searching'), 'searching'); for (const no of ['diary', 'tool', 'juggling', 'constructor', '', null, 1, ['searching'], undefined]) assert.equal(row('working', no), null, String(no)); for (const state of ['waiting', 'ready', 'stopped', 'needs_you', 'odd']) assert.equal(row(state, 'searching'), null, state);
+});
+
+test('what a Stop did to her helpers: how many ended stays said, one that works only while that is known, and none only at a clear 0', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.is(TITLE, 'stopped', { helpers: null }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null; assert.equal(line(), null, 'nothing is known of helpers, and nothing is said');
+    for (const [helpers, says, away] of [
+      [{ ended: 2, left: 0 }, '2 helpers ended. Nothing of it runs any more.', '2 helpers ended. Nothing of it runs any more.'], [{ ended: 0, left: 0 }, 'Nothing of it runs any more.', 'Nothing of it runs any more.'],
+      [{ ended: 0, left: 1 }, '1 helper is still working.', null], [{ ended: 1, left: 2 }, '1 helper ended. 2 helpers are still working.', '1 helper ended.'],
+      [{ ended: 1, left: null }, '1 helper ended. We can’t tell whether a helper is still working.', '1 helper ended.'], [{ ended: null, left: null }, 'We can’t tell whether a helper is still working.', null], [{ ended: 0, left: '0' }, 'We can’t tell whether a helper is still working.', null], [{ ended: 3 }, null, null]]) {
+      m.hers.is(TITLE, 'stopped', { helpers, allowed: null }); await look(d, tab); assert.equal(line(), says, JSON.stringify(helpers)); assert.ok(!d.q('[data-task-stop]'), 'there is nothing he could stop');
+      m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.equal(line(), away, `out of reach: ${JSON.stringify(helpers)}`); m.line.cut = null; await look(d, tab);
+    }
+    tab.close();
+  });
+});
+
 test('stopped, and a helper she sent goes on: that is said beside "Stopped", together with what he had allowed, and not when nobody knows', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), at = Date.now(); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null;
