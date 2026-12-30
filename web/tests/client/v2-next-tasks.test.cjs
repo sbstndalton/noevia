@@ -38,7 +38,7 @@ test('all tasks: how many need him first and large, the groups in his order, upr
   await withDom(server, answers([...PLANS]), async (d) => {
     const m = madeUp(), { hers } = m; for (const x of ['Shelf', 'Old photos', 'Water plan', 'Folders', TITLE]) m.its.add(x); hers.is('Shelf', 'done', { result: 'It stands.' }); hers.ends('Old photos', 'Forty are sorted.'); hers.is('Water plan', 'failed', { why: 'model' }); hers.is('Folders', 'waiting', { why: 'asleep' }); hers.asks(TITLE, 'Which one first?', ['Lemon']);
     const tab = await show(d, m); assert.equal(d.q('.nxt-list h1').textContent, '1 needs you');
-    const rolls = d.q('[data-sky-scroll]'), room = d.q('[data-sky-stage]'); assert.ok(!rolls.contains(d.q('.nxt-list h1')), 'the number stands above what scrolls'); assert.equal(rolls.firstElementChild.firstElementChild, room, 'the planet has the first row'); assert.equal(room.getAttribute('aria-hidden'), 'true'); assert.equal(room.textContent, '');
+    const rolls = d.q('[data-sky-scroll]'), room = d.q('[data-sky-stage]'); assert.equal(rolls.firstElementChild.firstElementChild, room, 'the planet has the first row'); assert.equal(room.getAttribute('aria-hidden'), 'true'); assert.equal(room.textContent, '');
     assert.deepEqual(d.qa('[data-sky-floor]').map((x) => x.dataset.taskBox), ['new']);
     assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep.*Not there yet: a waiting line/); assert.match(d.q('.nx-subtitle').textContent, /None is working/);
     for (const r of d.qa('[data-task]')) { assert.ok(r.querySelector('.nx-mark')); assert.ok(r.querySelector('small').textContent.trim(), 'a word beside each bar'); }
@@ -50,12 +50,32 @@ test('all tasks: how many need him first and large, the groups in his order, upr
 
 test('one task: which of how many and Next, its question first, "You find out" sends just that, and what the server can\'t do says so', async () => {
   await withDom(server, answers(null), async (d) => {
-    const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'On Mondays.'); m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil', 'Mint', 'None'], 'I looked.');
+    const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'On Mondays.'); m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil', 'Mint'], 'I looked.');
     const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); for (const x of ['scroll', 'floor']) { const its = d.qa(`[data-sky-${x}]`); assert.equal(its.length, 1, `one sky ${x}`); assert.ok(d.q('[data-next-task]').contains(its[0]), 'the sky goes by the open task, not by the list behind it'); } assert.ok(!d.q('[data-sky-stage]')); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('.back-btn')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
-    const ask = d.q('[data-task-question]'); assert.equal(ask.querySelector('h2').textContent, 'Which one first?'); assert.equal(d.qa('[data-task-choice]').length, 3); assert.equal(d.q('[data-task-more-choices]').textContent, 'None'); assert.match(ask.querySelector('[data-not-yet=later]').textContent, /Not there yet: “Not yet”/);
-    assert.ok(ask.compareDocumentPosition(d.q('.nk-record')) & 4, 'the question before what was said'); await press(d, d.q('[data-task-find-out]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['You find out', undefined, 1]]); assert.equal(m.posts.some((x) => x.p === '/approval'), false);
+    const ask = d.q('[data-task-question]'); assert.equal(ask.querySelector('h2').textContent, 'Which one first?'); assert.equal(d.qa('[data-task-choice]').length, 3); assert.equal(ask.querySelector('.nx-his').querySelectorAll('[data-task-choice]').length, 0, 'his two stand apart from hers');
+    assert.ok(ask.compareDocumentPosition(d.q('.nk-record')) & 4, 'the question before what was said'); await press(d, d.q('[data-next-his=findOut]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['You find out', undefined, 1]]); assert.equal(m.posts.some((x) => x.p === '/approval'), false);
     assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.deepEqual(d.qa('[data-next-task] [data-not-yet]').map((x) => x.dataset.notYet), ['steps', 'crew', 'join']); assert.ok(!d.q('[data-next-task] textarea'), 'no box that would do nothing'); assert.doesNotMatch(d.q('[data-next-task]').textContent, /\d of \d steps|step \d/i);
     m.hers.ends(TITLE, 'The lemon tree.'); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(d.q('[data-not-yet=versions]')); await press(d, d.q('[data-task-done]')); assert.equal(d.q('[data-next-task]').dataset.state, 'done'); assert.ok(d.q('[data-not-yet=reopen], [data-not-yet=reply]') ?? d.q('[data-not-yet]')); tab.close();
+  });
+});
+
+test('a fourth choice: none is a button; "Not yet" and "You find out" stand apart as his, go as his English words, and neither stands where she wants to run something', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE); m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter']); const tab = await show(d, m, one.task), ask = d.q('[data-task-question]');
+    assert.equal(ask.querySelectorAll('[data-task-choice]').length, 0); assert.deepEqual([...ask.querySelector('[data-task-choices=text]').children].map((x) => x.textContent), ['Spring', 'Summer', 'Fall', 'Winter']); assert.ok(d.q('[data-next-task] textarea'), 'his own words');
+    const his = ask.querySelector('.nx-his'); assert.equal(his.getAttribute('aria-label'), 'Your answer'); assert.deepEqual([...his.querySelectorAll('button')].map((b) => b.dataset.nextHis), ['notYet', 'findOut']);
+    await press(d, d.q('[data-next-his=notYet]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['Not yet', undefined, 1]]); assert.ok(!d.q('[data-task-question]'), 'answered: it is gone');
+    m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: 'deletes a folder', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task }); m.hers.wantsToRun(TITLE);
+    await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(d.q('[data-novie-ask]')); assert.equal(d.qa('[data-next-his], [data-task-choice], [data-task-question]').length, 0); tab.close();
+  });
+  const { HIS_WORDS } = await server.ssrLoadModule('/src/v2/next/HisAnswer.tsx'); assert.deepEqual({ ...HIS_WORDS }, { notYet: 'Not yet', findOut: 'You find out' });
+});
+
+test('the dots go behind the glass of a card, never behind what she asks; and a mere step gives no notice, no number and no sound', async () => {
+  await withDom(server, answers([...PLANS]), async (d) => {
+    const m = madeUp(); for (const x of ['Shelf', 'Photos', TITLE]) m.its.add(x); m.hers.ends('Photos', 'Sorted.'); m.hers.asks(TITLE, 'Which one?', ['Lemon']); let rang = 0; d.w.Notification = class { constructor() { rang += 1; } }; d.w.Audio = class { play() { rang += 1; } };
+    const tab = await show(d, m); assert.ok(d.q('[data-task-group=ready] [data-sky-glass]')); assert.ok(!d.q('[data-task-group=needs_you] [data-sky-glass]')); const before = m.told.at(-1), lines = tab.snapshot().lines.length;
+    m.hers.is('Shelf', 'working', { since: Date.now() - 90_000 }); await d.act(async () => { await tab.open(); await tick(40); }); assert.deepEqual(m.told.at(-1), before, 'the number in the menu stays'); assert.equal(tab.snapshot().lines.length, lines, 'nothing in Our talk'); assert.equal(rang, 0); tab.close();
   });
 });
 

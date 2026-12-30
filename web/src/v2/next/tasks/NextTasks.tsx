@@ -3,7 +3,7 @@
 // Logic for questions, cards, Stop and data stays untouched in data/novie-tasks.ts and surfaces/NovieTasks.tsx.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { HerButton } from '../../components/HerButton';
-import { asksNow, asksToRun, BUTTONS, findTasks, groupOf, type NovieTasksStore, type Task, type TaskRow, type TasksState } from '../../data/novie-tasks';
+import { asksNow, asksToRun, findTasks, groupOf, type NovieTasksStore, type Task, type TaskRow, type TasksState } from '../../data/novie-tasks';
 import type { NovieState, NovieTab } from '../../data/novie-tab';
 import { goPath } from '../../shell/routes';
 import { SurfaceLayout } from '../../shell/SurfaceLayout';
@@ -12,6 +12,7 @@ import { activeLocale, useT, type Translate } from '../../i18n';
 import { NovieMadeOpen } from '../../surfaces/NovieMade';
 import { Ask } from '../../surfaces/NovieChat';
 import { Along, Known, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
+import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
 import { taskLights } from './lights';
 import { Schedules } from './Schedules';
@@ -120,12 +121,13 @@ function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasks
 function Group({ name, rows, at, now, go, more }: { /** What isn't there yet of this group: with it the group stands there without a task, too. */ more?: ReactNode; name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; at: string | null; now: number | null; go: (task: string) => void }) {
   const t = useT(), mine = rows.filter((r) => groupOf(r.state) === name);
   if (!mine.length && !more) return null;
+  // The dots go on softly behind the glass of a card, never behind what she asks.
   const washClass = name === 'needs_you' ? ' nx-card-needs' : name === 'ready' ? ' nx-card-ready' : '';
   return (
     <section className="nxt-col" data-task-group={name} aria-label={t(`nextTasks.g.${name}`)}>
       <h2 className="nx-heading nxt-h2">{t(`nextTasks.g.${name}`)}</h2>
       {mine.length > 0 && (
-        <ul className={`nx-group nxt-group${washClass}`}>
+        <ul data-sky-glass={name === 'needs_you' ? undefined : ''} className={`nx-group nxt-group${washClass}`}>
           {mine.map((r) => (
             <li key={r.task}>
               <Row row={r} here={r.task === at} now={now} t={t} go={go} />
@@ -211,19 +213,16 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
   );
 }
 
-/** Her question first, in words that lead nowhere by themselves. A press is an answer to this one question, and never an "Allow". */
+/** Her question first, in words that lead nowhere by themselves. A press is an answer to this one question, and never an "Allow". All of her choices are buttons or none is; under them, apart, what is his. */
 function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost: boolean }) {
-  const t = useT(), busy = lost || store.busy('answer', task.task), say = (said: { choice: number } | { text: string }) => store.answer(task.task, task.round, said);
+  const t = useT(), busy = lost || store.busy('answer', task.task);
   return (
     <section className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
       <h2 className="nx-heading" dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
-      <div className="nx-actions nxt-acts">
-        {task.choices.slice(0, BUTTONS).map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => say({ choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}
-        {/* His words, as they are sent: she gets exactly this sentence. */}
-        <HerButton kind="text" data-task-find-out="" disabled={busy} onClick={() => say({ text: t('nextTasks.findOut') })}>{t('nextTasks.findOut')}</HerButton>
-      </div>
-      {task.choices.length > BUTTONS && <ul data-task-more-choices="">{task.choices.slice(BUTTONS).map((c, i) => <li key={i} dir="auto">{plain(c)}</li>)}</ul>}
-      <NotYet name="later" what={t('nextTasks.not.later')} />
+      {asButtons(task.choices)
+        ? <div className="nx-actions nxt-acts">{task.choices.map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>
+        : task.choices.length > 0 && <ul data-task-choices="text">{task.choices.map((c, i) => <li key={i} dir="auto">{plain(c)}</li>)}</ul>}
+      <HisAnswer store={store} task={task.task} round={task.round} />
     </section>
   );
 }
