@@ -1150,6 +1150,50 @@ async fn a_stop_between_two_looks_is_not_lost() {
     }
 }
 
+/// He stops a task and goes on with it at once. What her door still has to say of that Stop comes seconds later, and by then
+/// another run is at it: that one works, can be stopped, and nothing says that it is stopping.
+#[tokio::test]
+async fn what_the_door_says_late_of_a_stop_is_not_about_his_next_message() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"helpsMs": 5_000}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    let goes_on = async {
+        him.until(&task, "stopped").await;
+        him.just("retry", &task).await;
+        him.until(&task, "working").await;
+        for _ in 0..70 {
+            let now = him.task(&task).await;
+            assert_eq!((&now["state"], &now["stopping"]), (&json!("working"), &json!(false)));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let (said, ()) = tokio::join!(him.press("stop", &task), goes_on);
+    assert_eq!(said.status, 200);
+    let since = std::time::Instant::now();
+    assert_eq!(him.press("stop", &task).await.status, 200);
+    assert!(since.elapsed() < Duration::from_secs(4));
+    him.until(&task, "stopped").await;
+    assert_eq!(sent(&door, "stop").len(), 2);
+}
+
+/// Without that first word nothing was taken: he hears that it didn't get through, and nothing says that it stops.
+#[tokio::test]
+async fn a_stop_the_door_has_not_taken_leaves_the_task_as_it_was() {
+    let (_data, door, _app, him) = begin().await;
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    for odd in ["ends", "breaks"] {
+        door.set(json!({"falsely": odd}));
+        assert_eq!(him.press("stop", &task).await.status, 503, "{odd}");
+        door.set(json!({"falsely": null}));
+        let now = him.task(&task).await;
+        assert_eq!((&now["state"], &now["stopping"]), (&json!("working"), &json!(false)), "{odd}");
+    }
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+}
+
 /// He presses Stop while her door hasn't said yet that she has it: nobody knows the run then. With her first word she is
 /// stopped, once, and not before.
 #[tokio::test]
@@ -1792,6 +1836,24 @@ class Mine(play.Hermes):
         gone = run["stop"].is_set()
         self.finish(say, text, **({"interrupted": True, "completed": False} if gone else {}))
 play.Hermes = Mine
+# Her heartbeat, as far as a Stop needs it: it says who lives, takes what the door asks, and ends them only after a while.
+import json, os, pathlib, threading
+def beats():
+    import helping
+    her = pathlib.Path(sys.argv[1]) / "her/plugin-data/novie-heartbeat"
+    if not hasattr(helping, "ASK"): return
+    while not her.is_dir(): time.sleep(0.05)
+    (her / helping.FILE).write_text(json.dumps({"pid": os.getpid(), "born": helping._born(os.getpid()), "ends": True, "helpers": []}))
+    while True:
+        time.sleep(0.05)
+        try: asked = json.loads((her / helping.ASK).read_text())
+        except (OSError, ValueError): continue
+        (her / helping.ASK).unlink()
+        time.sleep(3)
+        with open(her / "ended-by-stop", "a") as out: out.write(json.dumps(asked["chats"]) + "\n")
+        (her / "answer.new").write_text(json.dumps({"id": asked["id"], "ended": 1, "left": 0}))
+        os.replace(her / "answer.new", her / helping.ANSWER)
+threading.Thread(target=beats, daemon=True).start()
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
 play.main()
 "#;
@@ -1892,8 +1954,24 @@ async fn her_real_door_and_this_server_understand_each_other() {
     // Stop, also without an unlock.
     let slow = him.add("Be slow about the roof").await;
     him.until(&slow, "working").await;
+    let since = std::time::Instant::now();
     let said = Him::new(him.at).press("stop", &slow).await;
     assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+    // A door that ends her helpers, too, does it after that, when nobody here listens any more: an older one has no such thing.
+    let ends = std::fs::read_to_string(Path::new(&root).join("integrations/agents-door/door/helping.py"));
+    if ends.is_ok_and(|text| text.contains("def end(")) {
+        let ended = place.path().join("p/her/plugin-data/novie-heartbeat/ended-by-stop");
+        assert!(since.elapsed() < Duration::from_millis(2_500) && !ended.exists(), "answered before they have ended");
+        for _ in 0..200 {
+            if ended.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let chats = std::fs::read_to_string(&ended).unwrap();
+        assert!(chats.lines().count() == 1 && chats.contains("chat-own-"), "{chats}");
+        println!("her real door: the helpers of that talk were ended after our server had gone");
+    }
     him.until(&slow, "stopped").await;
 
     // The Diary: whatever her door says, no task counts as untouched.

@@ -196,7 +196,7 @@ const diffLists = (prevValues, nextValues) => {
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, pauseMs = 30000, passwordMs = 4 * 3600000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [], attach: [] };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, helped: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [], attach: [] };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   /** Files she made: they stay over a restart. `given` are those no answer of hers stands above yet. */
   const mades = new Map(), given = [];
@@ -778,6 +778,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (what === 'file') return takeFile(rest, out, done, fail);
       // The line breaks in the middle of a file.
       if (what === 'made' && door.falsely === 'breaks') { out(answers.made(rest)[0]); done(); return; }
+      // A Stop whose answer ends or breaks before the door has said that it takes it: nothing was stopped.
+      if (what === 'stop' && ['ends', 'breaks'].includes(door.falsely)) { if (door.falsely === 'ends') out({ event: 'end' }); done(); return; }
+      // `helpsMs`: a Stop is taken at once, and so long after it the door says what became of the helpers she had sent, whether anybody still listens or not.
+      if (what === 'stop' && door.helpsMs) { out(answers.stop(rest)[0]); setTimeout(() => { door.helped += 1; out({ event: 'helpers', ended: 1, left: 0 }); out({ event: 'end' }); done(); }, door.helpsMs); return; }
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
       needPass(rest);
       if (Buffer.byteLength(rest.text) > 65536) throw new Problem('too_large');
@@ -827,7 +831,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'noMadeAll', 'madeList', 'madeUnlisted', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk', 'noAnswer', 'yesMs']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'noMadeAll', 'madeList', 'madeUnlisted', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk', 'noAnswer', 'yesMs', 'helpsMs']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if ('misses' in what) misses = what.misses;
@@ -873,7 +877,7 @@ const forTests = (door, b) => {
   if (b.test === 'touch') return (others.get(b.with) ?? door.key).touch(b.options, b.origin ?? door.origins[0], b);
   if (b.test === 'make') { const one = others.get(b.with) ?? makePasskey(); others.set(one.id, one); return { credential: one.made(b.options, b.origin ?? door.origins[0], b), cose: one.cose }; }
   if (b.test === 'set') { door.set(b); return { ok: true }; }
-  return { passes: door.passes.size, history: door.history, left: door.left, owns: door.owns() };
+  return { passes: door.passes.size, history: door.history, left: door.left, helped: door.helped, owns: door.owns() };
 };
 
 if (require.main === module) {

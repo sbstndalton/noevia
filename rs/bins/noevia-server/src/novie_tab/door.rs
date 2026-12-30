@@ -1424,28 +1424,40 @@ pub fn bytes_of(data: &str) -> Option<Vec<u8>> {
     STANDARD.decode(data).ok()
 }
 
+/// A refusal in place of an answer is one.
+fn good(event: Event) -> Result<Event, Refusal> {
+    match event {
+        Event::Error {
+            code,
+            retry_after,
+            run,
+            left,
+            why,
+        } => Err(Refusal::Door {
+            code: code.because(why),
+            retry_after,
+            run,
+            left,
+        }),
+        event => Ok(event),
+    }
+}
+
+/// A request that is answered with the first line: once the door has said it, it is done. What else the door has to say
+/// about it may take seconds, and is not waited for. The line is let go, and the door goes on by itself.
+pub async fn first(settings: &Settings, ask: Ask) -> Result<Event, Refusal> {
+    let answer = async { open(settings, ask).await?.next(SHORT).await };
+    good(timeout(SHORT, answer).await.unwrap_or(Err(Refusal::Lost))?)
+}
+
 /// A short request: everything it answered before its `end`, or why not.
 pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
     let all = async {
         let mut answer = open(settings, ask).await?;
         let mut events = Vec::new();
         loop {
-            match answer.next(SHORT).await? {
+            match good(answer.next(SHORT).await?)? {
                 Event::End => return Ok(events),
-                Event::Error {
-                    code,
-                    retry_after,
-                    run,
-                    left,
-                    why,
-                } => {
-                    return Err(Refusal::Door {
-                        code: code.because(why),
-                        retry_after,
-                        run,
-                        left,
-                    })
-                }
                 event => events.push(event),
             }
             if answer.lines.read > LONGEST_ANSWER {

@@ -1389,6 +1389,50 @@ async fn an_answer_for_another_question_or_choice_is_none() {
     }
 }
 
+/// Her door takes a Stop at once, and what became of the helpers she had sent it says much later. The route has answered by
+/// then, longer than a page waits or not, and so the next Stop goes out, too. The door does its part though nobody listens.
+#[tokio::test]
+async fn a_stop_is_answered_as_soon_as_the_door_has_taken_it() {
+    let (_data, door, him) = tab().await;
+    for ms in [7_000, 7_000, 25_000] {
+        door.set(json!({"helpsMs": ms}));
+        let (started, mut slow) = him.say_until("#slow", "accepted").await;
+        let since = std::time::Instant::now();
+        let said = him.post("/stop", json!({"run": started["run"]})).await;
+        assert_eq!(said.json(), json!({"stopping": true}), "{ms}");
+        assert!(since.elapsed() < Duration::from_secs(4), "{ms}");
+        assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
+    }
+    let helped = || door.test(json!({"test": "state"}))["helped"].clone();
+    for _ in 0..200 {
+        if helped() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(helped(), 2, "the door goes on by itself");
+}
+
+/// Only `stopping` is an answer. An end without it, a line that breaks before it and a refusal are none, as ever.
+#[tokio::test]
+async fn a_stop_that_the_door_has_not_taken_is_not_answered_as_one() {
+    let (_data, door, him) = tab().await;
+    let (started, mut slow) = him.say_until("#slow", "accepted").await;
+    let run = json!({"run": started["run"]});
+    for (odd, why) in [
+        (json!({"falsely": "ends"}), "door_failed"),
+        (json!({"falsely": "breaks"}), "lost"),
+        (json!({"fail": "door_failed"}), "door_failed"),
+    ] {
+        door.set(odd.clone());
+        let said = him.post("/stop", run.clone()).await;
+        assert_eq!((said.status, &said.json()["code"]), (503, &json!(why)), "{odd}");
+        door.set(json!({"falsely": null, "fail": null}));
+    }
+    assert_eq!(him.post("/stop", run).await.status, 200);
+    assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
+}
+
 #[tokio::test]
 async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     let (_data, door, him) = tab().await;
