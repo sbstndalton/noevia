@@ -344,6 +344,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-mail",
   "rail.hers.keys": "Ce qui l’ouvre",
   "rail.hers.newKey": "Nouvelle clé",
+  "rail.hers.tasks": "Nos tâches",
   "shell.waiting.hers": "Novie vous demande quelque chose",
   "rail.hers.asks": "vous demande quelque chose",
 };

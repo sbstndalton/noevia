@@ -960,4 +960,8 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Änderung speichern",
   "settings.routingAllowed.errOff": "Routing-Modi sind auf diesem Server ausgeschaltet.",
   "settings.routingAllowed.errInvalid": "Wähle aus den Modi Lokal, Hybrid und Cloud.",
+  "settings.tryNew.title": "Neues ausprobieren",
+  "settings.tryNew.note": "Nur auf diesem Gerät. Ausgeschaltet ist alles wie vorher.",
+  "settings.tryNew.tasks": "Unsere Aufgaben mit Novie",
+  "settings.tryNew.nav": "Neue Navigation",
 };
