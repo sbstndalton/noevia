@@ -141,6 +141,48 @@ fn the_frame_holds_only_the_note() {
     assert!(door_takes(&one) && one.len() == 43 && one != two);
 }
 
+/// Red here means: somebody has flipped it. Security says when, after they have checked the door's own word for it.
+#[test]
+fn only_securitys_word_lets_a_task_count_as_untouched() {
+    let vouched = VOUCHED;
+    assert!(!vouched);
+}
+
+/// Two devices allow the same command, her door takes one and refuses the other: the time of the one that counted stays.
+#[tokio::test]
+async fn a_refused_allow_takes_only_its_own_time_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = |name: &str| if name == ENABLE_ENV { "1".to_owned() } else { String::new() };
+    let tasks = Tasks::read(&on, Some(dir.path().display().to_string()));
+    let tasks = tasks.unwrap().unwrap();
+    tasks
+        .with(|c| {
+            c.execute_batch(
+                "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t','u','k','x','working',1,1,1);
+                 INSERT INTO turns(task_id,n,message_id,run,at) VALUES('t',1,'m','r_1',1);",
+            )
+        })
+        .await
+        .unwrap();
+    let run = Id::try_from("r_1".to_owned()).ok().unwrap();
+    let there = || async {
+        let one = "SELECT allowed FROM turns";
+        tasks
+            .with(move |c| c.query_row(one, [], |r| r.get::<_, Option<i64>>(0)))
+            .await
+            .unwrap()
+    };
+    // The first is refused after the second has counted.
+    let first = tasks.allowed("t", &run, 10).await.ok().unwrap();
+    let second = tasks.allowed("t", &run, 20).await.ok().unwrap();
+    assert_eq!((first, second), (None, Some(10)));
+    assert!(tasks.not_allowed("t", &run, 10, first).await.is_ok());
+    assert_eq!(there().await, Some(20));
+    // The other way round: what is taken back leaves the one before.
+    assert!(tasks.not_allowed("t", &run, 20, second).await.is_ok());
+    assert_eq!(there().await, Some(10));
+}
+
 /// Says that what a future waits for has come. Until it is asked again it stands where it is.
 #[derive(Default)]
 struct Come(std::sync::atomic::AtomicBool);
@@ -197,7 +239,7 @@ async fn a_stop_held_between_its_look_and_its_mark_still_goes_out() {
         .unwrap();
     tasks.live("t", |l| l.followed = true);
 
-    let pressed = stop(&settings, &tasks, "w", "t");
+    let pressed = stop(&settings, &tasks, None, "w", "t");
     tokio::pin!(pressed);
     // It looks. What it saw, a task without a run, lies there, and it goes no further until it is asked again.
     let come = Arc::new(Come::default());
