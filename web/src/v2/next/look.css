@@ -186,7 +186,7 @@ html[data-front="next"] .nx-mark {
   display: block;
   width: 3px;
   height: 15px;
-  border-radius: 2px;
+  border-radius: var(--radius-full);
   align-self: center;
   justify-self: center;
   background: var(--text);
