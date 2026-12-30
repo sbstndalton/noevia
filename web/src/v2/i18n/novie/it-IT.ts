@@ -308,7 +308,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Solo mia",
   "novie.thing.notHis": "Non puoi più spuntare questa riga. Non salvato: {items}",
   "novie.thing.refused": "Non è stato accettato. Non salvato: {change}",
-  "novie.tasks.title": "Attività",
+  "novie.tasks.title": "Le nostre attività",
   "novie.tasks.empty": "Ancora nessuna attività. Aggiungine una: Noevia la conserva finché non la segni come completata.",
   "novie.tasks.placeholder": "Cosa deve fare Novie?",
   "novie.tasks.add": "Aggiungi attività",

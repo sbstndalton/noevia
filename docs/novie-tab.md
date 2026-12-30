@@ -274,7 +274,7 @@ file is gone: her door keeps the newest ones, and an older message goes on namin
 
 ## Her tasks
 
-Off by default (`NOEVIA_NOVIE_TASKS=1`, `novieTasks` in `GET /api/features`). A row "Tasks" in her menu opens `#/agents/novie-tasks`: one box, and
+Off by default (`NOEVIA_NOVIE_TASKS=1`, `novieTasks` in `GET /api/features`). It shows only for an account in `NOEVIA_TRY_NEW_ACCOUNTS` that has switched it on in Settings, Appearance, on that device. A row "Our tasks" in her menu opens `#/agents/our-tasks`: one box, and
 what became of each task. Only that box makes one. An ordinary message is never looked at for it.
 
 | Route under `/api/novie-tab` | Does |

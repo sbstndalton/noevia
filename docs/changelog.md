@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-Tasks for Novie (off unless `NOEVIA_NOVIE_TASKS=1`, for the account of her tab only): a row "Tasks" in her menu, one box, and what became of each. A task is saved before it is sent, says how it stands on every device, can ask one question with up to three buttons, and is done only when he says so. After a restart it is checked at her door and never guessed. An ordinary message to her is still kept nowhere (docs/novie-tab.md, "Her tasks").
+Tasks for Novie (off unless `NOEVIA_NOVIE_TASKS=1`, for the account of her tab only, once `NOEVIA_TRY_NEW_ACCOUNTS` names it and it is switched on in Settings, Appearance): a row "Our tasks" in her menu, one box, and what became of each. A task is saved before it is sent, says how it stands on every device, can ask one question with up to three buttons, and is done only when he says so. After a restart it is checked at her door and never guessed. An ordinary message to her is still kept nowhere (docs/novie-tab.md, "Her tasks").
 
 A chat deleted while it answers stays deleted: its turn stops within about a second, the model with it, and nothing of the reply is written again, not even for a moment (#2977). After a stall of the home server the app starts again: each of its start checks may take 60 seconds instead of 10, and “too slow”, “cannot be run” and “wrong version” are three different messages. A wrong version still stops the start (#2702). One lost answer between the two halves of the app no longer gives errors for up to 15 seconds (#2892, #2410). A start that fails says in the log at which step and with which code (#2275).
 

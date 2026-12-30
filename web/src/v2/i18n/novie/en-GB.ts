@@ -307,7 +307,7 @@ export const EN_GB_NOVIE = {
   "novie.thing.forHim": "Only mine",
   "novie.thing.notHis": "Not your line to tick any more, so your change wasn’t saved: {items}",
   "novie.thing.refused": "That wasn’t accepted. Not saved: {change}",
-  "novie.tasks.title": "Tasks",
+  "novie.tasks.title": "Our tasks",
   "novie.tasks.empty": "No tasks yet. Add one, and Noevia keeps it until you mark it done.",
   "novie.tasks.placeholder": "What should Novie do?",
   "novie.tasks.add": "Add task",

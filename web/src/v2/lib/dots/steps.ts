@@ -1,0 +1,32 @@
+// Which picture stands behind the talk: only from what her page says in words already (NovieChat.tsx, `doingNow` and the line under her name). What it has no words for,
+// a step in his Diary too, looks like any quiet moment: the sun.
+import type { Doing, NovieState } from '../../data/novie-tab';
+import type { SceneName } from './pictures';
+
+const PICTURE_OF = {
+  reading: 'read', memory: 'read', looking: 'look', searching: 'look', browsing: 'look', screen: 'look', writing: 'write', drawing: 'write', planning: 'weigh', thinking: 'weigh', asking: 'weigh',
+  terminal: 'code', tool: 'code', helping: 'code', listening: 'voice',
+} as const satisfies Record<NonNullable<Doing['step']>, SceneName>;
+const of = (step: string | null | undefined): SceneName | null => (step && Object.hasOwn(PICTURE_OF, step) ? PICTURE_OF[step as keyof typeof PICTURE_OF] : null);
+
+/** `works`: the picture moves. Whatever isn't known for sure stands still. */
+export interface Behind { picture: SceneName; works: boolean }
+const REST: Behind = { picture: 'rest', works: false }, SLEEPS: Behind = { picture: 'sleep', works: false };
+
+/** `doing`, `away` and `sure` as the page reads them (NovieTab.doing, awayUntil, sure): old news is none. */
+export function pictureOf(state: NovieState, { doing, away, sure }: { doing: Doing | null; away: string | null; sure: boolean }): Behind {
+  const { live, card, mood } = state;
+  if (state.at !== 'open') return REST;
+  if (live) {
+    if (live.asleepUntil || away) return SLEEPS;
+    if (live.stopping || !live.run || live.began === false || mood === 'away') return REST; // "Stopping", "Sending", "She has your message", "She isn't there"
+    const step = live.steps.at(-1)?.kind ?? (!live.attached && doing?.kind === 'here' ? doing.step : null), picture = of(step);
+    // She waits for him, or her line is gone: the picture stays what it was, and still.
+    return picture ? { picture, works: !card && !live.lost } : REST;
+  }
+  if (away) return SLEEPS;
+  if (card || !sure) return REST;
+  if (mood === 'asleep') return SLEEPS;
+  if (mood === 'awake' && (doing?.kind === 'elsewhere' || doing?.kind === 'own')) { const picture = of(doing.step); if (picture) return { picture, works: true }; }
+  return REST;
+}

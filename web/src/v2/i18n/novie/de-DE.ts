@@ -308,7 +308,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Nur meins",
   "novie.thing.notHis": "Diese Zeile kannst du nicht mehr abhaken. Nicht gespeichert: {items}",
   "novie.thing.refused": "Das wurde nicht angenommen. Nicht gespeichert: {change}",
-  "novie.tasks.title": "Aufgaben",
+  "novie.tasks.title": "Unsere Aufgaben",
   "novie.tasks.empty": "Noch keine Aufgaben. Füge eine hinzu, und Noevia behält sie, bis du sie als erledigt markierst.",
   "novie.tasks.placeholder": "Was soll Novie tun?",
   "novie.tasks.add": "Aufgabe hinzufügen",

@@ -56,6 +56,12 @@ export const EN_GB_SETTINGS = {
   "settings.ap.ownColors": "Your own",
   "settings.ap.colorsHint": "Change one and the colours are yours.",
   "settings.ap.backToTheme": "Back to the theme",
+  "settings.dots.title": "Moving background",
+  "settings.dots.body": "Dots behind Novie’s talk show what she is doing.",
+  "settings.dots.count": "Count the dots",
+  "settings.dots.counted": "Fewest {fewest}, most {most}, in {frames} pictures since this page was opened.",
+  "settings.dots.asks": "And one yellow dot for her question.",
+  "settings.dots.none": "Nothing drawn yet. Look at Novie’s page first, then come back.",
   "settings.type.soft": "Soft space",
   "settings.type.calm": "Calm",
   "settings.type.clear": "Clear",
@@ -959,5 +965,9 @@ export const EN_GB_SETTINGS = {
   "settings.routingAllowed.confirmAction": "Save change",
   "settings.routingAllowed.errOff": "Routing modes are turned off on this server.",
   "settings.routingAllowed.errInvalid": "Choose from local, hybrid, and cloud routing modes.",
+  "settings.tryNew.title": "Try what is new",
+  "settings.tryNew.note": "Only on this device. Switched off, everything is as before.",
+  "settings.tryNew.tasks": "Our tasks with Novie",
+  "settings.tryNew.nav": "New navigation",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

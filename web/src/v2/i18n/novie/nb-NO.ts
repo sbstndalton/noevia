@@ -308,7 +308,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Bare min",
   "novie.thing.notHis": "Du kan ikke lenger krysse av denne linjen. Ikke lagret: {items}",
   "novie.thing.refused": "Det ble ikke godtatt. Ikke lagret: {change}",
-  "novie.tasks.title": "Oppgaver",
+  "novie.tasks.title": "Oppgavene våre",
   "novie.tasks.empty": "Ingen oppgaver ennå. Legg til en, så tar Noevia vare på den til du merker den som ferdig.",
   "novie.tasks.placeholder": "Hva skal Novie gjøre?",
   "novie.tasks.add": "Legg til oppgave",

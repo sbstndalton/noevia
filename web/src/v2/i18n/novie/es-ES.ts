@@ -308,7 +308,7 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Solo mía",
   "novie.thing.notHis": "Ya no puedes marcar esta línea. No se guardó tu cambio: {items}",
   "novie.thing.refused": "No se aceptó. No se guardó: {change}",
-  "novie.tasks.title": "Tareas",
+  "novie.tasks.title": "Nuestras tareas",
   "novie.tasks.empty": "Aún no hay tareas. Añade una y Noevia la guarda hasta que la marques como hecha.",
   "novie.tasks.placeholder": "¿Qué debe hacer Novie?",
   "novie.tasks.add": "Añadir tarea",

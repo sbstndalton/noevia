@@ -20,7 +20,7 @@ import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { useFeature } from '../data/features';
-import { go, NOVIE_TASKS, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
+import { go, useHashParts, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -47,6 +47,9 @@ import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNo
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
+import { useNovieTasksInNav } from '../data/novie-tasks';
+import { useTrying } from '../data/try-new';
+import { TASKS_SUB } from './nav-tasks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
@@ -99,7 +102,7 @@ function NotLoaded() {
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
   const available = useAgentsAvailable();
-  const keepsTasks = useFeature('novieTasks'), itsTasks = useSubroute() === NOVIE_TASKS;
+  const keepsTasks = useFeature('novieTasks'), trying = useTrying('tasks'), itsTasks = useHashParts()[0] === TASKS_SUB;
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
@@ -107,7 +110,8 @@ function AgentsRoute() {
   const plain = useSubroute() === '';
   if (novie.on && plain) return <NovieChat />;
   // His tasks for her. Where the server keeps none, the address means what it always did.
-  if (itsTasks && (!novie.known || (novie.on && (keepsTasks.on || !keepsTasks.known)))) return novie.on && keepsTasks.on ? <NovieTasks /> : null;
+  const show = novie.on && keepsTasks.on && trying.on;
+  if (itsTasks && (show || !novie.known || (novie.on && trying.wanted && (!keepsTasks.known || trying.offered === null)))) return show ? <NovieTasks /> : null;
   // The old page is not drawn first and then taken away again.
   if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
@@ -262,7 +266,9 @@ function Shell() {
   // Code's list is read while its menu is there: on a computer with the entry, on a phone with the menu or the page.
   useCodeTasksFeed(railMode === 'code');
   useWaitingFeed(navSurface === 'waiting');
+  const tryTasks = useTrying('tasks').on;
   useNovieAsks(novie.on, userId);
+  useNovieTasksInNav(novie.on && tryTasks);
   // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);

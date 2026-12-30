@@ -308,7 +308,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Bara min",
   "novie.thing.notHis": "Du kan inte längre bocka av den här raden. Sparades inte: {items}",
   "novie.thing.refused": "Det godtogs inte. Sparades inte: {change}",
-  "novie.tasks.title": "Uppgifter",
+  "novie.tasks.title": "Våra uppgifter",
   "novie.tasks.empty": "Inga uppgifter än. Lägg till en, så behåller Noevia den tills du markerar den som klar.",
   "novie.tasks.placeholder": "Vad ska Novie göra?",
   "novie.tasks.add": "Lägg till uppgift",

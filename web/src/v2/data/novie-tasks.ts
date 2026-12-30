@@ -4,6 +4,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { useFeature } from './features';
 import { useHer } from './novie-mood';
+import { tellNavTasks } from '../shell/nav-tasks';
 
 export type TaskState = 'working' | 'needs_you' | 'ready' | 'checking' | 'failed' | 'stopped' | 'done';
 export interface NovieTask {
@@ -116,4 +117,13 @@ export function useNovieTasks(): [NovieTasksState, NovieTasks, boolean] {
   const state = useSyncExternalStore(live ? store.subscribe : nobody, live ? store.snapshot : none, none);
   useEffect(() => { if (at === 'locked') store.clear(); }, [at]);
   return [state, store, on];
+}
+
+/** Keeps the number in the menu right on every page (shell/nav-tasks.ts). `trying`: he has switched the tasks on, on this device; otherwise nothing is asked. */
+export function useNovieTasksInNav(trying: boolean): void {
+  const { on, known } = useFeature('novieTasks'), { at } = useHer(), live = trying && on && (at === 'open' || at === 'unreachable');
+  const { tasks } = useSyncExternalStore(live ? store.subscribe : nobody, live ? store.snapshot : none, none);
+  const count = live && tasks ? tasks.filter((x) => x.state === 'needs_you').length : null;
+  useEffect(() => { if (trying && known) tellNavTasks({ on, count }); }, [trying, known, on, count]);
+  useEffect(() => (trying ? () => tellNavTasks(null) : undefined), [trying]);
 }

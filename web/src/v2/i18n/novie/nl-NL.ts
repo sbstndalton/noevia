@@ -308,7 +308,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.thing.forHim": "Alleen van mij",
   "novie.thing.notHis": "Je kunt deze regel niet meer aanvinken. Niet opgeslagen: {items}",
   "novie.thing.refused": "Dat is niet aangenomen. Niet opgeslagen: {change}",
-  "novie.tasks.title": "Taken",
+  "novie.tasks.title": "Onze taken",
   "novie.tasks.empty": "Nog geen taken. Voeg er een toe en Noevia bewaart hem tot je hem afvinkt.",
   "novie.tasks.placeholder": "Wat moet Novie doen?",
   "novie.tasks.add": "Taak toevoegen",

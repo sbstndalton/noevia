@@ -4,6 +4,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.nav.chat": "Chatt",
   "shell.nav.projects": "Projekt",
   "shell.nav.diary": "Dagbok",
+  "shell.nav.next": "Ny Chatt och Kod",
   "shell.nav.engine": "Modeller",
   "shell.nav.spaces": "Utrymmen",
   "shell.nav.assistants": "Assistenter",
@@ -344,7 +345,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-post",
   "rail.hers.keys": "Vad som öppnar henne",
   "rail.hers.newKey": "Ny nyckel",
-  "rail.hers.tasks": "Uppgifter",
+  "rail.hers.tasks": "Våra uppgifter",
   "shell.waiting.hers": "Novie frågar dig något",
   "rail.hers.asks": "frågar dig något",
 };
