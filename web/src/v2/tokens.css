@@ -2437,7 +2437,8 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
       -webkit-backdrop-filter: var(--tint-filter-pane);
       backdrop-filter: var(--tint-filter-pane);
     }
-    & :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
+    /* (&:root: as strong as the sheets' own rule for a person's own colours further up, or those sheets would not be tinted.) */
+    &:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass) {
       background: var(--tint-top);
       box-shadow: var(--tint-edge), var(--tint-drop);
       -webkit-backdrop-filter: var(--tint-filter-top);
@@ -2484,7 +2485,9 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   :root:root:root:root:root:root[data-transparency="tinted"] :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: var(--see); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   :root:root:root:root:root:root[data-transparency="tinted"] .nv-glass { background-color: var(--glass-base); background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   :root:root:root:root:root:root[data-transparency="tinted"] :is(.feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"]) { background-color: var(--surface); background-image: none; box-shadow: none; }
-  :root:root:root:root:root:root[data-transparency="tinted"] :is(.msg-u, .code-said > div) { background-color: var(--tint-bubble); background-image: none; box-shadow: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"] :is(.msg-u, .code-said > div) { background-color: var(--bubble); background-image: none; box-shadow: none; }
+  :root:root:root:root:root:root[data-transparency="tinted"][data-custom] :is(.msg-u, .code-said > div) { background-color: var(--elevated); }
+  :root:root:root:root:root:root[data-transparency="tinted"][data-custom][data-theme="light"] :is(.msg-u, .code-said > div) { background-color: var(--surface); }
   :root:root:root:root:root:root[data-transparency="tinted"] :is(.btn, .chip-btn) { background-color: var(--field); background-image: none; box-shadow: none; }
 }
 @media (forced-colors: active) {
@@ -2495,7 +2498,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
    itself, so everything stands where it stood. With an approval on the page it doesn't: what has to be read before Allow is never under anything (use-seen.ts). */
 .run { position: relative; z-index: 0; display: flex; flex: 1; flex-direction: column; min-block-size: 0; isolation: isolate; }
 [data-shell] .top { z-index: var(--z-raise); }
-.phone-page > .tabbar { z-index: var(--z-raise); }
+.phone-page > :is(.tabbar, .nx-bar) { z-index: var(--z-raise); }
 .top + .run { --bar-top: var(--topbar-h); margin-top: calc(-1 * var(--bar-top)); }
 [data-shell="desktop"] .top + .run { --bar-top: calc(var(--topbar-h) + var(--sp-4)); }
 @media (max-height: 480px) { [data-shell="desktop"] .top + .run { --bar-top: var(--topbar-h); } }
@@ -2801,6 +2804,10 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 /* Next front end (html[data-front="next"]): Tinted glass and Subtle glow are the defaults. Without data-front="next", nothing here applies.
    Glow is drawn once behind the picture (.nx-glow) with fine noise to prevent banding on OLED; none on light themes, and black stays #000000 away from it. */
 html[data-front="next"] {
+  --nx-dur-page: 200ms;
+  --nx-dur-veil: 260ms;
+  --nx-dur-slide: 380ms;
+  --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
   --nx-radius-card: 20px;
   --nx-radius-code: 16px;
   --nx-radius-chip: 14px;
@@ -2836,8 +2843,6 @@ html[data-front="next"] {
   --nx-top: linear-gradient(180deg, color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in oklab, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
   --nx-me: linear-gradient(160deg, color-mix(in oklab, var(--accent) 15%, transparent), transparent), linear-gradient(color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 62%, var(--nx-base)) 84%, transparent), color-mix(in oklab, color-mix(in oklab, var(--nx-bubble) 62%, var(--nx-base)) 84%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
   --nx-btn-main: linear-gradient(180deg, color-mix(in oklab, var(--nx-go) 62%, transparent), color-mix(in oklab, var(--nx-go) 46%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-state-colour: var(--warning);
-  --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--nx-state-colour) 20%, transparent), transparent 78%);
   --nx-placeholder: color-mix(in oklab, var(--text) 90%, var(--text-muted));
   /* Subtle glow is the default in the next face on dark themes. */
   --nx-glow-peak: 11.5%;
@@ -2913,6 +2918,59 @@ html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, 
   --warning: var(--warning-lift);
   --success: var(--success-lift);
 }
+/* State light: worked out on the layer itself (written on the root it would keep the root's yellow, and "ready" would look like "needs you"), and under the words, never over them. */
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks) { isolation: isolate; }
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before {
+  --nx-state-colour: var(--warning);
+  --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--nx-state-colour) 20%, transparent), transparent 78%);
+  z-index: -1;
+}
+html[data-front="next"] .nx-card-ready::before { --nx-state-colour: var(--success); }
+/* No band across the page: the header, the foot of the Diary's talk and of Novie's, and the field inside a message box have no ground and no blur, so what moves behind the page stays sharp; only the
+   box itself is glass. A page must end above such a foot, since nothing covers it there. (!important, because every solid rule of the glass is meant to win over a choice, and there is no choice here.)
+   High contrast keeps its plain grounds. */
+@media not (forced-colors: active) {
+  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nx-box .composer) {
+    border-color: transparent !important;
+    background: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
+  html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+}
+/* The row chosen with the arrow keys (Search): the ground of the active place in the menu, a little wider than its words, and the ring of the focus, because the ground alone differs by less than 3:1. The mouse chooses rows too: under it there is the ground only. */
+html[data-front="next"] .nx-row[aria-selected="true"] { position: relative; isolation: isolate; border-bottom-color: transparent; }
+html[data-front="next"] .nx-row[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -10px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nx-row[aria-selected="true"]:not(:hover)::before { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A row that was just brought back (Earlier): a light on it that stands a moment and fades within 4 s. Nothing moves; with reduced motion it is there and then gone. */
+html[data-front="next"] .nx-row[data-restored] { position: relative; isolation: isolate; }
+html[data-front="next"] .nx-row[data-restored]::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -10px;
+  border-radius: var(--nx-radius-chip);
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  animation: nx-restored 4s var(--ease-standard);
+}
+@keyframes nx-restored { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"]:not([data-motion="full"]) .nx-row[data-restored]::after { animation: nx-restored-still 4s step-end !important; }
+}
+html[data-front="next"][data-motion="reduce"] .nx-row[data-restored]::after { animation: nx-restored-still 4s step-end !important; }
+@keyframes nx-restored-still { from { opacity: 1; } to { opacity: 0; } }
 /* Fixed glow canvas/layer behind the picture, drawn once with fine noise; hidden on light themes and when off. */
 html[data-front="next"] .nx-glow {
   position: fixed;
@@ -2920,6 +2978,9 @@ html[data-front="next"] .nx-glow {
   inset: 0 0 auto;
   height: min(62dvh, 520px);
   pointer-events: none;
+  /* The noise ends where the light does: beyond it the page stays #000000, with no edge. */
+  -webkit-mask-image: radial-gradient(ellipse 68% 72% at 50% 24%, #000000 40%, transparent 100%);
+  mask-image: radial-gradient(ellipse 68% 72% at 50% 24%, #000000 40%, transparent 100%);
   background-image:
     var(--nx-glow-noise),
     radial-gradient(ellipse 68% 72% at 50% 24%, color-mix(in oklab, var(--accent) var(--nx-glow-peak), transparent) 0%, color-mix(in oklab, var(--accent) var(--nx-glow-mid), transparent) 38%, color-mix(in oklab, var(--accent) var(--nx-glow-far), transparent) 68%, transparent 100%);
@@ -2972,6 +3033,8 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nx-glow { display: none; }
+  html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
+  html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::before { display: none; }
   html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip) {
     background-color: Canvas;

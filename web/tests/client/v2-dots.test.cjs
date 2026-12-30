@@ -197,21 +197,27 @@ test('every step has its picture, the newest one counts, and she moves it', () =
     for (const kind of ['elsewhere', 'own']) assert.deepEqual(steps.pictureOf(state(), { ...NOW, doing: { kind, step } }), { picture, works: true }, `${kind} ${step}`);
   }
 });
-test('what the page has no word for is the sun, and still: his Diary, a word nobody knows, the night, what isn\'t sure', () => {
+test('what the page has no word for is the sun, and still: his Diary, a word nobody knows, the night', () => {
   const REST = { picture: 'rest', works: false }, is = (want, s, now) => assert.deepEqual(steps.pictureOf(state(s), { ...NOW, ...now }), want, JSON.stringify([s, now]));
   is(REST, {}); is(REST, { live: LIVE });
   for (const kind of ['diary', 'juggling', 'constructor', '__proto__', 'private']) { is(REST, { live: at('reading', kind) }); is(REST, {}, { doing: { kind: 'own', step: kind } }); }
   is(REST, {}, { doing: { kind: 'night', step: 'reading' } }); is(REST, {}, { doing: { kind: 'own', step: null } });
-  is(REST, {}, { sure: false, doing: { kind: 'own', step: 'reading' } }); is(REST, { mood: 'asleep' }, { sure: false });
-  is(REST, { live: { ...at('reading'), stopping: true } }); is(REST, { live: { ...at('reading'), run: null } }); is(REST, { live: { ...at('reading'), began: false } }); is(REST, { mood: 'away', live: at('reading') });
+  is(REST, { live: { ...at('reading'), stopping: true } }); is(REST, { live: { ...at('reading'), run: null } }); is(REST, { live: { ...at('reading'), began: false } });
   is(REST, { at: 'locked', live: at('reading') });
 });
 test('the boat is there only where the page says asleep, or away with the time she is back; and it lies still', () => {
   const SLEEPS = { picture: 'sleep', works: false };
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep' }), NOW), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), { ...NOW, away: '2027-01-01T07:00:00Z' }), SLEEPS);
-  assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), NOW), { picture: 'rest', works: false }, 'away, and nobody knows until when');
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep', live: { ...LIVE, asleepUntil: '2027-01-01T07:00:00Z' } }), NOW), SLEEPS);
+});
+test('away without a time, or her line gone: nobody can tell, so it is no picture of its own, and the last one stays, still', () => {
+  const unknown = (s, now) => assert.equal(steps.pictureOf(state(s), { ...NOW, ...now }), null, JSON.stringify([s, now]));
+  unknown({ mood: 'away' }); unknown({ mood: 'away', live: at('reading') }); unknown({ live: { ...LIVE, lost: true } });
+  unknown({}, { sure: false }); unknown({}, { sure: false, doing: { kind: 'own', step: 'reading' } }); unknown({ mood: 'asleep' }, { sure: false });
+  assert.deepEqual(steps.pictureOf(state({ card: { request: 'a' } }), { ...NOW, sure: false }), { picture: 'rest', works: false }, 'her question stands as before');
+  const page = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  assert.match(page, /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;\n {2}const shown = useShown\(now \?\? \{ picture: told\.current, works: false \}\);/, 'the last one, the sun if there was none');
 });
 test('while she waits for him, or her line is gone, the picture stays what it was and stands still', () => {
   assert.deepEqual(steps.pictureOf(state({ live: at('terminal'), card: { request: 'a' } }), NOW), { picture: 'code', works: false });
@@ -273,7 +279,7 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
   assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
-  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, false\) === true/);
+  assert.match(read('lib/moving-background.ts'), /const chosen = readPref<unknown>\(KEY, null\); return typeof chosen === 'boolean' \? chosen : isNext\(\);/, 'on today’s page it is off until he switches it on');
 });
 
 test('planet uses accent dots never behind words, turns only while working, and moons orbit behind it at 12 %', () => {

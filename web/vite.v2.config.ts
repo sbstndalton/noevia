@@ -40,6 +40,6 @@ export default defineConfig({
     emptyOutDir: true,
     // /v2-assets/ (not /assets/): the server serves it immutable, and an old page's /assets/* URLs never collide with it.
     assetsDir: 'v2-assets',
-    rollupOptions: { input: { v2: resolve(import.meta.dirname, 'ui-v2.html') } },
+    rollupOptions: { input: { v2: resolve(import.meta.dirname, 'ui-v2.html'), next: resolve(import.meta.dirname, 'ui-next.html') } },
   },
 });

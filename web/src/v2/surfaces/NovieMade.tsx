@@ -1,5 +1,6 @@
 // Files Novie made and gave him, under her message: one small card each, with its name, what it is and how large. A press fetches it, never before. Words are shown as
 // words, a picture large, a web page or a drawing only behind the wall (lib/wall.ts), without scripts; everything can be saved.
+import { isNext } from '../front';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Copy, Download, File, FileText, Globe, Image, Shapes } from 'lucide-react';
 import { Button } from '../components/ui/button';
@@ -26,7 +27,7 @@ const short = (name: string) => { const all = [...name]; return all.length > 64 
 
 export function NovieMadeCards({ made, store }: { made: Made[]; store: NovieMadeStore }) {
   const t = useT(), { cards } = useMade(store);
-  return <ul className="nt-made" data-novie-made="" aria-label={t('novie.made.list')}>{made.map((it) => <Card key={it.made} it={it} how={cards[it.made]} store={store} />)}</ul>;
+  return <ul className="nt-made" data-novie-made="" data-sky-glass={isNext() ? '' : undefined} aria-label={t('novie.made.list')}>{made.map((it) => <Card key={it.made} it={it} how={cards[it.made]} store={store} />)}</ul>;
 }
 
 function Card({ it, how, store }: { it: Made; how: MadeState['cards'][string] | undefined; store: NovieMadeStore }) {

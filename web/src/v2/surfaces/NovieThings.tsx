@@ -2,6 +2,7 @@
 //
 // Security S1: EVERY string from a thing (title, label, item text, last changes) is rendered strictly as plain React
 // text nodes. Never MarkdownPreview, never autolink, never HTML, never links or images.
+import { isNext } from '../front';
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, CheckSquare, Plus, RotateCcw, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
@@ -118,7 +119,7 @@ export function NovieThingCards({ things, store, side = false }: { things: Thing
   const t = useT();
   const state = useNovieThings(store);
   return (
-    <div className="nt-things" data-novie-things="">
+    <div className="nt-things" data-novie-things="" data-sky-glass={isNext() ? '' : undefined}>
       {things.map((ref) => {
         const snap = state.items[ref.thing];
         const values = snap ? store.valuesFor(ref.thing) : null;

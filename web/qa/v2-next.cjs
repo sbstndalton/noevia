@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+// The next front end's frame (src/v2/next/Frame.tsx, HerMenu.tsx) at its own address, /next, on the stub server with Novie's made-up door: the bar, the header, her menu, every line's page,
+// reload, Back and a link into a page, locked, and the way there and back. With pictures. The pages themselves have their own checks.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
+
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'next'));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const SIZES = [
+  { name: '390', width: 390, height: 844, phone: true }, { name: '390-light', width: 390, height: 844, phone: true, scheme: 'light' }, { name: '320-de', width: 320, height: 640, phone: true, locale: 'de-DE' },
+  { name: '390-de-200', width: 390, height: 844, phone: true, locale: 'de-DE', letters: 200 }, { name: 'side', width: 740, height: 340, phone: true },
+  { name: '820', width: 820, height: 1180 }, { name: '1280', width: 1280, height: 800 }, { name: '1280-light', width: 1280, height: 800, scheme: 'light' }, { name: '1440-de', width: 1440, height: 900, locale: 'de-DE' },
+];
+let failed = 0, passed = 0;
+const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); return ok; };
+
+async function stub(env) {
+  const port = takePort();
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_TRY_NEW: '1', QA_NEXT: '1', ...env }, stdio: 'ignore' });
+  const base = `http://localhost:${port}`;
+  for (let i = 0; i < 300; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
+  throw new Error('stub server did not start');
+}
+const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
+async function passkey(ctx, page, base) {
+  const { key } = await door(base);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+}
+async function open(browser, base, size, focus = true) {
+  await fetch(`${base}/api/auth/login/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) });
+  const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: size.scheme || 'dark', isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
+  await ctx.addInitScript(({ s, f, l }) => {
+    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ }
+    Document.prototype.hasFocus = () => f;
+    if (l) document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${l}%`; });
+  }, { s: size.scheme || 'dark', f: focus, l: size.letters });
+  if (size.locale === 'de-DE') await ctx.route('**/api/auth/session', async (r) => { const res = await r.fetch(); const b = await res.json(); if (b.user) b.user.locale = 'de-DE'; await r.fulfill({ response: res, json: b }); });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => check(false, `${size.name}: page error ${String(e).slice(0, 160)}`));
+  return { ctx, page };
+}
+
+/** What anybody can see of the frame as it stands. */
+const look = (page) => page.evaluate(() => {
+  const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
+  const rect = (e) => e.getBoundingClientRect(), text = (e) => (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30);
+  const parts = [...document.querySelectorAll('[data-next-place], [data-next-line], [data-menu-button]')].filter(seen);
+  const scrolls = (e) => !!e.closest('.nx-menu-panel, .nx-side');
+  const words = [...document.querySelectorAll('[data-next-place] > span:not(.sr-only), .nx-word')].filter(seen);
+  const bar = document.querySelector('[data-next-bar], [data-next-side]'), name = document.querySelector('main .nx-name');
+  const box = (e) => { const r = rect(e); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(innerHeight - r.bottom) }; };
+  return {
+    over: document.documentElement.scrollWidth - innerWidth,
+    cut: words.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+    small: parts.filter((e) => rect(e).width < 43.5 || rect(e).height < 43.5).map((e) => `${text(e)} ${Math.round(rect(e).width)}x${Math.round(rect(e).height)}`),
+    out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
+    places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
+    bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
+    // Every button of the side stands on a line of its own, and the page has the rest of the window.
+    side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
+    band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
+    glass: document.documentElement.dataset.transparency, old: document.querySelectorAll('[data-slim-menu], .second-menu, .tabbar, .phone-menu, .one-side').length,
+    stands: location.pathname,
+  };
+});
+
+async function walk(browser, size) {
+  const at = size.name, de = size.locale === 'de-DE';
+  const { child, base } = await stub({ QA_NOVIE_TAB: '1', QA_NOVIE_SCREEN: 'live', QA_WORKSPACES: 'novies-place' });
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `${at}-${name}.png`) });
+  const fits = async (page, what) => {
+    await page.waitForTimeout(350);
+    const l = await look(page);
+    check(l.over <= 0 && l.cut.length === 0 && l.out.length === 0, `${at}: ${what}: nothing is cut or wider than the window`, { over: l.over, cut: l.cut, out: l.out });
+    if (size.phone) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
+    if (l.name && l.name.starts.length) {
+      check(l.name.starts.every((x) => Math.abs(x - l.name.starts[0]) <= 2), `${at}: ${what}: the name and what she is doing stand one under the other`, l.name.starts);
+      if (size.phone && !l.name.back) { first ??= l.name.starts[0]; check(Math.abs(l.name.starts[0] - first) <= 2, `${at}: ${what}: at the same place as on every page`, { here: l.name.starts[0], first }); }
+    }
+    if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: the side stands beside the page, line under line`, l.side);
+    check(l.band === '', `${at}: ${what}: the header has no ground of its own`, l.band);
+    check(l.old === 0, `${at}: ${what}: nothing of today's navigation`, l.old);
+    check(l.stands === '/next', `${at}: ${what}: still at /next`, l.stands);
+    return l;
+  };
+  const press = async (page, sel) => { const b = page.locator(sel).first(); if (size.phone) await b.tap(); else await b.click(); await page.waitForTimeout(500); };
+  const menu = async (page) => { if (size.phone) { await press(page, 'main [data-menu-button]:visible'); await page.locator('[role="dialog"].nx-menu-panel').waitFor({ timeout: 5000 }); } };
+  let one = null, first = null;
+  try {
+    // Locked, and without the focus nothing opens her.
+    one = await open(browser, base, size, false);
+    await passkey(one.ctx, one.page, base);
+    await one.page.goto(`${base}/next`);
+    await one.page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await one.page.waitForTimeout(1200);
+    let l = await fits(one.page, 'locked');
+    check(l.places.join() === 'agent,tasks,diary,code', `${at}: Chat, Tasks, Diary, Code`, l.places);
+    check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
+    await shot(one.page, '1-locked');
+    // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
+    for (const id of ['tasks', 'diary', 'code']) {
+      await press(one.page, `[data-next-place="${id}"]`); await one.page.waitForTimeout(500);
+      const lock = await one.page.evaluate(() => { const e = [...document.querySelectorAll('main [data-nx-locked]')].find((x) => x.getClientRects().length); if (!e) return null; const b = document.querySelector('main [data-novie-unlock]').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(innerHeight - b.bottom), own: document.querySelectorAll('main textarea').length }; });
+      check(id === 'code' ? !lock : !!lock && lock.own === 0 && (size.height < 700 || size.letters || Math.min(lock.top, lock.bottom) > size.height * 0.25), `${at}: ${id}, locked: ${id === 'code' ? 'open' : 'covered, with the lock in the middle'}`, lock);
+      if (id !== 'code') { await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
+    }
+    check(l.glass === 'tinted', `${at}: Tinted without a choice`, l.glass);
+    await one.ctx.close();
+
+    one = await open(browser, base, size);
+    const { ctx, page } = one;
+    await passkey(ctx, page, base);
+    const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+    const talk = [[5, 'him', 'Did the seed shop answer?'], [5, 'novie', 'Not yet. They open again tomorrow at nine.'], [4, 'him', 'The seeds are ordered, finally.'], [4, 'novie', 'Good. Basil goes first, in March. Tomatoes a little later, on the window sill.']];
+    await door(base, { history: talk.map(([h, who, text], i) => ({ message: `m_${i}`, at: ago(h), who, text, cut: false, pictures: 0 })) });
+    await page.goto(`${base}/next`);
+    await page.locator('[data-novie-said]').first().waitFor({ timeout: 20000 });
+    l = await fits(page, 'Chat'); check(l.lit.join() === 'agent', `${at}: Chat is lit`, l.lit);
+    check(!!l.name && ['next.her.awake', 'next.her.asleep', 'next.her.working'].includes(l.name.her), `${at}: open, and what she is doing stands under the name`, l.name);
+    await shot(page, '2-chat');
+    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['diary', '#/diary'], ['code', '#/code']]) {
+      await press(page, `[data-next-place="${id}"]`);
+      check(await page.evaluate(() => location.hash) === hash, `${at}: ${id} opens`, await page.evaluate(() => location.hash));
+      l = await fits(page, id); check(l.lit.join() === id, `${at}: ${id} is lit`, l.lit); await shot(page, `3-${id}`);
+    }
+    await page.goBack(); await page.waitForTimeout(500);
+    check(await page.evaluate(() => location.hash) === '#/diary' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
+    await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
+    check(await page.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: reloaded, it is where it was`, await page.evaluate(() => location.pathname + location.hash));
+
+    await menu(page);
+    const lines = await page.evaluate(() => [...document.querySelectorAll('[data-next-line]')].map((e) => ({ id: e.dataset.nextLine, to: e.getAttribute('href') })));
+    const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
+    const ids = lines.map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
+    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
+    await fits(page, 'her menu'); await shot(page, '4-menu');
+    if (size.phone) {
+      await page.keyboard.press('Escape'); await page.waitForTimeout(300); check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, `${at}: Escape closes her menu`);
+      await menu(page); await page.touchscreen.tap(size.width - 12, Math.round(size.height / 2)); await page.waitForTimeout(400); check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, `${at}: a tap beside it closes it`);
+      await page.evaluate(() => { location.hash = '#/diary'; });
+    }
+    // Every line leads somewhere, and somewhere says its name.
+    for (const { id, to } of lines.filter((x) => x.to && x.id !== 'today')) {
+      await menu(page); await page.locator(`[data-next-line="${id}"]`).first().scrollIntoViewIfNeeded(); await press(page, `[data-next-line="${id}"]`); await page.waitForTimeout(500);
+      const now = await page.evaluate(() => ({ hash: location.hash, words: (document.querySelector('main')?.innerText ?? '').trim().length, menu: !!document.querySelector('[data-next-menu][data-open="true"]') }));
+      const same = now.hash === to || (id === 'models' && now.hash.startsWith('#/settings/engine'));
+      check(same && now.words > 0 && !now.menu, `${at}: ${id} leads to its page`, now);
+      await fits(page, id); await shot(page, `5-${id.replace(':', '-')}`);
+      if (id === 'models' && !size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
+    }
+    await menu(page); await page.locator('[data-next-line="settings"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="settings"]'); await page.waitForTimeout(500);
+    check((await page.evaluate(() => location.hash)).startsWith('#/settings'), `${at}: Settings open`); await fits(page, 'Settings'); await shot(page, '6-settings');
+    check(await page.locator('[data-try-next]').count() === 0, `${at}: no way to the new page on the new page`);
+    if (!size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
+    // A link into a page, in a new tab.
+    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/earlier`); await two.locator('main .nx-word').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
+    check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/earlier', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
+    // Back to today's, and here again.
+    await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
+    await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
+    check(await page.evaluate(() => location.pathname === '/' && !document.documentElement.dataset.front && !document.querySelector('.nx-bar, .nx-name, [data-nav="next"]')), `${at}: today's Noevia is today's`); await page.waitForTimeout(700); await shot(page, '7-today');
+    if (size.phone) await press(page, 'main [data-menu-button]:visible'); else if (!(await page.locator('.second-menu[data-open]').count())) await press(page, '[data-slim-menu] [aria-expanded]');
+    const way = page.locator('[data-try-next]').first(); check(await page.locator('[data-try-next]:visible').count() === 1, `${at}: one plain row leads to the new one`);
+    if (!size.phone) { const [a, b] = await Promise.all([way.boundingBox(), page.locator('[data-profile-button]').boundingBox()]); check(a && b && a.y + a.height <= b.y + 1 && b.width > 150, `${at}: it stands above his name and takes nothing from it`, { a, b }); } await shot(page, '8-way');
+    if (size.phone) await way.tap(); else await way.click();
+    await page.locator('[data-nav="next"]').waitFor({ timeout: 15000 }); check(await page.evaluate(() => location.pathname) === '/next', `${at}: and does`);
+    if (de && size.phone) check((await look(page)).cut.length === 0, `${at}: German words fit`);
+  } catch (e) { check(false, `${at}: stopped: ${String(e.message).split('\n')[0]}`); if (one) await shot(one.page, 'stopped').catch(() => {}); } finally { child.kill(); await one?.ctx.close().catch(() => {}); }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  const only = process.env.QA_SIZES?.split(','), sizes = SIZES.filter((s) => !only || only.includes(s.name));
+  try { while (sizes.length) await Promise.all(sizes.splice(0, 3).map((s) => walk(browser, s))); } finally { await browser.close(); }
+  console.log(`${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
+})();

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isNext } from '../front';
 import { usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
 import { ownBarStrength, ownFloatStrength, ownGlassStrength } from '../lib/own-glass';
@@ -77,6 +78,8 @@ export type Appearance = {
   ambient: (typeof AMBIENTS)[number]['id'];
   /** How much shows through sheets and Settings. */
   glass: Transparency;
+  /** The same choice for the next front end, kept apart: today's stays as it was. */
+  nextGlass?: Transparency;
   radius: (typeof RADII)[number]['id'];
   /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
   reduceMotion: boolean;
@@ -408,12 +411,16 @@ const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dar
 export function resolveAppearance(stored: Partial<Appearance> | null | undefined): Appearance {
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
+  if (!TRANSPARENCIES.includes(merged.glass)) merged.glass = DEFAULT_APPEARANCE.glass;
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
   if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
     merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'mix';
   }
   return merged;
 }
+
+/** What the page shows: today's as it is saved, the next front end with its own glass. */
+export const forFront = (look: Appearance, next: boolean): Appearance => (next ? { ...look, glass: look.nextGlass && TRANSPARENCIES.includes(look.nextGlass) ? look.nextGlass : 'tinted' } : look);
 
 /** A Theme Studio palette as it is drawn: true black takes the page and the cards of a dark one from tokens.css (`[data-oled]`). */
 export function studioOnScreen(custom: CustomColors, trueBlack: boolean): CustomColors {
@@ -465,15 +472,17 @@ export function overridesWhileLooking(mod: ThemeModTokens | null, look: Look): T
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
 export function useTheme(savedMods: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
-  appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
+  appearance: Appearance; /** DEFAULT_APPEARANCE itself: back to what it is where nobody has chosen. */ setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
   /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
   peek: (look: Look | null) => void;
   /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
   ownGlass: 'works' | 'solid' | null;
 } {
   const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
-  const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
-  const loaded = resolveAppearance(stored);
+  const [stored, store] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
+  const next = isNext();
+  const loaded = forFront(resolveAppearance(stored), next);
+  const setAppearance = useCallback((to: Appearance) => store(next ? { ...to, glass: resolveAppearance(stored).glass, nextGlass: to === DEFAULT_APPEARANCE ? undefined : to.glass } : to), [store, next, stored]);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const themeMode = resolveMode(theme, prefersLight);
   const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);

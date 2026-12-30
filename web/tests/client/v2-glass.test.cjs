@@ -147,7 +147,9 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
 });
 
 test('the frames are counted for Tinted as well: slow frames turn it solid', async () => {
-  await withDom(server, {}, async (d) => {
+  // It decides once for a visit, and the test before has decided: a page of its own.
+  const own = await startServer();
+  try { await withDom(own, {}, async (d) => {
     const { Drawer, DrawerContent, DrawerTitle } = await d.ssr('/src/v2/components/ui/drawer.tsx');
     const queue = new Map(); let id = 0; let now = 0;
     const real = [global.requestAnimationFrame, global.cancelAnimationFrame];
@@ -162,5 +164,26 @@ test('the frames are counted for Tinted as well: slow frames turn it solid', asy
       await frames(40, 80);
       assert.equal(root.dataset.glass, 'solid');
     } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
+  }); } finally { await own.close(); }
+});
+
+test('in the next front end Tinted is the default until another is chosen there, and today\'s choice and that one leave each other alone', async () => {
+  const theme = async (next, saved, fn) => withDom(server, {}, async (d) => {
+    const { useTheme, DEFAULT_APPEARANCE } = await d.ssr('/src/v2/shell/theme.ts');
+    if (next) { const m = d.w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); d.w.document.head.append(m); }
+    if (saved) d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify(saved)); else d.w.localStorage.removeItem('noevia.v2.appearance');
+    let state; const Host = () => { state = useTheme(); return null; };
+    await d.mount(d.React.createElement(Host));
+    await fn({ d, now: () => [state.appearance.glass, d.w.document.documentElement.dataset.transparency], set: (part) => d.act(async () => state.setAppearance({ ...state.appearance, ...part })), reset: () => d.act(async () => state.setAppearance(DEFAULT_APPEARANCE)),
+      kept: () => { const a = JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')); return [a.glass, a.nextGlass]; } });
   });
+  // Any saved look holds a glass, "off" too, whether it was ever chosen or not: so it says nothing about the new page.
+  for (const saved of [null, {}, { glass: 'off' }, { glass: 'little' }, { glass: 'bogus' }]) await theme(true, saved, async (x) => { assert.deepEqual(x.now(), ['tinted', 'tinted'], JSON.stringify(saved)); });
+  await theme(true, { glass: 'little' }, async (x) => {
+    await x.set({ glass: 'off' }); assert.deepEqual(x.now(), ['off', 'off'], 'Off chosen there stays off'); assert.deepEqual(x.kept(), ['little', 'off']);
+    await x.reset(); assert.deepEqual(x.now(), ['tinted', 'tinted']); assert.equal(x.kept()[0], 'little');
+  });
+  await theme(true, { glass: 'little', nextGlass: 'off' }, async (x) => { assert.deepEqual(x.now(), ['off', 'off']); });
+  await theme(false, null, async (x) => { assert.deepEqual(x.now(), ['off', 'off']); });
+  await theme(false, { glass: 'more', nextGlass: 'off' }, async (x) => { assert.deepEqual(x.now(), ['more', 'more']); await x.set({ glass: 'little' }); assert.deepEqual(x.kept(), ['little', 'off']); });
 });

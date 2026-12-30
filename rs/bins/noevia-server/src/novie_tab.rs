@@ -674,7 +674,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         },
         ("POST", "/password") => (
             "password",
-            password::serve(app, &settings, &him, pass, &parts, body).await,
+            password::serve(app, &settings, &him, &creds, pass, &parts, body).await,
         ),
         ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
         ("POST", "/approval") => (
@@ -758,9 +758,11 @@ fn refuse(why: &Refusal) -> Response<Body> {
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
-            Code::TouchRefused | Code::Wrong | Code::NeedPasskey | Code::CodeNeeded => {
-                StatusCode::FORBIDDEN
-            }
+            Code::TouchRefused
+            | Code::Wrong
+            | Code::NeedPasskey
+            | Code::CodeNeeded
+            | Code::NeedHttps => StatusCode::FORBIDDEN,
             Code::ChallengeOver
             | Code::NotFound
             | Code::ApprovalOver
