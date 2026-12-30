@@ -237,7 +237,7 @@ function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: Nov
   return (
     <article className="nk-entry" data-entry={l.id} data-who={l.who === 'him' ? 'him' : 'her'} aria-label={`${name}, ${when}`}>
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
-      {words && (l.who === 'him' ? <p className="nk-words" dir="auto">{plain(words)}</p> : <div dir="auto" className="nk-words" data-novie-words=""><NovieRichText text={words} messageId={l.id} cut={l.cut} /></div>)}
+      {words && (l.who === 'him' ? <p className="nk-words" dir="auto">{plain(words)}</p> : <div dir="auto" className="nk-words" data-novie-words=""><NovieRichText text={words} at={l.at} cut={l.cut} /></div>)}
       {l.cut && <p className="nk-whose">{t('novie.cut')}</p>}
       {l.made.length > 0 && <NovieMadeCards made={l.made} store={tab.made} />}
     </article>

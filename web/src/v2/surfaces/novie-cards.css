@@ -1,5 +1,5 @@
 /* Inline cards in Novie's own answers (surfaces/NovieCards.tsx). Today's talk uses --surface; /next uses the concept's glass (--nx-card).
-   Charts use var(--accent). One quiet entrance animation, disabled under reduced motion. No fixed hex colours. */
+   Charts use var(--accent). One quiet entrance animation, disabled under reduced motion. Token colours only. */
 
 @keyframes nt-card-in {
   from { opacity: 0; transform: translateY(6px); }

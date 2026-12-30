@@ -19,19 +19,19 @@ const DRAWING_KEY: Record<AllowedCardType, Parameters<ReturnType<typeof useT>>[0
 
 export function NovieRichText({
   text,
-  messageId,
+  at,
   streaming = false,
   cut = false,
   codeTools,
 }: {
   text: string;
-  messageId: string;
+  at?: string;
   streaming?: boolean;
   cut?: boolean;
   codeTools?: (lang: string, code: string) => ReactNode;
 }) {
   const t = useT();
-  const parts = useMemo(() => parseNovieCards(text, { streaming, cut }), [text, streaming, cut]);
+  const parts = useMemo(() => parseNovieCards(text, { streaming, cut, at }), [text, streaming, cut, at]);
 
   return (
     <>
@@ -47,18 +47,18 @@ export function NovieRichText({
           );
         }
         if (part.kind === 'plain') {
+          const words = !part.text ? t('novie.card.bad') : part.partial && !cut ? `${part.text}\n${t('novie.card.bad')}` : part.text;
           return (
             <div key={i} className="nt-card-plain" dir="auto" data-novie-card="plain">
-              {part.text || t('novie.card.bad')}
+              {words}
             </div>
           );
         }
-        const uiId = `novie:${messageId}:c${part.index}`;
         const types = [...new Set(part.spec.nodes.map((n) => n.type))].join(' ');
         return (
           <Fragment key={i}>
             <div className="nt-card" data-novie-card={types}>
-              <GenUi uiId={uiId} spec={part.spec} fallback={part.spec.fallback} />
+              <GenUi uiId={part.hash} spec={part.spec} fallback={part.spec.fallback} />
               {part.hasChecklist && (
                 <p className="nt-card-local" data-novie-card-local="">
                   {t('novie.card.localOnly')}

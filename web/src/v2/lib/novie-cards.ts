@@ -12,9 +12,9 @@ export type AllowedCardType = 'checklist' | 'chart' | 'table' | 'progress' | 'ke
 
 export type NoviePart =
   | { kind: 'md'; text: string }
-  | { kind: 'card'; index: number; spec: UiSpec; hasChecklist: boolean }
+  | { kind: 'card'; index: number; spec: UiSpec; hasChecklist: boolean; hash: string }
   | { kind: 'drawing'; hint: AllowedCardType | null }
-  | { kind: 'plain'; text: string };
+  | { kind: 'plain'; text: string; partial?: boolean };
 
 const OPEN_FENCE = /^([ ]{0,3})(`{3,}|~{3,})([^\r\n]*)$/;
 const TYPE_HINT = /"type"\s*:\s*"(checklist|chart|table|progress|keyvalue|diagram)"/;
@@ -125,15 +125,33 @@ function summarizeNode(n: Record<string, unknown>): string[] {
   return lines;
 }
 
-/** Readable plain text for any `noevia-card` block (valid, disallowed, invalid, over-cap, or cut). Never returns raw JSON. */
-export function cardPlainText(raw: string, spec?: UiSpec): string {
+/** Short deterministic FNV-1a (two 32-bit lanes = 16 hex chars) hash over the day, card position, and canonical validated spec JSON.
+ *  Keeps checklist ticks stable when a fresh `reply-<run>` becomes `m_…` from history, separates identical lists across days, and keeps
+ *  different lists in asides separate — without storing any words of the card. */
+export function cardTickKey(spec: UiSpec, index: number, at?: string): string {
+  const day = typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? new Date(at).toISOString().slice(0, 10) : 'undated';
+  const input = `${day}\n${index}\n${JSON.stringify(spec)}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  const hex = `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  return `novie:${day}:c${index}:${hex}`;
+}
+
+/** Readable plain text for any `noevia-card` block (valid, disallowed, invalid, over-cap, or cut). Never returns raw JSON.
+ *  `complete`: true when the whole fallback or structured summary was read cleanly; false when JSON could not be read or only a title remained. */
+export function cardPlainInfo(raw: string, spec?: UiSpec): { text: string; complete: boolean } {
   if (spec) {
     if (spec.fallback) {
       const cleaned = cleanPlain(spec.fallback);
-      if (cleaned) return cleaned;
+      if (cleaned) return { text: cleaned, complete: true };
     }
     const out = cleanPlain(spec.nodes.flatMap((n) => summarizeNode(n as unknown as Record<string, unknown>)).join('\n'));
-    if (out) return out;
+    if (out) return { text: out, complete: true };
   }
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -141,14 +159,14 @@ export function cardPlainText(raw: string, spec?: UiSpec): string {
       const obj = parsed as Record<string, unknown>;
       if (typeof obj.fallback === 'string') {
         const fb = cleanPlain(obj.fallback);
-        if (fb) return fb;
+        if (fb) return { text: fb, complete: true };
       }
       const list = Array.isArray(obj.nodes) ? obj.nodes : obj.root && typeof obj.root === 'object' ? [obj.root] : [];
       const rows = list
         .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && !Array.isArray(x)))
         .flatMap((n) => summarizeNode(n));
       const out = cleanPlain(rows.join('\n'));
-      if (out) return out;
+      if (out) return { text: out, complete: true };
     }
   } catch {
     // Broken or truncated JSON: try safely extracting `fallback` or `title` strings only — never raw JSON.
@@ -156,14 +174,18 @@ export function cardPlainText(raw: string, spec?: UiSpec): string {
   const fbMatch = FALLBACK_HINT.exec(raw);
   if (fbMatch) {
     const fb = cleanPlain(unescapeJsonString(fbMatch[1]!));
-    if (fb) return fb;
+    if (fb) return { text: fb, complete: false };
   }
   const titleMatch = TITLE_HINT.exec(raw);
   if (titleMatch) {
     const title = cleanPlain(unescapeJsonString(titleMatch[1]!));
-    if (title) return title;
+    if (title) return { text: title, complete: false };
   }
-  return '';
+  return { text: '', complete: false };
+}
+
+export function cardPlainText(raw: string, spec?: UiSpec): string {
+  return cardPlainInfo(raw, spec).text;
 }
 
 const isClosingFence = (line: string, char: string, minLen: number): boolean => {
@@ -173,7 +195,7 @@ const isClosingFence = (line: string, char: string, minLen: number): boolean => 
 
 /** Splits a message of Novie's into Markdown prose and top-level `noevia-card` blocks.
  *  Ignores cards nested inside other fenced code blocks or inside `>` blockquotes. */
-export function parseNovieCards(text: string, opts: { streaming?: boolean; cut?: boolean } = {}): NoviePart[] {
+export function parseNovieCards(text: string, opts: { streaming?: boolean; cut?: boolean; at?: string } = {}): NoviePart[] {
   if (!text || !text.includes(CARD_LANG)) return text ? [{ kind: 'md', text }] : [];
   const lines = text.split('\n');
   const parts: NoviePart[] = [];
@@ -189,33 +211,39 @@ export function parseNovieCards(text: string, opts: { streaming?: boolean; cut?:
     mdLines = [];
   };
 
+  const emitPlain = (raw: string, spec?: UiSpec) => {
+    const info = cardPlainInfo(raw, spec);
+    parts.push({ kind: 'plain', text: info.text, ...(!info.complete ? { partial: true } : {}) });
+  };
+
   const emitCard = (raw: string, closed: boolean) => {
     if (opts.streaming) {
       parts.push({ kind: 'drawing', hint: hintOf(raw) });
       return;
     }
     if (!closed || opts.cut) {
-      parts.push({ kind: 'plain', text: cardPlainText(raw) });
+      emitPlain(raw);
       return;
     }
     if (cardCount >= MAX_CARDS_PER_MESSAGE) {
-      parts.push({ kind: 'plain', text: cardPlainText(raw) });
+      emitPlain(raw);
       return;
     }
     cardCount += 1;
     let parsed: unknown;
     try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
     if (parsed !== undefined && holdsMediaOrData(parsed)) {
-      parts.push({ kind: 'plain', text: cardPlainText(raw) });
+      emitPlain(raw);
       return;
     }
     const res = validateSpecText(raw, { experimental: false });
     if (!res.ok || !isAllowedSpec(res.spec)) {
-      parts.push({ kind: 'plain', text: cardPlainText(raw, res.ok ? res.spec : undefined) });
+      emitPlain(raw, res.ok ? res.spec : undefined);
       return;
     }
     const hasChecklist = res.spec.nodes.some((n) => n.type === 'checklist');
-    parts.push({ kind: 'card', index: cardCount - 1, spec: res.spec, hasChecklist });
+    const index = cardCount - 1;
+    parts.push({ kind: 'card', index, spec: res.spec, hasChecklist, hash: cardTickKey(res.spec, index, opts.at) });
   };
 
   for (const line of lines) {
@@ -237,6 +265,11 @@ export function parseNovieCards(text: string, opts: { streaming?: boolean; cut?:
     if (open) {
       const marker = open[2]!;
       const info = (open[3] ?? '').trim();
+      // Per CommonMark, an opening backtick fence cannot have backticks in the rest of the line (so ```one line``` stays inline code).
+      if (marker[0] === '`' && info.includes('`')) {
+        mdLines.push(line);
+        continue;
+      }
       const firstToken = info.split(/\s+/)[0] ?? '';
       if (firstToken === CARD_LANG) {
         flushMd();

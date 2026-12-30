@@ -116,9 +116,12 @@ test('point 7: novieMessagePlainText returns plain words for Copy/Quote/screen r
   assert.ok(!plain.includes('{'));
 });
 
-test('point 6: checklist renders local-only note and saves ticks locally in NovieRichText', () => withDom(server, {}, async (d) => {
+test('point 6: checklist renders local-only note and saves ticks locally across reply->history id change, different days, and distinct asides', () => withDom(server, {}, async (d) => {
   const { NovieRichText } = await d.ssr('/src/v2/surfaces/NovieCards.tsx');
-  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), messageId: 'm_chk' }));
+  const today = '2026-12-30T15:00:00Z';
+  const yesterday = '2026-12-29T15:00:00Z';
+  // Same card first arrived as a fresh reply (at = today), tick the second box.
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), at: today }));
   assert.ok(d.q('[data-novie-card="checklist"]'));
   assert.match(d.q('[data-novie-card-local]')?.textContent || '', /this device only/i);
   const boxes = d.qa('input[type="checkbox"]');
@@ -127,10 +130,33 @@ test('point 6: checklist renders local-only note and saves ticks locally in Novi
   assert.equal(boxes[1].checked, false);
   await d.click(boxes[1]);
   assert.equal(d.qa('input[type="checkbox"]')[1].checked, true);
-  // Remounting reads ticks back from device storage.
+  // Same card reloaded from history (same day, different message id — uiId doesn't depend on messageId).
   await d.mount(null);
-  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), messageId: 'm_chk' }));
-  assert.equal(d.qa('input[type="checkbox"]')[1].checked, true);
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), at: '2026-12-30T15:00:05Z' }));
+  assert.equal(d.qa('input[type="checkbox"]')[1].checked, true, 'tick survives reload from reply to history');
+  // Same list on a different day does NOT inherit today's ticks.
+  await d.mount(null);
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(CARDS.checklist), at: yesterday }));
+  assert.equal(d.qa('input[type="checkbox"]')[1].checked, false, 'yesterday list stays separate');
+  // Two different lists in two asides on the same day never share ticks.
+  const otherList = { v: 1, nodes: [{ type: 'checklist', id: 'shed', title: 'Shed check', items: [{ id: 'x', label: 'Lock door' }, { id: 'y', label: 'Sweep floor' }] }], fallback: 'Shed check' };
+  await d.mount(null);
+  await d.mount(d.React.createElement(NovieRichText, { text: fence(otherList), at: today }));
+  assert.equal(d.qa('input[type="checkbox"]')[0].checked, false, 'second aside list starts clean');
+  assert.equal(d.qa('input[type="checkbox"]')[1].checked, false, 'second aside list does not inherit first list tick');
+}));
+
+test('broken JSON with only a title shows the title AND the card-could-not-be-shown note; inline triple backticks do not swallow following cards', () => withDom(server, {}, async (d) => {
+  const { NovieRichText } = await d.ssr('/src/v2/surfaces/NovieCards.tsx');
+  await d.mount(d.React.createElement(NovieRichText, { text: fence('{"v":1,"nodes":[{"type":"chart","title":"Water use", broken') }));
+  const plainText = d.q('[data-novie-card="plain"]')?.textContent || '';
+  assert.ok(plainText.includes('Water use'), plainText);
+  assert.ok(plainText.includes('This card couldn’t be shown.'), plainText);
+
+  // Inline triple-backtick span on one line must NOT open a fenced code block.
+  await d.mount(null);
+  await d.mount(d.React.createElement(NovieRichText, { text: `Use \`\`\`one line\`\`\` here:\n\n\`\`\`one line\`\`\`\n\n${fence(CARDS.keyvalue)}`, at: '2026-12-30T15:00:00Z' }));
+  assert.ok(d.q('[data-novie-card="keyvalue"] dl'), 'card after inline triple-backtick line still draws');
 }));
 
 test('NovieRichText renders all six cards, quiet streaming line, and never Allow/Deny/Submit controls for disallowed specs', () => withDom(server, {}, async (d) => {
