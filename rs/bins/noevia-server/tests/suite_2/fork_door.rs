@@ -620,8 +620,16 @@ const PAGE: &[(&str, &str)] = &[
     ("sec-fetch-dest", "document"),
 ];
 
-async fn door(app: &Arc<App>, method: Method, uri: &str, headers: &Hdr<'_>) -> axum::response::Response {
-    let mut b = Request::builder().method(method).uri(uri).header(header::HOST, DOOR_HOST);
+async fn door(
+    app: &Arc<App>,
+    method: Method,
+    uri: &str,
+    headers: &Hdr<'_>,
+) -> axum::response::Response {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, DOOR_HOST);
     for (k, v) in headers {
         b = b.header(*k, *v);
     }
@@ -639,20 +647,34 @@ async fn assert_bare_not_found(res: axum::response::Response, what: &str) {
     let head = what.starts_with("HEAD ");
     let (status, mut headers, body) = parts_of(res).await;
     if let Some(len) = headers.remove(header::CONTENT_LENGTH) {
-        assert!(len == "10" || (head && len == "0"), "{what}: length {len:?}");
+        assert!(
+            len == "10" || (head && len == "0"),
+            "{what}: length {len:?}"
+        );
     }
     let (want_status, want_headers, want_body) = parts_of(fork_door::not_found_response()).await;
     assert_eq!((status, headers), (want_status, want_headers), "{what}");
     // A HEAD answer carries no body.
-    assert!(body == want_body || (head && body.is_empty()), "{what}: body {body:?}");
+    assert!(
+        body == want_body || (head && body.is_empty()),
+        "{what}: body {body:?}"
+    );
 }
 
 async fn assert_sent_to_sign_in(res: axum::response::Response, what: &str) {
     let (status, headers, body) = parts_of(res).await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{what}");
-    assert_eq!(headers.get(header::LOCATION).unwrap(), "/_door/start", "{what}");
+    assert_eq!(
+        headers.get(header::LOCATION).unwrap(),
+        "/_door/start",
+        "{what}"
+    );
     assert!(headers.get(header::SET_COOKIE).is_none(), "{what}");
-    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store", "{what}");
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).unwrap(),
+        "no-store",
+        "{what}"
+    );
     assert!(body.is_empty(), "{what}");
 }
 
@@ -685,7 +707,13 @@ async fn signed_out_bare_address_is_sent_to_sign_in_by_default() {
         // What the redirect leads to accepts the same kind of request.
         let start = door(&f.app, Method::GET, fork_door::START_PATH, PAGE).await;
         assert_eq!(start.status(), StatusCode::SEE_OTHER);
-        assert!(start.headers().get(header::LOCATION).unwrap().to_str().unwrap().starts_with(MAIN_ORIGIN));
+        assert!(start
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with(MAIN_ORIGIN));
     }
 }
 
@@ -697,13 +725,41 @@ async fn signed_out_everything_else_stays_the_bare_not_found() {
         let res = door(&f.app, method.clone(), uri, headers).await;
         assert_bare_not_found(res, &format!("{method} {uri} {headers:?}")).await;
     }
-    for method in [Method::HEAD, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS, Method::TRACE] {
+    for method in [
+        Method::HEAD,
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+        Method::TRACE,
+    ] {
         refused(method, "/", PAGE).await;
     }
     for uri in [
-        "/?", "/?a=1", "/?next=https%3A%2F%2Fevil.example", "/index.html", "/home", "/api/ready",
-        "//", "///", "/.", "/./", "/..", "/../", "/%2e", "/%2E/", "/%2e%2e", "/%2f", "/%2F",
-        "/%5c", "/%00", "/%252f", "/%20", "/;", "//evil.example",
+        "/?",
+        "/?a=1",
+        "/?next=https%3A%2F%2Fevil.example",
+        "/index.html",
+        "/home",
+        "/api/ready",
+        "//",
+        "///",
+        "/.",
+        "/./",
+        "/..",
+        "/../",
+        "/%2e",
+        "/%2E/",
+        "/%2e%2e",
+        "/%2f",
+        "/%2F",
+        "/%5c",
+        "/%00",
+        "/%252f",
+        "/%20",
+        "/;",
+        "//evil.example",
     ] {
         refused(Method::GET, uri, PAGE).await;
     }
@@ -722,7 +778,11 @@ async fn signed_out_everything_else_stays_the_bare_not_found() {
         refused(
             Method::GET,
             "/",
-            &[("sec-fetch-site", site), ("sec-fetch-mode", mode), ("sec-fetch-dest", dest)],
+            &[
+                ("sec-fetch-site", site),
+                ("sec-fetch-mode", mode),
+                ("sec-fetch-dest", dest),
+            ],
         )
         .await;
     }
@@ -747,7 +807,11 @@ async fn signed_out_not_there_keeps_the_bare_address_like_an_unknown_path() {
     let f = fixture(true, None, &[(fork_door::SIGNED_OUT_ENV, "not_there")]);
     for _ in 0..5 {
         assert_bare_not_found(door(&f.app, Method::GET, "/", PAGE).await, "root").await;
-        assert_bare_not_found(door(&f.app, Method::GET, "/definitely-does-not-exist", PAGE).await, "unknown").await;
+        assert_bare_not_found(
+            door(&f.app, Method::GET, "/definitely-does-not-exist", PAGE).await,
+            "unknown",
+        )
+        .await;
     }
 }
 
@@ -756,7 +820,11 @@ async fn signed_out_redirect_is_limited_per_address_in_total_and_by_backoff() {
     // Per address: 60 a minute, then the bare not found.
     let f = fixture(true, None, &[]);
     for i in 0..60 {
-        assert_sent_to_sign_in(door(&f.app, Method::GET, "/", PAGE).await, &format!("request {i}")).await;
+        assert_sent_to_sign_in(
+            door(&f.app, Method::GET, "/", PAGE).await,
+            &format!("request {i}"),
+        )
+        .await;
     }
     assert_bare_not_found(door(&f.app, Method::GET, "/", PAGE).await, "61st").await;
 
@@ -829,25 +897,69 @@ while True:
         assert!(headers.get(header::LOCATION).is_none(), "{uri}");
         assert_eq!(body, b"fork", "{uri}");
     }
-    assert_eq!(std::fs::read_to_string(&seen_file).unwrap(), "GET / HTTP/1.1\nGET /?a=1 HTTP/1.1\n");
+    assert_eq!(
+        std::fs::read_to_string(&seen_file).unwrap(),
+        "GET / HTTP/1.1\nGET /?a=1 HTTP/1.1\n"
+    );
 
     // Known here but revoked: the bare address goes to sign-in, the rest stays not found.
-    let sess = f.app.fork_door.as_ref().unwrap().sessions.lock().unwrap().values().next().cloned().unwrap();
-    sess.revoked.store(true, std::sync::atomic::Ordering::Release);
+    let sess = f
+        .app
+        .fork_door
+        .as_ref()
+        .unwrap()
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .cloned()
+        .unwrap();
+    sess.revoked
+        .store(true, std::sync::atomic::Ordering::Release);
     assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &h).await, "revoked").await;
-    assert_bare_not_found(door(&f.app, Method::GET, "/other", &h).await, "revoked other").await;
-    assert_bare_not_found(door(&f.app, Method::GET, "/?a=1", &h).await, "revoked query").await;
-    sess.revoked.store(false, std::sync::atomic::Ordering::Release);
+    assert_bare_not_found(
+        door(&f.app, Method::GET, "/other", &h).await,
+        "revoked other",
+    )
+    .await;
+    assert_bare_not_found(
+        door(&f.app, Method::GET, "/?a=1", &h).await,
+        "revoked query",
+    )
+    .await;
+    sess.revoked
+        .store(false, std::sync::atomic::Ordering::Release);
 
     // The main sign-in is gone from the database: the same, and the session is cut.
     let db = Connection::open(db_path(&f._dir.path().join("data"))).unwrap();
-    db.execute("DELETE FROM sessions WHERE id_hash=?1", [digest("owner-sess")]).unwrap();
+    db.execute(
+        "DELETE FROM sessions WHERE id_hash=?1",
+        [digest("owner-sess")],
+    )
+    .unwrap();
     drop(db);
-    assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &h).await, "main sign-in ended").await;
-    assert!(f.app.fork_door.as_ref().unwrap().sessions.lock().unwrap().is_empty());
+    assert_sent_to_sign_in(
+        door(&f.app, Method::GET, "/", &h).await,
+        "main sign-in ended",
+    )
+    .await;
+    assert!(f
+        .app
+        .fork_door
+        .as_ref()
+        .unwrap()
+        .sessions
+        .lock()
+        .unwrap()
+        .is_empty());
     // The cut session's cookie is now simply unknown.
     assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &h).await, "after the cut").await;
-    assert_eq!(std::fs::read_to_string(&seen_file).unwrap().lines().count(), 2, "nothing more was proxied");
+    assert_eq!(
+        std::fs::read_to_string(&seen_file).unwrap().lines().count(),
+        2,
+        "nothing more was proxied"
+    );
 }
 
 #[tokio::test]
