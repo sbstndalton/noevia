@@ -5,18 +5,22 @@ import { usePrefersReducedMotion } from '../../lib/motion';
 import { mix, normalizeColor } from '../../shell/theme';
 import { counted } from '../../lib/dots/count';
 import { dustColour } from '../../lib/dots/dust';
-import { NoeviaDots, type TaskItem } from '../../lib/dots/engine';
+import { NoeviaDots, type GlassBox, type TaskItem } from '../../lib/dots/engine';
+import { drawGlow } from '../../lib/dots/glow';
 import { PICTURES, type Picture, type SceneName } from '../../lib/dots/pictures';
 import type { Words } from '../../lib/dots/words';
 
-interface Made { dots: NoeviaDots; back: HTMLCanvasElement; lastPic: Picture | null; lastTasks: readonly TaskItem[] }
+interface Made { dots: NoeviaDots; back: HTMLCanvasElement; glow: HTMLCanvasElement; lastPic: Picture | null; lastTasks: readonly TaskItem[]; glowKey: string }
 let made: Made | null = null;
 function theDots(): Made | null {
   if (made) return made;
   const back = document.createElement('canvas');
   if (!back.getContext('2d')) return null;
   back.dataset.dots = 'back';
-  return (made = { dots: new NoeviaDots({ back, stats: counted }), back, lastPic: null, lastTasks: [] });
+  const glow = document.createElement('canvas');
+  glow.dataset.dots = 'glow';
+  glow.setAttribute('aria-hidden', 'true');
+  return (made = { dots: new NoeviaDots({ back, stats: counted }), back, glow, lastPic: null, lastTasks: [], glowKey: '' });
 }
 const EMPTY_TASKS: readonly TaskItem[] = [];
 /** The last picture the shared dots were asked to show, across page changes. */
@@ -35,57 +39,74 @@ function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
 const FLOW = Array.from({ length: 12 }, (_, n) => 0.08 + (0.8 * n) / 11);
 
 /** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
-export interface Place { top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
-export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
-/** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
-export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, calm = false, quietTasks = false, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; /** It hardly moves. */ calm?: boolean; quietTasks?: boolean; ref: Ref<MovingBackgroundRef> }) {
-  const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
+export interface Place { x?: number; width?: number; top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
+export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** Frosted glass boxes on the page for soft dots. */ through: (list: readonly GlassBox[]) => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
+/** It lies behind the nearest [data-sky-ground] or its parent element. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
+export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, calm = false, quietTasks = false, concept = false, glow = 0, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; /** It hardly moves. */ calm?: boolean; quietTasks?: boolean; concept?: boolean; glow?: number; ref: Ref<MovingBackgroundRef> }) {
+  const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null), accentRef = useRef('');
   const reduced = usePrefersReducedMotion();
   // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
   const [broken, setBroken] = useState<{ error: unknown } | null>(null);
   if (broken) throw broken.error;
   const ground = () => {
-    const el = here.current?.parentElement;
+    const el = here.current?.closest<HTMLElement>('[data-sky-ground]') ?? here.current?.parentElement;
     if (!el) return null;
-    // Not under the bar at the top, which would cover the dots there.
-    const r = el.getBoundingClientRect(), bar = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    // The whole app root ([data-sky-ground]) starts at its very top behind the header; a single page skips its paddingTop.
+    const r = el.getBoundingClientRect(), bar = el.hasAttribute('data-sky-ground') ? 0 : parseFloat(getComputedStyle(el).paddingTop) || 0;
     return { el, x: r.left, y: r.top + bar, width: r.width, height: r.height - bar };
+  };
+  const syncGlow = () => {
+    const it = made;
+    if (!it) return;
+    const theme = document.documentElement.getAttribute('data-theme');
+    const less = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
+    const peak = concept && theme !== 'light' && !less && glow > 0 ? (glow > 1 ? 0.2 : 0.115) : 0;
+    const geo = it.dots.geometry();
+    const key = [peak, accentRef.current, geo.W, Math.round(geo.cx), Math.round(geo.cy), Math.round(geo.R)].join();
+    if (key === it.glowKey) return;
+    it.glowKey = key;
+    it.glow.hidden = peak <= 0;
+    drawGlow(it.glow, { W: geo.W, cx: geo.cx, cy: geo.cy, R: geo.R, accent: accentRef.current, peak });
   };
   const place = (at: Place) => {
     last.current = at;
     const g = ground(), host = all.current, el = here.current;
+    const sx = at.x ?? 0, sw = at.width ?? g?.width ?? 0;
     const strip = fade.current, around = strip?.offsetParent?.getBoundingClientRect();
-    if (g && strip && around) { strip.style.top = `${at.edge + g.y - around.top}px`; strip.style.left = `${g.x - around.left}px`; strip.style.width = `${g.width}px`; }
+    if (g && strip && around) { strip.style.top = `${at.edge + g.y - around.top}px`; strip.style.left = `${g.x + sx - around.left}px`; strip.style.width = `${sw}px`; }
     if (!g || !host || !el || !made) return;
-    const room = at.height >= 40 && g.width >= 1, from = el.getBoundingClientRect(), now = room ? [g.width, g.height, from.left - g.x, from.top - g.y, at.top, at.height, at.floor].map(Math.round) : [];
+    const room = at.height >= 40 && g.width >= 1 && sw >= 1, from = el.getBoundingClientRect(), now = room ? [g.width, g.height, from.left - g.x, from.top - g.y, sx, at.top, sw, at.height, at.floor].map(Math.round) : [];
     if (now.join() === was.current) return;
     was.current = now.join(); host.hidden = !room;
-    if (!room) { made.dots.leaveOff(); return; }
-    const [w, h, x, y, top, height, floor] = now;
+    if (!room) { made.dots.leaveOff(); made.glow.hidden = true; return; }
+    const [w, h, x, y, stx, top, stw, height, floor] = now;
     host.style.left = `${-x}px`; host.style.top = `${-y}px`; host.style.width = `${w}px`; host.style.height = `${h}px`;
-    made.dots.place(w, h, { x: 0, y: top, w, h: height }, floor);
+    made.dots.place(w, h, { x: stx, y: top, w: stw, h: height }, floor);
+    syncGlow();
   };
-  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over(), finger: (at) => { const g = at && ground(); if (at && g) made?.dots.touch(at.x - g.x, at.y - g.y, at.tap); else made?.dots.lift(); } }));
+  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over(), through: (list) => made?.dots.through(list), finger: (at) => { const g = at && ground(); if (at && g) made?.dots.touch(at.x - g.x, at.y - g.y, at.tap); else made?.dots.lift(); } }));
   useEffect(() => {
     const it = theDots(), host = all.current;
     if (!host) return undefined;
     if (!it) { setBroken({ error: new Error('no canvas') }); return undefined; }
     it.dots.broken = (error) => { made = null; setBroken({ error }); };
     it.dots.words = words;
-    host.append(it.back);
+    host.append(it.glow, it.back);
     let had = '';
     const paint = () => {
       const c = pageColours(), key = JSON.stringify(c);
       if (!c || key === had) return;
       had = key;
+      accentRef.current = c.accent;
       it.dots.paint({ ink: c.ink, accent: c.accent, yellow: c.yellow, green: c.green, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), greenFlow: FLOW.map((k) => mix(c.green, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
+      syncGlow();
     };
     paint(); was.current = ''; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
-    return () => { watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.back.remove(); };
+    return () => { watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.glow.remove(); it.back.remove(); };
   }, [words]);
-  useEffect(() => { const it = made; if (!it) return; const d = it.dots, next = typeof picture === 'string' ? PICTURES[picture] : picture; it.lastPic = next; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.show(next); d.go(); }, [reduced, works, still, calm, picture]);
+  useEffect(() => { const it = made; if (!it) return; const d = it.dots, next = typeof picture === 'string' ? PICTURES[picture] : picture; it.lastPic = next; d.reduced = reduced; d.working = works; d.still = still; d.gentle = calm; d.concept = concept; d.glow = glow; d.show(next); d.go(); syncGlow(); }, [reduced, works, still, calm, concept, glow, picture]);
   useEffect(() => { made?.dots.asks(asks); }, [asks]);
   useEffect(() => {
     const it = made;
