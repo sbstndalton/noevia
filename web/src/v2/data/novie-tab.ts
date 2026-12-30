@@ -1450,7 +1450,7 @@ export class NovieTab {
       if (!this.state.live) return true;
       if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.now?.stream) await this.refresh(true); return true; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
-      this.goesOn(null, UNKNOWN.has(code));
+      this.stopFailed(null, UNKNOWN.has(code));
       return false;
     }
   }
@@ -1462,7 +1462,7 @@ export class NovieTab {
     return this.halted?.question === questionOf(card) || (card.task ? this.tasks.stopping(card.task) : !!this.state.live?.stopping);
   }
   /** His Stop came to nothing: that at a task, or that of the talk. */
-  private goesOn(task: string | null, unknown: boolean): void {
+  private stopFailed(task: string | null, unknown: boolean): void {
     if (!this.halted || this.halted.task !== task) return;
     this.halted = unknown ? { ...this.halted, asked: true } : null;
     this.set({});
@@ -1475,7 +1475,7 @@ export class NovieTab {
   /** Stop at a task, as its store says it. */
   private stopsTask(task: string, how: 'pressed' | 'refused' | 'unknown'): void {
     const { card } = this.state;
-    if (how !== 'pressed') { this.goesOn(task, how === 'unknown'); return; }
+    if (how !== 'pressed') { this.stopFailed(task, how === 'unknown'); return; }
     if (card?.task !== task) return;
     this.halted = { question: questionOf(card), task, asked: false };
     this.set({});
