@@ -3,6 +3,7 @@
 // THIRD_PARTY_NOTICES.md); the code is ours. The two parts draw no bar, no head and no menu; OurTasks.tsx puts them into today's page.
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronRight, CircleCheck, Square } from 'lucide-react';
+import { Chip } from '../next/tasks/Chip';
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
@@ -282,7 +283,7 @@ export function TaskBox({ store, state, name, placeholder, asks = null, floor, b
         <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className={next ? 'nx-box-input' : 'nk-field'} onChange={(e) => store.type(name, e.target.value)}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
         {next
-          ? <button type="submit" className="nx-chip nx-chip-main" data-task-send="" disabled={!draft.trim() || busy || long || state.lost}>{t('common.send')}</button>
+          ? <Chip kind="main" type="submit" data-task-send="" disabled={!draft.trim() || busy || long || state.lost}>{t('common.send')}</Chip>
           : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!draft.trim() || busy || long || state.lost} />}
       </form>
     </div>
