@@ -13,6 +13,7 @@ import { ShellContext } from './shell-context';
 import { useGlass } from './glass';
 import { Later, lazyNamed } from './lazy';
 
+const WaitingLine = lazyNamed(() => import('../components/WaitingLine'), 'WaitingLine');
 const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
 
 const TYPING = 'input,textarea,select,[contenteditable="true"]';
@@ -80,6 +81,8 @@ export function SettingsDialog({ onClose, onEscape, onBack, group, children }: {
             </Button>
           )}
         </div>
+        {/* The dialog lies over the page's own line, and a question of Novie's waits five minutes at most. */}
+        <Later fallback={null}><WaitingLine only="hers" /></Later>
         {/* The viewport is the containing block of what is inside it, so nothing hidden far down stretches the dialog itself. */}
         <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:relative">{children}</ScrollArea>
         {/* The dialog covers the tray under the page, so a download started here is followed here. */}

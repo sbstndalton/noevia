@@ -15,10 +15,10 @@ test.after(async () => { await server.close(); });
 
 test('main.tsx fetches only the sign-in up front: the signed-in app, the setup steps and the /device page are lazy', () => {
   const main = read('main.tsx');
-  for (const [name, file] of [['SignedInApp', './shell/SignedIn'], ['SetupWizard', './shell/SetupWizard'], ['PasskeyOffer', './shell/SetupWizard'], ['DeviceApprovalPage', './shell/DeviceApprovalPage']]) {
+  for (const [name, file] of [['SignedInApp', './shell/SignedIn'], ['SetupWizard', './shell/SetupWizard'], ['PasskeyOffer', './shell/SetupWizard'], ['DeviceApprovalPage', './shell/DeviceApprovalPage'], ['ContinuePage', './shell/ContinuePage']]) {
     assert.match(main, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('${file.replace(/[./]/g, '\\$&')}'\\), '${name}'\\)`), name);
   }
-  assert.doesNotMatch(main, /^import \{[^}]*\} from '\.\/shell\/(AppShell|SetupWizard|DeviceApprovalPage)'/m, 'no static import of them');
+  assert.doesNotMatch(main, /^import \{[^}]*\} from '\.\/shell\/(AppShell|SetupWizard|DeviceApprovalPage|ContinuePage)'/m, 'no static import of them');
 });
 
 test('the shell keeps Chat in the first chunk and fetches every other surface and the Settings dialog when first opened', () => {

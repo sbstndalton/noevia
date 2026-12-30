@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react';
-import { Bot, FolderKanban, LayoutGrid, Monitor, Search, Users, Waves, Workflow } from 'lucide-react';
+import { Bot, FolderKanban, LayoutGrid, Monitor, Search, SquareCode, Users, Waves, Workflow } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
 import { useEngineStats } from '../data/engine-status';
@@ -13,6 +13,7 @@ import { AGENTS_MAKE_LABEL, MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailMode } from './rail-mode';
 import { go, type Surface } from './routes';
+import { useNextAddress } from './use-next-address';
 import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/shell';
@@ -44,14 +45,19 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
 }) {
   const t = useT();
   const agentLabel = useAgentLabel();
+  const next = useNextAddress();
   const title = mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(mode === 'agents' ? agentLabel : MODE_LABEL.classic);
   const to = (s: Surface) => { go(s); onClose(); };
   const make = <RailRow icon={LayoutGrid} label={t(AGENTS_MAKE_LABEL)} collapsed={false} active={surface === 'make'} onClick={() => to('make')} />;
-  const extra: ReactNode = mode === 'agents' ? (
+  const closing = (row?: RailPlace): RailPlace | undefined => row && { ...row, go: () => { row.go(); onClose(); } };
+  const place = closing(places.place), computer = closing(places.computer);
+  // Novie's menu puts her computer and her place itself (Rail.tsx, HerList), in the same order as on a computer.
+  const hers = places.novie && mode === 'agents';
+  const extra: ReactNode = hers ? null : mode === 'agents' ? (
     <>
-      {places.place && <RailRow icon={Waves} label={places.place.name} collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
-      {places.computer && <RailRow icon={Monitor} label={places.computer.name} collapsed={false} active={places.computer.open} onClick={() => { places.computer?.go(); onClose(); }} />}
-      {!places.novie && make}
+      {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
+      {make}
     </>
   ) : mode === 'chat' ? (
     <>
@@ -82,9 +88,11 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
           <div className="phone-menu-top">
             {mode === 'chat' && <RailSearch onOpen={onClose} />}
             <RailPrimary mode={mode} collapsed={false} onNavigate={onClose} />
+            {/* The bar below holds places of this page. The new Chat and Code is another address, so its link is in here. */}
+            {next && mode === 'code' && <a href={next} className="nav-i" data-next-link=""><SquareCode className="i" strokeWidth={1.6} aria-hidden /><span>{t('shell.nav.next')}</span></a>}
           </div>
           <div className="phone-menu-scroll">
-            <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />
+            <RailList {...(hers ? { place, computer } : {})} mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />
           </div>
           {mode === 'agents' && <AgentStopSection collapsed={false} />}
         </>

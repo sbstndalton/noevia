@@ -352,6 +352,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.legendInUse": "Utilisée",
   "settings.env.count": "{count} machines",
   "settings.agent.hint": "L'agent toujours en ligne : si sa boucle tourne, son dernier réveil, la file du modèle, ce qu'il garde et ce qu'il a fait récemment. Des nombres seulement, jamais de contenu.",
+  "settings.agent.earlierHint": "Tâches des agents de Noevia, d’avant Novie. Ce ne sont pas les siennes.",
+  "settings.agent.earlierOpen": "Ouvrir",
   "settings.agent.adminOnly": "L'état de l'agent est réservé aux administrateurs.",
   "settings.agent.unsupported": "Ce serveur signale l'état sous une forme que cette version ne sait pas lire.",
   "settings.agent.loadFailed": "L'état de l'agent n'a pas pu être lu. Nouvel essai en cours.",
@@ -958,4 +960,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Enregistrer la modification",
   "settings.routingAllowed.errOff": "Les modes de routage sont désactivés sur ce serveur.",
   "settings.routingAllowed.errInvalid": "Choisissez parmi les modes local, hybride et cloud.",
+  "settings.tryNew.title": "Essayer les nouveautés",
+  "settings.tryNew.note": "Seulement sur cet appareil. Une fois désactivé, tout redevient comme avant.",
+  "settings.tryNew.tasks": "Nos tâches avec Novie",
+  "settings.tryNew.nav": "Nouvelle navigation",
 };

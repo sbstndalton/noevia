@@ -45,6 +45,7 @@ import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
+import { useNovieAsks } from '../data/novie-asks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
@@ -256,6 +257,7 @@ function Shell() {
   // Code's list is read while its menu is there: on a computer with the entry, on a phone with the menu or the page.
   useCodeTasksFeed(railMode === 'code');
   useWaitingFeed(navSurface === 'waiting');
+  useNovieAsks(novie.on, userId);
   // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
@@ -315,12 +317,14 @@ function Shell() {
     if (!activeApp) lastNoevia.current = window.location.hash.startsWith('#/') ? window.location.hash : '#/chat';
     window.location.hash = workspaceHash(id);
   }, [activeApp]);
+  // An old link to her page while there is none: its own place says so, with the way back to the talk.
+  const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp]) return;
+    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, t]);
+  }, [activeApp, healthSettled, health, noPage, t]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -534,13 +538,13 @@ function Shell() {
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
             )}
-            {/* Above every page but the list itself. */}
-            {navSurface !== 'waiting' && <Later fallback={null}><WaitingLine codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
+            {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
+            <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
               : activeApp
-              ? (healthSettled && health[activeApp] ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

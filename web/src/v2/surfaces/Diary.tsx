@@ -320,7 +320,7 @@ export function DiarySurface() {
             <div role="radiogroup" aria-label={t('diary.month')} className="flex flex-wrap gap-1.5">
               {months.map((m) => (
                 <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => changeMonth(m.id)}
-                  className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
+                  className={cn('inline-flex h-line-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
                   {m.label}
                 </button>
               ))}

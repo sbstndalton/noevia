@@ -174,9 +174,9 @@ test('every desktop-only rule is scoped to the desktop frame, so a phone cannot 
   const tokens = read('tokens.css');
   assert.match(tokens, /\[data-shell="desktop"\] \{ --composer-max: var\(--prose-max\) \}/, 'the writing box is as wide as the reading column');
   assert.match(tokens, /--prose-max: 720px/);
-  assert.match(tokens, /--rail-w: 260px/);
+  assert.match(tokens, /--rail-w: max\(260px, /);
   assert.match(read('prototype.css'), /\[data-shell="desktop"\] \.dock \{ padding-bottom: var\(--sp-6\) \}/, '24px above the bottom edge');
-  assert.match(tokens, /--slim-w: 66px/);
+  assert.match(tokens, /--slim-w: max\(66px, /);
   assert.match(read('shell/slim-menu.css'), /@media print \{ \[data-shell="desktop"\] \[data-menu-open\] > main \{ margin-inline-start: 0 \} \.slim-menu \{ display: none \} \}/, 'paper has no menu, and no room for one');
-  assert.match(tokens, /:root\[data-density="compact"\] \[data-shell="desktop"\] \.side \{ --row-h: 28px/, 'compact rows stay compact');
+  assert.match(tokens, /:root\[data-density="compact"\] \[data-shell="desktop"\] \.side \{ --row-h: max\(28px, /, 'compact rows stay compact');
 });

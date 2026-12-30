@@ -1,6 +1,6 @@
 // What waits for his answer, from the routes that exist: code tasks (the one list in active-tasks.tsx) and the agents' runs that need him
 // (GET /api/agents/runs?state=needs-input, which carries no card). The line, the page and the counts all read this, so they never disagree.
-// Chats, browser tasks and Novie are not here yet: the server has no list of theirs.
+// Chats and browser tasks are not here yet: the server has no list of theirs. That Novie asks something is known from her door (novie-mood.ts) and stands on the line, never on this list.
 import { useContext, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { SessionContext } from './session';
 import { useActiveTasks } from './active-tasks';

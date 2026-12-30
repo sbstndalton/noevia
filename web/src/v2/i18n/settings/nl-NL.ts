@@ -352,6 +352,8 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.legendInUse": "In gebruik",
   "settings.env.count": "{count} machines",
   "settings.agent.hint": "De altijd actieve agent: of zijn lus draait, wanneer hij voor het laatst wakker werd, de modelwachtrij, wat hij bewaart en wat hij onlangs deed. Alleen aantallen, nooit inhoud.",
+  "settings.agent.earlierHint": "Taken van Noevia’s eigen agenten, van vóór Novie. Ze zijn niet van haar.",
+  "settings.agent.earlierOpen": "Openen",
   "settings.agent.adminOnly": "De status van de agent is voor beheerders.",
   "settings.agent.unsupported": "Deze server meldt de status in een vorm die deze versie niet kan lezen.",
   "settings.agent.loadFailed": "De status van de agent kon niet worden gelezen. Er wordt opnieuw geprobeerd.",
@@ -958,4 +960,8 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Wijziging opslaan",
   "settings.routingAllowed.errOff": "Routeringsmodi zijn uitgeschakeld op deze server.",
   "settings.routingAllowed.errInvalid": "Kies uit lokaal, hybride en cloud.",
+  "settings.tryNew.title": "Probeer wat nieuw is",
+  "settings.tryNew.note": "Alleen op dit apparaat. Uitgeschakeld is alles zoals eerst.",
+  "settings.tryNew.tasks": "Onze taken met Novie",
+  "settings.tryNew.nav": "Nieuwe navigatie",
 };

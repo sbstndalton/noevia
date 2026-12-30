@@ -352,6 +352,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.legendInUse": "Används",
   "settings.env.count": "{count} maskiner",
   "settings.agent.hint": "Agenten som alltid är på: om dess slinga körs, när den vaknade senast, modellkön, vad den har och vad den gjorde nyligen. Bara antal, aldrig innehåll.",
+  "settings.agent.earlierHint": "Uppgifter från Noevias egna agenter, från tiden före Novie. De är inte hennes.",
+  "settings.agent.earlierOpen": "Öppna",
   "settings.agent.adminOnly": "Agentens status är för administratörer.",
   "settings.agent.unsupported": "Den här servern rapporterar status i en form som den här versionen inte kan läsa.",
   "settings.agent.loadFailed": "Agentens status kunde inte läsas. Försöker igen.",
@@ -958,4 +960,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.routingAllowed.confirmAction": "Spara ändring",
   "settings.routingAllowed.errOff": "Routningslägen är avstängda på den här servern.",
   "settings.routingAllowed.errInvalid": "Välj bland lokalt, hybrid och moln.",
+  "settings.tryNew.title": "Prova det nya",
+  "settings.tryNew.note": "Bara på den här enheten. Avstängt är allt som förut.",
+  "settings.tryNew.tasks": "Våra uppgifter med Novie",
+  "settings.tryNew.nav": "Ny navigering",
 };
