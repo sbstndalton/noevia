@@ -26,6 +26,6 @@
 [data-front="next"] [data-diary-talk] .dt-hello { padding-block: 0 }
 /* A past day's way back to writing is the box it stands for. */
 [data-front="next"] .nx-box.dt-go-on { justify-content: center; min-height: 58px; color: var(--text) }
-[data-front="next"] .nd-yesterday { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: start; cursor: pointer }
+[data-front="next"] .nd-yesterday { display: flex; flex-direction: column; gap: 2px; width: calc(100% + 8px); margin: calc(-1 * var(--sp-7)) -4px 0; text-align: start; cursor: pointer }
 .nd-yesterday > b { font-weight: 600 }
 .nd-yesterday > small { display: -webkit-box; overflow: hidden; font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
