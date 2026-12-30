@@ -10,15 +10,16 @@ const { rootVars, resolve } = require('./css-color-eval.cjs');
 
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
-let server, engine, parts, steps, room, dust, theme;
+let server, engine, parts, words, steps, room, dust, theme;
 const PAINT = { ink: 'ink', dust: 'dust', yellow: 'yellow' };
-const made = { drawn: [], raf: null, turned: null, hidden: false };
-const canvas = () => { const c = { style: {}, paint: '' }; const p = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() { c.paint = p.fillStyle; }, drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); }, globalAlpha: 1, fillStyle: '' }; c.getContext = () => p; return c; };
+const made = { drawn: [], stroke: [], raf: null, turned: null, hidden: false };
+const canvas = () => { const c = { style: {}, paint: '' }; const p = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); }, fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); }, drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); }, globalAlpha: 1, fillStyle: '' }; c.getContext = () => p; return c; };
 const had = {};
 test.before(async () => {
   server = await startServer();
   engine = await server.ssrLoadModule('/src/v2/lib/dots/engine.ts');
   parts = await server.ssrLoadModule('/src/v2/lib/dots/pictures.ts');
+  words = await server.ssrLoadModule('/src/v2/lib/dots/words.ts');
   steps = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
   room = await server.ssrLoadModule('/src/v2/lib/dots/room.ts');
   dust = await server.ssrLoadModule('/src/v2/lib/dots/dust.ts');
@@ -32,9 +33,13 @@ test.before(async () => {
 test.after(async () => { await server.close(); for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(global, k, d); else delete global[k]; });
 
 const STAGE = { x: 0, y: 54, w: 390, h: 194 };
+/** A line that stays, above; and a talk over the lower half of the picture, which can be scrolled. */
+const LINES = { at: 0, still: [[90, 20, 300, 38]], talk: Array.from({ length: 30 }, (_, i) => [16, 170 + i * 24, 16 + 120 + (i * 71) % 230, 188 + i * 24]) };
+const word = (x, y, near = 0) => [...LINES.still, ...LINES.talk.map(([l, t, r, b]) => [l, t - LINES.at, r, b - LINES.at])].some(([l, t, r, b]) => x >= l - near && x <= r + near && y >= t - near && y <= b + near) && (y >= 54 - near && y <= 500 + near || y < 40);
 function start(more = {}, paint = PAINT) {
   made.raf = null; made.drawn = [];
   const e = new engine.NoeviaDots({ back: canvas(), ...more }); let now = 1000, h = 720, stage = STAGE;
+  e.words = new words.Words(() => LINES.at); e.words.set(LINES.still, LINES.talk, { top: 54, bottom: 500 });
   e.paint(paint); e.asks(null);
   const it = {
     e, size: (W, H, s) => { h = H; stage = s ?? { x: 0, y: 54, w: W, h: H * 0.27 }; e.place(W, H, stage, H * 0.7); },
@@ -51,17 +56,17 @@ test('there are 2,400 dots, and in every drawing of every change of the picture 
   let frames = 0, asked = 0;
   for (const reduced of [false, true]) for (const fps of [120, 60, 24]) {
     const { e, run, size } = start({ reduced }); e.working = true;
-    const see = (what) => (drawn, stage, h) => {
+    const see = (what) => (drawn, _stage, h) => {
       frames++;
       const own = drawn.length - COUNT; assert.ok(own === 0 || own === 1, `${what}: ${drawn.length}`); asked += own; assert.equal(own, e.stats.extra);
-      drawn.forEach((d, i) => {
-        if (!(d.x >= 0 && d.y >= 0 && d.x <= 1280 && d.y <= h && d.a <= 1 && (i === COUNT || d.a >= 0.12 - 1e-6))) assert.fail(`${what}: ${JSON.stringify(d)}`);
-        // Above and below the picture's box are words: there it is dust and nothing else.
-        if ((d.y < stage.y || d.y > stage.y + stage.h) && (d.paint !== 'dust' || d.a > 0.12 + 1e-6 || d.s > 1.75)) assert.fail(`${what}: too bright behind words: ${JSON.stringify(d)}`);
-      });
+      for (const d of drawn) {
+        if (!(d.x >= 0 && d.y >= 0 && d.x <= 1280 && d.y <= h && d.a <= 1 && (d.paint === 'yellow' || d.a >= 0.12 - 1e-6))) assert.fail(`${what}: ${JSON.stringify(d)}`);
+        // Right behind a word it is dust and nothing else, whatever brought it there.
+        if (word(d.x, d.y) && (d.paint !== 'dust' || d.a > 0.12 + 1e-6 || d.s > 1.76)) assert.fail(`${what}: too bright behind words: ${JSON.stringify(d)}`);
+      }
     };
-    all.forEach((p, i) => { e.show(p); e.asks(i % 3 ? null : `q${i}`); run(i % 3 ? 160 : 900, fps, see(String(i))); if (i === 3) size(1280, 800); if (i === 6) size(390, 720); });
-    e.asks(null); run(1500, fps, see('answered')); assert.equal(e.stats.extra, 0);
+    all.forEach((p, i) => { e.show(p); e.asks(i % 3 ? null : `q${i}`); LINES.at = (i * 37) % 160; e.over(); run(i % 3 ? 160 : 900, fps, see(String(i))); if (i === 3) size(1280, 800); if (i === 6) size(390, 720); });
+    LINES.at = 0; e.over(); e.asks(null); run(1500, fps, see('answered')); assert.equal(e.stats.extra, 0);
     const c = e.check(); assert.ok(c.pass, JSON.stringify(c)); assert.ok([...e.x, ...e.y].every(Number.isFinite), 'every dot has a place');
   }
   assert.ok(frames > 500 && asked > 100, `${frames} ${asked}`);
@@ -76,7 +81,7 @@ test('a picture is a list of 1,600 dots; the engine takes any such list, and sho
   for (const [what, bad] of [['nothing', undefined], ['null', null], ['no list', { line }], ['one too few', { dots: dots.slice(1), line }], ['one too many', { dots: [...dots, dots[0]], line }], ['no number', { dots: but({ u: NaN, v: 0, s: 2, a: 1 }), line }], ['no end', { dots: but({ u: 0, v: Infinity, s: 2, a: 1 }), line }], ['a word', { dots: but({ u: 0, v: '1', s: 2, a: 1 }), line }], ['a size is missing', { dots: but({ u: 0, v: 0, a: 1 }), line }], ['a hole', { dots: but(undefined), line }], ['no horizon', { dots }]]) {
     const { e: x } = start(); x.show(PICTURES.read); x.show(bad); assert.equal(x.picture, PICTURES.rest, what);
   }
-  const far = start(); far.e.show({ dots: dots.map((d) => ({ ...d, u: d.u * 50, v: d.v * 50, s: 90 })), line }); run(1); far.run(4000, 60, (drawn, stage) => { for (const d of drawn.slice(0, PICTURE)) assert.ok(d.y >= stage.y - 0.01 && d.y <= stage.y + stage.h + 0.01 || d.paint === 'dust', JSON.stringify(d)); }); assert.ok(far.e.check().pass);
+  const far = start(); far.e.show({ dots: dots.map((d) => ({ ...d, u: d.u * 50, v: d.v * 50, s: 90 })), line }); far.run(4000, 60, (drawn) => { for (const d of drawn) assert.ok(d.y >= 0 && d.y <= 720 && d.x <= 390 && d.s <= 6, JSON.stringify(d)); }); assert.ok(far.e.check().pass);
 });
 
 test('a still picture stops the loop, whichever it is; only while she works does one move; and nothing is drawn on a hidden page or without room', () => {
@@ -107,7 +112,7 @@ test('her question brings one yellow dot of its own, and it goes out within a se
   for (const reduced of [false, true]) {
     const { e, run } = start({ reduced }); let last; const see = (d) => { last = d; }, yellow = () => last.filter((d) => d.paint === 'yellow');
     run(3000, 60, see); assert.equal(last.length, 2400); assert.equal(yellow().length, 0); assert.equal(made.raf, null);
-    e.asks('q'); run(6000, 60, see); assert.equal(last.length, 2401); assert.equal(yellow().length, 1, 'and its neighbours take no colour'); assert.ok(Math.abs(yellow()[0].s - 3) < 0.1, `a small one: ${yellow()[0].s}`); assert.equal(e.check().extra, 1);
+    e.asks('q'); run(6000, 60, see); assert.equal(last.length, 2401); assert.equal(yellow().length, 1, 'and its neighbours take no colour'); assert.ok(!word(yellow()[0].x, yellow()[0].y)); assert.ok(Math.abs(yellow()[0].s - 3) < 0.1, `a small one: ${yellow()[0].s}`); assert.equal(e.check().extra, 1);
     e.asks('q'); assert.equal(e.stats.extra, 1); e.asks(null); run(1100, 60, see); assert.equal(last.length, 2400, 'gone'); run(3000, 60, see); assert.equal(yellow().length, 0); assert.equal(made.raf, null, 'and all is still again');
     e.asks('r'); run(200, 60, see); e.asks(null); run(100, 60, see); e.asks('s'); run(3000, 60, see); assert.equal(last.length, 2401, 'the next came while the last one was going'); e.asks(null); run(4000, 60, see); assert.equal(last.length, 2400);
   }
@@ -149,8 +154,8 @@ test('somebody\'s own colours: the dust takes a grey that leaves the words reada
   let checked = 0;
   for (const bg of ['#000000', '#1a1030', '#777777', '#fdf6e3', '#ffffff']) for (const text of ['#ffffff', '#c8c8c8', '#303030', '#000000']) for (const accent of ['#df7b90', '#2050c8', '#808080']) { const g = own({ bg, text, accent }), c = dust.dustColour(g); checked++; if (c) assert.deepEqual(dust.tooLow(g, c), [], JSON.stringify(g)); }
   assert.equal(checked, 60);
-  const { run } = start({}, { ...PAINT, dust: null }); let n = 0;
-  run(500, 60, (drawn, s) => { n++; assert.equal(drawn.length, 2400); assert.ok(drawn.every((d) => d.y >= s.y - 1 && d.y <= s.y + s.h + 1), 'every dot is in the picture\'s box'); }); assert.ok(n);
+  const { e, run } = start({}, { ...PAINT, dust: null }); let n = 0;
+  run(500, 60, (drawn) => { n++; assert.ok(drawn.length < 2400); assert.ok(drawn.every((d) => !word(d.x, d.y)), 'no dot is behind a letter'); }); assert.ok(n); assert.ok(!e.check().pass && e.stats.max < 2400, 'and the count says what is true');
 });
 
 const NOW = { doing: null, away: null, sure: true };
@@ -187,14 +192,23 @@ test('while she waits for him, or her line is gone, the picture stays what it wa
   assert.deepEqual(steps.pictureOf(state({ live: { ...at('reading'), lost: true } }), NOW), { picture: 'read', works: false });
 });
 
-test('the picture gives its room away before the words need it: first a strip, then nothing', () => {
-  const { fullHeight, pictureHeight } = room;
-  assert.equal(fullHeight(393, 852), 230); assert.equal(fullHeight(320, 568), 112); assert.equal(fullHeight(1440, 900), 306); assert.equal(fullHeight(2560, 1300), 330);
-  const h = (o) => pictureHeight({ free: 680, ask: 0, letter: 16, full: 230, low: false, ...o });
-  assert.equal(h({}), 230); assert.equal(h({ ask: 300 }), 230); assert.equal(h({ ask: 460 }), 112); assert.equal(h({ ask: 560 }), 0, 'her question needs it');
-  assert.equal(h({ letter: 32, free: 450 }), 0, 'large letters'); assert.equal(h({ letter: 32 }), 230);
-  assert.equal(h({ free: 344, low: true }), 112, 'the keyboard is open'); assert.equal(h({ free: 344, low: true, ask: 230 }), 0); assert.equal(h({ free: 250 }), 0, 'a phone on its side');
-  for (let free = 0; free < 900; free += 7) for (let ask = 0; ask < 700; ask += 50) { const got = h({ free, ask }); assert.ok(!got || (free - got >= 192 && (!ask || free - got >= ask + 48))); }
+test('the picture lies behind the talk; the talk leaves its own top free for it only where that takes nothing from him', () => {
+  const { pictureHeight, freeTop } = room, top = (o) => freeTop({ width: 393, height: 852, free: 680, letter: 16, asks: false, low: false, ...o });
+  assert.equal(pictureHeight(393, 852, 680), 332); assert.equal(pictureHeight(1440, 900, 700), 432); assert.equal(pictureHeight(320, 568, 400), 170); assert.equal(pictureHeight(393, 852, 210), 210, 'never below the message box'); assert.equal(pictureHeight(393, 300, -5), 0);
+  assert.equal(top({}), 243); assert.equal(top({ width: 1440, height: 900 }), 315);
+  for (const [what, o] of [['her question stands', { asks: true }], ['the keyboard is open', { low: true }], ['a low screen', { height: 568, free: 400 }], ['large letters', { letter: 32 }], ['a tall message box', { free: 420 }]]) assert.equal(top(o), 0, what);
+});
+test('where words lie over it there are fewer bright dots, by number; above them all of them; it follows without a jump, and only while something changes', () => {
+  LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 175 && d.y < 245 && !word(d.x, d.y, 3)).length;
+  run(4000, 60, see); const alone = bright(); assert.ok(alone > 100, String(alone)); assert.equal(made.raf, null);
+  LINES.at = 60; e.over(); const n = run(4000, 60, see), under = bright(); assert.ok(n > 1 && n < 60, `${n} drawings for one step of the talk`); assert.equal(made.raf, null); assert.ok(under < alone * 0.75, `${under} of ${alone}`); assert.equal(last.length, 2400);
+  let was = e.cover; LINES.at = 0; e.over(); run(1000, 60, () => { assert.ok(Math.abs(e.cover - was) < 40, 'step by step'); was = e.cover; }); LINES.at = 0;
+});
+test('the words themselves: measured once, read again for every drawing, and unchanged ones say so', () => {
+  let at = 0; const w = new words.Words(() => at); assert.ok(w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 })); assert.ok(!w.set([], [[20, 100, 200, 118]], { top: 50, bottom: 400 }));
+  assert.ok(w.behind(30, 110)); assert.ok(!w.behind(210, 110)); assert.ok(!w.behind(30, 130)); at = 40; assert.ok(w.behind(30, 110), 'the place is read once for each drawing'); w.look(); assert.ok(!w.behind(30, 110)); assert.ok(w.behind(30, 70)); at = 80; w.look(); assert.ok(!w.behind(30, 30), 'scrolled out of view');
+  assert.equal(w.begin(50), null); at = 0; w.look(); assert.equal(w.begin(50), 100); assert.equal(w.begin(105), 105); assert.equal(w.begin(140), null);
+  assert.equal(w.beside(100, 110), 12); assert.equal(w.beside(100, 300), 100);
 });
 
 test('a picture that can\'t be drawn ends the dots, once, and nothing else', () => {
@@ -207,8 +221,8 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   const chat = read('surfaces/NovieChat.tsx');
   assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <OnlyForTheEye><Suspense fallback=\{null\}><NovieDots /);
   const files = (dir) => fs.readdirSync(path.join(V2, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
-  const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust)|moving-background'|\/NovieDots')/.test(read(f))).sort();
+  const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
   assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
-  assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust)|ui\/moving-background/);
+  assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
   assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, false\) === true/);
 });

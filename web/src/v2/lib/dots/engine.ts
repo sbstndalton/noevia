@@ -1,9 +1,10 @@
 // One fixed set of dots draws the moving background. COUNT dots are made once, in the constructor, and no picture adds or removes one: another picture only gives the same
 // dots new places. What waits for his answer brings one yellow dot of its own, which goes out when it is answered. Canvas 2D in flat colours of the page. A picture moves only while
-// she works. While something waits, its dot wanders like a star and the dust drifts with it, slowly. Otherwise all is still and nothing is drawn; a hidden page draws nothing either.
+// she works. It lies behind the talk: where words stand over it there are fewer bright dots, and right behind a letter each is as faint as a dot may be. While something waits, its dot wanders like a star and the dust drifts with it, slowly. Otherwise all is still and nothing is drawn; a hidden page draws nothing either.
 //   PICTURE  what she is doing    HORIZON  the one calm line under every picture    FIELD  quiet dust over the whole page
 import { clamp, COUNT, FIELD, hill, HORIZON, PICTURE, PICTURES, rng, sound, type Dot, type Picture } from './pictures';
 import { fresh, type Counted } from './count';
+import { Words } from './words';
 
 export { COUNT };
 const TAU = Math.PI * 2;
@@ -22,13 +23,15 @@ export const MOTION = {
   calmFps: 30, // while only the picture moves
   skyFps: 15, // while only the sky does
   skyPace: 0.45, // and how fast it turns then
-  dim: 0.12, // no dot of the picture is ever fainter than this, and dust behind words never brighter
+  dim: 0.12, // no dot of the picture is ever fainter than this, and none right behind a word is brighter
+  fewer: 0.58, // so many of the picture's dots step back where the talk lies over it
+  under: 0.36, // and the others lose so much of their brightness
 };
 
-/** Flat colours of the page. `dust` is for dots behind words; null: no colour leaves the words readable, and the dust stays inside the picture's box. */
+/** Flat colours of the page. `dust` is for dots right behind words; null: no colour leaves the words readable, and there is none behind them (and the count says so). */
 export interface Colours { ink: string; dust: string | null; yellow: string }
 export interface Rect { x: number; y: number; w: number; h: number }
-const INK = 0, DUST = 1, YELLOW = 2;
+const INK = 0, YELLOW = 1;
 
 export class NoeviaDots {
   readonly x = new Float32Array(COUNT + 1); readonly y = new Float32Array(COUNT + 1);
@@ -48,10 +51,14 @@ export class NoeviaDots {
   private clock = 0; private sky = 0; private last = 0; private fade = 1; private raf = 0;
   /** For so many seconds dots are on their way to a new place: those are drawn as often as the screen can. */
   private hurry = 0;
-  private inside = false; private started = false; private known = false; private away = false;
+  private dust: string | null = null; private started = false; private known = false; private away = false;
   private o: Dot = { u: 0, v: 0, s: 1.75, a: 1 };
   private readonly pen: CanvasRenderingContext2D;
   private readonly back: HTMLCanvasElement;
+  /** Where words stand. */
+  words = new Words();
+  /** Where the talk begins over the picture, as drawn: it follows slowly, so nothing jumps. */
+  private cover: number | null = null;
   /** She is at something: only then does a picture move. */
   working = false;
   reduced: boolean;
@@ -69,31 +76,31 @@ export class NoeviaDots {
 
   /** The page's own colours; nothing is mixed here. */
   paint(colours: Colours): void {
-    this.stamps = [colours.ink, colours.dust ?? colours.ink, colours.yellow].map((col) => {
+    this.stamps = [colours.ink, colours.yellow].map((col) => {
       const c = document.createElement('canvas'); c.width = c.height = 32;
       const p = c.getContext('2d')!; p.fillStyle = col; p.beginPath(); p.arc(16, 16, 15, 0, TAU); p.fill();
       return c;
     });
-    const inside = colours.dust === null, moves = inside !== this.inside;
-    this.inside = inside;
-    if (moves && this.started) { this.aim(); this.leave(0); }
+    this.dust = colours.dust;
     this.wake();
   }
 
-  /** The page's size, the box the picture may use (text never goes in it), and where the message box begins (no dot goes behind it). */
+  /** The page's size, the part of it the picture lies in, and where the message box begins (no dot goes behind it). */
   place(w: number, h: number, stage: Rect, floor = h): void {
     const first = !this.started || this.away;
     this.W = w; this.H = h; this.stage = stage; this.floor = floor;
-    this.R = Math.min(stage.h * 0.4, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + stage.h * 0.45;
+    this.R = Math.min(stage.h * 0.4, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + stage.h * 0.42;
     const d = this.dpr = Math.min(2, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
     this.started = true; this.away = false;
     this.aim();
-    if (first) this.jump(); else this.leave(0);
+    if (first) { this.cover = null; this.jump(); } else this.leave(0);
     this.wake();
-    if (emptied && !document.hidden) this.safely(() => this.draw()); // another size empties a canvas: not one picture without the dots
+    if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
-  /** There is no room for the picture, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
+  /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
+  over(): void { this.hurry = Math.max(this.hurry, 0.15); this.wake(); }
+  /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.known = false; this.last = 0; this.waves = []; if (this.waits?.gone != null) this.waits = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w; return s.y + s.h - 6 - l[0] * hill((k - l[1]) / l[2]); }
@@ -105,26 +112,24 @@ export class NoeviaDots {
     const { x: sx, y: sy, w: sw, h: sh } = this.stage, t = this.sky;
     for (let i = 0; i < PICTURE; i++) {
       const o = this.spot(this.picture, this.slot[i]);
-      this.tx[i] = this.cx + o.u * this.R; this.ty[i] = clamp(this.cy + o.v * this.R, sy, sy + sh); this.ta[i] = Math.max(MOTION.dim, o.a); this.ts[i] = clamp(o.s, 0.5, 4);
+      this.tx[i] = this.cx + o.u * this.R; this.ty[i] = this.cy + o.v * this.R; this.ta[i] = Math.max(MOTION.dim, o.a); this.ts[i] = clamp(o.s, 0.5, 4);
     }
     for (let k = 0; k < HORIZON; k++) { const i = PICTURE + k, x = sx + ((k + 0.5) / HORIZON) * sw; this.tx[i] = x; this.ty[i] = this.horizon(x); this.ta[i] = 0.2 + 0.5 * hill(((k + 0.5) / HORIZON) * 2 - 1); this.ts[i] = 1.4; }
     for (let k = 0; k < FIELD; k++) this.rest(PICTURE + HORIZON + k, k);
     // A star among the stars: it has a region of the sky and wanders there.
     this.tx[STAR] = sx + sw * (0.07 + 0.86 * 0.17) + 30 * Math.sin(t * 0.13) + 9 * Math.sin(t * 0.31); this.ty[STAR] = sy + sh * (0.07 + 0.62 * 0.13) + 15 * Math.cos(t * 0.11); this.ta[STAR] = 0.95; this.ts[STAR] = 3;
+    // Words over it: it goes to the nearest place beside them, so that it can be seen.
+    this.tx[STAR] = this.words.beside(this.tx[STAR], this.ty[STAR]);
     // Nothing may leave the page: a dot off the screen is a dot taken away.
     for (let i = 0; i <= STAR; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
   }
-  /** A place in the dust, which drifts a little, all of it. Behind words (above and below the picture's box) every dot is as faint as a dot may be, so that they stay easy to read. */
+  /** A place in the dust, which drifts a little, all of it. */
   private rest(i: number, k: number): void {
     const h = this.lives[k], s = this.stage, below = h[1] > 1, dx = 5 * Math.sin(this.sky * 0.17 + k * 1.3), dy = 4 * Math.cos(this.sky * 0.14 + k * 2.1);
-    if (this.inside) { this.tx[i] = s.x + h[0] * s.w + dx; this.ty[i] = clamp(s.y + (below ? h[1] - 1 : h[1]) * s.h + dy, s.y, s.y + s.h); }
-    else {
-      this.tx[i] = (below ? h[0] * this.W : s.x + h[0] * s.w) + dx;
-      this.ty[i] = (below ? s.y + s.h + (h[1] - 1) * (this.floor - s.y - s.h - 6) : s.y * 0.3 + h[1] * (s.y * 0.7 + s.h)) + dy;
-    }
-    this.ta[i] = this.behindWords(this.ty[i]) ? MOTION.dim : h[2]; this.ts[i] = h[3];
+    this.tx[i] = (below ? h[0] * this.W : s.x + h[0] * s.w) + dx;
+    this.ty[i] = (below ? s.y + s.h + (h[1] - 1) * Math.max(0, this.floor - s.y - s.h - 6) : s.y * 0.3 + h[1] * (s.y * 0.7 + s.h)) + dy;
+    this.ta[i] = Math.max(MOTION.dim, below ? h[2] * 0.62 : h[2]); this.ts[i] = h[3];
   }
-  private behindWords(y: number): boolean { return y < this.stage.y || y > this.stage.y + this.stage.h; }
   private jump(): void { for (let i = 0; i <= STAR; i++) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
 
   /** Another picture, same dots. Neighbours travel together. The one way in for a picture: a list that isn't whole or holds something else than numbers is the sun. */
@@ -189,9 +194,18 @@ export class NoeviaDots {
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
     if (active) this.clock += dt;
+    this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
-    const busy = this.move(dt); this.draw();
-    if (live || busy || this.waves.length || this.waits?.gone != null || this.fade < 1) this.wake(); else this.last = 0;
+    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
+    if (live || busy || this.waves.length || this.waits?.gone != null || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
+  }
+  /** Follows the place where the words begin. */
+  private follow(dt: number): boolean {
+    const s = this.stage, to = this.words.begin(s.y) ?? s.y + s.h + 100;
+    if (this.cover === null || this.reduced) { this.cover = to; return false; }
+    this.cover += (to - this.cover) * (1 - Math.exp(-14 * dt));
+    if (Math.abs(to - this.cover) >= 0.5) return true;
+    this.cover = to; return false;
   }
   private move(dt: number): boolean {
     let busy = false; const going = this.waits !== null && this.waits.gone !== null;
@@ -209,7 +223,7 @@ export class NoeviaDots {
     return busy;
   }
   private draw(): void {
-    const d = this.dpr, { pen, stamps, stats: st } = this; let drawn = 0, extra = 0;
+    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = []; let drawn = 0, extra = 0;
     if (!stamps) return;
     pen.setTransform(d, 0, 0, d, 0, 0); pen.clearRect(0, 0, this.W, this.H);
     for (let i = 0; i < COUNT + (this.waits ? 1 : 0); i++) {
@@ -220,15 +234,19 @@ export class NoeviaDots {
         if (!this.reduced) { x += (dx / r) * 7 * f; y += (dy / r) * 7 * f; }
         if (f > 0.1) { c = YELLOW; a = Math.max(a, 0.25 + f * 0.8); s += f * 0.6; }
       }
+      if (i < PICTURE + HORIZON && y > cover - 26) { const z = clamp((y - cover + 26) / 70, 0, 1); a *= (i * 0.618034) % 1 > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z; }
       x = clamp(x, 2, this.W - 2); y = clamp(y, 2, this.H - 2); a = Math.min(1, a) * this.fade;
-      if (i < COUNT) {
-        a = Math.max(MOTION.dim, a);
-        // Whatever brought it there, a dot behind words is dust.
-        if (this.behindWords(y)) { c = DUST; a = MOTION.dim; s = Math.min(s, 1.75); }
-        drawn++; if (a < st.faintest) st.faintest = a;
-      } else extra++;
+      if (i < COUNT) a = Math.max(MOTION.dim, a);
       if (!(x >= 0 && y >= 0 && x <= this.W && y <= this.H)) st.outside++;
-      pen.globalAlpha = a; pen.drawImage(stamps[c], x - s / 2, y - s / 2, s, s);
+      if (words.behind(x, y)) { if (dust === null) continue; quiet.push(x, y, Math.min(s, 1.75)); a = MOTION.dim; }
+      else { pen.globalAlpha = a; pen.drawImage(stamps[c], x - s / 2, y - s / 2, s, s); }
+      if (i < COUNT) { drawn++; if (a < st.faintest) st.faintest = a; } else extra++;
+    }
+    // Behind words all in one stroke: where several lie on each other they are together no stronger than one.
+    if (quiet.length && dust !== null) {
+      pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
+      for (let i = 0; i < quiet.length; i += 3) { const s = quiet[i + 2] * 0.89; pen.rect(quiet[i] - s / 2, quiet[i + 1] - s / 2, s, s); }
+      pen.fill();
     }
     st.frames++; st.min = Math.min(st.min, drawn); st.max = Math.max(st.max, drawn); st.extra = extra;
   }

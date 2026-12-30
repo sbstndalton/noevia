@@ -1,12 +1,10 @@
-// How high the picture's box may be. The words come first: what the talk needs, and a question of hers with both its answers, is never made smaller for a picture.
-export const STRIP = 112;
+// Where the picture lies: behind the talk, from below what she is doing down, about two fifths of a phone and half of a computer. And how much of the talk's own top stays free
+// for it: only what takes nothing from him.
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-/** Where there is room for all: about a quarter of a phone, a third of a computer. */
-export const fullHeight = (width: number, height: number): number => (height <= 620 ? STRIP : Math.round(width < 768 ? clamp(height * 0.27, 132, 270) : clamp(height * 0.34, 170, 330)));
-
-/** `free`: what the picture and the talk have together. `ask`: how high her question is, 0 for none. `letter`: the size of the page's letters. `low`: the keyboard is open.
- *  The whole picture, a strip, or nothing: then only the words say what she does, and there is no yellow star either. */
-export function pictureHeight({ free, ask, letter, full, low }: { free: number; ask: number; letter: number; full: number; low: boolean }): number {
-  const needs = Math.max(12 * letter, ask ? ask + 48 : 0);
-  return (low ? [STRIP] : [full, STRIP]).find((h) => free - h >= needs) ?? 0;
+/** How high the picture may be; `free` is what lies between the top of the talk and the message box. */
+export const pictureHeight = (width: number, height: number, free: number): number => Math.max(0, Math.round(Math.min(free, height <= 620 ? 170 : width < 768 ? clamp(height * 0.39, 190, 400) : clamp(height * 0.48, 240, 520))));
+/** What stays free above the oldest words. Nothing while her question stands, on a low view (the keyboard too), or when large letters need it. `letter`: the size of the page's letters. */
+export function freeTop({ width, height, free, letter, asks, low }: { width: number; height: number; free: number; letter: number; asks: boolean; low: boolean }): number {
+  const want = Math.round(width < 768 ? clamp(height * 0.285, 140, 300) : clamp(height * 0.35, 190, 380));
+  return asks || low || height <= 620 || letter > 20 || free - want < 12 * letter ? 0 : want;
 }

@@ -1,5 +1,5 @@
 // The colour of the dust that lies behind words. The words come first: a dot right behind a letter must leave it as readable as it has to be, in every theme and in
-// colours somebody picked. Where the page's middle grey can't do that, the quieter grey is tried, and where none can, there is no dust behind words at all.
+// colours somebody picked. Where the page's middle grey can't do that, the quieter grey is tried, and where none can, there is no dot behind words at all.
 import { contrast, mix } from '../../shell/theme';
 import { MOTION } from './engine';
 

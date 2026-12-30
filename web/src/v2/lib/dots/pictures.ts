@@ -99,7 +99,7 @@ const SCENES = {} as Record<SceneName, Scene>;
 
 // Nothing is running: the sun half up, resting on the horizon.
 SCENES.rest = ((): Scene => {
-  const p = pieces().disc(0, 1.06, 1.3, 1500, 0, 1, (u, v) => v <= 1.05);
+  const p = pieces().disc(0, 1.06, 1.3, 1500, 0, 1, (_u, v) => v <= 1.05);
   return { at: still(places(p)), live: false };
 })();
 

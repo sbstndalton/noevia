@@ -1,9 +1,11 @@
-// The moving background of Novie's page (lib/dots, components/ui/moving-background.tsx): which picture, and how much room it may take. Loaded only when it is switched on.
+// The moving background of Novie's page (lib/dots, components/ui/moving-background.tsx): which picture, where it lies behind the talk, and where words stand over it. Loaded only when
+// it is switched on.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MovingBackground, type MovingBackgroundRef } from '../components/ui/moving-background';
 import type { NovieState, NovieTab } from '../data/novie-tab';
-import { fullHeight, pictureHeight } from '../lib/dots/room';
+import { freeTop, pictureHeight } from '../lib/dots/room';
 import { pictureOf, type Behind } from '../lib/dots/steps';
+import { measure, Words } from '../lib/dots/words';
 
 /** So long a step is shown at least: quick ones don't flicker. */
 const SHOWN_MS = 1200;
@@ -25,34 +27,44 @@ function useShown(now: Behind): Behind {
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const shown = useShown(pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }));
-  const it = useRef<MovingBackgroundRef>(null), height = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
+  const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
+  const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   stands.current = !!state.card;
   const look = useRef(() => {
-    const box = it.current?.box, ground = box?.parentElement, talk = ground?.querySelector('.nt-scroll'), foot = ground?.querySelector('.nt-foot-run');
-    if (!box || !ground || !talk) return;
-    const had = height.current, letter = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const end = foot?.getClientRects().length ? foot.getBoundingClientRect().top : ground.getBoundingClientRect().bottom;
-    // The card of a new device or a notice gives its own room away first when there is little: that counts as missing.
-    const missing = [...ground.querySelectorAll('.nt-new-key')].reduce((n, e) => n + Math.max(0, e.scrollHeight - e.clientHeight - 1), 0);
-    const want = pictureHeight({ free: end - talk.getBoundingClientRect().top + (had ?? 0) - missing, ask: ground.querySelector<HTMLElement>('[data-novie-ask]')?.offsetHeight ?? 0, letter,
-      full: fullHeight(window.innerWidth, window.innerHeight), low: document.documentElement.hasAttribute('data-short-viewport') });
-    const put = (h: number) => { height.current = h; box.style.height = `${h}px`; };
+    const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll'), box = g?.el.querySelector('.nt-box');
+    if (!g || !scroll) return;
+    talk.current = scroll;
+    const { innerWidth: width, innerHeight: height } = window, top = scroll.getBoundingClientRect().top - g.y, floor = box?.getClientRects().length ? box.getBoundingClientRect().top - g.y : g.height, free = floor - top;
+    const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low: document.documentElement.hasAttribute('data-short-viewport') });
+    const put = (h: number) => { had.current = h; g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
     window.clearTimeout(timer.current);
-    if (had === null || want < had) put(want);
-    else if (want > had && !stands.current) timer.current = window.setTimeout(() => { if (touches.current) { look.current(); return; } if (!stands.current) { put(want); look.current(); } }, QUIET_MS);
-    it.current?.size();
+    if (had.current === null || want < had.current) put(want);
+    else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
+    it.current?.place({ top, height: pictureHeight(width, height, free), floor });
   });
-  // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it never moves because of a picture.
+  // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); }, [state.card?.request]);
   useEffect(() => {
-    const ground = it.current?.box?.parentElement;
-    if (!ground || typeof ResizeObserver === 'undefined') return undefined;
-    const watch = new ResizeObserver(() => look.current());
-    for (const el of [ground, ...ground.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) watch.observe(el);
-    const down = () => { touches.current = true; }, up = () => { touches.current = false; }, turned = () => look.current();
+    const g = it.current?.ground(), scroll = g?.el.querySelector<HTMLElement>('.nt-scroll');
+    if (!g || !scroll || typeof ResizeObserver === 'undefined') return undefined;
+    const { el } = g;
+    let asked = 0, from = 0;
+    // Once for each frame at most, and only what stands elsewhere than before is drawn again.
+    const again = () => { asked ||= requestAnimationFrame(() => { asked = 0; const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
+    const both = () => { look.current(); again(); };
+    const sizes = new ResizeObserver(both), changes = new MutationObserver(again);
+    for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
+    changes.observe(el, { subtree: true, childList: true, characterData: true });
+    const scrolls = () => { it.current?.over(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    const down = () => { touches.current = true; }, up = () => { touches.current = false; };
+    scroll.addEventListener('scroll', scrolls, { passive: true });
     window.addEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.addEventListener(e, up, true);
-    window.addEventListener('resize', turned);
-    return () => { watch.disconnect(); window.clearTimeout(timer.current); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', turned); };
-  }, []);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} asks={asks} foot=".nt-box" />;
+    window.addEventListener('resize', both); void document.fonts?.ready.then(again);
+    again();
+    return () => {
+      sizes.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top');
+      scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
+    };
+  }, [words]);
+  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} asks={asks} words={words} />;
 }
