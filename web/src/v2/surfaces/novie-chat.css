@@ -299,15 +299,17 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 :root[data-short-viewport] .nt[data-asks] .nt-left { font-size: min(.8125rem, 14px) } /* design-lint: allow type-scale — the same */
 /* Her question above the message box, one surface with it (lib/question-room.ts gives it its height). It grows upwards, and the talk gives way. What he reads scrolls by itself; the answers and
    every line that is said stand below that and can never lie over it, and the row with the answers is the lowest, so that no such line moves it. */
-.nt-docked { flex: none; width: auto; max-width: calc(var(--prose-max) - 2 * var(--sp-3)); max-height: var(--ask-most, 50dvh); margin-inline: var(--sp-3); padding-bottom: var(--sp-3); border-end-end-radius: 0 }
+.nt-docked { --ask-most: 50dvh; --reads-most: none; flex: none; width: auto; max-width: calc(var(--prose-max) - 2 * var(--sp-3)); max-height: var(--ask-most); margin-inline: var(--sp-3); padding-bottom: var(--sp-3); border-end-end-radius: 0 }
 @media (min-width: 768px) { .nt-docked { width: calc(100% - 2 * var(--sp-3)); margin-inline: auto } }
 @media (max-width: 767px) { .nt-docked { margin-inline: var(--sp-2) } }
 @media (max-width: 359px) { .nt-docked { margin-inline: var(--sp-1) } }
-.nt-docked > [data-approval-reads] { flex: 0 1 auto; max-height: var(--reads-most, none); padding-bottom: 2px; overscroll-behavior: contain }
+.nt-docked > [data-approval-reads] { flex: 0 1 auto; max-height: var(--reads-most); padding-bottom: 2px; overscroll-behavior: contain }
 /* Nothing in it gives way: the mark of its end would shrink to nothing, and what is nothing is never seen. */
 .nt-docked > [data-approval-reads] > * { flex: none }
 .nt-docked .nt-foot { position: static; flex: none; flex-direction: column; align-items: stretch; margin: 0; padding: 0; border-radius: 0; background: none }
 .nt-docked .nt-acts { order: 9 }
+/* A phone on its side is wide: the lines share one, and the text has the height. */
+@media (max-height: 480px) { .nt-docked .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) } .nt-docked .nt-acts { width: 100% } }
 .nt-docked + .nt-box .composer { border-start-start-radius: 0; border-start-end-radius: 0 }
 /* No room for both: the box waits, unless he is writing in it. Then it is one line high; and where not even three lines of the command would fit, only what it is about stands there. */
 .nt-docked:is([data-room="alone"], [data-room="low"]) + .nt-box { display: none }
