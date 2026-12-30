@@ -85,6 +85,14 @@ async function sheAsks(page, base, at, size, shot) {
   await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('rest still, next.her.awake'); check(rests === 'rest still, next.her.awake', `${at}: stopped: the sun, and "Here"`, rests);
 }
 
+/** The button that unlocks her, before anybody has scrolled: whole between the header and the bar, large enough for a finger, and a press on it lands there. Empty: all well. */
+const unlockInView = (page) => page.evaluate(() => {
+  const b = [...document.querySelectorAll('main [data-novie-unlock]')].filter((e) => e.getClientRects().length); if (b.length !== 1) return `there ${b.length} times`;
+  const r = b[0].getBoundingClientRect(), top = Math.max(0, ...[...document.querySelectorAll('main .top')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().bottom)), bar = [...document.querySelectorAll('[data-next-bar]:not([data-next-bar="kept"])')].find((e) => e.getClientRects().length), low = bar ? bar.getBoundingClientRect().top : innerHeight;
+  const moved = [...document.querySelectorAll('main *')].some((e) => e.scrollTop > 0), hits = [r.left + 12, (r.left + r.right) / 2, r.right - 12].every((x) => b[0].contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)));
+  return [moved && 'scrolled', (r.top < top - 1 || r.bottom > low + 1) && `at ${Math.round(r.top)} to ${Math.round(r.bottom)}, room ${Math.round(top)} to ${Math.round(low)}`, r.height < 43.5 && `${Math.round(r.height)} high`, !hits && 'under something'].filter(Boolean).join(', ');
+});
+
 /** The number on Tasks lies on no word, at any size of letters. */
 const covered = (page) => page.evaluate(() => [...document.querySelectorAll('.nx-place em')].filter((e) => e.getClientRects().length).flatMap((em) => {
   const a = em.getBoundingClientRect(), w = [...em.closest('.nx-place').querySelectorAll('span:not(.sr-only)')].flatMap((e) => { const r = document.createRange(); r.selectNodeContents(e); return e.children.length ? [] : [r.getBoundingClientRect()]; });
@@ -157,13 +165,14 @@ async function walk(browser, size) {
     check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'diary,classic,code,made,agent,tasks,screen'), `${at}: her own bar, or both groups`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
     await shot(one.page, '1-locked');
+    { const no = await unlockInView(one.page); check(!no, `${at}: the first page he sees: the unlock button is in view without scrolling`, no); }
     // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
     for (const id of ['tasks', 'made', 'diary', 'code']) {
       if (size.phone && id === 'diary') await press(one.page, '[data-next-place="back"]');
       await press(one.page, `[data-next-place="${id}"]`); await one.page.waitForTimeout(500);
       const lock = await one.page.evaluate(() => { const e = [...document.querySelectorAll('main [data-nx-locked]')].find((x) => x.getClientRects().length); if (!e) return null; const b = document.querySelector('main [data-novie-unlock]').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(innerHeight - b.bottom), own: document.querySelectorAll('main textarea').length }; });
       check(id === 'code' ? !lock : !!lock && lock.own === 0 && (size.height < 700 || size.letters || Math.min(lock.top, lock.bottom) > size.height * 0.25), `${at}: ${id}, locked: ${id === 'code' ? 'open' : 'covered, with the lock in the middle'}`, lock);
-      if (id !== 'code') { await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
+      if (id !== 'code') { const no = await unlockInView(one.page); check(!no, `${at}: ${id}, locked: the unlock button is in view without scrolling`, no); await fits(one.page, `${id}, locked`); await shot(one.page, `1-locked-${id}`); }
     }
     check(l.glass === 'tinted', `${at}: Tinted without a choice`, l.glass);
     await one.ctx.close();
