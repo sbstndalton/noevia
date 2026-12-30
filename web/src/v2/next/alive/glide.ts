@@ -13,13 +13,15 @@ export interface RectBox {
   height: number;
 }
 
-const KEYED_SELECTOR = '.nxt-row[data-task], .nx-row[data-task], .nxt-h2, .nx-heading, .nx-shot, [data-shot]';
+const KEYED_SELECTOR = '.nxt-row[data-task], .nx-row[data-task], #next-search-results .nx-row[data-next-search-hit], .nxt-h2, .nx-heading, .nx-shot, [data-shot]';
 
 export function keyOf(el: Element): string {
   const shot = el.getAttribute('data-shot');
   if (shot) return `shot:${shot}`;
   const task = el.getAttribute('data-task');
   if (task) return `task:${task}`;
+  const searchHit = el.getAttribute('data-next-search-hit');
+  if (searchHit) return `search:${searchHit}`;
   return `${el.className}:${(el.textContent ?? '').trim().slice(0, 32)}`;
 }
 

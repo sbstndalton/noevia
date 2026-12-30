@@ -20,6 +20,7 @@ import {
   washDelayMs,
   type ActiveWash,
 } from './motion';
+import { applyMorph, captureMorph, taskIdFromHash, type PendingMorph } from './task-morph';
 import './alive.css';
 
 function clearWashClasses(root: ParentNode = document): void {
@@ -126,12 +127,15 @@ export function NextAlive() {
     }
 
     let lastTaskSnap = new Map<string, RectBox>();
+    let lastSearchSnap = new Map<string, RectBox>();
+    let pendingMorph: PendingMorph | null = null;
     let lastHash = window.location.hash;
     let lastStatusText = '';
     let chatMounted = false;
     let chatInitTimer = 0;
     const seenMsgs = new WeakSet<Element>();
     let glideRaf = 0;
+    let searchRaf = 0;
 
     const markExistingMessages = () => {
       for (const el of document.querySelectorAll('.nt-col > .nt-msg, .nt-col > .nxc-waiting li')) {
@@ -150,6 +154,15 @@ export function NextAlive() {
         glideRaf = 0;
         const ws = document.querySelector('.nxt-ws');
         if (!ws || hasApprovalGuard(ws)) return;
+        if (pendingMorph?.kind === 'task') {
+          const openId = taskIdFromHash(window.location.hash);
+          const target = openId === pendingMorph.id
+            ? ws.querySelector<HTMLElement>('.nxt-name')
+            : ws.querySelector<HTMLElement>(`[data-task="${typeof CSS !== 'undefined' ? CSS.escape(pendingMorph.id) : pendingMorph.id}"] .nxt-row-b`);
+          if (target && applyMorph(target, pendingMorph, performance.now(), false)) {
+            pendingMorph = null;
+          }
+        }
         if (lastTaskSnap.size > 0) {
           glideTo(ws, lastTaskSnap, false, false);
         }
@@ -157,12 +170,55 @@ export function NextAlive() {
       });
     };
 
+    const scheduleSearchGlide = () => {
+      if (searchRaf) return;
+      searchRaf = requestAnimationFrame(() => {
+        searchRaf = 0;
+        const box = document.querySelector('#next-search-results');
+        if (!box || hasApprovalGuard(box)) {
+          lastSearchSnap = new Map();
+          return;
+        }
+        if (lastSearchSnap.size > 0) {
+          glideTo(box, lastSearchSnap, false, false);
+        }
+        lastSearchSnap = snapshotBoxes(box);
+      });
+    };
+
+    const onClickCapture = (e: Event) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || hasApprovalGuard(target)) return;
+      // Task row -> open title FLIP morph (340 ms spring).
+      const row = target.closest<HTMLElement>('[data-task]');
+      if (row) {
+        const id = row.getAttribute('data-task');
+        if (id) pendingMorph = captureMorph(id, row.querySelector('.nxt-row-b') ?? row, 'task', performance.now());
+        return;
+      }
+      // Open task "All tasks" -> return row title FLIP morph (340 ms spring).
+      if (target.closest('[data-next-all]')) {
+        const openId = taskIdFromHash(window.location.hash);
+        const heading = document.querySelector<HTMLElement>('.nxt-name');
+        if (openId && heading) pendingMorph = captureMorph(openId, heading, 'task', performance.now());
+        return;
+      }
+      // Made tile -> open preview card FLIP morph (420 ms spring).
+      const tile = target.closest<HTMLElement>('.nxm-tile');
+      if (tile) {
+        pendingMorph = captureMorph('made', tile, 'shot', performance.now());
+      }
+    };
+
     const onHash = () => {
       const nextHash = window.location.hash;
       const prevHash = lastHash;
       lastHash = nextHash;
 
-      if (isDiaryHash(nextHash)) clearWashClasses();
+      if (isDiaryHash(nextHash)) {
+        clearWashClasses();
+        pendingMorph = null;
+      }
 
       // Re-seed chat seen set when switching routes so historic messages never animate in.
       chatMounted = false;
@@ -176,24 +232,66 @@ export function NextAlive() {
       // Sub-view transition inside Tasks (list <-> task detail) or Diary (today <-> cal <-> files).
       const inTasks = (h: string) => h.startsWith('#/agents/our-tasks');
       const inDiary = isDiaryHash;
-      if ((inTasks(prevHash) && inTasks(nextHash) && prevHash !== nextHash) || (inDiary(prevHash) && inDiary(nextHash) && prevHash !== nextHash)) {
+      if (inTasks(prevHash) && inTasks(nextHash) && prevHash !== nextHash) {
         requestAnimationFrame(() => {
-          const target = document.querySelector<HTMLElement>('.nxt-tv, .nxt-board-page, [data-diary-talk] .thread');
+          const ws = document.querySelector('.nxt-ws');
+          if (ws && !hasApprovalGuard(ws)) {
+            if (pendingMorph?.kind === 'task') {
+              const openId = taskIdFromHash(nextHash);
+              const morphTarget = openId === pendingMorph.id
+                ? ws.querySelector<HTMLElement>('.nxt-name')
+                : ws.querySelector<HTMLElement>(`[data-task="${typeof CSS !== 'undefined' ? CSS.escape(pendingMorph.id) : pendingMorph.id}"] .nxt-row-b`);
+              if (morphTarget && applyMorph(morphTarget, pendingMorph, performance.now(), false)) {
+                pendingMorph = null;
+              }
+            }
+          }
+          const target = document.querySelector<HTMLElement>('.nxt-tv, .nxt-board-page');
+          if (target && !hasApprovalGuard(target)) {
+            replayClass(target, 'nx-alive-page-in', ALIVE.arriveMs);
+          }
+        });
+      } else if (inDiary(prevHash) && inDiary(nextHash) && prevHash !== nextHash) {
+        requestAnimationFrame(() => {
+          const target = document.querySelector<HTMLElement>('[data-diary-talk] .thread');
+          if (target && !hasApprovalGuard(target)) {
+            replayClass(target, 'nx-alive-page-in', ALIVE.arriveMs);
+          }
+        });
+      } else if (nextHash.startsWith('#/settings') && prevHash.startsWith('#/settings') && prevHash !== nextHash) {
+        requestAnimationFrame(() => {
+          const target = document.querySelector<HTMLElement>('[data-settings-page] .sbody > [data-settings-section]');
           if (target && !hasApprovalGuard(target)) {
             replayClass(target, 'nx-alive-page-in', ALIVE.arriveMs);
           }
         });
       }
       lastTaskSnap = new Map();
+      lastSearchSnap = new Map();
     };
 
     const observer = new MutationObserver((mutations) => {
       let sawTaskChange = false;
+      let sawSearchChange = false;
       for (const m of mutations) {
         if (m.type === 'childList') {
           const target = m.target instanceof Element ? m.target : null;
           if (target?.closest('.nxt-ws, .nxt-cols, .nxt-group')) {
             sawTaskChange = true;
+          }
+          if (target?.closest('#next-search-results')) {
+            sawSearchChange = true;
+          }
+          // Made tile preview modal opened: FLIP-morph from the clicked tile (420 ms spring).
+          if (pendingMorph?.kind === 'shot') {
+            for (const node of m.addedNodes) {
+              if (!(node instanceof HTMLElement)) continue;
+              const openEl = node.matches('[data-novie-made-open]') ? node : node.querySelector<HTMLElement>('[data-novie-made-open]');
+              if (openEl && applyMorph(openEl, pendingMorph, performance.now(), false)) {
+                pendingMorph = null;
+                break;
+              }
+            }
           }
           if (chatMounted && target?.closest('.nt-col')) {
             for (const node of m.addedNodes) {
@@ -225,10 +323,13 @@ export function NextAlive() {
         }
       }
       if (sawTaskChange) scheduleGlide();
+      if (sawSearchChange) scheduleSearchGlide();
     });
 
     const initialWs = document.querySelector('.nxt-ws');
     if (initialWs) lastTaskSnap = snapshotBoxes(initialWs);
+    const initialSearch = document.querySelector('#next-search-results');
+    if (initialSearch) lastSearchSnap = snapshotBoxes(initialSearch);
     const initialStatus = document.querySelector<HTMLElement>('[data-next-her]');
     if (initialStatus) lastStatusText = (initialStatus.textContent ?? '').trim();
 
@@ -237,13 +338,16 @@ export function NextAlive() {
       childList: true,
       characterData: true,
     });
+    document.addEventListener('click', onClickCapture, true);
     window.addEventListener('hashchange', onHash);
 
     return () => {
       observer.disconnect();
+      document.removeEventListener('click', onClickCapture, true);
       window.removeEventListener('hashchange', onHash);
       window.clearTimeout(chatInitTimer);
       if (glideRaf) cancelAnimationFrame(glideRaf);
+      if (searchRaf) cancelAnimationFrame(searchRaf);
       for (const [, tid] of timers.current) window.clearTimeout(tid);
       timers.current.clear();
     };
