@@ -737,8 +737,8 @@ pub fn validate_blocks_drawing(raw: &str) -> Result<Value, &'static str> {
                 if !check_allowed_keys(obj, &["s", "at", "size", "half", "tone"]) {
                     return Err("extra-ball-field");
                 }
-                let at = parse_vec3(obj.get("at").ok_or("missing-at")?, -10.0, 10.0)
-                    .ok_or("bad-at")?;
+                let at =
+                    parse_vec3(obj.get("at").ok_or("missing-at")?, -10.0, 10.0).ok_or("bad-at")?;
                 let size = parse_vec3(obj.get("size").ok_or("missing-size")?, 0.3, 10.0)
                     .ok_or("bad-size")?;
                 out.insert("at".to_owned(), vec3_json(at));
@@ -756,8 +756,8 @@ pub fn validate_blocks_drawing(raw: &str) -> Result<Value, &'static str> {
                 if !check_allowed_keys(obj, &["s", "at", "size", "lean", "tone"]) {
                     return Err("extra-box-field");
                 }
-                let at = parse_vec3(obj.get("at").ok_or("missing-at")?, -10.0, 10.0)
-                    .ok_or("bad-at")?;
+                let at =
+                    parse_vec3(obj.get("at").ok_or("missing-at")?, -10.0, 10.0).ok_or("bad-at")?;
                 let size = parse_vec3(obj.get("size").ok_or("missing-size")?, 0.3, 20.0)
                     .ok_or("bad-size")?;
                 out.insert("at".to_owned(), vec3_json(at));
@@ -773,8 +773,8 @@ pub fn validate_blocks_drawing(raw: &str) -> Result<Value, &'static str> {
                 }
                 let from = parse_vec3(obj.get("from").ok_or("missing-from")?, -10.0, 10.0)
                     .ok_or("bad-from")?;
-                let to = parse_vec3(obj.get("to").ok_or("missing-to")?, -10.0, 10.0)
-                    .ok_or("bad-to")?;
+                let to =
+                    parse_vec3(obj.get("to").ok_or("missing-to")?, -10.0, 10.0).ok_or("bad-to")?;
                 let [fx, fy, fz] = from;
                 let [tx, ty, tz] = to;
                 let dx = tx - fx;
@@ -798,10 +798,11 @@ pub fn validate_blocks_drawing(raw: &str) -> Result<Value, &'static str> {
                 if !check_allowed_keys(obj, &["s", "at", "r", "face", "tone"]) {
                     return Err("extra-ring-field");
                 }
-                let at = parse_vec3(obj.get("at").ok_or("missing-at")?, -10.0, 10.0)
-                    .ok_or("bad-at")?;
+                let at =
+                    parse_vec3(obj.get("at").ok_or("missing-at")?, -10.0, 10.0).ok_or("bad-at")?;
                 let r = parse_vec2(obj.get("r").ok_or("missing-r")?, 0.0, 10.0).ok_or("bad-r")?;
-                if r.first().copied().unwrap_or(0.0) < 0.3 || r.get(1).copied().unwrap_or(0.0) < 0.12
+                if r.first().copied().unwrap_or(0.0) < 0.3
+                    || r.get(1).copied().unwrap_or(0.0) < 0.12
                 {
                     return Err("degenerate-ring");
                 }
@@ -867,7 +868,9 @@ pub fn validate_outline_drawing(raw: &str) -> Result<Value, &'static str> {
         let obj = part_val.as_object().ok_or("bad-part")?;
         if !check_allowed_keys(
             obj,
-            &["p", "o", "curve", "close", "fill", "solid", "a", "move", "at"],
+            &[
+                "p", "o", "curve", "close", "fill", "solid", "a", "move", "at",
+            ],
         ) {
             return Err("extra-outline-field");
         }
@@ -891,8 +894,8 @@ pub fn validate_outline_drawing(raw: &str) -> Result<Value, &'static str> {
                 }
                 let x = finite_in(pair.first().ok_or("bad-point")?, -150.0, 150.0)
                     .ok_or("point-x-oob")?;
-                let y = finite_in(pair.get(1).ok_or("bad-point")?, -90.0, 90.0)
-                    .ok_or("point-y-oob")?;
+                let y =
+                    finite_in(pair.get(1).ok_or("bad-point")?, -90.0, 90.0).ok_or("point-y-oob")?;
                 clean_pts.push(vec2_json([x, y]));
             }
             if wants_close
@@ -1445,7 +1448,10 @@ pub async fn generate_drawing(
     }
 
     let work = async {
-        if engine.agents.is_some_and(|svc| svc.other_interactive_active()) {
+        if engine
+            .agents
+            .is_some_and(|svc| svc.other_interactive_active())
+        {
             return Err(FailReason::Busy);
         }
         let roles = model_kind::roles_beside(engine.library.src.presets.as_deref());

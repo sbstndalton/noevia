@@ -724,29 +724,14 @@ async fn concurrent_duplicate_requests_coalesce_to_one_model_call() {
     let f = boot(Some("1"), true, true).await;
     *f.engine.mode.lock().unwrap() = MockMode::SlowOk;
     let body = r#"{"words":"a shared kite","spaceId":"free"}"#;
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
     let (a, b) = tokio::join!(
-        send(
-            f.addr,
-            "POST",
-            PATH,
-            &[
-                ("cookie", f.jar.as_str()),
-                ("x-csrf-token", f.csrf.as_str()),
-                ("origin", ORIGIN),
-            ],
-            body,
-        ),
-        send(
-            f.addr,
-            "POST",
-            PATH,
-            &[
-                ("cookie", f.jar.as_str()),
-                ("x-csrf-token", f.csrf.as_str()),
-                ("origin", ORIGIN),
-            ],
-            body,
-        ),
+        send(f.addr, "POST", PATH, &hdrs, body),
+        send(f.addr, "POST", PATH, &hdrs, body),
     );
     assert_eq!(a.0, 200, "{}", a.1);
     assert_eq!(b.0, 200, "{}", b.1);
@@ -812,7 +797,10 @@ async fn novie_mode_uses_loaded_preferred_model_open_strokes_and_schema() {
     let sent = f.engine.completions.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "/v1/chat/completions?autoload=false");
-    assert_eq!(sent[0].2["max_tokens"], json!(draw_blocks::NOVIE_MAX_TOKENS));
+    assert_eq!(
+        sent[0].2["max_tokens"],
+        json!(draw_blocks::NOVIE_MAX_TOKENS)
+    );
     assert_eq!(sent[0].2["response_format"]["type"], json!("json_schema"));
 }
 
@@ -935,7 +923,9 @@ async fn route_level_late_answer_leaves_cache_empty_and_preserves_existing_entry
         .header("cookie", &f.jar)
         .header("x-csrf-token", &f.csrf)
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"words":"a sleepy turtle","spaceId":"free"}"#))
+        .body(Body::from(
+            r#"{"words":"a sleepy turtle","spaceId":"free"}"#,
+        ))
         .unwrap();
     let resp = noevia_server::draw_blocks_routes::serve_with_timeout(
         &f.app,
@@ -947,7 +937,10 @@ async fn route_level_late_answer_leaves_cache_empty_and_preserves_existing_entry
     assert_eq!(resp.status(), 200);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let v: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v, json!({"ok": false, "reason": "timeout", "drawing": null}));
+    assert_eq!(
+        v,
+        json!({"ok": false, "reason": "timeout", "drawing": null})
+    );
 
     // Wait past the mock upstream's delayed reply before asserting cache stayed unchanged.
     tokio::time::timeout(Duration::from_secs(4), f.engine.slow_done.notified())

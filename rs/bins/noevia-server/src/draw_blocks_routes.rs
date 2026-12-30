@@ -336,13 +336,12 @@ pub async fn serve_with_timeout(
         InflightClaim::Leader(guard) => guard,
     };
 
-    let Ok(_permit) = tokio::time::timeout(
-        remaining(),
-        draw_blocks::concurrency_semaphore().acquire(),
-    )
-    .await
-    .map_err(|_| FailReason::Timeout)
-    .and_then(|r| r.map_err(|_| FailReason::Error)) else {
+    let Ok(_permit) =
+        tokio::time::timeout(remaining(), draw_blocks::concurrency_semaphore().acquire())
+            .await
+            .map_err(|_| FailReason::Timeout)
+            .and_then(|r| r.map_err(|_| FailReason::Error))
+    else {
         leader_guard.finish(Err(FailReason::Timeout));
         return fail_open(FailReason::Timeout);
     };
