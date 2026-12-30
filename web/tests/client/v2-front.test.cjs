@@ -13,7 +13,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const { app, BOTH, markIt, soon } = require('./v2-front-app.cjs')(() => server);
+const { app, BOTH, markIt } = require('./v2-front-app.cjs')(() => server);
 const names = (d, where, what) => d.qa(`${where} [data-next-${what}]`).map((x) => x.getAttribute(`data-next-${what}`));
 
 test('its page is today\'s page with the mark, its look\'s word and its own start file, and nothing else', () => {
