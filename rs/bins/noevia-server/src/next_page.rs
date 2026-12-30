@@ -23,10 +23,12 @@ pub const PAGE: &str = "/next";
 /// Its file in the build, and the path the front serves it from.
 pub const FILE_PATH: &str = "/ui-next.html";
 const FILE: &str = "ui-next.html";
-/// Addresses that name nothing. The second is for a request whose own path is not canonical, so that it takes the same
-/// way through the front as any other such path.
+/// Addresses that name nothing. A request goes on to the one of its own kind, so that it takes the same way through
+/// the front as any other such path: [`NOWHERE`] if its path is canonical, else one of the two that are not, the
+/// second for a path under `/api/`, which is marked as the API's in the answer.
 const NOWHERE: &str = "/__nothing-here";
 const NOWHERE_NOT_CANONICAL: &str = "/./__nothing-here";
+const NOWHERE_UNDER_API: &str = "/api/../__nothing-here";
 
 /// The account of [`ACCOUNT_ENV`].
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -86,10 +88,9 @@ async fn caller_may(app: &Arc<App>, creds: Creds) -> bool {
         return false;
     }
     let layer = Arc::clone(&app.identity);
-    let asked = tokio::task::spawn_blocking(move || {
-        layer.gate_current_blocking(&creds, "/api/features")
-    })
-    .await;
+    let asked =
+        tokio::task::spawn_blocking(move || layer.gate_current_blocking(&creds, "/api/features"))
+            .await;
     matches!(asked, Ok(Ok(it)) if allowed(&app.config.next_page, &it))
 }
 
@@ -123,16 +124,23 @@ pub async fn place(app: &Arc<App>, req: &mut Request<Body>) {
     if page && may {
         point(req, FILE_PATH);
     } else if file && !may {
-        let nowhere = if static_files::canonical(req.uri().path()) {
-            NOWHERE
-        } else {
-            NOWHERE_NOT_CANONICAL
-        };
+        let nowhere = nowhere_like(req.uri().path());
         point(req, nowhere);
     }
 }
 
+fn nowhere_like(path: &str) -> &'static str {
+    if static_files::canonical(path) {
+        NOWHERE
+    } else if path.starts_with("/api/") {
+        NOWHERE_UNDER_API
+    } else {
+        NOWHERE_NOT_CANONICAL
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use server_auth::{PublicUser, Role};
@@ -281,13 +289,20 @@ mod tests {
             assert!(!asks_for_the_file(path, Some(path)), "{path}");
         }
         // Out of /api/ again, it is.
-        assert!(asks_for_the_file("/api/../ui-next.html", Some("/ui-next.html")));
+        assert!(asks_for_the_file(
+            "/api/../ui-next.html",
+            Some("/ui-next.html")
+        ));
     }
 
     #[test]
     fn the_addresses_that_name_nothing_are_no_file_and_no_place_of_the_app() {
         assert!(static_files::canonical(NOWHERE));
         assert!(!static_files::canonical(NOWHERE_NOT_CANONICAL));
+        assert!(!static_files::canonical(NOWHERE_UNDER_API));
+        assert_eq!(nowhere_like("/ui-next.html"), NOWHERE);
+        assert_eq!(nowhere_like("//ui-next.html"), NOWHERE_NOT_CANONICAL);
+        assert_eq!(nowhere_like("/api/../ui-next.html"), NOWHERE_UNDER_API);
         assert!(!static_files::is_client_route(NOWHERE));
         assert!(!static_files::is_client_route(PAGE));
         assert!(!spells_the_file(NOWHERE));
@@ -308,7 +323,9 @@ mod tests {
             let said = Account::parse(Some(&raw)).unwrap_err();
             assert_eq!(
                 said,
-                format!("{ACCOUNT_ENV}: must be one account id (36 characters, small letters) or empty"),
+                format!(
+                    "{ACCOUNT_ENV}: must be one account id (36 characters, small letters) or empty"
+                ),
                 "{raw}"
             );
         }

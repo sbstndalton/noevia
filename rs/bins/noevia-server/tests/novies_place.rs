@@ -284,7 +284,11 @@ async fn boot_with(
             ),
         ]);
     }
-    env.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    env.extend(
+        extra
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = noevia_server::App::new(config);
     // Register native feature context so GET /api/features answers 200 instead of 503.
@@ -923,20 +927,13 @@ const SPELLINGS: [(&str, &str); 16] = [
 
 fn build() -> tempfile::TempDir {
     let dist = tempfile::tempdir().unwrap();
-    for (name, text) in [
-        ("index.html", TODAYS_PAGE),
-        ("ui-next.html", NEW_PAGE),
-    ] {
+    for (name, text) in [("index.html", TODAYS_PAGE), ("ui-next.html", NEW_PAGE)] {
         std::fs::write(dist.path().join(name), text).unwrap();
     }
     dist
 }
 
-async fn boot_page(
-    data: &Path,
-    dist: &Path,
-    named: &str,
-) -> (SocketAddr, oneshot::Sender<()>) {
+async fn boot_page(data: &Path, dist: &Path, named: &str) -> (SocketAddr, oneshot::Sender<()>) {
     let dist = dist.display().to_string();
     let setting = [
         ("NOEVIA_WEB_DIST", dist.as_str()),
