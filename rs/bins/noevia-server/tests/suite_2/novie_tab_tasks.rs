@@ -451,6 +451,13 @@ async fn whether_a_write_arrived_can_be_asked_and_asking_changes_nothing() {
 /// His second check: he shuts the app in the middle of sending. The task is there, and it is there once.
 #[tokio::test]
 async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
+    // At once, and at any moment in which this server is still finding out who he is.
+    for ms in [0, 1, 2, 5, 10, 20] {
+        shut_after(ms).await;
+    }
+}
+
+async fn shut_after(ms: u64) {
     use tokio::io::AsyncWriteExt;
     let (_data, door, him) = with_tasks().await;
     let add = act("add", json!({"text": "A packing list"}));
@@ -466,8 +473,7 @@ async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
     );
     let mut line = TcpStream::connect(him.at).await.unwrap();
     line.write_all(raw.as_bytes()).await.unwrap();
-    // The request is with our server and not yet with her door.
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(ms)).await;
     drop(line);
     let mut there = Vec::new();
     for _ in 0..100 {
@@ -480,7 +486,7 @@ async fn an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
             break;
         }
     }
-    assert_eq!(there.len(), 1, "his words were with us");
+    assert_eq!(there.len(), 1, "his words were with us, {ms} ms");
     // The page that comes back sends the same write once more.
     assert_eq!(him.post("/task", add).await.json()["repeated"], true);
     let list = him.get("/tasks").await.json();

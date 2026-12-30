@@ -276,6 +276,36 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     asks.then(|| creds(req.method(), req.headers()))
 }
 
+/// The longest a write to one of her tasks can be: 4000 characters, each written as `\uXXXX\uXXXX`, and its ids.
+const WRITE: u64 = 64 * 1024;
+
+/// A write to one of her tasks. Once it is with this server it is done, also when his app is shut in that moment: a
+/// request that is given up would otherwise end while this server is still asking who he is. Whoever sends it, and
+/// whether they may, is found out as ever; one that is too long takes the ordinary way.
+pub fn goes_on(app: &App, req: &Request<Body>) -> bool {
+    let long = req.headers().get(header::CONTENT_LENGTH);
+    let long = long.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    app.config.novie_tab.is_some()
+        && req.method() == Method::POST
+        && req.uri().path().strip_prefix(PREFIX) == Some("/task")
+        && long.is_some_and(|long| long <= WRITE)
+}
+
+/// Reads the request to its end and answers it in a task of its own, which nobody's leaving ends.
+pub async fn on_its_own<F, A>(req: Request<Body>, answer: F) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>> + Send + 'static,
+{
+    let (parts, body) = req.into_parts();
+    let Ok(read) = crate::account_routes::read_body(body, BODY).await else {
+        return reply::error(StatusCode::BAD_REQUEST, "Bad request", true);
+    };
+    let req = Request::from_parts(parts, Body::from(read.bytes));
+    let done = tokio::spawn(answer(req)).await;
+    done.unwrap_or_else(|_| refuse(&Refusal::Lost))
+}
+
 pub fn creds(method: &Method, headers: &HeaderMap) -> Creds {
     Creds::from_headers(
         method.as_str(),
