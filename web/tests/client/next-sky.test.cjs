@@ -206,6 +206,8 @@ test('Sky.tsx only reads the shared switch and loads SkyBehind lazily; the switc
   assert.equal(room.share(1440, 900), 315);
   assert.equal(typeof finger.listenFinger, 'function');
   assert.match(read('lib/dots/finger.ts'), /\{ passive: true \}/);
+  assert.match(read('lib/dots/finger.ts'), /\[data-sky-solid\]/);
+  assert.match(read('lib/dots/words.ts'), /\[data-sky-solid\]/);
 });
 
 test('planet scene is still when nobody works, accent dots stay out of words, and working moon orbits behind it', () => {
@@ -251,5 +253,70 @@ test('page change sweeps within 1.5 s and jumps after 1.5 s', () => {
     assert.ok(e.x.every((x, i) => Math.abs(x - e.tx[i]) < 0.01));
   } finally {
     performance.now = realNow;
+  }
+});
+
+test('replacing [data-sky-scroll] while Sky stays ignores the old scroller, follows the new one, and re-measures words there', () => {
+  const prevRO = global.ResizeObserver, prevMO = global.MutationObserver, prevRAF = global.requestAnimationFrame, prevCAF = global.cancelAnimationFrame;
+  const observed = new Set(), rafs = [];
+  let onMutate = null, scrollListener = null, scrollOpts = null;
+  global.ResizeObserver = class {
+    observe(t) { observed.add(t); }
+    unobserve(t) { observed.delete(t); }
+    disconnect() { observed.clear(); }
+  };
+  let mutateOpts = null;
+  global.MutationObserver = class {
+    constructor(cb) { onMutate = cb; }
+    observe(_t, opts) { mutateOpts = opts; }
+    disconnect() {}
+  };
+  global.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length; };
+  global.cancelAnimationFrame = () => {};
+  const oldScroll = { scrollTop: 0, clientHeight: 300 };
+  const newScroll = { scrollTop: 0, clientHeight: 300 };
+  let activeScroll = oldScroll, overCount = 0, placeCount = 0;
+  const measuredIn = [];
+  const el = {
+    querySelector: (sel) => (sel === '[data-sky-scroll]' ? activeScroll : null),
+    addEventListener: (name, fn, opts) => { if (name === 'scroll') { scrollListener = fn; scrollOpts = opts; } },
+    removeEventListener: (name, fn) => { if (name === 'scroll' && scrollListener === fn) scrollListener = null; },
+  };
+  try {
+    const stop = skyBehind.watchSky(el, {
+      words: new words.Words(() => activeScroll.scrollTop),
+      measureWords: (_w, _el, sc) => { measuredIn.push(sc); return true; },
+      ground: () => ({ el, x: 0, y: 0, width: 390, height: 720 }),
+      place: () => { placeCount++; },
+      over: () => { overCount++; },
+      onScrollAt: () => {},
+    });
+    assert.deepEqual(scrollOpts, { capture: true, passive: true });
+    assert.equal(mutateOpts.attributes, true);
+    assert.ok(mutateOpts.attributeFilter.includes('data-sky-scroll'));
+    assert.ok(observed.has(oldScroll));
+    // Flush initial rAF.
+    while (rafs.length) rafs.shift()();
+    assert.equal(measuredIn.at(-1), oldScroll);
+    // Replace scroller while Sky stays mounted.
+    activeScroll = newScroll;
+    onMutate();
+    while (rafs.length) rafs.shift()();
+    assert.ok(!observed.has(oldScroll), 'old scroller unobserved');
+    assert.ok(observed.has(newScroll), 'new scroller observed');
+    assert.equal(measuredIn.at(-1), newScroll, 'words measured in new scroller');
+    assert.ok(placeCount >= 1, 'place called on scroller swap');
+    const before = overCount;
+    scrollListener({ target: oldScroll });
+    assert.equal(overCount, before, 'old scroller scroll ignored');
+    scrollListener({ target: newScroll });
+    assert.equal(overCount, before + 1, 'new scroller scroll triggers draw');
+    stop();
+    assert.equal(scrollListener, null);
+  } finally {
+    global.ResizeObserver = prevRO;
+    global.MutationObserver = prevMO;
+    global.requestAnimationFrame = prevRAF;
+    global.cancelAnimationFrame = prevCAF;
   }
 });
