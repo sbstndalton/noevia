@@ -6,6 +6,7 @@ export const SV_SE_NEXTDIARY: Record<NextDiaryKey, string> = {
   "nextDiary.parts": "Delar av dagboken",
   "nextDiary.private": "Inget du skriver här blir en uppgift.",
   "nextDiary.search": "Sök",
+  "nextDiary.stop": "Stoppa",
   "nextDiary.today": "Tillbaka till idag",
   "nextDiary.under": "Mer om den här dagen",
   "nextDiary.where": "Var den sparas",

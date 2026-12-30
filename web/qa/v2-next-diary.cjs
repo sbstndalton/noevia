@@ -57,6 +57,9 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
       check(m.canvases === 1 && m.lit > 200 && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(m.grounds), `${at}: ${what}: one moon behind it (${m.canvases}, ${m.lit} lit, room ${m.room}, ${m.grounds})`);
     };
     await moon('today');
+    const front = await p.evaluate(() => { const b = document.querySelector('.nd-box').getBoundingClientRect(), n = document.querySelector('.top .nx-word'), says = document.querySelector('.top .nx-name p'); return { high: Math.round(b.height), left: Math.round(b.left), right: Math.round(innerWidth - b.right), name: n?.textContent, says: says?.textContent, apart: n && says ? Math.abs(n.getBoundingClientRect().left - says.getBoundingClientRect().left) : 0, days: document.querySelectorAll('.dt-day').length, calendars: document.querySelectorAll('[data-diary-calendar]').length }; });
+    check(front.high <= 66 && front.left >= 0 && front.right >= 0, `${at}: an empty box is one row (${front.high} px, ${front.left}, ${front.right})`);
+    check(!!front.name && front.apart <= 2 && front.days === 0 && front.calendars === 1, `${at}: name and line together, one calendar button (${JSON.stringify(front)})`);
     check(await p.locator('[data-diary-top] [data-diary-calendar]').isVisible(), `${at}: an empty day opens with its top in view`);
     await box.fill(ME); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-fold]').waitFor({ timeout: 20000 }); await shot('2-answered'); await whole('answered');
     const foot = await p.evaluate(() => {

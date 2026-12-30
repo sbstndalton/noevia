@@ -6,6 +6,7 @@ export const PT_BR_NEXTDIARY: Record<NextDiaryKey, string> = {
   "nextDiary.parts": "Partes do diário",
   "nextDiary.private": "Nada do que você escreve aqui vira uma tarefa.",
   "nextDiary.search": "Buscar",
+  "nextDiary.stop": "Parar",
   "nextDiary.today": "Voltar para hoje",
   "nextDiary.under": "Mais sobre este dia",
   "nextDiary.where": "Onde fica guardado",

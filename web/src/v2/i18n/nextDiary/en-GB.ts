@@ -5,6 +5,7 @@ export const EN_GB_NEXTDIARY = {
   "nextDiary.parts": "Parts of the Diary",
   "nextDiary.private": "Nothing you write here becomes a task.",
   "nextDiary.search": "Search",
+  "nextDiary.stop": "Stop",
   "nextDiary.today": "Back to today",
   "nextDiary.under": "More about this day",
   "nextDiary.where": "Where it’s kept",

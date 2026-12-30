@@ -106,6 +106,22 @@ test('what he writes stays in the Diary: no other request, address, title or key
   });
 });
 
+test('the box: one panel with Send in words, never sent twice, not emptied when nobody took it, and Stop while the answer is written', async () => {
+  const p = play(); p.st.next.push({ busyMs: 1500, answer: 'Slowly.', summary: 'S.' });
+  await next(p, async (t) => {
+    const send = () => t.q('.nd-box [data-control=send]'); assert.ok(t.q('.nx-box > form.composer')); assert.equal(send().textContent, 'Send'); assert.equal(send().disabled, true); assert.equal(t.q('.composer svg'), null, 'no round arrow');
+    await t.setValue(t.box(), '  Two  spaces.\n'); await t.act(async () => { send().click(); send().click(); });
+    await t.waitFor(() => t.sent().length === 1); assert.equal(t.sent()[0].message, '  Two  spaces.\n', 'as he typed it'); assert.equal(t.box().value, '');
+    await t.waitFor(() => t.q('.nd-box [data-control=stop]')); assert.equal(send(), null); await t.setValue(t.box(), 'More.'); assert.ok(send() && t.q('.nd-box [data-control=stop]'), 'he can write on, and stop');
+    await t.settle(200); assert.equal(t.sent().length, 1);
+  });
+  await diary(play(), async (t) => { assert.equal(t.q('.nx-box'), null); assert.ok(t.q('.composer [data-control=send] svg'), 'today’s box is today’s'); });
+});
+
+test('the header has the page’s name only: the day is the page’s own title, the calendar one button', async () => {
+  await next(play(), async (t) => { assert.equal(t.q('.dt-day'), null); assert.equal(t.qa('[data-diary-calendar]').length, 1); assert.ok(t.q('[data-diary-top] .nd-date').textContent.length > 6); });
+});
+
 test('the moon behind every place of it is one fixed line: it gets nothing from the Diary', async () => {
   const src = fs.readFileSync(path.join(SRC, 'next', 'diary', 'index.tsx'), 'utf8');
   assert.deepEqual(src.match(/<Sky\b[^>]*>/g), ['<Sky picture="moon" />']);
