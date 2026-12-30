@@ -245,6 +245,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.task.readFailed": "Uppgiftens status är inte tillgänglig just nu. Det fortsätter att försöka.",
   "projects.task.cancelFailed": "Uppgiften kunde inte avbrytas. Försök igen.",
   "projects.approval.plan": "Den föreslagna planen",
+  "projects.approval.besidePlan": "Detta är inte likadant i planen ovan:",
   "projects.approval.permission": "Ett tillstånd",
   "projects.approval.asking": "Uppgiften ber om tillstånd",
   "projects.approval.command": "Kommando",

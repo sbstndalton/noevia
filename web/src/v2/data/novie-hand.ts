@@ -5,8 +5,8 @@ import { fetchDiaryBridgeStatus } from './diary-bridge-api';
 
 export const HAND_PATH = '/api/novie-screen/hand';
 
-/** Why she has it (again), for the words on the page. `null`: he gave it back or changed his mind, so there is nothing to explain. */
-export type HandEnd = 'idle' | 'longest' | 'elsewhere' | 'lost' | 'diary' | 'passkey' | 'unable' | null;
+/** Why she has it (again), for the words on the page. `passkey`: her computer refused it; `here`: this device gave none, so her computer was never asked. `null`: he gave it back or changed his mind, so there is nothing to explain. */
+export type HandEnd = 'idle' | 'longest' | 'elsewhere' | 'lost' | 'diary' | 'passkey' | 'here' | 'unable' | null;
 export type HandState = { at: 'hers'; why: HandEnd } | { at: 'asking' } | { at: 'mine'; backIn: number | null };
 
 /** The last word of the server or of her computer (`Over::word` and novie_hand.rs), as one of ours. */
@@ -51,12 +51,15 @@ export const wire = {
 };
 
 export interface HandTools {
+  /** Whether this browser knows passkeys at all. Without them there is nothing to press. */
+  able: () => boolean;
   open: () => WebSocket;
   /** Asks for the passkey and gives the browser's answer. */
   passkey: (options: unknown) => Promise<unknown>;
   diaryLocked: () => Promise<boolean>;
 }
-const TOOLS: HandTools = {
+export const TOOLS: HandTools = {
+  able: () => typeof window.PublicKeyCredential === 'function',
   open: () => new WebSocket(new URL(HAND_PATH, window.location.href.replace(/^http/, 'ws'))),
   passkey: async (options) => (await import('@simplewebauthn/browser')).startAuthentication({ optionsJSON: options as never }),
   diaryLocked: async () => (await fetchDiaryBridgeStatus())?.diaryTainted === true,
@@ -116,7 +119,7 @@ export function takeOver(tell: (state: HandState) => void, tools: HandTools = TO
       });
     } catch (e) {
       const name = e instanceof Error ? e.name : '';
-      end(name === 'NotAllowedError' || name === 'AbortError' ? null : 'passkey');
+      end(name === 'NotAllowedError' || name === 'AbortError' ? null : 'here');
       return;
     }
     send(wire.answer(JSON.stringify(answer)));

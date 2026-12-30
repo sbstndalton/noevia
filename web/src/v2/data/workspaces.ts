@@ -32,7 +32,7 @@ export const WORKSPACES: readonly Workspace[] = [
 /** The apps that need a health check (everything but Noevia). */
 export const EMBEDDED: readonly Workspace[] = WORKSPACES.filter((w) => w.id !== 'noevia');
 
-export type Health = Record<'noevia' | 'hermes' | 'n8n', boolean> & { 'novies-place'?: boolean; 'novie-computer'?: boolean };
+export type Health = Record<'noevia' | 'hermes' | 'n8n', boolean> & { /** There is a page of hers to show. */ 'novies-place'?: boolean; 'novie-computer'?: boolean; /** Our server answered, and it has none. */ noPage?: boolean };
 /** Nothing but Noevia is up until a check says so. */
 export const NO_APPS_UP: Health = { noevia: true, hermes: false, 'novies-place': false, n8n: false };
 
@@ -58,6 +58,17 @@ type Fetcher = (input: string, init: { credentials: 'same-origin'; cache: 'no-st
 export const SHELL_MARKER = 'name="noevia-shell"';
 /** The header a gateway may send to name the app that answered; when it names this app the check needs nothing more. */
 export const WORKSPACE_HEADER = 'x-noevia-workspace';
+/** What our own server says about Novie's page, beside its answer: `ok` or `stale` when there is one, `invalid` when there is one that can't be shown (her
+ *  place says so, otherwise nobody would ever hear of it), `missing` when there is none. */
+export const PAGE_HEADER = 'x-noevia-snapshot-state';
+
+/** Whether there is a page of Novie's. `unknown`: no answer, or one that doesn't say it; that is not the same as none. */
+export async function probePage(fetcher: Fetcher = fetch as unknown as Fetcher, timeoutMs?: number): Promise<'page' | 'none' | 'unknown'> {
+  let state: string | null = null;
+  const w = WORKSPACES.find((x) => x.id === 'novies-place')!;
+  const up = await probeWorkspace(w, async (url, init) => { const res = await fetcher(url, init); state = res.headers?.get(PAGE_HEADER) ?? null; return res; }, timeoutMs);
+  return !up || state === null ? 'unknown' : state === 'ok' || state === 'stale' || state === 'invalid' ? 'page' : state === 'missing' ? 'none' : 'unknown';
+}
 
 /**
  * One health check: GET the app's own subpath with the person's session. Up means a 2xx answer that is still on that subpath of this origin, and is the
@@ -107,9 +118,13 @@ export function offeredWorkspaces(flags: Partial<Record<string, boolean>>): Work
 /** Every offered app's check (all of them when `offered` is not given), as a health map (Noevia is always up). An app that is not offered is never asked about. */
 export async function probeAll(fetcher?: Fetcher, timeoutMs?: number, offered?: readonly WorkspaceId[]): Promise<Health> {
   const asked = offered ? EMBEDDED.filter((w) => offered.includes(w.id)) : EMBEDDED.filter((w) => !w.own);
-  const results = await Promise.all(asked.map((w) => probeWorkspace(w, fetcher, timeoutMs)));
   const health: Health = { ...NO_APPS_UP };
-  asked.forEach((w, i) => { health[w.id] = results[i]; });
+  await Promise.all(asked.map(async (w) => {
+    if (w.id !== 'novies-place') { health[w.id] = await probeWorkspace(w, fetcher, timeoutMs); return; }
+    const page = await probePage(fetcher, timeoutMs);
+    health[w.id] = page === 'page';
+    if (page === 'none') health.noPage = true;
+  }));
   return health;
 }
 

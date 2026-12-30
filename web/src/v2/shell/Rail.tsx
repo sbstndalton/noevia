@@ -1109,27 +1109,20 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   );
 }
 
-/** Novie's menu: her computer and her place; then one way to what the old page still holds until it has a new home. */
-function HerList({ surface, nav, place, computer, extra }: { surface: Surface | null; nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+/** Novie's menu, under "Our talk": her computer first, then what they share and her place, and at the foot what opens her. The tasks of Noevia's own agents are not hers and have no row
+ *  here: they stay at #/agents/tasks, with a way there in Settings > Agent, and one that needs him is said in the line at the top of every page. */
+function HerList({ nav, place, computer, extra }: { nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
-  const parts = useHashParts();
-  const onHers = surface === 'agents';
-  const old = useAgentsAvailable();
-  const waiting = counted(useWaiting().agents).length;
   const { keys, showKeys } = useHer();
   return (
     <>
-      <NovieThingsRailRows onNavigate={() => nav('agents')} />
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
+      <NovieThingsRailRows onNavigate={() => nav('agents')} />
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      {extra}
       {keys && showKeys && (
         <RailRow icon={KeyRound} label={t('rail.hers.keys')} collapsed={false} onClick={() => { nav('agents'); showKeys(); }}
           trailing={<span className="ms-auto flex-none text-xs text-fg-muted">{keys.news ? t('rail.hers.newKey') : keys.count}</span>} />
-      )}
-      {extra}
-      {old && (
-        <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
-          trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
       )}
     </>
   );
@@ -1195,7 +1188,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   const novie = useNovieHome().on;
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} place={place} computer={computer} extra={extra} />
+      {mode === 'agents' && novie ? <HerList nav={nav} place={place} computer={computer} extra={extra} />
         : mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
