@@ -10,6 +10,7 @@ import { TASKS_SUB } from '../../../shell/nav-list';
 import { useT } from '../../../i18n';
 import { formatDateTime } from '../../../i18n/format';
 import '../../../i18n/novie';
+import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../../../surfaces/novie-chat.css';
 
@@ -63,7 +64,7 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
         {page?.complete && !page.list.length && <p className="nx-empty" data-next-made-nothing="">{t('nextMenu.made.nothing')}</p>}
       </div>
       {seen.how === 'lost' && <Unknown again={() => void begin(false)} />}
-      {seen.how === 'none' && <p className="nx-empty">{t('nextMenu.made.inTalks')} <a href="#/agents">{t('rail.hers.talk')}</a></p>}
+      {seen.how === 'none' && <div><p className="nx-prose m-0">{t('nextMenu.made.inTalks')}</p><div className="nx-actions"><a href="#/agents" className="nx-btn" data-next-made-open-chat="">{t('rail.hers.talk')}</a></div></div>}
       {!!page?.list.length && (
         <ul ref={list} tabIndex={-1} className="nt-made nxm-made" data-sky-glass="" aria-label={t('novie.made.list')}>
           {page.list.map((it) => <NovieMadeOne key={it.made} it={it} gone={it.gone} store={store}><Where it={it} task={hasTasks ? it.task : null} /></NovieMadeOne>)}

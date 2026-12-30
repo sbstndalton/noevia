@@ -18,6 +18,8 @@ export const EN_GB_NEXT = {
   "next.menu.today": "Today’s Noevia",
   "next.notYet": "Not there yet: {what}",
   "next.unknown": "Can’t tell right now",
+  "next.starting": "Starting…",
+  "next.screen.back": "Back to our talk",
   "next.her.locked": "Locked",
   "next.her.away": "Can’t be reached right now",
   "next.her.asks": "Asks you something",

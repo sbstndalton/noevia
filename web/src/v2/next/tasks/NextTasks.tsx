@@ -43,10 +43,10 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (
     <SurfaceLayout bare runs calm title={t('nextTasks.title')}>
-      {shown
-        ? (
-          <div className="nxt" data-next-tasks="" data-inside={id ? '' : undefined}>
-            <Sky picture="planet" works={sky.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
+      <div className="nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined}>
+        <Sky picture="planet" works={sky.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
+        {shown
+          ? <>
             <div className={`nxt-ws${id ? ' is-open' : ''}`}>
               <Board state={state} store={store} tab={tab} at={id ?? null} />
               {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}
@@ -55,19 +55,31 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
             {(!id || it) && <div ref={foot} className="run-foot">{it && id
               ? <Foot it={it} id={id} store={store} state={state} t={t} />
               : <>{state.why[''] === 'one_at_a_time' && <p className="nxt-later nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}<TaskBox floor store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} /></>}</div>}
-          </div>
-        )
-        : <Closed her={her} tab={tab} state={state} />}
+          </>
+          : <Closed her={her} tab={tab} state={state} />}
+      </div>
     </SurfaceLayout>
   );
 }
 
-/** Out of reach, not kept on this server, or not said yet: each its own sentence, and never "no tasks". */
+/** Out of reach, not kept on this server, or not said yet: each its own sentence, and never "no tasks". It stands where the list would, under the same picture. */
 function Closed({ her, tab, state }: { her: NovieState; tab: NovieTab; state: TasksState }) {
-  const t = useT();
-  if (state.none) return <p className="nx-page nx-empty" data-next-tasks="off">{t('novie.task.off')}</p>;
-  if (her.at === 'unreachable' || state.lost) return <div className="nx-page nx-unknown" data-next-tasks="lost"><Unreached unloaded={her.at === 'open' && state.unloaded} again={() => tab.open()} /></div>;
-  return <p role="status" className="nx-page nx-empty" data-next-tasks="soon">{t('common.loading')}</p>;
+  const t = useT(), lost = !state.none && (her.at === 'unreachable' || state.lost);
+  return (
+    <div className="nxt-ws">
+      <section className="nxt-list" aria-label={t('nextTasks.title')}>
+        <div data-sky-scroll="" className="nxt-scroll run-scroll">
+          <div className="nxt-board-page">
+            <div data-sky-stage="" aria-hidden="true" />
+            <h2 className="nx-title nxt-big">{t(lost ? 'nextTasks.cantTell' : 'nextTasks.title')}</h2>
+            {state.none ? <p className="nxt-sub" data-next-tasks="off">{t('novie.task.off')}</p>
+              : lost ? <div data-next-tasks="lost"><Unreached unloaded={her.at === 'open' && state.unloaded} again={() => tab.open()} /></div>
+                : <p role="status" className="nxt-sub" data-next-tasks="soon">{t('common.loading')}</p>}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 /** The list alone, beside the talk on a computer: no box and nothing for the sky, both are the talk's there. Nothing while nobody can say, or without tasks. */

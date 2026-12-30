@@ -333,6 +333,8 @@ html[data-front="next"] .nx-seg {
   background: var(--nx-card);
   box-shadow: var(--nx-edge);
 }
+/* In a row of buttons the row gives the room below, and all are as high as the switch. */
+html[data-front="next"] .nx-actions > .nx-seg { margin-bottom: 0; }
 html[data-front="next"] .nx-seg-item {
   min-height: 40px;
   padding: 0 16px;

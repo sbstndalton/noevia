@@ -19,6 +19,8 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.menu.today": "Dagens Noevia",
   "next.notYet": "Ikke klart ennå: {what}",
   "next.unknown": "Vet ikke akkurat nå",
+  "next.starting": "Starter …",
+  "next.screen.back": "Tilbake til samtalen vår",
   "next.her.locked": "Låst",
   "next.her.away": "Kan ikke nås akkurat nå",
   "next.her.asks": "Spør deg om noe",

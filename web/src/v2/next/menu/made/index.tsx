@@ -93,6 +93,8 @@ export function NextMadePage() {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (!outputsState.loading && !outputsState.allowed && agentsAvailable);
   const outputs = outputsState.outputs;
+  // Nothing of theirs is no news: then the page is hers alone. What can't be told is said.
+  const nothing = !agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0;
 
   return (
     <SurfaceLayout title={t('nextMenu.made.title')} ownHeading>
@@ -101,7 +103,7 @@ export function NextMadePage() {
 
         {hers && <AllSheMade userId={userId} />}
 
-        <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
+        {!nothing && <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
           <h2 className="nx-heading">{t('nextMenu.made.oldAgentsTitle')}</h2>
 
           {facts.spacesAvailable && spacesState.error && (
@@ -184,12 +186,6 @@ export function NextMadePage() {
                 </button>
               </div>
             </div>
-          )}
-
-          {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0 && (
-            <p className="nx-empty" data-next-made="empty">
-              {t('nextMenu.made.empty')}
-            </p>
           )}
 
           {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length > 0 && (
@@ -275,7 +271,7 @@ export function NextMadePage() {
               )}
             </>
           )}
-        </section>
+        </section>}
       </div>
     </SurfaceLayout>
   );

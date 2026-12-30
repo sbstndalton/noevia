@@ -56,7 +56,7 @@ import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
-import { useHer } from '../data/novie-mood';
+import { useHerAt } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -76,7 +76,8 @@ const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
-const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
+const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
+const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
 const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks/NextTasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
@@ -123,6 +124,16 @@ function NotLoaded() {
   );
 }
 
+/** The server has just started and says so: a quiet line instead of an empty page. It is asked again by itself. */
+function Starting() {
+  const t = useT();
+  return (
+    <SurfaceLayout calm title="Noevia">
+      <div role="status" data-starting="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center text-sm text-fg-muted">{t('next.starting')}</div>
+    </SurfaceLayout>
+  );
+}
+
 /** An address that is no page there: the talk stands in its place, also in the history. */
 function ToTalk() {
   useEffect(() => { window.location.replace('#/agents'); }, []);
@@ -139,6 +150,7 @@ function AgentsRoute() {
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
+  if (novie.starting && isNext()) return <Starting />;
   if (novie.on && isNext()) {
     const page = menuPageOf(parts);
     // A page her menu doesn't have (any more): the talk.
@@ -289,7 +301,7 @@ function Shell() {
   const under = parseHash(beneath).surface;
   const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' ? under : resolveSurface(under, facts);
   // Her page, before it is open: no menu beside it.
-  const { at: herAt } = useHer();
+  const herAt = useHerAt();
   const pageSub = useSubroute();
   const hashParts = useHashParts();
   /** On the talk with her itself, not on the earlier tasks beside it. */
@@ -667,12 +679,14 @@ function Shell() {
             )}
             {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
             {/* The next front end says it in the header of its pages (next/WaitingChip.tsx); an app inside the shell has no such header. */}
-            {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
+            {(!next || (activeApp && activeApp !== 'novie-computer' && activeApp !== 'novies-place')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}><NextScreen there={!!health[activeApp]} /></Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
+              : next && activeApp === 'novies-place'
+              ? (healthSettled && (health[activeApp] || noPage) ? <Later><NextPlace /></Later> : null)
               : activeApp
-              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

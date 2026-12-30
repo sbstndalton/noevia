@@ -200,7 +200,7 @@ test('the cover: while she is locked nothing of the page is there; not known yet
   const src = read('src', 'v2', 'next', 'Cover.tsx');
   assert.match(src, /useNovieHome\(\)\.on \? <Covered/, 'without her nothing is asked');
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
-  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', "<Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer />"]) assert.ok(shell.includes(what), what);
+  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', "<Cover title={t('next.menu.screen')}><NextScreen there={!!health[activeApp]} />"]) assert.ok(shell.includes(what), what);
   assert.equal(shell.match(/<Cover /g).length, 4);
 });
 
@@ -265,6 +265,13 @@ test('Back leads to the everyday page he came from, and so does the phone\'s own
   for (const how of ['bar', 'phone']) for (const hash of ['#/agents', '#/agents/our-tasks/t1', '#/workspace/novie-computer']) await app({ hash }, async (d) => {
     assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); } await d.waitFor(() => at(d) !== hash, { timeout: 3000, what: `${how} out of ${hash}` });
     assert.deepEqual([at(d), has(d)], ['#/diary', false], `${how}: ${hash}: ${JSON.stringify(d.w.history.state)} of ${d.w.history.length}`);
+  });
+  // Pressed twice before the browser has gone, it is one press: never a page too far.
+  await app({ hash: '#/code' }, async (d) => {
+    await press(d, 'classic'); const from = at(d); await press(d, 'novie'); await press(d, 'tasks'); const { backToDay, toHers } = await d.ssr('/src/v2/next/steps.ts');
+    await d.act(async () => { backToDay('#/diary', d.w); backToDay('#/diary', d.w); }); await d.settle(300); assert.equal(at(d), from, 'Back twice');
+    await press(d, 'novie'); await press(d, 'tasks'); d.w.location.hash = '#/agents/our-tasks/t1'; await d.settle(150);
+    await d.act(async () => { toHers('#/agents', d.w); toHers('#/agents/more/made', d.w); }); await d.settle(300); assert.equal(at(d), '#/agents/more/made', 'the last press counts'); await press(d, 'back'); assert.equal(at(d), from);
   });
   // The mark stands in the step itself, so a reload (the watching begins anew) changes nothing.
   await app({ hash: '#/code' }, async (d) => {
@@ -362,6 +369,24 @@ test('the chip in the header names what it counts, so its number never seems to 
   });
 });
 
+test('her place has the header of every page: her name for it, what she is doing, the menu once, and no line of today\'s above it', async () => {
+  const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
+  for (const phone of [true, false]) await app({ phone, place: 'ok', waits: { code }, flags: { ...BOTH, workspaceNoviesPlace: true } }, async (d) => {
+    // From the talk, which is what knows how she is. Straight to this address nobody has asked her yet, and nothing is said.
+    await d.waitFor(() => d.q('main [data-next-her]'), { what: 'the talk' }); await d.act(async () => { d.w.location.hash = '#/workspace/novies-place'; });
+    await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]') && d.q('main .nx-word')?.textContent === 'Her place', { what: 'her page' });
+    assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
+    assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a').textContent, 'Code 1'); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
+  });
+});
+
+test('her screen that can\'t be shown says so, with the way back to her', async () => {
+  await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
+    await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
+    assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
+  });
+});
+
 test('the lights of her tasks are kept for every page, without a question to her door, and only in the next front end', async () => {
   for (const [next, hash, flags, kept] of [[true, '#/code', BOTH, true], [true, '#/chat', { ...BOTH, novieTab: false, agents: false }, false], [false, '#/code', BOTH, false]]) await app({ next, hash, flags, open: false }, async (d) => {
     await d.settle(400);
@@ -370,4 +395,20 @@ test('the lights of her tasks are kept for every page, without a question to her
   });
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx'); assert.match(shell, /\{next && novie\.on && <Later fallback=\{null\}><KeepsLights userId=\{userId\} \/><\/Later>\}/); assert.equal(shell.match(/<KeepsLights/g).length, 1);
   assert.doesNotMatch(read('src', 'v2', 'next', 'KeepsLights.tsx'), /\.open\(|useNovieTab/, 'it does not open her tab');
+});
+
+test('the dots have a switch of their own in each front end; Settings has no empty group where the way to the new page would stand', async () => {
+  for (const [next, own, other] of [[true, 'movingBackgroundNext', 'movingBackground'], [false, 'movingBackground', 'movingBackgroundNext']]) await app({ next, hash: '#/chat' }, async (d) => {
+    const { setMovingBackground } = await d.ssr('/src/v2/lib/moving-background.ts'), kept = (k) => d.w.localStorage.getItem(`noevia.v2.${k}`);
+    d.w.localStorage.removeItem(`noevia.v2.${own}`); d.w.localStorage.removeItem(`noevia.v2.${other}`); setMovingBackground(false); assert.deepEqual([kept(own), kept(other)], ['false', null]); setMovingBackground(true); assert.deepEqual([kept(own), kept(other)], ['true', null]); d.w.localStorage.removeItem(`noevia.v2.${own}`);
+  });
+  await app({ phone: false, hash: '#/settings' }, async (d) => { await d.waitFor(() => d.q('.snav-group'), { what: 'Settings' }); assert.deepEqual(d.qa('.snav-group').filter((g) => !g.textContent.trim()).length, 0); });
+});
+
+test('her screen while he watches: under her picture stand the two ways on, to take over and back to the talk', async () => {
+  const css = read('src', 'v2', 'next', 'menu', 'hers.css'); assert.match(css, /\.her-screen\[data-framed\]:not\(\[data-full\]\) \.her-screen-room \{ order: -1 \}/);
+  await app({ hash: '#/workspace/novie-computer' }, async (d) => {
+    const back = await d.waitFor(() => d.q('.her-screen[data-framed] [data-next-screen-back]'), { what: 'the way back' }); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
+  });
+  await app({ next: false, hash: '#/workspace/novie-computer' }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-screen-back], [data-framed]').length, 0, 'today\'s page has neither'); });
 });

@@ -37,7 +37,7 @@ impl Accounts {
     }
 }
 
-fn uuid_shaped(id: &str) -> bool {
+pub(crate) fn uuid_shaped(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(at, b)| match at {
             8 | 13 | 18 | 23 => b == b'-',
