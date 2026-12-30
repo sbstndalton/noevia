@@ -3,6 +3,7 @@
 import type { Doing, NovieState } from '../../data/novie-tab';
 import type { SceneName } from './pictures';
 import type { Her } from '../../data/novie-mood';
+import type { TaskRow } from '../../data/novie-tasks';
 import { isNext } from '../../front';
 import type { TaskLightsSnapshot } from './task-lights';
 
@@ -39,11 +40,11 @@ export function pictureOf(state: NovieState, { doing, away, sure, tasks }: { doi
   return REST;
 }
 
-/** Picture for a task's own server step kind (`searching`, `browsing`, `reading`, `writing`, `drawing`, `terminal`, `screen`, `helping`, `asking`). Falls back to the planet when no known step is present. */
-export const taskStepPicture = (kind: string | null | undefined, working = true): Behind => {
-  const picture = of(kind);
-  return picture ? { picture, works: working } : { picture: 'planet', works: working };
-};
+/** Behind his tasks: the planet, and behind one she is at the step she is at. `works`: whether any of them is worked at. Between two steps the last picture goes on for a moment. */
+export function behindTask(row: Pick<TaskRow, 'state' | 'why' | 'step'> | null, works: boolean): Behind {
+  const at = !!row && row.state === 'working' && row.why !== 'helpers', picture = at ? of(row.step) : null;
+  return picture ? { picture, works: true } : { picture: 'planet', works, ...(at ? { between: true as const } : {}) };
+}
 
 /** The same for the other pages of the next face, from what the menus know of her (data/novie-mood.ts): the picture says what the header says (next/Frame.tsx, `herState`). A step in his Diary has no name there either. */
 export function behindHer(her: Pick<Her, 'at' | 'mood' | 'asks' | 'working' | 'asleepOver' | 'step'>, tasks: TaskLightsSnapshot): Behind | null {

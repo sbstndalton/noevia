@@ -14,6 +14,8 @@ import { NovieMadeOpen } from '../../surfaces/NovieMade';
 import { AskAboveBox } from '../../surfaces/NovieChat';
 import { Along, Known, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
 import { asButtons, HisAnswer } from '../HisAnswer';
+import { useShown } from '../../lib/dots/shown';
+import { behindTask } from '../../lib/dots/steps';
 import { Sky } from '../Sky';
 import { skyOf } from './lights';
 import { Schedules } from './Schedules';
@@ -37,14 +39,16 @@ const Bar = ({ state }: { state: TaskRow['state'] }) => <span aria-hidden classN
 export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on, foot = useRunFoot(), it = id ? state.tasks[id]?.it ?? null : null;
   useEffect(() => store.looks(), [store]);
-  // The planet behind both: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
+  // The planet behind them: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
   const sky = useMemo(() => skyOf(shown, state), [shown, state]);
+  // Behind one she is at: its step, by the newest word of it.
+  const now = useShown(behindTask(id ? state.list?.rows.find((r) => r.task === id) ?? it : null, sky.works));
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (
     <SurfaceLayout bare runs calm title={t('nextTasks.title')}>
       <div className="nt nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined} data-asks={shown && id && her.card?.task === id ? '' : undefined}>
-        <Sky picture="planet" works={sky.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
+        <Sky picture={now.picture} works={now.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
         {shown
           ? <>
             <div className={`nxt-ws${id ? ' is-open' : ''}`}>

@@ -148,3 +148,19 @@ test('behind the pages of her menu the picture says what the header says', async
       [['next.her.awake', 'rest'], ['next.her.asleep', 'sleep'], ['next.her.working', 'weigh'], ['next.step.reading', 'read'], ['next.step.terminal', 'code'], ['next.her.asks', 'rest'], ['next.her.away', null], ['next.unknown', null], ['next.her.onTask', 'planet'], ['next.unknown', null], ['next.her.awake', 'rest']]);
   });
 });
+
+test('behind the pages of her menu and her screen: their own picture, or what she is doing; the planet stays with his tasks', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useMenuSky } = await d.ssr('/src/v2/next/menu/sky.ts'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), { setTaskLights } = await d.ssr('/src/v2/lib/dots/task-lights.ts');
+    let got, n = 0; const See = ({ own }) => { got = useMenuSky(own); return null; };
+    // Each is a page that has just been opened: one that is open already goes on with its last picture for a moment.
+    const sky = async (own, her = {}, tasks = []) => { tellHer({ at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, wrote: false, stop: null, step: null, ...her }); setTaskLights(tasks, true); await d.mount(d.React.createElement(See, { key: n += 1, own })); return [got.picture, got.works, !!got.calm]; };
+    const busy = [{ id: 'a', state: 'working' }];
+    try {
+      assert.deepEqual(await sky(null), ['rest', false, false]); assert.deepEqual(await sky(null, {}, busy), ['rest', false, false], 'no planet here');
+      assert.deepEqual(await sky(null, { step: 'reading' }, busy), ['read', true, false]); assert.deepEqual(await sky(null, { working: true }), ['weigh', true, true], 'she answers'); assert.deepEqual(await sky(null, { mood: 'asleep' }), ['sleep', false, false]);
+      for (const her of [{}, { step: 'reading' }, { working: true }, { mood: 'asleep' }]) { assert.deepEqual(await sky('look', her, busy), ['look', false, false], 'Search: the glass, still'); assert.deepEqual(await sky('boat', her, busy), ['boat', false, false]); assert.deepEqual(await sky('code', her, busy), ['code', false, false]); }
+      assert.deepEqual(await sky('look', { step: 'searching' }), ['look', true, false], 'it moves while she really looks');
+    } finally { tellHer(null); setTaskLights([], false); }
+  });
+});
