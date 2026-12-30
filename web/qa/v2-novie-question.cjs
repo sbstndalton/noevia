@@ -67,6 +67,7 @@ async function byHand({ page, ctx, door, base }) {
     }, key.id);
 }
 async function one(browser, name, how, run) {
+  if (process.env.QA_ONLY && !name.startsWith(process.env.QA_ONLY)) return; // QA_ONLY=task: only those
   const port = takePort(), base = `http://localhost:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', ...(how.task ? { QA_TRY_NEW: '1' } : {}) }, stdio: 'ignore' });
   const door = async (set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}) })).json();
