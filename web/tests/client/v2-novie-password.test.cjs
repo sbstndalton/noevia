@@ -124,6 +124,31 @@ test('a browser without passkeys: the password comes first, with how to set one,
   await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
 }));
 
+test('a page that isn’t https offers no box for a password and nothing else that can’t work, only where it does', () => withDom(server, {}, async (d) => {
+  Object.defineProperty(d.w, 'isSecureContext', { value: false, configurable: true });
+  const m = madeUp({ unlocked: false, set: true });
+  await page(d, m, { passkeys: false });
+  await d.waitFor(() => d.q('[data-novie-password-https]'), { what: 'the sentence' });
+  assert.equal(d.q('.nt-middle').textContent.trim(), 'Open Noevia by its https address to use a password here.');
+  assert.deepEqual([d.qa('.nt-middle button').length, d.qa('.nt-middle input').length, m.steps('/password open').length], [0, 0, 0]);
+  // Nor the passkey's button, in a browser that says it knows them all the same.
+  await page(d, madeUp({ unlocked: false, set: true })); await d.waitFor(() => d.q('[data-novie-password-https]'), { what: 'the sentence' });
+  assert.equal(d.qa('.nt-middle button').length, 0);
+  // An older door knows no password: as it was.
+  const n = madeUp({ unlocked: false, set: null });
+  await page(d, n, { passkeys: false }); await d.settle(50);
+  assert.deepEqual([!!d.q('[data-novie-password-https]'), !!d.q('[data-novie-unlock]')], [false, true]);
+  // This very computer counts as safe, and the browser says so.
+  Object.defineProperty(d.w, 'isSecureContext', { value: true, configurable: true });
+  await page(d, madeUp({ unlocked: false, set: true }), { passkeys: false });
+  await d.waitFor(() => box(d), { what: 'the box' });
+  // A page from before, that sends one all the same: the server's word is told in the same words.
+  const o = madeUp({ unlocked: false }); await page(d, o, { passkeys: false }); await d.waitFor(() => box(d), { what: 'the box' });
+  o.says['/password open'] = () => refuse('need_https', {}, 403);
+  await d.setValue(box(d), WORD); await submit(d, '[data-novie-password-form]'); await d.settle(20);
+  assert.match(d.q('[data-novie-password-form] [role="alert"]').textContent, /by its https address/);
+}));
+
 test('a passkey that fails, as without Bluetooth, leaves the password beside the other ways', () => withDom(server, {}, async (d) => {
   const m = madeUp({ unlocked: false, noTouch: 'NotAllowedError' });
   await page(d, m);

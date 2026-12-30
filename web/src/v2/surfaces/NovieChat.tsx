@@ -29,7 +29,7 @@ import { Message, QuoteButton, quoteIntoBox } from './NovieWords';
 import { NoviePictures } from './NoviePictures';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
-import { HerPassword, Notices, UsePassword, canPasskey, usePassword } from './NoviePassword';
+import { HerPassword, Notices, UsePassword, canPasskey, mayType, usePassword } from './NoviePassword';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
 import type { NovieMadeStore } from '../data/novie-made';
@@ -46,7 +46,7 @@ import './novie-chat.css';
 
 export const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
-  touch_refused: 'novie.why.refused', need_passkey: 'password.need.this', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
+  touch_refused: 'novie.why.refused', need_passkey: 'password.need.this', need_https: 'password.https', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
   moved_on: 'novie.why.wrong', other_text: 'novie.why.wrong', not_kept: 'novie.why.wrong', one_at_a_time: 'novie.why.tooMany', busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', changed: 'novie.ask.changed',
   wrong: 'password.wrong', weak: 'password.weak.any', code_needed: 'password.code',
@@ -194,29 +194,31 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const [first] = useState(() => !tab.heard());
   const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   // A browser without passkeys: her password is the first way then, where her door has that.
-  const only = usePassword(tab.password).can === true && !canPasskey();
+  const can = usePassword(tab.password).can === true, only = can && !canPasskey();
+  // Not https: neither of the two works here, and one sentence says where they do.
+  const elsewhere = can && !mayType();
   return (
     <div className="nt-scroll">
       <Middle>
         {/* While this device shows its number there is nothing to unlock with yet. */}
-        {!asks && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : only ? 'password.lock.body' : 'novie.lock.body')}</p>}
-        {first && !told && !only && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
-        {!asks && !only && (
+        {!asks && !elsewhere && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : only ? 'password.lock.body' : 'novie.lock.body')}</p>}
+        {first && !told && !only && !elsewhere && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
+        {!asks && !only && !elsewhere && (
           <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nt-why">{why && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
+        <p role="alert" className="nt-why">{why && !elsewhere && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
         {!asks && <UsePassword password={tab.password} first={only} />}
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
-        {(stuck || only) && !adding && (
+        {(stuck || only) && !adding && !elsewhere && (
           <div className="nt-key" data-novie-key="">
             <p>{t(why === 'no_passkey' || only ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
             {phone && !only && why !== 'no_passkey' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
           </div>
         )}
-        {!told && <AddThisDevice keys={tab.keys} offered={stuck} />}
+        {!told && !elsewhere && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </Middle>
