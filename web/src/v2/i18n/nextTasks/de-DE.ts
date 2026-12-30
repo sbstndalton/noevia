@@ -18,7 +18,7 @@ export const DE_DE_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.repeat": "Aufgabe wiederholen",
   "nextTasks.belowInTalk": "Was sie gesagt hat, steht unten.",
   "nextTasks.g.needs_you": "Braucht dich",
-  "nextTasks.g.ready": "Bereit zum Ansehen",
+  "nextTasks.g.ready": "Sie hat geantwortet",
   "nextTasks.g.working": "In Arbeit",
   "nextTasks.g.waiting": "Wartet",
   "nextTasks.g.schedule": "Nach Zeitplan",

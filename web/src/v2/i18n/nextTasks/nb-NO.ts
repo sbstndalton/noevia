@@ -18,7 +18,7 @@ export const NB_NO_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.repeat": "Gjenta en oppgave",
   "nextTasks.belowInTalk": "Det hun sa, står nedenfor.",
   "nextTasks.g.needs_you": "Trenger deg",
-  "nextTasks.g.ready": "Klar til å ses på",
+  "nextTasks.g.ready": "Hun har svart",
   "nextTasks.g.working": "Pågår",
   "nextTasks.g.waiting": "Venter",
   "nextTasks.g.schedule": "Etter en plan",

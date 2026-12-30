@@ -17,7 +17,7 @@ export const EN_GB_NEXTTASKS = {
   "nextTasks.repeat": "Repeat a task",
   "nextTasks.belowInTalk": "What she said is below.",
   "nextTasks.g.needs_you": "Needs you",
-  "nextTasks.g.ready": "Ready to look at",
+  "nextTasks.g.ready": "She answered",
   "nextTasks.g.working": "Working",
   "nextTasks.g.waiting": "Waiting",
   "nextTasks.g.schedule": "On a schedule",
