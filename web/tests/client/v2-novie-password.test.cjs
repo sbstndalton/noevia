@@ -309,6 +309,27 @@ test('opened with the password he sets nothing, allows nothing, adds nothing, an
   assert.deepEqual(m.steps('/sessions close').at(-1), { step: 'close', session: 's_me' });
 }));
 
+test('what the lock says is true whether a password is set or not, while she pauses, and after her door has stopped looking', () => withDom(server, {}, async (d) => {
+  const says = { wrong: refuse.bind(null, 'wrong', {}, 403), paused: refuse.bind(null, 'too_many', { retry_after: 240 }, 429), shut: refuse.bind(null, 'too_many', {}, 429) };
+  for (const [what, answer] of Object.entries(says)) {
+    const m = madeUp({ unlocked: false }); await page(d, m, { passkeys: false }); await d.waitFor(() => box(d), { what: 'the box' });
+    m.says['/password open'] = answer;
+    await d.setValue(box(d), WORD); await submit(d, '[data-novie-password-form]'); await d.settle(20);
+    assert.ok(d.q('[data-novie-password-why]'), what);
+    assert.equal(d.q('.nt-middle > .nt-one').textContent, 'Novie is locked.', what);
+    assert.doesNotMatch(d.q('.nt-middle').textContent, /password opens|It opens her|doesn’t open her/, what);
+    if (what === 'shut') assert.match(d.q('[data-novie-password-why]').textContent, /didn’t look at it: too many tries. Once a passkey has opened Novie/);
+  }
+  // That a tap is enough she has said while she was open. Locked, nobody knows.
+  const m = madeUp({ how: 'password', set: true, tap: false, runs: ['r_1'], approval: { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon(300000) } });
+  const tab = await page(d, m, { passkeys: false });
+  await d.waitFor(() => d.q('[data-novie-allow]'), { what: 'her question' });
+  assert.equal(tab.snapshot().byTap, true);
+  m.she.unlocked = false; await d.act(() => tab.open());
+  await d.waitFor(() => d.q('[data-novie-tab="locked"]'), { what: 'the lock' });
+  assert.equal(tab.snapshot().byTap, false);
+}));
+
 test('after four hours the lock says why; closed before its time it claims nothing', () => withDom(server, {}, async (d) => {
   const m = madeUp({ how: 'password', set: true, until: soon(50) }), tab = await page(d, m);
   m.she.unlocked = false; m.later(60000);
@@ -780,6 +801,17 @@ test('a page that the password has opened may remove it, where her door says so,
   await d.waitFor(() => d.q('[data-novie-password-taken]'), { what: 'the lock' });
   assert.match(d.q('[data-novie-password-taken]').textContent, /opens nothing any more/);
   assert.ok(d.q('[data-novie-tab="locked"]'));
+  // Nothing there says that a password opens her, also where it is the only way he has: the box is back when he says that there is a new one.
+  const q = keeps([], { how: 'password', list: [{ ...MINE, with: 'password' }] });
+  q.says['/password remove'] = () => { q.she.set = false; q.she.unlocked = false; return { set: false }; };
+  await panel(d, q, { passkeys: false });
+  await d.click(d.q('[data-novie-password-remove]')); await d.click(d.q('[data-novie-password-remove-yes]'));
+  await d.waitFor(() => d.q('[data-novie-password-taken]'), { what: 'the lock, without passkeys' });
+  assert.equal(d.q('.nt-middle > .nt-one').textContent, 'Novie is locked.');
+  assert.deepEqual([!!box(d), d.q('[data-novie-password]')?.textContent], [false, 'I have set a new one']);
+  assert.doesNotMatch(d.q('.nt-middle').textContent, /opens your talk|opens her|4 hours/);
+  await d.click(d.q('[data-novie-password]'));
+  assert.ok(box(d) && d.q('[data-novie-password-taken]'));
   // The answer got lost: locked, and nothing is claimed.
   const n = keeps([], { how: 'password', list: [{ ...MINE, with: 'password' }] });
   n.says['/password remove'] = () => { n.she.unlocked = false; throw new TypeError('Failed to fetch'); };

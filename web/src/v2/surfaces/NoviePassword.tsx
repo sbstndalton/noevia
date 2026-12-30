@@ -86,7 +86,8 @@ const Whose = () => <input type="text" name="username" autoComplete="username" v
 /** A manager may have filled a box without a word to the page. */
 const taken = (password: NoviePassword, form: HTMLFormElement) => { for (const el of form.querySelectorAll<HTMLInputElement>('[data-novie-word]')) { const box = el.dataset.novieWord as Box; if (el.value !== password.typed(box)) password.type(box, el.value); } };
 
-/** On the lock screen, below the passkey; before everything else where the browser has none. */
+/** On the lock screen, below the passkey; before everything else where the browser has none. While she is locked her door doesn't say whether a password is set, so nothing here says that one opens
+ *  her. After he has taken it away here the box goes too, until he says that there is a new one. */
 export function UsePassword({ password, first }: { password: NoviePassword; first: boolean }) {
   const t = useT();
   const { can, asked, busy, why, ends, ended, removed } = usePassword(password), left = useSeconds(ends), whyId = useId(), aboutId = useId();
@@ -99,7 +100,7 @@ export function UsePassword({ password, first }: { password: NoviePassword; firs
   }, [password]);
   if (!can) return null;
   const about = removed ? <p role="status" className="np-ended" data-novie-password-taken="">{t('password.lock.removed')}</p> : ended && <p className="np-ended" data-novie-password-ended="">{t('password.lock.ended')}</p>;
-  if (!first && !asked) return <>{about}<Button type="button" variant="secondary" className={TOUCH} data-novie-password="" onClick={() => password.show()}>{t('password.lock.button')}</Button></>;
+  if ((!first || removed) && !asked) return <>{about}<Button type="button" variant="secondary" className={TOUCH} data-novie-password="" onClick={() => password.show()}>{t(removed ? 'password.lock.renewed' : 'password.lock.button')}</Button></>;
   const enter = (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); taken(password, e.currentTarget); void password.enter(); };
   return (
     <>
@@ -112,7 +113,7 @@ export function UsePassword({ password, first }: { password: NoviePassword; firs
         <Pause ends={ends} left={left} />
         <div className="np-acts">
           <Button type="submit" variant={first ? 'brand' : 'secondary'} className={TOUCH} data-novie-password-open="" disabled={busy || left > 0}>{t(busy ? 'password.lock.opening' : 'password.lock.open')}</Button>
-          {!first && <Button type="button" variant="ghost" className={TOUCH} onClick={() => password.show(false)}>{t('common.cancel')}</Button>}
+          {(!first || removed) && <Button type="button" variant="ghost" className={TOUCH} onClick={() => password.show(false)}>{t('common.cancel')}</Button>}
         </div>
         <p id={aboutId} className="nt-left">{t('password.lock.about')}</p>
         <p className="nt-left" data-novie-password-none="">{t('password.lock.none')}</p>

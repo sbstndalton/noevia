@@ -739,7 +739,7 @@ export class NovieTab {
     this.made.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; this.unnamed = []; }
-    this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+    this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], byTap: false /* she says it only while she is open */, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
   // ── What she writes first ────────────────────────────────────────────────────────────────
