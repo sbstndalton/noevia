@@ -47,6 +47,8 @@ import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav
 import { navLook } from './nav-look';
 import { isNext } from '../front';
 import { menuPageOf } from '../next/menu/pages';
+import { NextBar, NextSide } from '../next/Frame';
+import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
@@ -70,6 +72,8 @@ const NextChat = lazyNamed(() => import('../next/chat'), 'NextChat');
 const NextTasks = lazyNamed(() => import('../next/tasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
+/** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
+const fetchNextPages = () => { for (const get of [() => import('../next/chat'), () => import('../next/tasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -183,8 +187,12 @@ function Shell() {
   const userId = sessionUser?.id ?? '';
   const last = lastHome(userId);
   // The one navigation, where the server offers it and this device has it switched on (data/try-new.ts). Everybody else has today's.
-  const look = navLook(useTrying('nav'));
-  const one = look === 'one';
+  const tries = useTrying('nav');
+  // The next front end has a navigation of its own, built on that one (nav-list.ts, `next`).
+  const next = isNext();
+  const look = next ? 'next' : navLook(tries);
+  const one = look !== 'today';
+  useEffect(() => { if (!next) return undefined; const soon = window.setTimeout(fetchNextPages, 1500); return () => window.clearTimeout(soon); }, [next]);
   const startMode = useStartMode(userId, canOpenAgent, agentsProbed, one);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
   useState(() => redirectModelsHash());
@@ -298,7 +306,7 @@ function Shell() {
   const phoneMenuOn = isMobile && nav.menu.on;
   // Her menu, or while she is locked only its frame.
   const phoneRail: RailMode = nav.menu.list === 'hers' || nav.menu.list === null ? 'agents' : nav.menu.list;
-  const phoneMenu = usePhoneMenu(phoneMenuOn);
+  const phoneMenu = usePhoneMenu(phoneMenuOn, next);
   const showPhoneMenu = phoneMenu.show;
   const [menuAsked, setMenuAsked] = useState(false);
   useEffect(() => { if (menuAsked && phoneMenuOn) { setMenuAsked(false); showPhoneMenu(true); } }, [menuAsked, phoneMenuOn, showPhoneMenu]);
@@ -412,7 +420,7 @@ function Shell() {
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
     themeState.setTheme(DEFAULT_THEME);
-    themeState.setAppearance(DEFAULT_APPEARANCE);
+    themeState.setAppearance(DEFAULT_APPEARANCE, true);
     layoutState.setLayout(DEFAULT_LAYOUT);
     modsState.clearMods();
     setMenus({});
@@ -509,6 +517,12 @@ function Shell() {
     else if (place.lit && !activeApp && routedMode === id && (isMobile || id === AGENT_MODE)) pickTab(id, true);
     else startMode.choose(id);
   };
+  /** What her menu holds, in the drawer and at the side. */
+  const herLines = (onGo?: () => void): HerLinesProps => ({
+    hers: novie.on, locked: nav.menu.list === null, page: navSurface, sub: hashParts, app: activeApp, onGo,
+    places: { screen: !!railPlace('novie-computer'), place: !!railPlace('novies-place') || !!health.noPage, projects: surfaceVisible('projects', facts), spaces: surfaceVisible('spaces', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent },
+    apps: visibleApps.filter((w) => w.id !== 'novies-place' && w.id !== 'novie-computer'),
+  });
   const pickRow = (place: NavPlace) => { pickPlace(place); showPhoneMenu(false); };
   const barHere = isMobile && !keyboardOpen;
   const phoneTabs = one ? [] : (nav.bar ?? []).filter((place) => place.id !== 'settings').map((place) => {
@@ -539,8 +553,10 @@ function Shell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={one ? 'one' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
-          {phoneMenuOn && (
+        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
+          {next && <div className="nx-glow" aria-hidden="true" />}
+          {phoneMenuOn && next && <HerMenu menu={phoneMenu} lines={herLines(() => showPhoneMenu(false))} />}
+          {phoneMenuOn && !next && (
             <PhoneMenu
               panel={phoneMenu.panel}
               mode={phoneRail}
@@ -560,7 +576,8 @@ function Shell() {
           )}
           <div ref={phoneMenu.page} data-no-bar={one && barHere && !nav.bar ? '' : undefined} data-menu-open={!isMobile && menuOpen ? '' : undefined} className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? 'phone-page' : 'shell-row md:flex-row')}>
           {/* A phone has its bottom bar and the menu above instead. */}
-          {!isMobile && one && <OneSide nav={nav} surface={navSurface} codeWaits={activeTasks.needsYou} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} place={railPlace('novies-place')} onPick={pickPlace} />}
+          {!isMobile && next && <NextSide nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} lines={herLines()} />}
+          {!isMobile && one && !next && <OneSide nav={nav} surface={navSurface} codeWaits={activeTasks.needsYou} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} place={railPlace('novies-place')} onPick={pickPlace} />}
           {!isMobile && !one && <SlimMenu places={nav.menu.first} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
             menuOpen={hasMenu && currentEntry !== 'settings' ? menuOpen : undefined} needsYou={activeTasks.needsYou} onPick={pickEntry} />}
           {!isMobile && hasMenu && (
@@ -645,7 +662,8 @@ function Shell() {
               <EngineDrawer open={engineDrawerOpen} onOpenChange={setEngineDrawerOpen} />
             </Later>
           )}
-          {barHere && one && <OneBar nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} inert={phoneMenu.open} />}
+          {barHere && next && <NextBar nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} inert={phoneMenu.open} />}
+          {barHere && one && !next && <OneBar nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} inert={phoneMenu.open} />}
           {barHere && !one && (
             // The same bar in every mode and every preset: Diary, Chat, Novie, Code (without her Agents, Chat, Code, Diary), then Settings, under the names of the computer's slim menu. The tab you are on opens
             // its menu. Engine, or an app opened from Settings, belongs to no tab and keeps the one you came from lit (L38 PR 4).
@@ -661,7 +679,7 @@ function Shell() {
             </nav>
           )}
           {/* A finger on the page beside the open menu puts it away; nothing under it is pressed. A keyboard and a screen reader use Close in the menu. */}
-          {isMobile && <div ref={phoneMenu.shade} className="phone-shade" data-open={phoneMenu.open ? '' : undefined} aria-hidden="true" onClick={() => phoneMenu.show(false)} />}
+          {isMobile && !next && <div ref={phoneMenu.shade} className="phone-shade" data-open={phoneMenu.open ? '' : undefined} aria-hidden="true" onClick={() => phoneMenu.show(false)} />}
           </div>
         </div>
 
