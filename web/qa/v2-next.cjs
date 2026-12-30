@@ -63,6 +63,9 @@ const look = (page) => page.evaluate(() => {
     out: parts.filter((e) => { const r = rect(e); return r.left < -0.5 || r.right > innerWidth + 0.5 || (!scrolls(e) && r.bottom > innerHeight + 0.5); }).map(text),
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
     bar: bar && box(bar), name: name && { ...box(name), text: name.querySelector('.nx-name-page').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
+    // Every button of the side stands on a line of its own, and the page has the rest of the window.
+    side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
+    band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
     glass: document.documentElement.dataset.transparency, old: document.querySelectorAll('[data-slim-menu], .second-menu, .tabbar, .phone-menu, .one-side').length,
     stands: location.pathname,
   };
@@ -77,12 +80,14 @@ async function walk(browser, size) {
     const l = await look(page);
     check(l.over <= 0 && l.cut.length === 0 && l.out.length === 0, `${at}: ${what}: nothing is cut or wider than the window`, { over: l.over, cut: l.cut, out: l.out });
     if (size.phone) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
+    if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: the side stands beside the page, line under line`, l.side);
+    check(l.band === '', `${at}: ${what}: the header has no ground of its own`, l.band);
     check(l.old === 0, `${at}: ${what}: nothing of today's navigation`, l.old);
     check(l.stands === '/next', `${at}: ${what}: still at /next`, l.stands);
     return l;
   };
   const press = async (page, sel) => { const b = page.locator(sel).first(); if (size.phone) await b.tap(); else await b.click(); await page.waitForTimeout(500); };
-  const menu = async (page) => { if (size.phone) { await press(page, 'main [data-menu-button]'); await page.locator('[role="dialog"].nx-menu-panel').waitFor({ timeout: 5000 }); } };
+  const menu = async (page) => { if (size.phone) { await press(page, 'main [data-menu-button]:visible'); await page.locator('[role="dialog"].nx-menu-panel').waitFor({ timeout: 5000 }); } };
   let one = null;
   try {
     // Locked, and without the focus nothing opens her.
@@ -149,8 +154,9 @@ async function walk(browser, size) {
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
     check(await page.evaluate(() => location.pathname === '/' && !document.documentElement.dataset.front && !document.querySelector('.nx-bar, .nx-name, [data-nav="next"]')), `${at}: today's Noevia is today's`); await page.waitForTimeout(700); await shot(page, '7-today');
-    if (size.phone) await press(page, 'main [data-menu-button]'); else if (!(await page.locator('.second-menu[data-open]').count())) await press(page, '[data-slim-menu] [aria-expanded]');
-    const way = page.locator('[data-try-next]').first(); check(await way.count() === 1, `${at}: one plain row leads to the new one`); await shot(page, '8-way');
+    if (size.phone) await press(page, 'main [data-menu-button]:visible'); else if (!(await page.locator('.second-menu[data-open]').count())) await press(page, '[data-slim-menu] [aria-expanded]');
+    const way = page.locator('[data-try-next]').first(); check(await page.locator('[data-try-next]:visible').count() === 1, `${at}: one plain row leads to the new one`);
+    if (!size.phone) { const [a, b] = await Promise.all([way.boundingBox(), page.locator('[data-profile-button]').boundingBox()]); check(a && b && a.y + a.height <= b.y + 1 && b.width > 150, `${at}: it stands above his name and takes nothing from it`, { a, b }); } await shot(page, '8-way');
     if (size.phone) await way.tap(); else await way.click();
     await page.locator('[data-nav="next"]').waitFor({ timeout: 15000 }); check(await page.evaluate(() => location.pathname) === '/next', `${at}: and does`);
     if (de && size.phone) check((await look(page)).cut.length === 0, `${at}: German words fit`);
