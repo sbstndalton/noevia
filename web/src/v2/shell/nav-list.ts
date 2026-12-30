@@ -184,8 +184,9 @@ function one(who: NavWho, at: NavAt, base: Base): Nav {
 export const isHers = (page: Surface | null, parts: readonly string[], app: string | null): boolean =>
   app === 'novie-computer' || app === 'novies-place' || (page === 'agents' && (!parts[0] || parts[0] === TASKS_SUB || parts[0] === 'channels' || (parts[0] === 'more' && parts[1] === 'made')));
 
-/** The next front end (the owner, 30 Dec): two bars. Every day the Diary, the chat with a model, Novie and Code; at one of her places her own bar, with the way back at its start. Everything else is
- *  in the menu behind the logo (next/HerMenu.tsx). A wide screen has both as two groups at its side. The header's end holds nothing. */
+/** The next front end (the owner, 30 Dec): two bars of five equal places. Every day the Diary, the chat with a model, Novie, Tasks and Code; at one of her places Novie's own: the way back, what she
+ *  made, the talk with her, her tasks and her screen. So the talk stands where her sign was, and Tasks stays under the finger. Her sign and the everyday Tasks only lead to her: they are never lit.
+ *  Everything else is in the menu behind the logo (next/HerMenu.tsx). A wide screen has both as two groups at its side. The header's end holds nothing. */
 function next(who: NavWho, at: NavAt, base: Base): Nav {
   const from = one(who, at, base);
   const header: Nav['header'] = { menu: !at.wide, end: null, back: from.header.back };
@@ -196,10 +197,9 @@ function next(who: NavWho, at: NavAt, base: Base): Nav {
     diary: at.page === 'diary', classic: at.page === 'chat', code: at.page === 'code' && who.code,
     agent: at.page === 'agents' && (!at.sub[0] || at.sub[0] === 'channels'), tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, made: at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'made', screen: at.app === 'novie-computer',
   };
-  const needs = !at.locked && who.count ? { count: who.count } : {};
-  const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' || id === 'novie' ? needs : {}) });
-  const day = (novie: boolean): NavPlace[] => [...(who.diary ? ['diary' as const] : []), 'classic' as const, ...(novie && who.novie ? ['novie' as const] : []), ...(who.code ? ['code' as const] : [])].map(place);
-  const own: NavPlace[] = who.novie ? ['agent' as const, 'tasks' as const, 'made' as const, ...(who.screen ? ['screen' as const] : [])].map(place) : [];
+  const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
+  const day = (leads: boolean): NavPlace[] => [...(who.diary ? ['diary' as const] : []), 'classic' as const, ...(leads && who.novie ? ['novie' as const, 'tasks' as const] : []), ...(who.code ? ['code' as const] : [])].map(place);
+  const own: NavPlace[] = who.novie ? ['made' as const, 'agent' as const, 'tasks' as const, ...(who.screen ? ['screen' as const] : [])].map(place) : [];
   const hers = who.novie && isHers(at.page, at.sub, at.app);
   return { ...from, hers, bar: at.wide ? null : hers ? [place('back'), ...own] : day(true), round: null, menu: { ...menu, ...(at.wide ? { first: day(false), second: own } : {}) }, header };
 }

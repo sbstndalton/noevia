@@ -66,25 +66,25 @@ test('the mark is read when it is asked for, and only this one counts', async ()
   });
 });
 
-test('two bars: every day Diary, Chat, Novie, Code; at one of her places Back, Chat, Tasks, Made, Screen; the address alone says which', () => {
+test('two bars of five: every day Diary, Chat, Novie, Tasks, Code; at one of her places Back, Made, Chat, Tasks, Screen; the address alone says which', () => {
   const WHO = { novie: true, novieKnown: true, agents: true, agentsKnown: true, agentsFailed: false, code: true, diary: true, screen: true, tasks: false, count: 3, last: 'novie' };
   const AT = { wide: false, page: 'agents', sub: [], app: null, routed: 'agent', intent: null, locked: false, closed: false };
   const see = (who, at) => navigation('next', { ...WHO, ...who }, { ...AT, ...at });
-  const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'code'], HERS = ['back', 'agent', 'tasks', 'made', 'screen'];
+  const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'tasks', 'code'], HERS = ['back', 'made', 'agent', 'tasks', 'screen'];
   for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
     [{ sub: ['more', 'search'] }, DAY, null], [{ sub: ['more', 'earlier'] }, DAY, null], [{ sub: ['more', 'opens'] }, DAY, null], [{ sub: ['more', 'channels'] }, DAY, null],
     [{}, HERS, 'agent'], [{ sub: ['channels', 'ops'] }, HERS, 'agent'], [{ sub: ['our-tasks'] }, HERS, 'tasks'], [{ sub: ['our-tasks', 't1'] }, HERS, 'tasks'], [{ sub: ['more', 'made'] }, HERS, 'made'], [{ page: null, app: 'novie-computer' }, HERS, 'screen'], [{ page: null, app: 'novies-place' }, HERS, null]]) {
     const n = see({}, at);
     assert.deepEqual([ids(n.bar), n.bar.find((x) => x.lit)?.id ?? null, n.hers], [bar, lit, bar === HERS], JSON.stringify(at));
     assert.equal(n.round, null); assert.equal(n.menu.on, true); assert.deepEqual(n.header, { menu: true, end: null, back: 'agent' });
-    // The number of what needs him stands at her sign, and in her own bar at the tasks; locked nobody knows it.
-    assert.deepEqual(n.bar.filter((x) => x.count).map((x) => [x.id, x.count]), [[bar === HERS ? 'tasks' : 'novie', 3]]); assert.equal(see({}, { ...at, locked: true }).bar.some((x) => x.count), false);
+    // The number of what needs him stands at Tasks in both; locked nobody knows it.
+    assert.deepEqual(n.bar.filter((x) => x.count).map((x) => [x.id, x.count]), [['tasks', 3]]); assert.equal(see({}, { ...at, locked: true }).bar.some((x) => x.count), false);
     // A wide screen has both as two groups, on every page.
-    const w = see({}, { ...at, wide: true }); assert.equal(w.bar, null); assert.deepEqual([ids(w.menu.first), ids(w.menu.second)], [['diary', 'classic', 'code'], ['agent', 'tasks', 'made', 'screen']]); assert.equal([...w.menu.first, ...w.menu.second].filter((x) => x.lit).length, lit ? 1 : 0); assert.equal(w.header.menu, false);
+    const w = see({}, { ...at, wide: true }); assert.equal(w.bar, null); assert.deepEqual([ids(w.menu.first), ids(w.menu.second)], [['diary', 'classic', 'code'], ['made', 'agent', 'tasks', 'screen']]); assert.equal([...w.menu.first, ...w.menu.second].filter((x) => x.lit).length, lit ? 1 : 0); assert.equal(w.header.menu, false);
   }
   assert.deepEqual(ids(see({ novie: false }, { page: 'chat' }).bar), ['diary', 'classic', 'code'], 'without her there is no way to her');
   assert.deepEqual(ids(see({ novie: false }, { page: 'chat', wide: true }).menu.second), []);
-  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie']); assert.deepEqual(ids(see({ screen: false }, {}).bar), ['back', 'agent', 'tasks', 'made']);
+  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie', 'tasks']); assert.deepEqual(ids(see({ screen: false }, {}).bar), ['back', 'made', 'agent', 'tasks']);
   const unknown = see({ novie: false, novieKnown: false }, {});
   assert.deepEqual([unknown.bar, unknown.menu.on], [[], true], 'the place is kept, and the menu has the way to Settings');
 });
@@ -93,7 +93,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
   for (const phone of [true, false]) {
     await app({ phone }, async (d) => {
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'agent', 'tasks', 'made', 'screen'] : ['diary', 'classic', 'code', 'agent', 'tasks', 'made', 'screen']);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['diary', 'classic', 'code', 'made', 'agent', 'tasks', 'screen']);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
@@ -234,7 +234,7 @@ test('locked, the four pages show the lock and nothing of theirs; Code, Settings
     await d.settle(500);
     assert.equal(d.qa('.run > [data-nx-locked]').length, 1, hash);
     assert.equal(d.qa('main textarea, main iframe, main canvas').length, 0, `${hash}: nothing of the page`);
-    assert.equal(d.qa('[data-next-bar] [data-next-place]').length, hash === '#/diary' ? 4 : 5);
+    assert.equal(d.qa('[data-next-bar] [data-next-place]').length, 5);
   });
   for (const hash of ['#/code', '#/settings', '#/agents/more/earlier']) await app({ hash, open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-nx-locked], [data-next-checking]').length, 0, hash); });
   await app({ next: false, hash: '#/diary', open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-checking], [data-nx-locked]').length, 0, 'today\'s Diary has no cover'); });
@@ -272,7 +272,7 @@ test('an address her menu has no page for leads to the talk, and leaves no step 
 });
 
 test('Back leads to the everyday page he came from, and so does the phone\'s own; her places are one step; a task is one of its own; after a reload as before', async () => {
-  const at = (d) => d.w.location.hash, press = async (d, id) => { await d.click(d.q(`[data-next-bar] [data-next-place="${id}"]`)); await d.settle(150); };
+  const at = (d) => d.w.location.hash, press = async (d, id) => { const b = d.q(`[data-next-bar] [data-next-place="${id}"]`); assert.ok(b, `${id} is there at ${at(d)}: ${names(d, '[data-next-bar]', 'place')}`); await d.settle(350); await d.click(b); await d.settle(150); };
   const has = (d) => names(d, '[data-next-bar]', 'place')[0] === 'back';
   for (const how of ['bar', 'phone']) for (const from of ['#/code', '#/diary', '#/chat']) await app({ hash: from }, async (d) => {
     const back = async () => { if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); } };
@@ -298,13 +298,25 @@ test('Back leads to the everyday page he came from, and so does the phone\'s own
   });
 });
 
-test('the bar changes in its place, hers in from the right and his back from the left; the focus stays on something that is there', async () => {
-  await app({ hash: '#/diary' }, async (d) => {
-    const bar = () => d.q('[data-next-bar]'), focus = () => d.w.document.activeElement?.dataset?.nextPlace ?? null, go = async (id) => { const b = d.q(`[data-next-place="${id}"]`); await d.act(async () => b.focus()); await d.click(b); await d.settle(200); };
-    assert.equal(bar().dataset.swap, undefined, 'nothing moves at the first look'); const same = bar();
-    await go('novie'); assert.deepEqual([bar() === same, bar().dataset.swap, bar().getAttribute('aria-label'), focus()], [true, 'in', 'Novie', 'agent']);
-    await go('tasks'); assert.deepEqual([bar().dataset.swap, focus()], ['in', 'tasks']); assert.equal(bar().style.getPropertyValue('--at'), '1'); assert.equal(bar().style.getPropertyValue('--n'), '4');
-    await go('back'); assert.deepEqual([bar() === same, bar().dataset.swap, bar().getAttribute('aria-label'), focus()], [true, 'out', 'Noevia', 'novie']);
+test('the bar turns in its place: Tasks and every button stay, what changes meaning shows both signs for a moment and can be pressed all the while; the focus is where he is', async () => {
+  await app({ hash: '#/code' }, async (d) => {
+    const bar = () => d.q('[data-next-bar]'), focus = () => d.w.document.activeElement?.dataset?.nextPlace ?? null, slots = () => d.qa('[data-next-bar] > button'), out = () => d.qa('[data-turns="out"]').length;
+    const go = async (id, after = 400) => { const b = d.q(`[data-next-place="${id}"]`); await d.act(async () => b.focus()); await d.click(b); await d.settle(after); };
+    assert.equal(out(), 0, 'nothing moves at the first look'); const same = bar(), all = slots(), col = () => slots().map((b) => b.style.gridColumn);
+    assert.deepEqual(col(), ['1', '2', '3', '4', '5']); assert.equal(bar().style.getPropertyValue('--n'), '5');
+    await go('novie', 40); assert.deepEqual([out(), slots()[3].querySelector('[data-turns]')], [4, null], 'all but Tasks'); assert.ok(d.qa('[data-turns="out"]').every((x) => x.getAttribute('aria-hidden') === 'true'));
+    // Drawn again in the middle of it, it goes on; and a press half way does what is shown.
+    const turning = d.qa('[data-turns]'); d.w.document.documentElement.dispatchEvent(new d.w.Event('noevia:features-changed', { bubbles: true })); await d.settle(40); assert.ok(d.qa('[data-turns]').every((x, i) => x === turning[i]), 'the same signs');
+    await d.click(d.q('[data-next-place="made"]')); await d.settle(20); assert.equal(d.w.location.hash, '#/agents/more/made'); await d.click(d.q('[data-next-place="agent"]'));
+    await d.settle(400); assert.equal(out(), 0); assert.ok(bar() === same && slots().every((b, i) => b === all[i]), 'the same buttons'); assert.deepEqual([bar().getAttribute('aria-label'), focus(), bar().style.getPropertyValue('--at')], ['Novie', 'agent', '2'], 'her Chat stands where her sign was');
+    await go('made'); assert.deepEqual([out(), focus(), bar().style.getPropertyValue('--at')], [0, 'made', '1']);
+    await go('back'); assert.deepEqual([d.w.location.hash, bar().getAttribute('aria-label'), focus()], ['#/code', 'Noevia', 'code'], 'not on the Diary, which stands where Back was');
+    await go('tasks'); assert.deepEqual([d.w.location.hash, focus(), bar().style.getPropertyValue('--at')], ['#/agents/our-tasks', 'tasks', '3'], 'Tasks stays under the finger');
+    await go('back'); assert.equal(d.w.location.hash, '#/code');
   });
-  const css = read('src', 'v2', 'next', 'frame.css'), moves = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)')); assert.match(moves, /data-swap="in"/); assert.equal(css.match(/data-swap=/g).length, 2, 'only there, so nothing travels with reduced motion');
+  const css = read('src', 'v2', 'next', 'frame.css'), moves = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)')); assert.match(moves, /nx-turn-in var/); assert.equal(css.match(/animation: nx-turn/g).length, 2, 'only there, so nothing turns with reduced motion');
+});
+
+test('pressed again, an everyday place leads to its own beginning and opens no menu', async () => {
+  await app({ hash: '#/code/new' }, async (d) => { await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.equal(d.w.location.hash, '#/code'); await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.deepEqual([d.w.location.hash, d.qa('[data-next-menu][data-open="true"]').length], ['#/code', 0]); });
 });

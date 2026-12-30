@@ -58,5 +58,6 @@ export const EN_GB_NEXT = {
   "next.bar.made": "Made",
   "next.bar.back": "Back to Noevia",
   "next.menu.allChannels": "All channels",
+  "next.bar.screen": "Screen",
 };
 export type NextKey = keyof typeof EN_GB_NEXT;
