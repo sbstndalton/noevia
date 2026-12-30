@@ -10,6 +10,10 @@ import { Textarea } from '../components/ui/textarea';
 import { NEEDS_CHANGE, diaryTalkOf, talkDraftKey, useDiaryTalk, type DiaryTalk as Talk, type TalkState } from '../data/diary-talk';
 import { useTabDraft } from '../data/diary-talk-draft';
 import { CopyWords, DiaryWaiting, Discard } from './DiaryWaiting';
+import { DeleteQuestion, Unfinished, canDelete, canDeleteDay } from './DiaryDelete';
+import type { StorageHealth } from './DiaryStorage';
+import { useTalkSwitch } from '../data/diary-talk-switch';
+import { focusAfterRemoval } from '../lib/focus-return';
 import { safeSession } from '../../shared/safe-storage';
 import { SIGN_IN_AGAIN_EVENT } from '../../shared/account-device-state';
 import { BUSY_MODEL, type Turn } from '../lib/diary-talk';
@@ -36,7 +40,7 @@ const at = (day: string) => new Date(`${day}T12:00:00`);
 
 /** A day of the Diary as a conversation (owner, Dec 26, 2026): his words as he wrote them, the whole answer under them, the box at the bottom; read back later it looks the same.
  *  The day's file has his words and a summary of each answer. The summary is shown here only where no whole answer is kept, and is called one. */
-export function DiaryTalk({ userId, day, today, evening, offers, top, under, onDay, onNewDay, onCalendar, onPage }: {
+export function DiaryTalk({ userId, day, today, evening, offers, top, under, storage, onDay, onNewDay, onCalendar, onPage, onDeleted }: {
   userId: string; day: string; today: string;
   /** The day before, whose talk goes on in this one: shown above it for as long as the page stays open. */
   evening: string | null;
@@ -44,7 +48,12 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
   offers?: ReactNode;
   /** The new front's own top, in place of the two day buttons, and what stands under the day there (next/diary). */
   top?: ReactNode;
-  under?: (talk: Talk, state: TalkState) => ReactNode;
+  /** `onDeleteDay`: asks before the whole day goes; unset where nothing of it can be deleted here. */
+  under?: (talk: Talk, state: TalkState, onDeleteDay?: () => void) => ReactNode;
+  /** Where the Diary lies: what a deletion can't reach depends on it. */
+  storage: StorageHealth;
+  /** Something of the Diary was deleted: what other views have read of it is over. */
+  onDeleted: () => void;
   onDay: (day: string) => void;
   /** Midnight has passed: this is today now. */
   onNewDay: (today: string, evening: string | null) => void;
@@ -95,7 +104,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
   };
   const send = (words: string): boolean => {
     const taken = isToday && localDay() !== today ? turnOver(words) : talk.send(words);
-    if (taken) { end.current = true; pin(); }
+    if (taken) { setGone(null); end.current = true; pin(); }
     return taken;
   };
   // Back on the page the next morning: it is a new day, and what he had begun to write comes along.
@@ -121,8 +130,22 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     return () => { window.removeEventListener('beforeunload', warn); };
   }, [typed]);
   const toBox = (words: string) => { draft.setText(draft.text.trim() ? `${draft.text}\n\n${words}` : words); setGoOn(day); box.current?.focus(); };
+  const deletes = useTalkSwitch().deletes === true;
+  /** What he is asked about: a message, or a day of which nothing else is named. */
+  const [question, setQuestion] = useState<{ day: string; turn: Turn | null } | null>(null);
+  const [gone, setGone] = useState<Gone | null>(null);
+  useEffect(() => { setGone(null); setQuestion(null); }, [day]);
+  /** "Deleted" is said of the last one only: with the next question it goes. */
+  const ask = (q: { day: string; turn: Turn | null }) => { setGone(null); setQuestion(q); };
+  const deleted = (what: Gone['what'], left = false) => {
+    const asked = document.querySelector('[data-delete-question]');
+    setQuestion(null); setGone({ what, left }); onDeleted();
+    focusAfterRemoval(asked, () => document.querySelector<HTMLElement>('[data-diary-day-title], [data-diary-heading]'));
+  };
+  const goneWords = gone && [t(gone.what === 'day' ? 'diary.del.goneDay' : gone.what === 'finished' ? 'diary.del.finished' : 'diary.del.gone'), gone.what === 'finished' && state.turns.length > 0 && t('diary.del.restStays'), gone.left && t('diary.del.leftOver')].filter(Boolean).join(' ');
+  const about = question && diaryTalkOf(userId, question.day);
   const newest = state.turns[state.turns.length - 1];
-  const said = newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';
+  const said = goneWords ? goneWords : newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';
   const heading = (
     <button type="button" className="dt-day" data-diary-day-title="" aria-label={t('diary.talk.openCalendar', { day: formatLongDay(at(day), true, t.locale) })} onClick={onCalendar}>
       <b>{name(day)} <ChevronDown aria-hidden /></b>
@@ -130,13 +153,19 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     </button>
   );
   const calendar = <button type="button" className="icon-btn" data-diary-calendar="" aria-label={t('diary.talk.calendar')} title={t('diary.talk.calendar')} onClick={onCalendar}><CalendarDays className="i" strokeWidth={1.6} /></button>;
+  const more = deletes && canDeleteDay(state.turns) && (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><button type="button" className="icon-btn" data-day-menu="" aria-label={t('diary.del.dayMore')} title={t('diary.del.dayMore')}><MoreHorizontal className="i" strokeWidth={1.6} /></button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end"><DropdownMenuItem data-delete-day="" className="text-danger" onSelect={() => ask({ day, turn: null })}>{t('diary.del.dayMenu')}</DropdownMenuItem></DropdownMenuContent>
+    </DropdownMenu>
+  );
   const empty = !evening && state.ready && state.turns.length === 0;
 
   return (
-    <SurfaceLayout bare runs ownHeading calm title={isMobile && !top ? heading : t('diary.title')} actions={isMobile && !top ? calendar : undefined}>
+    <SurfaceLayout bare runs ownHeading calm title={isMobile && !top ? heading : t('diary.title')} actions={isMobile && !top ? <>{calendar}{more}</> : undefined}>
       <section className="relative flex min-h-0 flex-1 flex-col" data-diary-talk={day} aria-label={t('diary.talk.aria', { day: formatLongDay(at(day), true, t.locale) })}>
         {!top && <h1 className="sr-only">{t('diary.title')}</h1>}
-        {!isMobile && !top && <header className="dt-head">{heading}<span>{calendar}</span></header>}
+        {!isMobile && !top && <header className="dt-head">{heading}<span>{calendar}{more}</span></header>}
         <p role="status" className="sr-only">{said}</p>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ScrollArea className="run-talk flex-1" viewportRef={view} onViewportScroll={onScroll}>
@@ -153,11 +182,13 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
               {empty && (isToday
                 ? <div className="dt-hello">{!top && <h2 className="display">{t('diary.talk.hello')}</h2>}<p>{t('diary.talk.helloMore')}</p></div>
                 : <p className="dt-quiet">{t('diary.talk.nothing')}</p>)}
-              {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} />}
-              {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} />)}
+              {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (turn) => ask({ day: evening, turn }) : undefined} onGone={deleted} />}
+              {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} onDelete={deletes ? (x) => ask({ day, turn: x }) : undefined} onGone={deleted} />)}
+              <DayLeft talk={talk} state={state} onGone={deleted} />
+              {gone && <p className="dt-quiet" data-deleted={gone.what} data-left={gone.left ? '' : undefined}>{goneWords}</p>}
               {state.deleted && <p role="status" className="dt-quiet" data-entry-gone="">{t('diary.talk.entryGone')}</p>}
               {state.ready && <Lost userId={userId} day={day} ids={state.turns.map((x) => x.id)} />}
-              {under?.(talk, state)}
+              {under?.(talk, state, deletes && canDeleteDay(state.turns) ? () => ask({ day, turn: null }) : undefined)}
             </div>
           </ScrollArea>
           {below && (
@@ -168,6 +199,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
             </div>
           )}
         </div>
+        {question && about && <DeleteQuestion key={`${question.day}:${question.turn?.id ?? ''}`} turn={question.turn} day={question.day} talk={about} state={about.get()} storage={storage} onClose={() => setQuestion(null)} onGone={(left) => deleted(question.turn ? 'message' : 'day', left)} />}
         <div ref={foot} className="run-foot">
           <div className="dock print:hidden">
             {writing ? (
@@ -188,13 +220,22 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
 }
 
 /** The evening before, with a quiet line where the new day begins. */
-function Evening({ day, next, userId, onPage, toBox, onGrow }: { onGrow: () => void; day: string; next: string; userId: string; onPage: (day: string) => void; toBox: (words: string) => void }) {
+function Evening({ day, next, userId, onPage, toBox, onGrow, onDelete, onGone }: { onDelete?: (turn: Turn) => void; onGone: (what: Gone['what'], left?: boolean) => void; onGrow: () => void; day: string; next: string; userId: string; onPage: (day: string) => void; toBox: (words: string) => void }) {
   const t = useT();
   const { talk, state } = useDiaryTalk(userId, day);
   return <>
-    {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={onGrow} />)}
+    {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={onGrow} onDelete={onDelete} onGone={onGone} />)}
+    <DayLeft talk={talk} state={state} onGone={onGone} />
     <p className="dt-midnight" data-midnight={next}><span>{formatLongDay(at(next), false, t.locale)}</span></p>
   </>;
+}
+
+interface Gone { what: 'message' | 'day' | 'finished'; left: boolean }
+
+/** A whole day whose deletion was begun: said once, under what is still there of it. */
+function DayLeft({ talk, state, onGone }: { talk: Talk; state: TalkState; onGone: (what: 'finished', left: boolean) => void }) {
+  const left = state.turns.filter((x) => x.deleting?.day);
+  return left.length ? <Unfinished talk={talk} now={left.some((x) => x.deleting!.how === 'now')} onGone={(left) => onGone('finished', left)} /> : null;
 }
 
 /** What a half-made change began from. */
@@ -232,11 +273,17 @@ function Lost({ userId, day, ids }: { userId: string; day: string; ids: readonly
 /** How many messages wait with this one, if it is the newest of them; what is being read already doesn't count. */
 function waits(turns: readonly Turn[], turn: Turn): number {
   // What stands before the one that is being answered is read with it.
-  const all = turns.slice(turns.map((x) => x.answerState).lastIndexOf('running') + 1).filter((x) => x.answerState === 'waiting' && !x.lead);
+  const all = turns.slice(turns.map((x) => x.answerState).lastIndexOf('running') + 1).filter((x) => x.answerState === 'waiting' && !x.lead && !x.deleting);
   return all.at(-1) === turn && !turns.slice(turns.indexOf(turn)).some((x) => x.answerState === 'failed') ? all.length : 0;
 }
 
-function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: { onGrow: () => void; turn: Turn; fresh: boolean; day: string; userId: string; talk: Talk; state: TalkState; onPage: (day: string) => void; toBox: (words: string) => void }) {
+/** The next message says it for both: both were stopped, or both lost their answer with a deleted one. */
+function saidNext(turns: readonly Turn[], turn: Turn): boolean {
+  const next = turns[turns.indexOf(turn) + 1];
+  return !!next && !next.deleting && ((turn.answerState === 'stopped' && next.answerState === 'stopped') || (turn.answerCode === 'answerDeleted' && next.answerCode === 'answerDeleted'));
+}
+
+function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow, onDelete, onGone }: { /** Unset: this server can't. */ onDelete?: (turn: Turn) => void; onGone: (what: 'message') => void; onGrow: () => void; turn: Turn; fresh: boolean; day: string; userId: string; talk: Talk; state: TalkState; onPage: (day: string) => void; toBox: (words: string) => void }) {
   const t = useT();
   // A change he had begun is still open after a reload, as long as the entry is the same. Otherwise it is shown beside it.
   const draftKey = `${talkDraftKey(userId, day)}:${turn.id}`;
@@ -249,7 +296,7 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
   const mine = state.live === turn.id;
   const safe = turn.wordsState === 'saved' || turn.wordsState === 'queued';
   const aside = begun(draftKey);
-  const change = turn.kind === 'page' ? () => onPage(day) : turn.block && !mine && !aside ? () => setEditing(true) : null;
+  const change = turn.deleting ? null : turn.kind === 'page' ? () => onPage(day) : turn.block && !mine && !aside ? () => setEditing(true) : null;
   return (
     <>
       <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user" data-turn={turn.id} data-words={turn.wordsState}>
@@ -266,15 +313,17 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
               {change && <DropdownMenuItem onSelect={change}>{t(turn.kind === 'page' ? 'diary.talk.editPage' : 'common.edit')}</DropdownMenuItem>}
               {turn.wordsState === 'saved' && turn.answerState === 'complete' && turn.summaryState === 'failed' && <DropdownMenuItem disabled={state.answering} data-summary-again="" onSelect={() => talk.retry(turn.id)}>{t('diary.talk.summaryAgain')}</DropdownMenuItem>}
               <DropdownMenuItem onSelect={() => { navigator.clipboard?.writeText(turn.words).catch(() => {}); }}>{t('common.copy')}</DropdownMenuItem>
+              {onDelete && canDelete(turn) && <DropdownMenuItem data-delete-message="" className="text-danger" onSelect={() => onDelete(turn)}>{t('diary.del.menu')}</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
         {aside && <SetAside draftKey={draftKey} gone={false} onAway={() => again((n) => n + 1)} />}
-        {turn.wordsState === 'unsaved' && <NotSaved day={day} words={turn.words} keeps={state.keeps} token={state.token} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
+        {turn.deleting && !turn.deleting.day && <Unfinished id={turn.id} talk={talk} now={turn.deleting.how === 'now'} onGone={() => onGone('message')} />}
+        {turn.wordsState === 'unsaved' && !turn.deleting && <NotSaved day={day} words={turn.words} keeps={state.keeps} token={state.token} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
       </div>
       {/* An answer that is there stays in view, also when the words turn out not to be saved. */}
-      {turn.kind === 'talk' && !safe && turn.answer.trim() && turn.answerState === 'complete' && <div className="msg-a min-w-0" data-role="assistant"><ReplyProse text={turn.answer} live={false} /></div>}
-      {turn.kind === 'talk' && safe && <Answer turn={turn} waits={waits(state.turns, turn)} more={state.turns[state.turns.indexOf(turn) + 1]?.answerState === 'stopped'} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
+      {turn.kind === 'talk' && !safe && !turn.deleting && turn.answer.trim() && turn.answerState === 'complete' && <div className="msg-a min-w-0" data-role="assistant"><ReplyProse text={turn.answer} live={false} /></div>}
+      {turn.kind === 'talk' && safe && !turn.deleting && <Answer turn={turn} waits={waits(state.turns, turn)} more={saidNext(state.turns, turn)} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
     </>
   );
 }
@@ -304,7 +353,7 @@ function NewToken({ token }: { token: TalkState['token'] }) {
     : <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button>;
 }
 
-function Answer({ turn, waits, more, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; /** How many messages wait, said once, under the newest of them. */ waits: number; /** The next message was stopped too, and says so for both. */ more: boolean; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
+function Answer({ turn, waits, more, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; /** How many messages wait, said once, under the newest of them. */ waits: number; /** The next message says it for both (saidNext). */ more: boolean; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -312,6 +361,7 @@ function Answer({ turn, waits, more, mine, busy, token, unknown, onGrow, onAgain
   const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy && !mine} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
   const { answerState: s } = turn;
   if (s === 'with') return null; // it stands under the later message
+  if (turn.answerCode === 'answerDeleted' && more) return null; // said once, under the last of them
   if (s === 'waiting') return waits ? <div className="msg-a min-w-0" data-mail={waits}><p role="status" className="dt-quiet">{t.plural('diary.talk.waits', waits)}</p></div> : null;
   const running = s === 'running';
   const whole = !!turn.answer.trim() && s !== 'none' && s !== 'failed' && !(s === 'partial' && turn.summary.trim());
@@ -329,7 +379,7 @@ function Answer({ turn, waits, more, mine, busy, token, unknown, onGrow, onAgain
       {turn.shortened && <p className="dt-quiet">{t('diary.talk.shortened')}</p>}
       {(s === 'failed' || s === 'none') && (
         <div className="dt-note" data-no-answer={turn.answerCode ?? ''}>
-          <p>{turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}{turn.again && <> {t('diary.talk.byItself')}</>}</p>
+          <p>{turn.answerCode === 'answerDeleted' ? t('diary.del.answerGone') : turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}{turn.again && <> {t('diary.talk.byItself')}</>}</p>
           {again}
         </div>
       )}

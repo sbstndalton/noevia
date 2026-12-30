@@ -22,7 +22,7 @@ function answerOf(p, net) {
   return async (url, method, body) => {
     if (net.down) throw new TypeError('Failed to fetch');
     if (net.status && url === '/api/chat' && !body.probe) return json({ error: 'x', code: net.code }, net.status);
-    const out = p.handle(url, method, body);
+    const out = await p.handle(url, method, body);
     if (!out) return net.rest(url, method, body);
     if (!out.events) return json(out.json, out.status);
     const text = new TextEncoder();
@@ -44,7 +44,7 @@ async function diary(p, fn, { net = {}, language, start } = {}) {
     let key = 0;
     const show = async () => { await dom.mount(dom.React.createElement(DiarySurface, { key: ++key })); };
     const box = () => dom.q('.composer textarea');
-    const sent = () => dom.requests.filter((r) => r.url === '/api/chat' && !r.body.probe && !r.body.stop && !r.body.read && !r.body.typing).map((r) => r.body);
+    const sent = () => dom.requests.filter((r) => r.url === '/api/chat' && !r.body.probe && !r.body.stop && !r.body.read && !r.body.typing && !r.body.delete).map((r) => r.body);
     const t = { ...dom, data, net, box, sent, show,
       bubbles: () => dom.qa('[data-turn] .msg-u').map((n) => n.textContent),
       answers: () => dom.qa('[data-role=assistant]').map((n) => n.textContent),

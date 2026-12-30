@@ -5,6 +5,7 @@ import { onDeviceCleared } from '../../shared/account-device-state';
 import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { localTimestamp } from '../../shared/diary-data';
 import { randomSessionId } from '../../shared/diary-workspace';
+import { forgetDeletedDiaryWords } from '../../shared/diary-unsent';
 import { safeSession, type StorageLike } from '../../shared/safe-storage';
 import { BUSY_MODEL, conversation, readDay, readExchange, type DayEntry, type Exchange, type Kept, type Turn } from '../lib/diary-talk';
 import { Refused, talkApi, type TalkApi } from './diary-talk-api';
@@ -30,6 +31,8 @@ export interface TalkState {
   /** The file was read, the whole answers were not: what stands under his words is the summary. */
   answersMissing: boolean;
   turns: Turn[];
+  /** Every message of the day the server has a record of, also one that isn't shown because its entry was taken out of the file: a deletion of the day names them all. */
+  recorded: readonly string[];
   /** The message an answer is being written for in this tab. */
   live: string | null;
   /** His words are on their way or an answer is being written: the box offers Stop. A summary in the making doesn't keep him from writing on. */
@@ -76,11 +79,16 @@ function askBeforeLeaving(talk: DiaryTalk, has: boolean): void {
   if (unsaved.size) window.addEventListener('beforeunload', ask); else window.removeEventListener('beforeunload', ask);
 }
 
+/** How a deletion ended. `left`: something stays in the day's file that the Diary doesn't show on it. */
+export type Removed = { gone: true; left: boolean } | { gone?: undefined; code: string; changed: boolean };
+
 export class DiaryTalk {
   private state: TalkState;
   private readonly listeners = new Set<() => void>();
   private entries: DayEntry[] = [];
   private records: Exchange[] = [];
+  /** The ids of all records as the server sent them, readable for this page or not. */
+  private ids = new Set<string>();
   /** What the open line of an answer has said, and what it had said when it ended, until the record was read after that. */
   private readonly lines = new Map<string, { x: Exchange; open: boolean; since: number }>();
   private kept: Kept[];
@@ -101,6 +109,7 @@ export class DiaryTalk {
   /** "Try again", pressed while the line of that message's last answer was still open: asked for again as soon as it has ended. Whatever else is to be answered waits in the
    *  server's mailbox, not here. */
   private readonly pressed = new Set<string>();
+  private readonly removing = new Map<string, Promise<Removed>>();
   private typedAt = 0;
   private watched = 0;
   /** Ends the listening to an answer, if the server has all that this page wanted to tell it. */
@@ -110,7 +119,7 @@ export class DiaryTalk {
     this.kept = readKept(store, user, day);
     this.stored = this.kept.length > 0;
     askBeforeLeaving(this, this.kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
-    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false, keeps: true, token: null };
+    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], recorded: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false, keeps: true, token: null };
     this.draw();
   }
 
@@ -149,7 +158,10 @@ export class DiaryTalk {
       if (text !== null) this.entries = readDay(text);
       if (records && !got!.all) { const now = new Set(records.map((x) => x.id)); records = [...this.records.filter((x) => !now.has(x.id)), ...records]; }
       // Records are only taken together with the file: against an older one, a new entry would look like one he deleted. If nothing was read yet, they are better than nothing.
-      if (records && (text !== null || !this.state.ready)) this.records = records;
+      if (records && (text !== null || !this.state.ready)) {
+        this.records = records;
+        this.ids = new Set([...(got!.all ? [] : this.ids), ...got!.rows.map((x) => (x as { id?: unknown } | null)?.id).filter((x): x is string => typeof x === 'string')]);
+      }
       if (records && text !== null) this.whole = true;
       const inFile = new Set(this.entries.map((e) => e.xid)), known = new Map(this.records.map((x) => [x.id, x]));
       // Let go of what the file has, and of what was confirmed before this read began: then the file is right about it.
@@ -160,6 +172,8 @@ export class DiaryTalk {
       }
       if (text !== null && this.kept.some((k) => inFile.has(k.id))) this.state = { ...this.state, arrived: true };
       if (text !== null) this.keep(this.kept.filter((k) => !inFile.has(k.id) && !(records && (this.confirmed.get(k.id) ?? Infinity) < started)));
+      // Waiting for the storage, as far as this tab knows, and the server has no record of it any more: deleted on another device. Sent once more, the server says so.
+      if (records && got!.all && text !== null) for (const k of this.kept) if (k.state === 'queued' && !known.has(k.id) && !inFile.has(k.id) && (this.told.get(k.id) ?? -1) < started) void this.deliver(k.id);
       if (records && text !== null) for (const [id, line] of this.lines) if (!line.open && line.since < started && (known.has(id) || inFile.has(id))) this.lines.delete(id);
       this.set({ ready: this.state.ready || text !== null, readFailed: text === null, answersMissing: !got?.all });
       this.reading = null;
@@ -173,7 +187,7 @@ export class DiaryTalk {
     this.clock.cancel(this.follow);
     this.follow = null;
     if (!this.watched || this.closed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
-    const running = this.records.find((x) => x.running && x.words && !this.lines.get(x.id)?.open);
+    const running = this.records.find((x) => x.running && x.words && !x.deleting && !this.lines.get(x.id)?.open);
     if (running && !this.state.answering && canSend()) {
       const n = this.joins.get(running.id) ?? 0;
       this.joins.set(running.id, n + 1);
@@ -181,14 +195,14 @@ export class DiaryTalk {
       return;
     }
     // The newest that waits: under it the next answer will stand. The server tells when she begins.
-    const waiting = running ? undefined : [...this.records].sort((a, b) => a.startedAt - b.startedAt).reverse().find((x) => x.answer.state === 'waiting');
+    const waiting = running ? undefined : [...this.records].sort((a, b) => a.startedAt - b.startedAt).reverse().find((x) => x.answer.state === 'waiting' && !x.deleting);
     if (waiting && !this.state.answering && canSend() && ![...this.lines.values()].some((l) => l.open)) {
       const n = this.joins.get(waiting.id) ?? 0;
       this.joins.set(waiting.id, n + 1);
       this.follow = this.clock.later(() => { void this.join(waiting.id); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
       return;
     }
-    const waits = !!running || !!waiting || this.state.turns.some((t) => t.answerState === 'failed' && t.again) || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
+    const waits = !!running || !!waiting || this.records.some((x) => x.deleting?.how === 'now') || this.state.turns.some((t) => t.answerState === 'failed' && t.again) || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
       || this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
     if (!waits) { this.looks = 0; return; }
     this.follow = this.clock.later(() => { void this.read(); }, ++this.looks * LOOK_MS <= LATER_MS ? LOOK_MS : LATER_MS);
@@ -253,6 +267,41 @@ export class DiaryTalk {
     const a = this.again.get(id);
     if (a) { this.clock.cancel(a.timer); this.again.delete(id); }
     this.keep(this.kept.filter((k) => k.id !== id || k.state !== 'unsaved'));
+  }
+
+  /** He deletes a message, the whole day (`asked`: the messages he was asked about), or goes on with a day that was begun. `gone` only when the server said so; then nothing of it
+   *  stays in this tab either. */
+  async remove(what: { id: string } | { asked: string[] } | { finish: true }): Promise<Removed> {
+    const key = 'id' in what ? what.id : 'finish' in what ? 'finish' : '';
+    const same = this.removing.get(key);
+    if (same) return same; // pressed twice: one deletion
+    const run = (async (): Promise<Removed> => {
+      let left = false;
+      // What was marked then, for the day that is finished now.
+      const goes = 'id' in what ? new Set([what.id]) : 'finish' in what ? new Set(this.records.filter((x) => x.deleting?.day).map((x) => x.id)) : null;
+      try {
+        ({ left } = await this.api.remove({ entryDay: this.day, ...('id' in what ? { exchangeId: what.id } : 'finish' in what ? { finish: true as const } : { wholeDay: true as const, asked: what.asked }) }));
+      } catch (e) {
+        if (e instanceof Refused && e.code === 'reload') this.set({ token: tokenRefused() });
+        await this.reading; await this.read();
+        // Refused before anything was done (the app's own word, with a reason), or begun, or nobody knows: a line that broke, a gateway's page.
+        return e instanceof Refused ? { code: e.status === 401 ? 'signedOut' : e.code ?? 'lost', changed: e.changed ?? (!e.code && !(e.status >= 400 && e.status < 500)) } : { code: 'lost', changed: true };
+      }
+      const its = (x: string) => !goes || goes.has(x);
+      for (const [x, a] of [...this.again]) if (its(x)) { this.clock.cancel(a.timer); this.again.delete(x); }
+      for (const x of [...this.lines.keys()]) if (its(x)) this.lines.delete(x);
+      for (const x of [...this.pressed]) if (its(x)) this.pressed.delete(x);
+      this.records = this.records.filter((x) => !its(x.id)); this.ids = new Set([...this.ids].filter((x) => !its(x)));
+      this.entries = goes ? this.entries.filter((x) => !x.xid || !goes.has(x.xid)) : [];
+      if (!this.gone()) {
+        if (goes) for (const x of goes) forgetDeletedDiaryWords(this.user, this.day, x); else forgetDeletedDiaryWords(this.user, this.day);
+        this.keep(this.kept.filter((x) => !its(x.id)));
+      } else this.draw();
+      await this.reading; await this.read();
+      return { gone: true, left };
+    })().finally(() => { this.removing.delete(key); });
+    this.removing.set(key, run);
+    return run;
   }
 
   async stop(): Promise<void> {
@@ -482,7 +531,7 @@ export class DiaryTalk {
     for (const [id, line] of this.lines) exchanges.set(id, { ...line.x, words: line.x.words ?? exchanges.get(id)?.words ?? null });
     const turns = conversation(this.entries, [...exchanges.values()], this.kept, this.whole, this.day);
     const live = this.state.live, now = live ? turns.find((t) => t.id === live) : undefined;
-    this.state = { ...this.state, turns, fresh: this.fresh, answering: !!now && !['complete', 'waiting', 'with'].includes(now.answerState) };
+    this.state = { ...this.state, turns, recorded: [...this.ids], fresh: this.fresh, answering: !!now && !['complete', 'waiting', 'with'].includes(now.answerState) };
     for (const run of [...this.listeners]) run();
   }
 }

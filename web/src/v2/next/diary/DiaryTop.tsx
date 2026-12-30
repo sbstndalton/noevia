@@ -37,7 +37,7 @@ export function DiaryTop({ place, day, today, talks, onDay, onBack, onCalendar, 
     {/* The first row of what scrolls: the moon has its room here (next/Sky gives it its height; without the moving background it has none). Nothing of the Diary reaches it. */}
     <div data-sky-stage="" aria-hidden="true" />
     <div className="nd-top" data-diary-top={place}>
-      <h1 className="nx-title nd-title" data-diary-heading={place}>{title}</h1>
+      <h1 className="nx-title nd-title" tabIndex={-1} data-diary-heading={place}>{title}</h1>
       {place === 'talk' && day === today && <p className="nd-date">{formatLongDay(at(day), false, t.locale)}</p>}
       <p className="nx-subtitle">{t('nextDiary.private')}</p>
       {place === 'talk' ? <nav className="nx-actions" aria-label={t('diary.talk.days')}>

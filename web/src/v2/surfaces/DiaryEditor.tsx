@@ -13,6 +13,7 @@ import { composeEntry, composeKey as composeKeyOf, dayBody, dayTitle, editWords,
 import { appendNote, noteTime, parseNotes, replaceNote } from '../lib/diary-notes';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { usePref } from '../lib/persist';
+import { talkSwitch } from '../data/diary-talk-switch';
 import { cn } from '../lib/utils';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
@@ -380,7 +381,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, onTa
           <AlertDialogHeader>
             <AlertDialogTitle>{ask === 'clear' ? t('diary.ed.clearTitle') : ask === 'discard' ? t('diary.ed.discardTitle') : ask === 'useSaved' ? t('diary.ed.useSavedTitle') : t('diary.ed.replaceTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {ask === 'clear' && t('diary.ed.clearBody')}
+              {ask === 'clear' && t(onTalk && talkSwitch().deletes ? 'diary.ed.clearBodyTalk' : 'diary.ed.clearBody')}
               {ask === 'discard' && t('diary.ed.discardBody')}
               {ask === 'useSaved' && t('diary.ed.useSavedBody')}
               {ask === 'keepMine' && t('diary.ed.keepMineBody')}

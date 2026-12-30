@@ -1814,7 +1814,7 @@ http.createServer(async (req, res) => {
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
   if (TALK) {
-    const said = TALK.handle(p + url.search, req.method, b);
+    const said = await TALK.handle(p + url.search, req.method, b);
     if (said?.events) {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
       for await (const ev of said.events) res.write(talkPlay.line(ev));
@@ -3688,7 +3688,7 @@ http.createServer(async (req, res) => {
     return json({ path: b.path, content: state.diary.files[b.path].content, version: state.diary.files[b.path].version });
   }
   if (p === '/api/qa-diary' && req.method === 'POST') {
-    if (TALK && b.talk) { if (b.talk.next) TALK.st.next.push(...b.talk.next); Object.assign(TALK.st.days, b.talk.days); for (const r of b.talk.records || []) TALK.st.records.set(r.id, r); if (b.talk.slow !== undefined) TALK.st.slow = b.talk.slow; if (b.talk.first !== undefined) TALK.st.first = b.talk.first; }
+    if (TALK && b.talk) { if (b.talk.next) TALK.st.next.push(...b.talk.next); if (b.talk.deletes) TALK.st.deletes.push(...b.talk.deletes); Object.assign(TALK.st.days, b.talk.days); for (const r of b.talk.records || []) TALK.st.records.set(r.id, r); if (b.talk.slow !== undefined) TALK.st.slow = b.talk.slow; if (b.talk.first !== undefined) TALK.st.first = b.talk.first; }
     if (b.failNext !== undefined) state.diary.failNext = b.failNext;
     if (b.storage !== undefined) { const h = b.storage; state.diaryStorage.health = ['down', 'slow', 'backup-failed'].includes(h) ? h : 'ok'; if (h === 'legacy') { state.diaryStorage.mode = 'legacy'; state.storage = { ...state.storage, kind: 'local' }; } else if (h === 'ok') state.diaryStorage.mode = 'managed'; }
     if (b.externalEdit) { state.diary.counter += 1; state.diary.files[b.externalEdit.path] = { content: b.externalEdit.content, version: `v${state.diary.counter}` }; }

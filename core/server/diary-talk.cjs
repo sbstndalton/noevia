@@ -5,6 +5,7 @@
 //   2. the words into the day's file, exactly as typed (Diary service /api/entries/words). Not kept: no model is asked.
 //   3. the answer, streamed (/api/entries/answer). The record keeps all of it, without an end date.
 //   4. a short note of it under the words (/api/entries/summary)
+// What he deletes goes the other way round, and only when he says so (diary-delete.cjs).
 // What he sends while an answer is made, or while none can be, waits (diary-mailbox.cjs): saved like any other, and answered
 // together with the others that wait, by itself, also with the page closed. The record of the newest of them holds the answer.
 // The same id again makes only what is missing; while it runs, a second caller follows the first. A missing note is made up
@@ -18,6 +19,7 @@ const { hold, release, runs, validDay } = require('./diary-jobs.cjs');
 const { readCappedJson } = require('./http.cjs');
 const { relayableToken } = require('./diary-stream.cjs');
 const { createMailbox } = require('./diary-mailbox.cjs');
+const { createEraser } = require('./diary-delete.cjs');
 
 const SAVE = 'words-first';
 const TEXT_MAX = 100_000;
@@ -67,21 +69,30 @@ function readRow(file) {
 }
 
 /** `call(path, payload, { signal })`, given with each request, posts to the Diary service as the account that asked. */
-function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, gaps = NOTE_GAPS_MS, log = console.warn, pause = (ms) => new Promise((r) => { setTimeout(r, ms); }), background = () => undefined, enter = () => undefined, may = () => true } = {}) {
+function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, gaps = NOTE_GAPS_MS, log = console.warn, pause = (ms) => new Promise((r) => { setTimeout(r, ms); }), background = () => undefined, enter = () => undefined, may = () => true, endsMs } = {}) {
   /** Exchanges that run in this process, by the file of their record. */
   const live = new Map();
-  const box = createMailbox({ may, now, setTimer, clearTimer, log, rowOf: (dir, rel) => readRow(recordAt(dir, rel)), isLive: (dir, rel) => live.has(recordAt(dir, rel)),
+  const box = createMailbox({ may, paused: (dir) => eraser.busy(dir), now, setTimer, clearTimer, log, rowOf: (dir, rel) => readRow(recordAt(dir, rel)), isLive: (dir, rel) => live.has(recordAt(dir, rel)),
     close: (dir, row) => { const lead = box.answeredBy(dir, row); atomicJson(fileOf(dir, row.day, row.id), Object.assign(row, { answer: { state: 'with', id: lead.id, day: lead.day }, state: 'complete', updatedAt: now() })); },
     start: (dir, row, call, diagnose) => {
       try { enter()?.(); } catch { return false; } // the engine's maintenance is waiting: let in and out again, only to know
       void run(begin(dir, fileOf(dir, row.day, row.id), row, call, diagnose), { tried: true });
       return true;
     } });
+  const eraser = createEraser({ endsMs, now, log, box, readRow, runs, recordAt: (dir, rel) => recordAt(dir, rel), recordsOf: (dir, day) => recordsOf(dir, day, true), isTalk: (row) => row.save === SAVE && ID.test(row.id),
+    jobs: (dir) => [...live.values()].filter((job) => job.dir === dir), post: (call, route, payload, limit, tries) => post({ call }, route, payload, limit, tries) });
   /** Missing notes that wait for their next try, by file; accounts whose missing notes are being made. */
   const waiting = new Set(), making = new Set();
 
   const recordAt = (dir, rel) => path.join(dir, 'diary-conversations', rel);
   const fileOf = (dir, day, id) => path.join(dir, 'diary-conversations', day, `${id}.json`);
+  /** A message whose answer stands on another day, which the page doesn't have: `answer.note` when that answer has a note, or one is being written. Told only, never kept. */
+  const withNote = (dir, row) => {
+    if (row.answer?.state !== 'with' || row.answer.day === row.day) return row;
+    let note = null;
+    try { note = readRow(recordAt(dir, `${row.answer.day}/${row.answer.id}.json`))?.summary; } catch { /* nothing is said of it */ }
+    return note?.state === 'running' || (note?.state === 'saved' && note.text) ? { ...row, answer: { ...row.answer, note: true } } : row;
+  };
 
   /** What the page sent, checked; throws what to refuse it with. */
   function asked(body) {
@@ -96,19 +107,19 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     return { id, day, time, message };
   }
 
-  /** All records of messages of a day, in the order they were sent; also those from before this way of saving. */
-  function recordsOf(dir, day) {
+  /** All records of messages of a day, in the order they were sent; also those from before this way of saving. `every`: whatever kind it is. */
+  function recordsOf(dir, day, every = false) {
     let names;
     try { names = fs.readdirSync(path.join(dir, 'diary-conversations', day)); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
     return names.filter((n) => /^[a-zA-Z0-9-]{16,80}\.json$/.test(n)).map((n) => { try { return readRow(fileOf(dir, day, n.slice(0, -5))); } catch { return null; } })
-      .filter((r) => r && r.kind !== 'preparation' && typeof r.id === 'string').sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
+      .filter((r) => r && (every || r.kind !== 'preparation') && typeof r.id === 'string').sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
   }
   const dayRows = (dir, day) => recordsOf(dir, day).filter((r) => r.save === SAVE && ID.test(r.id));
 
   /** The talk so far: answered messages only, the newest last. The service holds each against the file: his words as they
    *  stand there now, and nothing of an entry that is gone. It goes to the model and into no record and no file. */
   function soFar(dir, row) {
-    const answered = (day) => dayRows(dir, day).filter((r) => r.id !== row.id && r.startedAt <= row.startedAt && r.answer?.state === 'complete' && r.content && r.words?.code !== 'entryGone');
+    const answered = (day) => dayRows(dir, day).filter((r) => r.id !== row.id && r.startedAt <= row.startedAt && r.answer?.state === 'complete' && r.content && r.words?.code !== 'entryGone' && !r.deleting);
     const today = answered(row.day).slice(-HISTORY_TURNS);
     const free = HISTORY_TURNS - today.length;
     let evening = [];
@@ -119,7 +130,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     }
     const said = (r) => ({ id: r.id, day: r.day, user: r.corrected || r.message });
     return [...evening, ...today].map((r) => {
-      const also = (Array.isArray(r.with) ? r.with : []).map((rel) => { try { return readRow(recordAt(dir, rel)); } catch { return null; } }).filter((x) => x && x.words?.code !== 'entryGone');
+      const also = (Array.isArray(r.with) ? r.with : []).map((rel) => { try { return readRow(recordAt(dir, rel)); } catch { return null; } }).filter((x) => x && x.words?.code !== 'entryGone' && !x.deleting);
       return { ...said(r), assistant: r.content, ...(also.length ? { also: also.map(said) } : {}) };
     });
   }
@@ -140,7 +151,10 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
 
   /** One exchange at work. `emit` reaches everyone who follows it. */
   function begin(dir, file, row, call, diagnose, answers = true) {
-    const job = { dir, file, row, call, diagnose, answers, answered: row.answer.state === 'complete', followers: new Set(), stop: null, stopped: false };
+    const job = { dir, file, row, call, diagnose, answers, answered: row.answer.state === 'complete', followers: new Set(), stop: null, stopped: false, cancelled: false };
+    job.over = new Promise((r) => { job.ended = r; });
+    /** Something of this account is being deleted: an answer or a note that is being made ends, and the answer waits again. */
+    job.cancel = () => { job.cancelled = true; if (job.stop) { job.stopped = true; job.stop.abort(); } };
     const rel = `${row.day}/${row.id}.json`;
     live.set(file, job);
     try {
@@ -153,7 +167,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     } catch (e) { live.delete(file); release(dir, rel); throw e; }
     // An answer goes on when the page is closed, so the engine's maintenance is told of it here and not only by the request.
     let leave; if (answers) try { leave = enter(); } catch { /* maintenance is waiting; the request that brought it is counted */ }
-    job.end = () => { live.delete(file); release(dir, rel); leave?.(); };
+    job.end = () => { live.delete(file); release(dir, rel); leave?.(); job.ended(); };
     return job;
   }
 
@@ -172,6 +186,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       const lead = row.answer.state === 'waiting' && box.answeredBy(dir, row); // killed before its record said so
       if (lead) row.answer = { state: 'with', id: lead.id, day: lead.day };
       if (row.answer.state === 'with') return emit(job, { type: 'with', xid: row.answer.id }); // answered with another one while its words were being saved
+      if (job.cancelled && row.answer.state !== 'complete') return putBack(job);
       if (job.stopped && row.answer.state !== 'complete') { // Stop came before an answer began
         box.along(dir, row);
         row.answer = { state: 'stopped', code: 'stopped' }; save(job);
@@ -185,23 +200,31 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
           return;
         }
         job.waited = waited;
-        try { await answerIt(job); } finally { job.answered = true; if (box.answered(dir, row)) row.answer.again = true; }
+        try { await answerIt(job); } finally { job.answered = true; if (job.cancelled && row.answer.state === 'waiting') box.letGo(dir); else if (box.answered(dir, row)) row.answer.again = true; }
         if (row.answer.state === 'complete') box.next(dir); // what came meanwhile doesn't wait for the note
       }
       job.answered = true;
-      if (row.answer.state === 'complete' && !done(row)) await note(job);
+      if (row.answer.state === 'complete' && !done(row) && !job.cancelled) await note(job);
     } catch (e) {
       // A record that cannot be written: what is in the Diary stays; the next try finds the last state that could be.
       log(`[diary] an exchange stopped early (${e?.code || e?.name || 'error'})`);
       emit(job, { type: row.answer.state === 'complete' ? 'summary_failed' : 'answer_failed', code: 'interrupted', text: WORDS.companionAway });
     } finally {
       row.state = row.words.state === 'failed' ? 'failed' : row.answer.state === 'waiting' ? 'waiting' : ['complete', 'with'].includes(row.answer.state) ? 'complete' : 'failed';
-      try { save(job); } catch { /* the next start reads it as interrupted */ }
+      // Sent once more by a device that didn't know: the service writes it never again, and nothing of it stays here either.
+      try { if (job.fresh && row.words.code === 'entryGone') fs.rmSync(job.file, { force: true }); else save(job); } catch { /* the next start reads it as interrupted */ }
       job.end();
       letGo(job);
       box.next(dir);
     }
     if (row.answer.state === 'complete' && row.summary.state === 'failed') later(job);
+  }
+
+  /** Its answer has ended before it was one: it is read with the next. */
+  function putBack(job) {
+    box.along(job.dir, job.row);
+    job.row.answer = { state: 'waiting' }; job.row.content = ''; save(job);
+    emit(job, { type: 'waiting', xid: job.row.id });
   }
 
   /** A POST to the service; refused with 401 it is signed anew and sent again, a few times. A 401 that stays means busy. */
@@ -214,10 +237,10 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     }
   }
   /** One POST to the service, as { status, body }; status 0 without a connection. Busy: the same again, `tries` times. */
-  async function post(job, route, payload, limit, tries = 1) {
+  async function post(job, route, payload, limit, tries = 1, options = {}) {
     for (let n = 1; ; n++) {
       let status = 0, body = null;
-      try { const r = await signed(job, route, payload); status = r.status; body = await readCappedJson(r, limit).catch(() => null); } catch { /* no connection */ }
+      try { const r = await signed(job, route, payload, options); status = r.status; body = await readCappedJson(r, limit).catch(() => null); } catch { /* no connection */ }
       if (status === 401) { status = 503; body = { code: 'busy' }; }
       if (!(status === 503 && body?.code === 'busy') || n >= tries || job.stopped) return { status, body };
       await pause(BUSY_GAP_MS);
@@ -260,6 +283,8 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       save(job);
       emit(job, { type: 'answer_failed', code, ...(reason ? { reason } : {}), text: WORDS[code === 'busy' ? 'answerBusy' : code] });
     };
+    const cancelled = () => { for (const other of others) back(other); putBack(job); };
+    if (job.cancelled) return cancelled();
     if (job.stopped) return failed('stopped');
     job.stop = new AbortController();
     const limit = setTimeout(() => job.stop.abort(), ANSWER_LIMIT_MS);
@@ -286,6 +311,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
         else if (event.type === 'done') break;
       }
     } catch { error ??= { code: 'companionAway' }; } finally { clearTimeout(limit); }
+    if (job.cancelled) return cancelled();
     if (job.stopped) return failed('stopped');
     if (!whole || error) {
       error ??= { code: 'companionAway' };
@@ -313,16 +339,17 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     emit(job, { type: 'answered', by: 'companion', shortened: row.answer.shortened });
   }
 
-  /** The other messages this answer was for, as the service takes them. One whose record is gone, or whose entry he deleted, is left out. */
+  /** The other messages this answer was for, as the service takes them. One whose record is gone, whose entry he deleted, or that is being deleted, is left out. */
   const alsoFor = (dir, row) => (Array.isArray(row.with) ? row.with : []).map((rel) => { try { return readRow(recordAt(dir, rel)); } catch { return null; } })
-    .filter((r) => r && r.words?.code !== 'entryGone').map((r) => ({ id: r.id, text: r.message, entryDay: r.day, entryTime: r.entryTime }));
+    .filter((r) => r && !r.deleting && r.words?.code !== 'entryGone').map((r) => ({ id: r.id, text: r.message, entryDay: r.day, entryTime: r.entryTime }));
 
   async function note(job, late = false) {
     const { row } = job;
     const also = alsoFor(job.dir, row);
     const tries = (row.summary.tries || 0) + 1;
     row.summary = { ...row.summary, state: 'running', at: now() }; save(job);
-    const { status, body } = await post(job, '/api/entries/summary', { id: row.id, answer: row.content, entryDay: row.day, entryTime: row.entryTime, ...(also.length ? { waiting: also } : {}), ...(row.words.hash ? { hash: row.words.hash } : {}), ...(late ? { later: true } : {}) }, 256 * 1024);
+    job.stop = new AbortController(); // only a deletion ends it
+    const { status, body } = await post(job, '/api/entries/summary', { id: row.id, answer: row.content, entryDay: row.day, entryTime: row.entryTime, ...(also.length ? { waiting: also } : {}), ...(row.words.hash ? { hash: row.words.hash } : {}), ...(late ? { later: true } : {}) }, 256 * 1024, 1, { signal: job.stop.signal });
     if (status === 200 && body?.ok === true && typeof body.text === 'string') {
       // `none`: there is nothing worth a note. As finished as one that was written: it is never asked for again, and nothing is shown.
       row.summary = { state: 'saved', text: body.text, edited: body.edited === true, ...(body.none === true ? { none: true } : {}) };
@@ -360,10 +387,11 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     let door = null;
     try {
       const row = readRow(file);
-      if (row?.save !== SAVE || row.answer?.state !== 'complete' || row.words?.state === 'failed' || done(row)) return;
+      if (eraser.busy(dir)) return wait(dir, file, call, gaps[0] ?? 30_000);
+      if (row?.save !== SAVE || row.deleting || row.answer?.state !== 'complete' || row.words?.state === 'failed' || done(row)) return;
       if (answering(dir)) return wait(dir, file, call, gaps[0] ?? 30_000);
       try { door = background(); } catch { return wait(dir, file, call, gaps[0] ?? 30_000); }
-      const job = begin(dir, file, row, (route, body, o) => call(route, body, { ...o, ...(door?.signal ? { signal: door.signal } : {}) }), null, false);
+      const job = begin(dir, file, row, (route, body, o) => call(route, body, { ...o, ...(door?.signal ? { signal: o?.signal ? AbortSignal.any([o.signal, door.signal]) : door.signal } : {}) }), null, false);
       try { await note(job, true); } catch (e) { log(`[diary] an exchange stopped early (${e?.code || e?.name || 'error'})`); }
       row.state = row.words.state === 'failed' ? 'failed' : 'complete';
       // Interrupted for the engine's maintenance: that was no try.
@@ -439,19 +467,27 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
     try {
       if (body.save !== SAVE) throw refusal(400, 'invalid', 'Unknown way of saving.');
       if (body.probe === true) {
-        const why = !on ? 'off' : (await probe()) ? null : 'serviceTooOld';
-        return json(res, 200, { wordsFirst: !why, wordsRoute: false, ...(why ? { why } : {}) });
+        const can = on ? await probe() : null;
+        const why = !on ? 'off' : can ? null : 'serviceTooOld';
+        return json(res, 200, { wordsFirst: !why, wordsRoute: false, ...(can?.delete === true ? { canDelete: true, ...(can.older === undefined ? {} : { olderUntil: validDay(can.older) ? can.older : 'unknown' }) } : {}), ...(why ? { why } : {}) });
       }
       if (!on) throw refusal(409, 'off', 'The Diary talk is switched off; nothing was saved.');
       if (body.read === true) {
         if (!validDay(body.entryDay)) throw refusal(400, 'invalid', 'entryDay must be a day.');
-        const dayOf = await Promise.all(recordsOf(dir, body.entryDay).map((row) => (row.save === SAVE && ID.test(row.id) && row.day === body.entryDay && row.words?.state === 'queued' && !live.has(fileOf(dir, row.day, row.id)) ? askWaiting(dir, row, call) : row)));
-        json(res, 200, { exchanges: dayOf.map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
+        await Promise.all(recordsOf(dir, body.entryDay).map((row) => (row.save === SAVE && ID.test(row.id) && row.day === body.entryDay && row.words?.state === 'queued' && !live.has(fileOf(dir, row.day, row.id)) ? askWaiting(dir, row, call) : null)));
+        const dayOf = recordsOf(dir, body.entryDay); // as they are now: one may have been deleted meanwhile
+        json(res, 200, { exchanges: dayOf.map((row) => withNote(dir, row)).map((row) => (row.deleting && eraser.now(dir, row) ? { ...row, deletingNow: true } : row)).map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
         void opened(dir, dayOf.filter((row) => row.save === SAVE && ID.test(row.id) && row.day === body.entryDay), call).catch((e) => log(`[diary] missing summaries could not be made (${e?.code || e?.name || 'error'})`));
         return undefined;
       }
       if (body.typing === true) { box.typing(dir); return json(res, 200, { ok: true }); }
+      if (body.delete === true) {
+        const { exchangeId: id, entryDay: day, wholeDay, finish, asked } = body, whole = wholeDay === true || finish === true;
+        if (!validDay(day) || (wholeDay === true && finish === true) || (whole ? id !== undefined : typeof id !== 'string' || !ID.test(id)) || (asked !== undefined && !(Array.isArray(asked) && asked.every((x) => typeof x === 'string')))) throw refusal(400, 'invalid', 'entryDay, and exchangeId, wholeDay or finish.');
+        return json(res, 200, await eraser.erase(dir, { day, id, wholeDay: wholeDay === true, finish: finish === true, asked }, call));
+      }
       const ask = asked(body);
+      if (body.stop !== true) await eraser.over(dir);
       const file = fileOf(dir, ask.day, ask.id);
       let job = live.get(file);
       if (body.stop === true) {
@@ -481,10 +517,12 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
         return undefined;
       }
       const row = job ? job.row : readRow(file);
+      if (row?.deleting) throw refusal(409, 'deleting', 'This message is being deleted.');
       if (row && (row.save !== SAVE || row.message !== ask.message)) throw refusal(409, 'differentText', 'This id already holds another message.');
       if (!job && row && row.words.state !== 'failed' && !['complete', 'with'].includes(row.answer.state)) box.now(dir); // he asks for it: no waiting for more
       if (!job && (!row || !(row.answer.state === 'with' || (row.answer.state === 'complete' && done(row))))) {
         job = begin(dir, file, row || newRow(ask), call, diagnose);
+        job.fresh = !row;
         // The words are tried before the stream opens: a service that doesn't know this way is a plain refusal.
         if (job.row.words.state !== 'saved') {
           const before = job.row.words;
@@ -511,7 +549,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, clearTimer = c
       if (!res.destroyed) res.end();
     } catch (e) {
       if (!e?.status) throw e;
-      return json(res, e.status, { error: e.message, code: e.code, ...(e.max ? { max: e.max } : {}) });
+      return json(res, e.status, { error: e.message, code: e.code, ...(e.max ? { max: e.max } : {}), ...(e.changed !== undefined ? { changed: e.changed } : {}) });
     }
   }
 

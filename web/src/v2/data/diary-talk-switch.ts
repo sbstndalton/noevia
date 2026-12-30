@@ -7,7 +7,7 @@ import { talkApi, type TalkApi } from './diary-talk-api';
 export const TALK_SWITCH_KEY = 'noevia.v2.diary-talk';
 /** `old`: switched on, but the Diary service is too old for it. */
 type Says = 'on' | 'off' | 'old';
-export interface TalkSwitch { says: Says | null; /** The server was asked once, with or without an answer. */ asked: boolean; /** It takes his words in a request of their own. */ alone: boolean }
+export interface TalkSwitch { says: Says | null; /** The server was asked once, with or without an answer. */ asked: boolean; /** It takes his words in a request of their own. */ alone: boolean; /** It can delete a message and a day. */ deletes?: boolean; /** An older copy of the Diary, written until this day, stays. */ older?: string }
 
 const remembered = (): Says | null => { const v = safeLocal.get(TALK_SWITCH_KEY); return v === 'on' || v === 'off' || v === 'old' ? v : null; };
 let state: TalkSwitch | null = null;
@@ -17,7 +17,7 @@ const get = (): TalkSwitch => (state ??= { says: remembered(), asked: false, alo
 const set = (next: TalkSwitch) => { state = next; if (next.says) safeLocal.set(TALK_SWITCH_KEY, next.says); for (const run of [...listeners]) run(); };
 
 export function askTalkSwitch(api: Pick<TalkApi, 'able'> = talkApi): Promise<void> {
-  asking ??= api.able().then((a) => { set(a ? { says: a.first ? 'on' : a.off ? 'off' : 'old', asked: true, alone: a.alone } : { ...get(), asked: true }); }).finally(() => { asking = null; });
+  asking ??= api.able().then((a) => { set(a ? { says: a.first ? 'on' : a.off ? 'off' : 'old', asked: true, alone: a.alone, deletes: a.deletes === true, older: a.older } : { ...get(), asked: true }); }).finally(() => { asking = null; });
   return asking;
 }
 export const talkSwitch = get;

@@ -32,7 +32,7 @@
 .dt-aside > p { color: var(--text-muted) }
 .dt-who { margin-bottom: var(--sp-2); color: var(--text-subtle); font-size: 0.75rem; line-height: 1rem; text-align: center; text-wrap: balance }
 .dt-go-on { display: flex; width: 100%; min-height: 48px; border-radius: var(--radius-full) }
-@media (pointer: coarse) { .dt-fold { min-height: var(--tap) } :is([data-diary-talk], .top:has(.dt-day)) button { min-width: var(--tap); min-height: var(--tap) } }
+@media (pointer: coarse) { .dt-fold, [data-delete-message], [data-delete-day] { min-height: var(--tap) } :is([data-diary-talk], .top:has(.dt-day)) button { min-width: var(--tap); min-height: var(--tap) } }
 /* The head has two lines, the day and its date, and the date stays whole. The page under it begins below both. */
 :is(.phone-page, [data-shell]):has(.top .dt-day) { --topbar-h: max(48px, 1.275rem + min(1.0625rem, 6vw) + 10.6px) }
 :root[data-density="compact"] :is(.phone-page, [data-shell]):has(.top .dt-day) { --topbar-h: max(42px, 1.275rem + min(1.0625rem, 6vw) + 4.6px) }

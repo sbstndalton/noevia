@@ -168,7 +168,7 @@ def test_a_message_during_index_work_is_saved_at_once_with_every_live_switch(eng
     monkeypatch.setattr(appmod, "_reindex_dirty", REAL_REINDEX_DIRTY)
     monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.2, 0.2, 0.2))
     start()
-    assert request(client, DAILY, "GET", "/api/entries/words", b"").json() == {"words_first": 1}
+    assert request(client, DAILY, "GET", "/api/entries/words", b"").json() == {"words_first": 1, "delete": 1}
     day = datetime.now().astimezone().date()
 
     def words(text):

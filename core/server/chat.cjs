@@ -499,7 +499,7 @@ function createChatHandler({
         if (known?.status === 404 || known?.status === 405) return false;
         const said = known?.ok ? await require('./http.cjs').readCappedJson(known, 64 * 1024).catch(() => null) : null;
         if (said?.words_first !== 1) throw Object.assign(new Error('The Diary service does not answer.'), { status: 503, code: 'companionAway' });
-        return true;
+        return { delete: said.delete === 1, older: said.older_until };
       } });
   }
 

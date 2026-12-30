@@ -1,0 +1,25 @@
+{
+  "about": "Where a day of the Diary begins and which lines are whose. Read by services/diary/tests/test_days.py (agent/days.py) and web/tests/client/diary-days.test.cjs (src/shared/diary-data.ts): the page, the service and the deletion must agree. Made-up lines only.",
+  "headings": [
+    ["## Saturday, May 4, 2030", "2030-05-04"], ["## May 4, 2030", "2030-05-04"], ["# 2030-05-04", "2030-05-04"], ["## 2030-05-04", "2030-05-04"], ["# Saturday 2030-05-04", "2030-05-04"],
+    ["## May 04, 2030", "2030-05-04"], ["# 2030-05-04\r", "2030-05-04"], ["## Saturday, May 4, 2030   ", "2030-05-04"],
+    ["## May 4, 2030 — The garden", "2030-05-04"], ["# 2030-05-04: a long day", "2030-05-04"], ["## May 4, 2030 (evening)", "2030-05-04"], ["## May 4, 2030 - rain", "2030-05-04"],
+    ["## Sat, May 4, 2030", "2030-05-04"], ["## Sat May 4, 2030", "2030-05-04"], ["## Sat. May 4, 2030", "2030-05-04"], ["## Samstag, May 4, 2030", "2030-05-04"], ["## Lørdag, May 4, 2030", "2030-05-04"],
+    ["## sat, may 4, 2030", "2030-05-04"], ["## MAY 4, 2030", "2030-05-04"], ["# Sat 2030-05-04", "2030-05-04"], ["# lørdag, 2030-05-04: rain", "2030-05-04"], ["## Garden, May 4, 2030", "2030-05-04"],
+    ["## Garden May 4, 2030", null], ["## Samstag May 4, 2030", null], ["# Diary 2030-05-04", null], ["## **May 4, 2030**", null], ["## Garden party, May 4, 2030", null], ["## Sat, May 4 2030", null],
+    ["## Looking back at May 4, 2030", null], ["## Dentist on May 20, 2031", null], ["# Plans for 2030-05-04", null], ["## May 4, 2030 was lovely", null], ["## Since May 4, 2030", null], ["# 2030-05-04-notes", null],
+    ["### May 4, 2030", null], ["#May 4, 2030", null], [" ## May 4, 2030", null], ["May 4, 2030", null], ["\\## May 4, 2030", null], ["## February 30, 2030", null], ["# 2030-02-30", null], ["## Open questions", null], ["## ", null]
+  ],
+  "about unclear": "Headings that begin no day by the rule and that he may have meant as one: a deletion of a day refuses there. The other list: clearly his own words. For the service only.",
+  "unclear": ["# Diary 2030-05-04", "## **May 4, 2030**", "## Garden May 4, 2030", "## Samstag May 4, 2030", "## Since May 4, 2030", "## Garden party, May 4, 2030", "## A trip to Oslo (May 4, 2030)", "## May 4, 2030 was lovely", "# 2030-05-04-notes",
+    "## Sat, May 4 2030", "## May 4 2030", "## May 4th, 2030", "# 4. Mai 2030", "# Samstag, 4. Mai 2030", "# 4 de mayo de 2030", "# 04.05.2030", "# 5/4/2030", "# 2030/05/04", "# May 4", "# 4 May", "# Sat 4 May", "## February 30, 2030", "# 2030-02-30", "## Someday, Garden 4, 2030"],
+  "clear": ["## Looking back at May 4, 2030", "## Dentist on May 20, 2031", "# Plans for 2030-05-04", "## Open questions", "## Notes", "# Garden", "## 10 things I like", "## What I read in 2030", "## You may 4 times", "### May 4 2030", "May 4 2030", "## ", "## May 4, 2030", "## Sat, May 4, 2030"],
+  "texts": [
+    { "name": "a month file with open questions at the end", "fallback": null, "lines": [["preamble", null], ["## May 4, 2030", "2030-05-04"], ["one", "2030-05-04"], ["## May 5, 2030", "2030-05-05"], ["two", "2030-05-05"], ["## Open questions", null], ["q", null]] },
+    { "name": "a heading that mentions another day stays where it stands", "fallback": null, "lines": [["## May 4, 2030", "2030-05-04"], ["one", "2030-05-04"], ["## May 5, 2030", "2030-05-05"], ["## Looking back at May 4, 2030", "2030-05-05"], ["his lines of the fifth", "2030-05-05"]] },
+    { "name": "days with short names, with other languages' and with small letters", "fallback": null, "lines": [["## Fri, May 3, 2030", "2030-05-03"], ["three", "2030-05-03"], ["## Samstag, May 4, 2030", "2030-05-04"], ["four", "2030-05-04"], ["## sun, may 5, 2030", "2030-05-05"], ["five", "2030-05-05"]] },
+    { "name": "a page of its own", "fallback": "2030-05-04", "lines": [["first lines", "2030-05-04"], ["## Notes", "2030-05-04"], ["n", "2030-05-04"], ["## Dentist on May 20, 2031", "2030-05-04"], ["d", "2030-05-04"]] },
+    { "name": "a page with its own heading, and a day of somebody else in it", "fallback": "2030-05-04", "lines": [["# 2030-05-04", "2030-05-04"], ["## Notes", "2030-05-04"], ["## May 9, 2030", "2030-05-09"], ["later", "2030-05-09"]] },
+    { "name": "a day file whose heading is of the second level", "fallback": "2030-05-04", "lines": [["## Saturday, May 4, 2030", "2030-05-04"], ["one", "2030-05-04"], ["## Garden", null], ["beans", null]] }
+  ]
+}

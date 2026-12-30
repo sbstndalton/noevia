@@ -92,7 +92,7 @@ async function live(t, { index, rust }, storage = { kind: 'local' }) {
 for (const way of WAYS) test(`the Diary talk, from the app to the file and back, with the service as it is live, ${way.name}`, SKIP, async (t) => {
   const { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: said } = await live(t, way);
   assert.equal((await get('/api/health')).body.words_first, undefined);
-  assert.deepEqual((await ask({ probe: true })).refused, { status: 200, body: { wordsFirst: true, wordsRoute: false } });
+  assert.deepEqual((await ask({ probe: true })).refused, { status: 200, body: { wordsFirst: true, wordsRoute: false, canDelete: true } });
 
   const { entryDay, entryTime } = now(); const month = entryDay.slice(0, 7);
   const ids = [1, 2, 3].map(() => crypto.randomUUID()); const texts = ['I worked all day, but I forgot to eat.', '  two lines\n\nand a wave 🌊', 'the model is away now'];
@@ -153,7 +153,7 @@ async function madeUpStorage(t) {
     if (req.method === 'PROPFIND') {
       if (!file && !dirs.has(at)) return end(404);
       const kids = dirs.has(at) && req.headers.depth !== '0' ? [...dirs, ...files.keys()].filter((p) => p !== at && path.posix.dirname(p) === at) : [];
-      const one = (p) => { const f = files.get(p); return `<d:response><d:href>${encodeURI(p)}${f ? '' : '/'}</d:href><d:propstat><d:prop>${f ? `<d:resourcetype/><d:getetag>"${f.tag}"</d:getetag><d:getcontentlength>${f.data.length}</d:getcontentlength>` : '<d:resourcetype><d:collection/></d:resourcetype>'}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`; };
+      const one = (p) => { const f = files.get(p); return `<d:response><d:href>${encodeURI(p)}${f || p === '/' ? '' : '/'}</d:href><d:propstat><d:prop>${f ? `<d:resourcetype/><d:getetag>"${f.tag}"</d:getetag><d:getcontentlength>${f.data.length}</d:getcontentlength>` : '<d:resourcetype><d:collection/></d:resourcetype>'}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`; };
       return end(207, { 'Content-Type': 'application/xml' }, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${[at, ...kids].map(one).join('')}</d:multistatus>`);
     }
     if (req.method === 'MKCOL') { if (dirs.has(at)) return end(405); if (!dirs.has(path.posix.dirname(at))) return end(409); dirs.add(at); return end(201); }
@@ -171,7 +171,7 @@ async function madeUpStorage(t) {
 
 for (const way of WAYS) test(`three messages in a row on a storage of the person's own, with the service as it is live, ${way.name}`, SKIP, async (t) => {
   const dav = await madeUpStorage(t); const a = await live(t, way, { kind: 'nextcloud', baseUrl: dav.url, username: 'made-up', secret: 'made-up', corpusRoot: '' });
-  assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: true, wordsRoute: false });
+  assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: true, wordsRoute: false, canDelete: true });
   const texts = ['first', 'second\n\nwith a gap', 'third'];
   for (const message of texts) { const r = await a.ask({ exchangeId: crypto.randomUUID(), ...a.now(), message }); assert.deepEqual(shape(r), ['words', 'answered', 'summary', 'done'], JSON.stringify(r.events.slice(-3)) + JSON.stringify(r.refused || '') + a.out().slice(-1500)); }
   const kept = dav.text(); for (const text of texts) assert.equal(kept.split(`**Me:** ${text}\n\n**Assistant:** ${NOTE}\n`).length, 2, kept);
@@ -187,4 +187,26 @@ for (const way of WAYS) test(`a day with a page of its own is read whole, right 
   for (const wait of [0, 1000, 3000]) { await sleep(wait); const log = (await a.get(`/api/day?month=${month}`)).body.log; seen.push([log.includes(PAGE), log.includes('and in the talk')]); }
   assert.deepEqual(seen, [[true, true], [true, true], [true, true]]);
   assert.ok((await a.get('/api/months')).body.months.some((m) => m.id === month));
+});
+
+for (const own of [false, true]) for (const way of WAYS) test(`a message and then its day are deleted, and are nowhere any more, ${own ? "on a storage of the person's own" : 'in the app'}, ${way.name}`, SKIP, async (t) => {
+  const dav = own ? await madeUpStorage(t) : null; const a = await live(t, way, own ? { kind: 'nextcloud', baseUrl: dav.url, username: 'made-up', secret: 'made-up', corpusRoot: '' } : undefined);
+  const { entryDay, entryTime } = a.now(); const month = entryDay.slice(0, 7); const before = new Date(Date.parse(`${entryDay}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const say = async (message, day = entryDay) => { const exchangeId = crypto.randomUUID(); const r = await a.ask({ exchangeId, entryDay: day, entryTime, message }); assert.deepEqual(shape(r), ['words', 'answered', 'summary', 'done'], JSON.stringify(r.events.slice(-3)) + a.out().slice(-1500)); return exchangeId; };
+  const other = await say('the day before stays', before); const gone = await say('the umbrella at the harbour'); const stays = await say('a kettle on the stove');
+  // Changed once by whichever half writes for this account: its journal holds the text twice then.
+  const edit = await a.diary.diaryFetchJson(`${a.base}/api/entries/edit`, { method: 'POST', body: JSON.stringify({ xid: gone, me: 'the red umbrella at the harbour', assistant: '', month}) }); assert.equal(edit.ok, true, JSON.stringify(edit.body));
+  /** Every file of the service and of the app, and the storage as it is now. */
+  const holds = (text) => fs.readdirSync(a.dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).filter((f) => fs.readFileSync(f).includes(text)).map((f) => path.relative(a.dir, f)).concat(dav?.text().includes(text) ? ['the storage'] : []);
+  assert.notDeepEqual(holds('umbrella at the harbour'), []);
+  const done = (await a.ask({ delete: true, entryDay, exchangeId: gone })).refused; assert.deepEqual(done, { status: 200, body: { deleted: true } }, a.out().slice(-1500));
+  assert.deepEqual([holds('umbrella at the harbour'), a.out().includes('umbrella')], [[], false]);
+  let log = (await a.get(`/api/day?month=${month}`)).body.log; assert.deepEqual([log.includes(gone), log.includes('a kettle on the stove')], [false, true]);
+  assert.deepEqual(shape(await a.ask({ exchangeId: gone, entryDay, entryTime, message: 'the umbrella at the harbour' })), ['words_failed', 'done']);
+  assert.deepEqual(holds('umbrella at the harbour'), [], 'also after another device sent it once more');
+  await sleep(500); assert.deepEqual((await a.ask({ delete: true, entryDay, wholeDay: true })).refused, { status: 200, body: { deleted: true } }, a.out().slice(-1500));
+  assert.deepEqual([holds('a kettle on the stove'), fs.existsSync(path.join(a.workspace.dir, 'diary-conversations', entryDay))], [[], false]);
+  assert.equal((await a.ask({ entryDay: before, read: true })).refused.body.exchanges[0].id, other);
+  log = (await a.get(`/api/day?month=${before.slice(0, 7)}`)).body.log; assert.deepEqual([log.includes('the day before stays'), log.includes(stays)], [true, false]);
+  assert.equal(await say('and a new start').then((id) => typeof id), 'string');
 });

@@ -68,6 +68,11 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     });
     check(foot.ground, `${at}: the foot has no ground of its own`); check(foot.under <= 1 && foot.bar >= 0, `${at}: the talk ends above the box, the box above the bar (${foot.under}, ${foot.bar})`);
     await p.locator('[data-diary-earlier]').click(); await p.locator('[data-diary-on-this-day]').waitFor(); await shot('3-on-this-day'); await whole('on this day');
+    // The day can be deleted here too: one question, whole on the screen; "Keep it" changes nothing.
+    await p.locator('[data-diary-under] [data-delete-day]').click(); await p.locator('[data-delete-question]').waitFor(); await shot('3b-delete-question');
+    const q = await p.evaluate(() => { const e = document.querySelector('[data-delete-question]'), r = e.getBoundingClientRect(); return { in: r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1, small: [...e.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height < 43.5).length }; });
+    check(q.in && (!phone || q.small === 0), `${at}: the question before a deletion is whole on the screen (${JSON.stringify(q)})`);
+    await p.locator('[data-delete-question] button').first().click(); await p.locator('[data-delete-question]').waitFor({ state: 'detached' }); check(await p.locator('.msg-u').count() === 1, `${at}: kept, nothing is gone`);
     await top(); await shot('4-top');
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText(ME.slice(0, 20)).waitFor(); await top(); await shot('5-yesterday'); await whole('yesterday');
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText('Beans planted').waitFor(); await p.locator('[data-diary-page]').click(); await place('day'); await shot('6-page'); await whole('the page of the day');

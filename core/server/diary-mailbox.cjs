@@ -21,7 +21,7 @@ const LOOK_BACK = 7; // days
 
 /** `start(dir, row, call, diagnose)` begins the answer of a record; false: not now. `may()`: whether the account in scope still has
  *  its Diary and the talk; asked before each answer that nobody asked for. If not, everything stays as it is until he writes, or a restart. */
-function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start, close = () => undefined, may = () => true }) {
+function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = console.warn, rowOf, isLive, start, close = () => undefined, may = () => true, paused = () => false }) {
   const boxes = new Map();
   const relOf = (row) => `${row.day}/${row.id}.json`;
 
@@ -59,6 +59,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
       if (rel !== except && isLive(box.dir, rel)) continue; // its words are being saved right now, or it is being answered
       let row;
       try { row = rowOf(box.dir, rel); } catch { continue; } // cannot be read now: it stays
+      if (row?.deleting) continue; // he deletes it, and that isn't finished: nobody reads it
       const state = row?.answer?.state;
       if (!row || row.words?.state === 'failed' || row.words?.code === 'entryGone' || ['complete', 'with'].includes(state) || (['stopped', 'failed'].includes(state) && now() - row.startedAt > OLD_MS)) { if (rel !== except) over.push(rel); continue; }
       if (rel !== except && row.words?.state === 'pending') continue; // cut off before anybody knew that it is saved: the page sends it again
@@ -124,7 +125,7 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
   /** Begins the next answer, or says when to look again. */
   function next(dir) {
     const box = boxOf(dir);
-    if (box.busy || !box.call || (box.tired && !box.now)) return;
+    if (box.busy || !box.call || (box.tired && !box.now) || paused(dir)) return;
     try {
       if (!may()) return clear(box);
       const rows = open(box), at = now();
@@ -156,6 +157,10 @@ function createMailbox({ now = Date.now, setTimer = setTimeout, clearTimer = cle
     take, answered, next, begins, answeredBy,
     /** Its words are saved now, or he stopped it before an answer began: it is in the box, and nothing begins by this. */
     along: (dir, row) => { const box = boxOf(dir), rel = relOf(row); if (!box.rels.has(rel)) { box.rels.add(rel); keep(box); } },
+    /** The answer that was being made has ended without a word about it: what it was for waits as before. */
+    letGo: (dir) => { boxOf(dir).busy = null; },
+    /** These were deleted. */
+    drop: (dir, rels) => { const box = boxOf(dir); drop(box, rels); for (const tell of [...box.listeners]) tell(); },
     /** He asked for it himself: it begins with the next look. */
     now: (dir) => { boxOf(dir).now = true; },
     typing: (dir) => { boxOf(dir).typed = now(); },

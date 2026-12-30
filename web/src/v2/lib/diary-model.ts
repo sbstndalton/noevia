@@ -1,7 +1,7 @@
 // Pure rules for writing in the Diary (parity group E: write and save, recovery). No React, no network, and no entry
 // text is ever logged here. Saving uses the Diary's own file routes (POST /api/diary/file to read, PUT /api/diary/file to
 // write with the version it read), the same ones classic's editor uses (src/diary-workspace.ts readFile / writeFile).
-import { dateInText } from '../../shared/diary-data';
+import { dateInText, dayOfHeading } from '../../shared/diary-data';
 import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { formatLongDay } from '../i18n/format';
 import { t, tPlural } from '../i18n';
@@ -23,7 +23,7 @@ export function splitEntry(content: string | null, day: string): EntryParts {
   const normal = content.replace(/\r\n/g, '\n');
   const nl = normal.indexOf('\n');
   const first = nl === -1 ? normal : normal.slice(0, nl);
-  if (/^#{1,2} /.test(first) && dateInText(first) === day) {
+  if (dayOfHeading(first) === day) {
     return { heading: first, body: (nl === -1 ? '' : normal.slice(nl + 1)).replace(/^\n+/, '') };
   }
   return { heading: null, body: normal };

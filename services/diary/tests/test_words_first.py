@@ -1419,7 +1419,7 @@ def test_the_old_way_does_not_know_the_new_field(diary, model):
     model.note = "unused"
     r = diary.client.post("/v1/chat/completions", json={"save": "words-first", "messages": [{"role": "user", "content": "old address"}]})
     assert r.json()["diary"]["decision"] == "logged"
-    assert "old address" in diary.file() and diary.client.get("/api/entries/words").json() == {"words_first": 1}
+    assert "old address" in diary.file() and diary.client.get("/api/entries/words").json() == {"words_first": 1, "delete": 1}
     assert "words_first" not in diary.client.get("/api/health").json()
 
 

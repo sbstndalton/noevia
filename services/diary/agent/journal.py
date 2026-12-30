@@ -22,7 +22,7 @@ def synchronized(fn):
     def call(self, *args, **kwargs):
         # Lock order is primary authority then journal lock, also when another caller drains
         # the outbox under an already-held primary transaction.
-        if fn.__name__ in {'enqueue', 'mark_applied', 'quarantine', 'mark_failed', 'mark_dirty', 'clear_dirty'}:
+        if fn.__name__ in {'enqueue', 'mark_applied', 'quarantine', 'mark_failed', 'mark_dirty', 'clear_dirty', 'forget'}:
             with tenant_writer.index_publication(self.db_path), self._lock:
                 return fn(self, *args, **kwargs)
         with self._lock:
@@ -202,6 +202,38 @@ class Journal:
                  for row in self._conn.execute("SELECT payload, applied, last_error FROM journal WHERE kind='exchange' AND payload LIKE ?", (needle,))
                  if json.loads(row["payload"]).get("xid") == xid}
         return next((state for state in ("waiting", "written", "set aside") if state in found), None)
+
+    @synchronized
+    def notes_of(self, xid: str) -> List[str]:
+        """The notes this service wrote, or wants to write, under an entry."""
+        rows = self._conn.execute("SELECT payload FROM journal WHERE kind='exchange_edit' AND payload LIKE '%\"note_only\": true%'").fetchall()
+        return [p["new_claude"] for p in map(json.loads, (r["payload"] for r in rows)) if p.get("xid") == xid]
+
+    @synchronized
+    def written_until(self, day: str, moment: datetime) -> List[str]:
+        """The entries of a day that this journal had at that time (an aware datetime), waiting or written."""
+        rows = self._conn.execute("SELECT payload, created_at FROM journal WHERE kind='exchange' ORDER BY rowid").fetchall()
+        found = [(json.loads(r["payload"]), datetime.fromisoformat(r["created_at"]).astimezone()) for r in rows]
+        return [str(p.get("xid") or "").lower() for p, at in found if p.get("day") == day and at <= moment and p.get("xid")]
+
+    @synchronized
+    def forget(self, xids, day: str, whole_day: bool = False, noted=()) -> None:
+        """He deleted these entries: not a word of them stays here, waiting or written. What stays is that each id was
+        written once, so that nothing writes it again (`exchange_state`, `exchange_day`). `whole_day`: also entries of the
+        day that only this journal knows. `noted`: entries that stay, whose note goes; their changes held it."""
+        xids, noted = set(xids), set(noted)
+        with self._conn:
+            for row in self._conn.execute("SELECT id, kind, payload FROM journal WHERE kind IN ('exchange', 'exchange_edit') ORDER BY rowid").fetchall():
+                payload = json.loads(row["payload"])
+                xid = str(payload.get("xid") or "").lower()
+                if whole_day and row["kind"] == "exchange" and payload.get("day") == day:
+                    xids.add(xid)
+                if row["kind"] == "exchange_edit" and xid in xids | noted or row["kind"] == "exchange" and xid in xids:
+                    self._conn.execute("DELETE FROM journal WHERE id = ?", (row["id"],))
+            now = datetime.now().isoformat(timespec="seconds")
+            self._conn.executemany(
+                "INSERT INTO journal (id, created_at, kind, payload, applied, applied_at) VALUES (?, ?, 'exchange', ?, 1, ?)",
+                [(str(uuid.uuid4()), now, json.dumps({"xid": x, "day": day, "deleted": True}), now) for x in sorted(filter(None, xids))])
 
     @synchronized
     def unapplied_exchange_edit(self, xid: str) -> Optional[JournalEntry]:

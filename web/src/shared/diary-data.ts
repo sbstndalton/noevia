@@ -14,10 +14,16 @@ export function dateInText(text: string): string | null {
   const d = new Date(`${result}T12:00:00`);
   return !Number.isNaN(d.valueOf()) && localDay(d) === result ? result : null;
 }
-/** A month log or day file split by day. A `# `/`## ` line with a date opens that day. An undated `## ` line closes the
+// A date, before it a weekday (whole or short) or any one word with a comma, if there is one, and a title after a dash, a colon, a comma or in brackets. The same rule as
+// services/diary/agent/days.py, by which the service reads and deletes: both are held to web/tests/fixtures/day-headings.json.
+const DAY_HEADING = new RegExp(`^#{1,2} +(?:(?:Mon|Tue|Tues|Wed|Weds|Wednes|Thu|Thur|Thurs|Fri|Sat|Satur|Sun)(?:day)?\\.?,? +|\\p{L}+\\.?, +)?((?:[0-9]{4}-[0-9]{2}-[0-9]{2})|(?:${monthNames.join('|')}) [0-9]{1,2}, [0-9]{4})(?=[ \\t\\r]*$|[ \\t]*[\u2014\u2013:,(]|[ \\t]+-[ \\t])`, 'iu');
+/** The day this line begins, or null. A heading that only mentions a date begins none. */
+export function dayOfHeading(line: string): string | null { const m = DAY_HEADING.exec(line); return m ? dateInText(m[1].replace(/^[a-z]+/i, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase())) : null; }
+
+/** A month log or day file split by day. A `# `/`## ` line that is a date opens that day. An undated `## ` line closes the
  *  day only when a `## ` date line opened it (a month file's `## Open questions` after `## July 9`); under a `# ` date
  *  line it is a section inside the day (`## Notes` under the server's `# 2026-12-01`, noevia-services#255 R1). An
- *  undated `# ` line never closes a day, and nothing closes the day of a file named by its date (`fallback`). */
+ *  undated `# ` line never closes a day, nor does a heading that only mentions a date, and nothing closes the day of a file named by its date (`fallback`). */
 export function splitDays(text: string, fallback: string | null = null): Record<string, string> {
   const result: Record<string, string> = {};
   let current = fallback;
@@ -26,9 +32,9 @@ export function splitDays(text: string, fallback: string | null = null): Record<
     const heading = /^(#{1,2}) /.exec(line);
     if (heading) {
       const level = heading[1].length;
-      const date = dateInText(line);
+      const date = dayOfHeading(line);
       if (date) { current = date; dayLevel = level; }
-      else if (level === 2 && dayLevel === 2) current = null;
+      else if (level === 2 && dayLevel === 2 && !dateInText(line)) current = null;
     }
     if (current) result[current] = (result[current] || '') + line + '\n';
   }

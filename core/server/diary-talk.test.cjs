@@ -365,7 +365,7 @@ test('words that waited, reached the file and were deleted by him are not sent o
 test('an entry that is gone when its message is sent again: no model is asked, and he is told', async (t) => {
   const a = mk(t); a.svc.words = () => json({ code: 'entryGone' }, 410);
   assert.deepEqual(shape(await a.done({})), ['words_failed:entryGone', 'done']);
-  assert.deepEqual([a.svc.asked('answer'), a.rows()[0].words], [0, { state: 'saved', code: 'entryGone' }], 'for the page: written, and no longer in the file');
+  assert.deepEqual([a.svc.asked('answer'), a.rows()], [0, []], 'and what he deleted leaves no record behind');
   a.svc.words = null; a.svc.file.push({ xid: ID(2), me: '', note: '' }); await a.done({ exchangeId: ID(2), message: 'next' });
   assert.deepEqual(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk, []);
 });
@@ -411,6 +411,14 @@ test('try again after he corrected his words: the record is known by what was se
   assert.equal(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk[0].user, 'I went to the sea.');
   a.svc.answer = say({ type: 'error', code: 'entryGone' }, { type: 'done' });
   assert.deepEqual(shape(await a.ask({ exchangeId: ID(3), message: 'deleted again' })).slice(-2), ['answer_failed:entryGone', 'done']);
+});
+
+test('an older copy the service knows of is told on as a day and nothing else', async (t) => {
+  const a = app(t); const probe = async (said) => { a.svc.known = () => json({ words_first: 1, delete: 1, ...said }); return (await a.ask({ probe: true })).refused.body; };
+  const can = { wordsFirst: true, wordsRoute: false, canDelete: true };
+  assert.deepEqual(await probe({ older_until: '2030-10-15' }), { ...can, olderUntil: '2030-10-15' });
+  assert.deepEqual(await probe({}), can);
+  for (const older_until of ['unknown', null, 1, true, '', '/a/path', 'words of his', '2030-10-15 and more']) assert.deepEqual(await probe({ older_until }), { ...can, olderUntil: 'unknown' });
 });
 
 test('whether the service can do it: yes, too old, or not known, and never the one for the other', async (t) => {

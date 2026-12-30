@@ -18,11 +18,13 @@ export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime
 
 export interface TalkApi {
   /** Whether this server saves his words before a model is asked, and whether it takes them alone. Null: not known, whatever the reason. */
-  able(): Promise<{ first: boolean; alone: boolean; off: boolean } | null>;
+  able(): Promise<{ first: boolean; alone: boolean; off: boolean; deletes?: boolean; /** An older copy of the Diary, written until this day, which a deletion doesn't reach. 'unknown': nobody can tell. */ older?: string } | null>;
   words(m: { id: string; text: string; entryDay: string; entryTime: string }): Promise<WordsAnswer>;
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
   answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
   stop(m: { exchangeId: string; entryDay: string }): Promise<boolean>;
+  /** One message, or the whole day; `left`: lines in the day's file that the Diary doesn't show on it stay. Resolves only when the server says that it is gone; throws `Refused` with its reason otherwise. */
+  remove(m: { entryDay: string } & ({ exchangeId: string } | { wholeDay: true; /** The messages he was asked about. */ asked: string[] } | { /** A day that was begun: only what he was asked about then. */ finish: true })): Promise<{ left: boolean }>;
   /** He is writing on: the next answer waits for him a little. */
   typing(): Promise<void>;
   /** `all`: false when older ones of a long day may be missing here. */
@@ -32,7 +34,7 @@ export interface TalkApi {
   edit(m: { xid: string; day: string; block: string; me: string; assistant: string }): Promise<'saved' | 'conflict' | 'later'>;
 }
 
-export class Refused extends Error { constructor(public status: number, public code: string | null) { super(`refused ${status}`); this.name = 'Refused'; } }
+export class Refused extends Error { constructor(public status: number, public code: string | null, /** Of a deletion: whether it was begun. */ public changed?: boolean) { super(`refused ${status}`); this.name = 'Refused'; } }
 
 const post = (path: string, body: unknown, signal?: AbortSignal) => apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
 /** `reload`: this page's token is no longer the session's (another tab, or a release, renewed it). Nothing was done, and only a loaded page gets the new one. */
@@ -48,10 +50,10 @@ export const talkApi: TalkApi = {
       // A locked account or a server in trouble says nothing about what it can do.
       if (!r.ok) return null;
       // A page of somebody else's (a public Wi-Fi wants a sign-in) is no answer.
-      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; why?: unknown } | null;
+      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; canDelete?: unknown; olderUntil?: unknown; why?: unknown } | null;
       if (v === undefined) return null;
       if (typeof v?.wordsFirst !== 'boolean') return { first: false, alone: false, off: true };
-      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off' };
+      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off', deletes: v.wordsFirst && v.canDelete === true, ...(v.olderUntil === undefined ? {} : { older: typeof v.olderUntil === 'string' && /^\d{4}-\d\d-\d\d$/.test(v.olderUntil) ? v.olderUntil : 'unknown' }) };
     } catch { return null; }
   },
   async words({ id, text, entryDay, entryTime }) {
@@ -93,6 +95,12 @@ export const talkApi: TalkApi = {
     const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stop: true, ...m });
     if (!r.ok) throw new Refused(r.status, await codeOf(r));
     return (await r.json().catch(() => null) as { stopped?: unknown } | null)?.stopped === true;
+  },
+  async remove(m) {
+    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', delete: true, ...m });
+    const said = await r.clone().json().catch(() => null) as { deleted?: unknown; changed?: unknown; left?: unknown } | null;
+    if (!r.ok || said?.deleted !== true) throw new Refused(r.status, r.ok ? null : await codeOf(r), typeof said?.changed === 'boolean' ? said.changed : undefined);
+    return { left: said.left === true };
   },
   async typing() { await post('/api/chat', { spaceId: 'diary', save: 'words-first', typing: true }).catch(() => undefined); },
   async records(day) {

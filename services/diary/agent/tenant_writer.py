@@ -591,6 +591,22 @@ def connect(database, **kwargs) -> sqlite3.Connection:
     return conn
 
 
+def rewrite(path) -> None:
+    """The database file written anew, so that nothing of what was deleted before is left between its pages: SQLite only
+    lets go of them. Done for a deletion; overwriting at every write would slow each one down. The caller holds the
+    tenant's writer lock. A connection of its own: SQLite attaches a scratch database for this, which `connect` refuses."""
+    uid = tenant_of(path)
+    if uid is not None and is_writer(uid) and not held(uid):
+        raise LockOrderError("the database of a writer tenant is written anew without its writer lock")
+    if uid is not None and effect_blocked(uid):
+        raise WriterBusy(uid, "backup settlement uncertain")
+    conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)
+    try:
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
 _SCHEMA_OBJECT = re.compile(r"CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)", re.I)
 
 

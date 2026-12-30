@@ -86,7 +86,7 @@ from . import tenant_assertion
 from . import rust_answer
 from . import rust_index
 from . import rust_forward, rust_parent
-from . import mail, read_again, recall, tenant_writer
+from . import deletion, mail, read_again, recall, tenant_writer
 
 log = logging.getLogger("diary")
 
@@ -1942,7 +1942,32 @@ def api_entries_words_known(request: Request) -> JSONResponse:
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     _talks(request)
-    return JSONResponse({"words_first": 1})
+    older = _older_copy(request)
+    return JSONResponse({"words_first": 1, "delete": 1, **({"older_until": older} if older else {})})
+
+
+def _older_copy(request: Request) -> Optional[str]:
+    """The day until which an older copy of this account's Diary was written, if there is one; "unknown" when that cannot be
+    told. A deletion does not reach it, and the question says so. It is the account's own index from before the Diary was
+    moved into the app's storage (docs/spec-managed-diary.md, "Safe import"), or the one index from before there were
+    accounts, which belongs to the account that was copied from it (_build_tenant_state_locked). Nothing is read of it but
+    whether it is empty."""
+    uid = (request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower()
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", uid):
+        return None
+    shared = Path(_base_cfg.get("retrieval.db_path"))
+    root = shared.parent / "users" / uid
+    older = []
+    try:
+        (root / "managed-index.db").stat()  # not is_file(): that says no as well when it may not look
+        older.append(root / "index.db")
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return deletion.UNKNOWN
+    if request.headers.get("X-Cowork-Legacy-Owner") == "1" or uid == os.environ.get("DIARY_LEGACY_USER_ID", "").lower():
+        older.append(shared)
+    return deletion.written_until(older)
 
 
 @app.post("/api/entries/words")
@@ -2130,6 +2155,7 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
     xid, answer, sent, day = fields
     base_hash = body.get("hash") if isinstance(body.get("hash"), str) else None
     month = f"{day.year:04d}-{day.month:02d}"
+    began = time.monotonic()
     try:
         st = _talk_state(request)
         place = st.store.summary_place(xid, month)
@@ -2139,9 +2165,12 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
             if st.llm_aux.away():
                 return _talk_refusal(502, "summaryFailed", "The model engine is not there.")
             note = st.pipeline.talk_summary(_all_said(st, body, mail.Message(xid, fmt.unescape_entry_text(place["me"]), sent)), answer, waited_for=body.get("later") is not True)
-            if not note:
-                return JSONResponse({"ok": True, "xid": xid, "day": day.isoformat(), "text": "", "hash": place["hash"], "edited": False, "none": True})
-            place = st.store.add_summary(xid, note, month, base_hash)
+            with st.store._write_lock:
+                if st.__dict__.get("answers_deleted", {}).get(xid, 0) >= began:
+                    return _talk_refusal(409, "answerGone", "The answer was deleted meanwhile; no note of it is written.")
+                if not note:
+                    return JSONResponse({"ok": True, "xid": xid, "day": day.isoformat(), "text": "", "hash": place["hash"], "edited": False, "none": True})
+                place = st.store.add_summary(xid, note, month, base_hash)
             if place is None:
                 return _talk_missing(st, xid)
     except tenant_writer.WriterBusy:
@@ -2155,6 +2184,57 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
     _index_later(st)
     return JSONResponse({"ok": True, "xid": xid, "day": day.isoformat(), "text": place["assistant"],
                          "hash": place["hash"], "edited": base_hash is not None and place["before"] != base_hash})
+
+
+@app.post("/api/entries/delete")
+def api_entries_delete(body: dict, request: Request) -> JSONResponse:
+    """He deletes a message, or with `wholeDay` everything of `entryDay` (deletion.py): out of the day's files, read again
+    to be sure, out of the search and out of the journal. `ids`: the entries. `begun` instead of `wholeDay`: such a day was
+    asked for at that time and is finished now, with nothing written since. `notes`: [{"id", "text"}] of messages of the
+    same day that stay, but whose note goes, because its answer was also for a deleted one. 200 only when all of it is gone
+    (`left`: something stays that the Diary shows on no day, or on another); otherwise the code says why, and `changed`
+    whether it was begun and has to be finished by the same request again."""
+    if not check_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    ids, notes = body.get("ids"), body.get("notes", [])
+    whole, begun = body.get("wholeDay") is True, body.get("begun")
+    known = lambda x: isinstance(x, str) and _TALK_ID_RE.fullmatch(x)  # noqa: E731
+    if not isinstance(ids, list) or not all(map(known, ids)) or not (ids or whole or begun) or (whole and begun) or len(ids) > 5000 \
+            or not isinstance(notes, list) or not all(isinstance(n, dict) and known(n.get("id")) and isinstance(n.get("text"), str) for n in notes):
+        return _talk_refusal(400, "invalid", "ids must be lowercase UUIDs v4")
+    try:
+        day = date.fromisoformat(body.get("entryDay"))
+    except (TypeError, ValueError):
+        return _talk_refusal(400, "invalid", "entryDay must be a day")
+    try:
+        begun = begun and datetime.fromisoformat(begun)
+        if begun and begun.tzinfo is None:
+            raise ValueError
+    except (TypeError, ValueError):
+        return _talk_refusal(400, "invalid", "begun must be a time with its zone")
+    st = None
+    try:
+        st = _talk_state(request)
+        ended = st.__dict__.setdefault("answers_deleted", {})
+        with st.store._write_lock:
+            ended.update({n["id"]: time.monotonic() for n in notes})  # a note of it that is being made right now comes too late
+            left = deletion.delete(st.store, st.retrieval, ids, day, whole, [(n["id"], n["text"]) for n in notes], begun or None)
+    except tenant_writer.WriterBusy:
+        return _talk_refusal(503, "busy", "The Diary is busy with this account; nothing was deleted yet.", changed=False)
+    except deletion.NotDeleted as exc:
+        if isinstance(as_response_error(exc.__cause__, StorageLoginRejected), StorageLoginRejected):
+            return _talk_refusal(424, "storageLogin", "The Diary's storage refused the saved login.", changed=exc.changed)
+        return _talk_refusal(409 if exc.code in ("byHand", "unclear") else 503, exc.code, "It is not deleted yet.", changed=exc.changed)
+    except (CorpusError, NativeWriteUnavailable, OSError) as exc:
+        log.error("nothing was deleted: %s", describe_failure(exc))
+        return _talk_refusal(503, "storageAway", "The Diary's storage is not there.", changed=st is not None)
+    # The talks of the old way that this process still remembers may hold it too.
+    owner = (getattr(st, "tenant_id", None) or request.headers.get("X-Cowork-User-ID", "") or "legacy").lower()
+    with _tenant_lock:
+        for key in [key for key in SESSIONS if key.lower().startswith(f"{owner}:")]:
+            SESSIONS.pop(key, None)
+    _index_later(st)
+    return JSONResponse({"ok": True, "gone": True, "day": day.isoformat(), **({"left": True} if left else {})})
 
 
 @app.post("/api/entries/edit")
@@ -2947,6 +3027,7 @@ WRITE_ENTRY_POINTS = {
     ("POST", "/api/entries/words"): "store (save_words), _index_words thread",
     ("POST", "/api/entries/answer"): "store (_reindex_dirty without the engine; the answer writes nothing), _index_words thread",
     ("POST", "/api/entries/summary"): "store (add_summary), _index_words thread",
+    ("POST", "/api/entries/delete"): "store (deletion.delete: files, index, journal, the databases written anew), _index_words thread",
     ("POST", "/api/workspace-ops"): "store + migration",
     ("POST", "/api/workspace-trash"): "store + migration",
     ("POST", "/api/workspace-import"): "store + migration; outbox drain under store",
