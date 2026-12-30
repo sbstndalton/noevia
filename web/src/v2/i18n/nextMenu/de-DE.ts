@@ -83,6 +83,7 @@ export const DE_DE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Lässt sich gerade nicht sagen, welche gerade arbeiten.",
   "nextMenu.screen.oldBrowser": "Der Browser der alten Agenten",
   "nextMenu.place.thingsHeading": "Dinge, die sie zeigt",
+  "nextMenu.projects.subtitle": "Ordner für Arbeit, die zusammengehört.",
   "nextMenu.opens.about": "Passkeys, Geräte und das Passwort.",
   "nextMenu.opens.passkeys": "Passkeys",
   "nextMenu.opens.add": "Um ein weiteres Gerät hereinzulassen, öffne dort Noevia und versuche, sie zu entsperren. Dann bietet es „{add}“ an und zeigt eine Nummer, die du hier eintippst.",

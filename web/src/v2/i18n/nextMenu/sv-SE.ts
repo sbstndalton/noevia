@@ -83,6 +83,7 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Kan inte säga just nu vilka som arbetar.",
   "nextMenu.screen.oldBrowser": "De gamla agenternas webbläsare",
   "nextMenu.place.thingsHeading": "Saker hon visar",
+  "nextMenu.projects.subtitle": "Mappar för arbete som hör ihop.",
   "nextMenu.opens.about": "Passnycklar, enheter och lösenordet.",
   "nextMenu.opens.passkeys": "Passnycklar",
   "nextMenu.opens.add": "För att släppa in en annan enhet öppnar du Noevia på den och försöker låsa upp henne där. Då erbjuder den ”{add}” och visar ett nummer, som du skriver in här.",

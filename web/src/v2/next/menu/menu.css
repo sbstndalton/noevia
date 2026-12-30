@@ -73,3 +73,66 @@ html[data-front="next"] .nxm-where { display: flex; flex-wrap: wrap; align-items
 html[data-front="next"] .nxm-where > a { display: inline-flex; align-items: center; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 @media (pointer: coarse) { html[data-front="next"] .nxm-where > a { min-height: 44px; } }
 @media (min-width: 900px) { html[data-front="next"] .nxm-made { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); } }
+
+/* Projects, Spaces and Assistants inside the next sky ground: same starting height, title, glass cards, tabs and one main New button. */
+html[data-front="next"] .nxm-ground[data-sky-on] [data-column="page"] { padding-top: 0; }
+html[data-front="next"] .nxm-ground [data-column="page"] h1 {
+  margin: 0;
+  font-family: var(--nx-font-display);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+@media (max-height: 620px) {
+  html[data-front="next"] .nxm-ground [data-column="page"] h1 { font-size: 1.625rem; }
+}
+html[data-front="next"] .nxm-ground :is([data-projects-new], [data-spaces-new], [data-assistants-new]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--tap);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-list"] {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"] {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"][aria-selected="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"][aria-selected="true"]::after { content: none; }
+@media (pointer: coarse) {
+  html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"] { min-height: var(--tap); }
+}
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"]) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}

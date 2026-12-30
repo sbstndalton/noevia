@@ -83,6 +83,7 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Kan ikke si akkurat nå hvilke som jobber.",
   "nextMenu.screen.oldBrowser": "Nettleseren til de gamle agentene",
   "nextMenu.place.thingsHeading": "Ting hun viser",
+  "nextMenu.projects.subtitle": "Mapper for arbeid som hører sammen.",
   "nextMenu.opens.about": "Tilgangsnøkler, enheter og passordet.",
   "nextMenu.opens.passkeys": "Tilgangsnøkler",
   "nextMenu.opens.add": "For å slippe inn en annen enhet, åpne Noevia på den og prøv å låse henne opp der. Da tilbyr den «{add}» og viser et nummer, som du skriver inn her.",

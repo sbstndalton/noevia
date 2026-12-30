@@ -49,6 +49,7 @@ import { isNext } from '../front';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
+import { NextGround } from '../next/NextGround';
 import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
@@ -189,12 +190,12 @@ function CoveredDiary() {
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
-    case 'projects': return <ProjectsSurface />;
+    case 'projects': return isNext() ? <NextGround><ProjectsSurface /></NextGround> : <ProjectsSurface />;
     case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
-    case 'spaces': return <SpacesSurface />;
-    case 'assistants': return <AssistantsSurface />;
+    case 'spaces': return isNext() ? <NextGround><SpacesSurface /></NextGround> : <SpacesSurface />;
+    case 'assistants': return isNext() ? <NextGround><AssistantsSurface /></NextGround> : <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
     case 'waiting': return <WaitingSurface />;

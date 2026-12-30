@@ -82,6 +82,7 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.channels.runsUnknown": "Can’t tell right now which ones are at work.",
   "nextMenu.screen.oldBrowser": "The old agents’ browser",
   "nextMenu.place.thingsHeading": "Things she is showing",
+  "nextMenu.projects.subtitle": "Folders for work that belongs together.",
   "nextMenu.opens.about": "Passkeys, devices and the password.",
   "nextMenu.opens.passkeys": "Passkeys",
   "nextMenu.opens.add": "To let in another device, open Noevia on it and try to unlock her there. Then it offers “{add}” and shows a number, which you type here.",

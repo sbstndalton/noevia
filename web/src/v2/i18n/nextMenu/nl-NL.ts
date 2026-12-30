@@ -83,6 +83,7 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.runsUnknown": "Kan nu niet zeggen welke er bezig zijn.",
   "nextMenu.screen.oldBrowser": "De browser van de oude agenten",
   "nextMenu.place.thingsHeading": "Dingen die ze laat zien",
+  "nextMenu.projects.subtitle": "Mappen voor werk dat bij elkaar hoort.",
   "nextMenu.opens.about": "Toegangssleutels, apparaten en het wachtwoord.",
   "nextMenu.opens.passkeys": "Toegangssleutels",
   "nextMenu.opens.add": "Om een ander apparaat toe te laten, open je Noevia daarop en probeer je haar daar te ontgrendelen. Dan biedt het ‘{add}’ aan en toont het een nummer, dat je hier typt.",

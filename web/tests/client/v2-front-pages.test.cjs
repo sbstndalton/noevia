@@ -127,6 +127,21 @@ test('her place has the header of every page: her name for it, what she is doing
   });
 });
 
+test('Projects, Spaces and Assistants share the sky ground and unified main New button style in /next', async () => {
+  await app({ hash: '#/projects' }, async (d) => {
+    await d.waitFor(() => d.q('.nxm-ground [data-sky-stage]'), { what: 'sky stage at #/projects' });
+    assert.ok(d.q('.nxm-ground [data-column="page"] h1'), 'visible title at #/projects');
+    assert.equal(d.q('.nxm-ground [data-column="page"] .nx-subtitle')?.textContent, 'Folders for work that belongs together.');
+    assert.ok(d.q('.nxm-ground [data-projects-new]'));
+  });
+  const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
+  for (const [k, comp] of [['projects', 'ProjectsSurface'], ['spaces', 'SpacesSurface'], ['assistants', 'AssistantsSurface']]) {
+    assert.match(shell, new RegExp(`case '${k}': return isNext\\(\\) \\? <NextGround><${comp} \\/></NextGround> : <${comp} \\/>;`));
+  }
+  const css = read('src', 'v2', 'next', 'menu', 'menu.css');
+  assert.match(css, /:is\(\[data-projects-new\],\s*\[data-spaces-new\],\s*\[data-assistants-new\]\)/);
+});
+
 test('her screen that can\'t be shown says so, with the way back to her', async () => {
   await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
     await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
