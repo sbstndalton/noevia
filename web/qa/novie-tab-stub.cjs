@@ -42,6 +42,11 @@ function validThingSnapshot(t) {
 }
 
 /** What the front tells a page of whose line it is: his, hers, nothing for both, and `unknown` for any other word. */
+/** What our server lets through of what she is doing (rs/bins/noevia-server/src/novie_tab/door.rs, `Doing::told`): while she answers him the time and the step, at night nothing. */
+const doingTold = (d) => {
+  const hers = d.kind === 'own' || d.kind === 'elsewhere', at = hers || d.kind === 'here', elsewhere = d.kind === 'elsewhere', words = hers && String(d.words ?? '').trim() ? d.words : null;
+  return { kind: d.kind, done: words ? d.done ?? null : null, of: words ? d.of ?? null : null, words, since: at ? d.since ?? null : null, step: at && d.step !== 'diary' ? d.step ?? null : null, where: elsewhere ? d.where ?? null : null, thread: elsewhere && String(d.thread ?? '').trim() ? d.thread : null };
+};
 const told = (t) => ({ ...t, values: Object.fromEntries(Object.entries(t.values).map(([name, items]) => [name, items.map(({ whose, ...item }) => ({ ...item, ...(whose === undefined || whose === 'both' ? {} : { whose: ['him', 'her'].includes(whose) ? whose : 'unknown' }) }))])) });
 /** As the front does (`his_change` in things.rs): what he sends is held against the door's own version, and his marks are never believed. Null: not his to make. */
 const hisChange = (now, set) => {
@@ -95,7 +100,7 @@ module.exports = (on, port, hears = false) => {
     const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
     // As the front does: his passkey never signs the door's own bytes.
     const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
-    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s)); return; }
+    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s.doing ? { ...s, doing: doingTold(s.doing) } : s)); return; }
     if (route === 'GET /history') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'history', pass, limit: Number(query.get('limit') || 50), ...(query.get('before') ? { before: query.get('before') } : {}) });

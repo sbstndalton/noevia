@@ -151,8 +151,9 @@ the page says that this version doesn't know it. Its place is the form in `UsePa
 
 `doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
 her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
-place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
-nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
+place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` the time and
+the step, for `night` nothing. The time for `here` is her first sign in this answer, anew after her sleep, and
+nothing while she hasn't begun. An older door leaves fields out; then the page says less. It draws all of it as plain text.
 
 ## She writes first
 
