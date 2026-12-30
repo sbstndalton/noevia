@@ -14,6 +14,7 @@ import { TASKS_SUB, type Nav, type NavPlace, type PlaceId } from './nav-list';
 import { useNovieHome } from './novie-home';
 import { AgentStopSection, RailList, RailPrimary, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailEntry } from './layout-model';
+import { TryNext } from './TryNext';
 import type { RailMode } from './rail-mode';
 import type { Surface } from './routes';
 import '../look.css';
@@ -120,6 +121,7 @@ export function OneSide({ nav, surface, codeWaits, rail, agentNav, place, onPick
       <div className="side-scroll">
         {lists}
         <MenuPlaces nav={nav} surface={surface} onPick={onPick} />
+        <TryNext />
       </div>
       {mode === 'agents' && <div className="side-stop"><AgentStopSection collapsed={false} /></div>}
       <MenuLine nav={nav} codeWaits={codeWaits} onPick={onPick} />

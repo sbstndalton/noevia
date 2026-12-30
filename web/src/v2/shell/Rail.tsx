@@ -68,6 +68,7 @@ import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { openPalette } from './CommandPalette';
 import type { RailMode } from './rail-mode';
 import { CodeList } from './CodeList';
+import { TryNext } from './TryNext';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -1275,6 +1276,7 @@ export function Rail({
       </div>
       {hers && <div className="side-stop"><AgentStopSection collapsed={false} /></div>}
       <div className="side-foot">
+        <TryNext />
         <ProfileButton onSettings={onSettings} />
       </div>
     </nav>
