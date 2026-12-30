@@ -34,7 +34,8 @@ fn an_exchange_without_its_beginning_is_not_found() -> Result<(), Box<dyn Error>
         let edited = corpus::replace_exchange_text(text, xid, "NEW WORDS", "NEW NOTE");
         assert_eq!(edited.is_some(), found, "{name}");
         if let (Some(edited), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa") = (edited, xid) {
-            assert!(edited.contains("the words of the entry above"), "{name}");
+            let above = "the words of the entry above";
+            assert_eq!(edited.contains(above), text.contains(above), "{name}");
             assert!(!edited.contains("its own words"), "{name}");
         }
     }

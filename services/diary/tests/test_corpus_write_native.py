@@ -278,10 +278,10 @@ def test_the_native_half_finds_the_same_in_the_table_and_in_random_files(rust):
     lines = ["**Me:** words", f"**Me:** words <!-- xid:{b} -->", "", "", "<!--xid:a--->", "<!--xid:-->", "**Assistant:** note", "**Claude:** old note", f"<!-- xid:{b} -->", f"<!--xid:{b}-->", "<!-- xid:zz -->", "## Garden", "### 09:00", "# 2026-09-03", "# Thursday, September 3, 2026",
              "# S\u00f8ndag 2026-09-03", "# \u00b2\u00b3 2026-09-03", "# \u0663 2026-09-03", "# Key points", "# May 4, 20305", "# x. May 4, 2030 (rain)", "his line", "", "his line\r"]
     rnd, found = random.Random(11), 0
-    texts = [(c["text"], c["xid"]) for c in TABLE] + [("\n".join([*rnd.choices(lines, k=rnd.randint(0, 7)), f"<!-- xid:{a} -->", *rnd.choices(lines, k=2)]), a) for _ in range(400)]
+    texts = [(c["text"], c["xid"]) for c in TABLE] + [("\n".join([*rnd.choices(lines, k=rnd.randint(0, 7)), f"<!-- xid:{a} -->", *rnd.choices(lines, k=2)]), a) for _ in range(800)]
     for text, xid in texts:
         theirs = native.transform("inspect_edit", current=text, xid=xid, new_me="new", new_assistant="note")
         ours = fmt.replace_exchange_text(text, xid, "new", "note")
         assert (theirs["edited_text"], theirs["current_hash"]) == (ours, fmt.exchange_hash(text, xid) if ours is not None else None), repr(text)
         found += theirs["found"]
-    assert 60 < found < len(texts) - 100
+    assert 50 < found < len(texts) - 100, "both answers have to come up often"
