@@ -256,7 +256,7 @@ export function DiarySurface() {
     setView('list');
   };
   // The new front (front.ts): the same page with its own top and foot. In today's, both are left out.
-  const topFor = front() === 'next' && ((place: DiaryPlace, day: string) => <DiaryTop place={place} day={day} today={today} talks={talkOn} onDay={selectDay}
+  const topFor = front() === 'next' && ((place: DiaryPlace, day: string) => <DiaryTop place={place} day={day} today={today} talks={talkOn} onDay={selectDay} onBack={() => setView('talk')}
     onCalendar={() => { changeMonth(day.slice(0, 7)); setRestore(day === today ? null : day); setView('calendar'); }}
     onList={openList} onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
 
@@ -296,7 +296,7 @@ export function DiarySurface() {
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
-        {talkOn && (!topFor || view === 'day') && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
+        {talkOn && !topFor && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
         {view === 'day' && (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {
@@ -312,7 +312,7 @@ export function DiarySurface() {
           </div>
         )}
         {writing}
-        {view !== 'day' && (
+        {!topFor && view !== 'day' && (
           <div className="journal-view" role="group" aria-label={t('diary.entries')}>
             <button type="button" aria-pressed={view === 'calendar'} onClick={() => {
               setRestore(null);

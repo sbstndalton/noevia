@@ -56,7 +56,7 @@ test('files, and from there back into the day, the calendar and the search', asy
 });
 
 test('under the day: its page, and earlier years only when he opens them', async () => {
-  const p = play(), d = yest(); day(p, d);
+  const p = play(), d = yest(); p.st.days[d] = [{ raw: 'Planted beans, by hand.\n' }];
   await next(p, async (t) => {
     const asked = () => t.requests.filter((r) => r.url.startsWith('/api/diary/on-this-day')).length;
     await t.waitFor(() => t.q('[data-diary-under]')); assert.equal(asked(), 0);
@@ -64,8 +64,13 @@ test('under the day: its page, and earlier years only when he opens them', async
     assert.equal(t.q('[data-diary-earlier]').getAttribute('aria-expanded'), 'true');
     await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles().length === 1); assert.equal(t.q('[data-diary-earlier]'), null, 'that is about today');
     await press(t, '[data-diary-page]'); await t.waitFor(() => place(t) === 'day' && t.q('[data-diary-writing]'));
-    await press(t, '[data-back-talk]'); await t.waitFor(() => place(t) === 'talk' && t.bubbles()[0] === `Said on ${d}.`);
+    await press(t, '[data-back-talk]'); await t.waitFor(() => place(t) === 'talk' && t.bubbles().length === 1);
   });
+});
+
+test('a day that is only a talk offers no page to change: there would be none', async () => {
+  const p = play(); day(p, yest());
+  await next(p, async (t) => { await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200); assert.equal(t.q('[data-diary-page], [data-diary-under]'), null); assert.ok(t.q('[data-turn-menu]')); });
 });
 
 test('every control of today’s page is there in the new front, on each of its places', async () => {
@@ -75,13 +80,13 @@ test('every control of today’s page is there in the new front, on each of its 
     await run(p, async (t) => {
       await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200); of[face].talk = names(t);
       await press(t, '[data-diary-calendar]'); await t.waitFor(() => t.q('.journal-days [data-day]')); await t.settle(300); of[face].calendar = names(t);
-      await press(t, '.journal-view [data-journal-list]'); await t.waitFor(() => t.q('[role=searchbox]')); await t.settle(200); of[face].list = names(t);
+      await press(t, face === 'next' ? '[data-diary-top] [data-journal-list]' : '.journal-view [data-journal-list]'); await t.waitFor(() => t.q('[role=searchbox]')); await t.settle(200); of[face].list = names(t);
     });
   }
-  const instead = new Set(['Back to the conversation']); // the new top's "Back to today"
+  const instead = (n) => n === 'Back to the conversation' /* the new top's "Back to today" */ || /Open the calendar$|^Calendar, older days, search$/.test(n); // the day in the head opens the calendar, as the top's own button does
   for (const at of ['talk', 'calendar', 'list']) {
     assert.ok(of.today[at].size > 4, at);
-    assert.deepEqual([...of.today[at]].filter((n) => !of.next[at].has(n) && !instead.has(n)), [], `missing on ${at}`);
+    assert.deepEqual([...of.today[at]].filter((n) => !of.next[at].has(n) && !instead(n)), [], `missing on ${at}`);
   }
 });
 

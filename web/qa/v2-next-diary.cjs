@@ -18,7 +18,7 @@ const HER = 'So you saw the whole of it, from white to green. What were you thin
 const NOTE = 'He watched the first frost melt in the garden with his tea.';
 const day = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
 const id = (n) => `00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
-const days = { [day(1)]: [{ xid: id(1), time: '09:12', me: ME, assistant: NOTE }], [day(2)]: [{ xid: id(2), time: '19:40', me: 'Soup, rain, an early night.', assistant: 'A quiet evening.' }] };
+const days = { [day(1)]: [{ xid: id(1), time: '09:12', me: ME, assistant: NOTE }], [day(2)]: [{ raw: 'Beans planted by hand, two rows.\n' }, { xid: id(2), time: '19:40', me: 'Soup, rain, an early night.', assistant: 'A quiet evening.' }] };
 const records = [{ id: id(1), day: day(1), kind: 'capture', save: 'words-first', state: 'complete', message: ME, entryTime: `${day(1)}T09:12:00+00:00`, startedAt: 1, words: { state: 'saved' }, answer: { state: 'complete', by: 'companion' }, summary: { state: 'saved', text: NOTE }, content: HER }];
 
 async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
@@ -52,7 +52,7 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     await p.locator('[data-diary-earlier]').click(); await p.locator('[data-diary-on-this-day]').waitFor(); await shot('3-on-this-day'); await whole('on this day');
     await top(); await shot('4-top');
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText(ME.slice(0, 20)).waitFor(); await top(); await shot('5-yesterday'); await whole('yesterday');
-    await p.locator('[data-diary-page]').click(); await place('day'); await shot('6-page'); await whole('the page of the day');
+    await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText('Beans planted').waitFor(); await p.locator('[data-diary-page]').click(); await place('day'); await shot('6-page'); await whole('the page of the day');
     await p.locator('[data-back-talk]').click(); await place('talk'); await top();
     await p.locator('[data-diary-top] [data-diary-calendar]').click(); await place('calendar'); await p.locator('.journal-days').waitFor(); await shot('7-calendar'); await whole('calendar');
     await p.locator('[data-diary-find]').click(); await place('list'); await p.locator('[role=searchbox]').waitFor();

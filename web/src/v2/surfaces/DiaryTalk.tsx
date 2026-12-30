@@ -132,7 +132,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? heading : t('diary.title')} actions={isMobile ? calendar : undefined}>
       <section className="relative flex min-h-0 flex-1 flex-col" data-diary-talk={day} aria-label={t('diary.talk.aria', { day: formatLongDay(at(day), true, t.locale) })}>
         {!top && <h1 className="sr-only">{t('diary.title')}</h1>}
-        {!isMobile && <header className="dt-head">{heading}<span>{calendar}</span></header>}
+        {!isMobile && !top && <header className="dt-head">{heading}<span>{calendar}</span></header>}
         <p role="status" className="sr-only">{said}</p>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ScrollArea className="run-talk flex-1" viewportRef={view} onViewportScroll={onScroll}>
