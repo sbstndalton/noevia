@@ -141,17 +141,17 @@ test('earlier page: searching state waits for text search, truncated answer neve
 
 test('earlier page: rename saves on Enter and cancels on Escape; delete asks first; failed save keeps list', async () => {
   const calls = [];
-  let failPatch = false;
+  let failSave = false;
+  // A change to a chat is saved as its row in the list (data/workspace.tsx).
+  const saved = () => calls.filter((c) => c.rel === '/api/freechats' && c.method === 'POST').map((c) => c.body.chats[0]);
   const handler = (rel, method, body) => {
     calls.push({ rel, method, body });
     if (rel === '/api/workspace') {
       return { projects: [], freeChats: [{ id: 'c1', title: 'Alpha', updatedAt: Date.now(), createdAt: Date.now() }] };
     }
     if (rel === '/api/features') return { flags: { chatFraming: false }, features: [] };
-    if (rel === '/api/chats/c1' && method === 'PATCH') {
-      return failPatch ? jsonRes({ error: 'Save refused' }, 500) : { chat: { id: 'c1', title: body.title, updatedAt: Date.now(), createdAt: Date.now() } };
-    }
-    if (rel === '/api/chats/c1' && method === 'DELETE') return { ok: true };
+    if (rel === '/api/freechats' && method === 'POST') return failSave ? jsonRes({ error: 'Save refused' }, 500) : { ok: true };
+    if (rel === '/api/freechats/c1' && method === 'DELETE') return { ok: true };
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
@@ -174,21 +174,24 @@ test('earlier page: rename saves on Enter and cancels on Escape; delete asks fir
     await pickItem(/Rename/);
     await d.waitFor(() => d.q('[aria-label="Chat name"]'), { what: 'rename input' });
     await d.setValue(d.q('[aria-label="Chat name"]'), 'Ignored');
-    d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await d.act(async () => { d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await d.waitFor(() => !d.q('[aria-label="Chat name"]'), { what: 'rename cancelled' });
-    assert.equal(calls.filter((c) => c.method === 'PATCH').length, 0);
+    await d.settle(50);
+    assert.deepEqual(saved(), [], 'Escape saves nothing');
 
-    // Rename -> Enter sends PATCH.
+    // Rename -> Enter saves the new name.
     await openMenu();
     await pickItem(/Rename/);
     await d.waitFor(() => d.q('[aria-label="Chat name"]'), { what: 'rename input again' });
     await d.setValue(d.q('[aria-label="Chat name"]'), 'Beta');
-    d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await d.waitFor(() => calls.some((c) => c.method === 'PATCH' && c.body?.title === 'Beta'), { what: 'rename PATCH sent' });
-    assert.equal(calls.filter((c) => c.method === 'PATCH').length, 1, 'one name, saved once');
+    await d.act(async () => { d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await d.waitFor(() => saved().length > 0, { what: 'the new name is sent' });
+    await d.settle(50);
+    assert.deepEqual(saved().map((c) => [c.id, c.title]), [['c1', 'Beta']], 'one name, saved once');
+    await d.waitFor(() => /Beta/.test(d.q('[data-chat-row="c1"]').textContent), { what: 'the new name in the list' });
 
     // Failed save keeps loaded row visible and shows error banner.
-    failPatch = true;
+    failSave = true;
     await openMenu();
     await pickItem(/Pin/);
     await d.waitFor(() => d.q('[data-earlier-save-error]'), { what: 'save error banner' });
@@ -201,7 +204,7 @@ test('earlier page: rename saves on Enter and cancels on Escape; delete asks fir
     assert.equal(calls.filter((c) => c.method === 'DELETE').length, 0);
     const confirmBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((el) => /Delete/.test(el.textContent));
     await d.click(confirmBtn);
-    await d.waitFor(() => calls.some((c) => c.method === 'DELETE'), { what: 'DELETE sent after confirm' });
+    await d.waitFor(() => calls.some((c) => c.method === 'DELETE' && c.rel === '/api/freechats/c1'), { what: 'DELETE sent after confirm' });
   });
 });
 
