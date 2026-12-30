@@ -52,7 +52,7 @@ function start(more = {}, paint = PAINT) {
 
 test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and while a question stands: its light is lent from the dust', () => {
   const { COUNT } = engine, all = Object.values(parts.PICTURES);
-  assert.equal(COUNT, 2400); assert.equal(all.length, 10);
+  assert.equal(COUNT, 2400); assert.equal(all.length, 9);
   let frames = 0, asked = 0;
   for (const reduced of [false, true]) for (const fps of [120, 60, 24]) {
     const { e, run, size } = start({ reduced }); e.working = true;
@@ -93,7 +93,7 @@ test('a still picture stops the loop, whichever it is; only while she works does
     e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
     e.working = false; run(3000); assert.equal(made.raf, null, `${name}: her work is over, and it stands still`);
   }
-  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['moon', 'rest', 'sleep']);
+  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['rest', 'sleep']);
   const { e, run } = start(); e.show(PICTURES.read); e.working = true; run(1000); assert.ok(made.raf);
   made.hidden = true; assert.equal(run(1000), 0); assert.equal(made.raf, null);
   made.hidden = false; made.turned(); assert.ok(run(500) > 5, 'it goes on when he is back');
@@ -271,7 +271,7 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <OnlyForTheEye><Suspense fallback=\{null\}><NovieDots /);
   const files = (dir) => fs.readdirSync(path.join(V2, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
-  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
+  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
   assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, false\) === true/);
 });
@@ -279,7 +279,10 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
 test('planet uses accent dots never behind words, turns only while working, and moons orbit behind it at 12 %', () => {
   assert.equal(parts.PICTURES.planet.planet, true);
   assert.deepEqual(parts.PICTURES.planet.line, [4, 0.5, 0.9]);
-  assert.deepEqual(parts.PICTURES.moon.line, [20, 0.74, 0.6]);
+  assert.deepEqual(parts.MOON_LINE, [20, 0.74, 0.6]);
+  assert.equal(parts.moonPicture(new Date('2025-03-14T06:55:00Z')).move, undefined);
+  assert.deepEqual(parts.moonPicture(new Date('2025-03-14T06:55:00Z')).line, [20, 0.74, 0.6]);
+  assert.equal('moon' in parts.PICTURES, false, 'moon is always built from the date, never cached at module load');
   assert.equal(parts.moonPicture(new Date(NaN)), parts.PICTURES.rest);
   assert.equal(parts.moonPicture(new Date('bad')).dots.length, parts.PICTURE);
   LINES.at = 80;
