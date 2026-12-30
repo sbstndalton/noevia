@@ -301,6 +301,8 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endLost": "La connexion a été coupée, Novie a repris la main.",
   "shell.novieComputer.endDiary": "Votre journal a été lu dans Noevia, vous pouvez donc seulement regarder pour l'instant.",
   "shell.novieComputer.endPasskey": "Son ordinateur n'a pas accepté cette clé d'accès.",
+  "shell.novieComputer.endHere": "Cet appareil n'a pas pu utiliser votre clé d'accès.",
+  "shell.novieComputer.noPasskeys": "Les clés d'accès ne fonctionnent pas dans ce navigateur ou cette application : ici, vous pouvez seulement regarder. Pour prendre la main, ouvrez Noevia dans le navigateur de l'appareil ou sur un autre appareil.",
   "shell.novieComputer.endUnable": "Impossible de prendre la main pour l'instant. Vous pouvez toujours regarder.",
   "shell.novieComputer.pasteLong": "C'est trop long à coller. 4 000 caractères au maximum.",
   "shell.novieComputer.pasteNo": "Votre navigateur ne permet pas de coller ici. Utilisez le clavier.",

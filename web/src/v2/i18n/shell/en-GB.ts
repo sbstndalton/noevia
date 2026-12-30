@@ -300,6 +300,8 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.endLost": "The connection broke, so Novie has it again.",
   "shell.novieComputer.endDiary": "Your Diary was read in Noevia, so you can only watch for now.",
   "shell.novieComputer.endPasskey": "Her computer didn't accept that passkey.",
+  "shell.novieComputer.endHere": "This device couldn't use your passkey.",
+  "shell.novieComputer.noPasskeys": "Passkeys don't work in this browser or app, so you can only watch here. To take over, open Noevia in the device's own browser or on another device.",
   "shell.novieComputer.endUnable": "Taking over isn't possible right now. Watching still works.",
   "shell.novieComputer.pasteLong": "That's too long to paste. 4,000 characters at most.",
   "shell.novieComputer.pasteNo": "Your browser doesn't allow pasting here. Use the keyboard.",

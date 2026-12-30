@@ -301,6 +301,8 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endLost": "De verbinding viel weg, dus Novie heeft hem weer.",
   "shell.novieComputer.endDiary": "Je dagboek is in Noevia gelezen, dus je kunt voorlopig alleen meekijken.",
   "shell.novieComputer.endPasskey": "Haar computer accepteerde die toegangssleutel niet.",
+  "shell.novieComputer.endHere": "Dit apparaat kon je toegangssleutel niet gebruiken.",
+  "shell.novieComputer.noPasskeys": "Toegangssleutels werken niet in deze browser of app, dus hier kun je alleen meekijken. Open Noevia in de browser van het apparaat zelf of op een ander apparaat om over te nemen.",
   "shell.novieComputer.endUnable": "Overnemen kan nu niet. Meekijken werkt nog wel.",
   "shell.novieComputer.pasteLong": "Dat is te lang om te plakken. Hoogstens 4.000 tekens.",
   "shell.novieComputer.pasteNo": "Je browser staat plakken hier niet toe. Gebruik het toetsenbord.",

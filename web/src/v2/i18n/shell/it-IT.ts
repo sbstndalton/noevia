@@ -301,6 +301,8 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endLost": "La connessione è caduta, quindi ce l'ha di nuovo Novie.",
   "shell.novieComputer.endDiary": "Il tuo diario è stato letto in Noevia, quindi per ora puoi solo guardare.",
   "shell.novieComputer.endPasskey": "Il suo computer non ha accettato quella passkey.",
+  "shell.novieComputer.endHere": "Questo dispositivo non ha potuto usare la tua passkey.",
+  "shell.novieComputer.noPasskeys": "Le passkey non funzionano in questo browser o in questa app, quindi qui puoi solo guardare. Per prendere il controllo, apri Noevia nel browser del dispositivo o su un altro dispositivo.",
   "shell.novieComputer.endUnable": "Ora non si può prendere il controllo. Puoi continuare a guardare.",
   "shell.novieComputer.pasteLong": "È troppo lungo da incollare. Al massimo 4.000 caratteri.",
   "shell.novieComputer.pasteNo": "Il tuo browser non permette di incollare qui. Usa la tastiera.",
