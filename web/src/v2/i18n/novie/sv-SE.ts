@@ -385,4 +385,9 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowedOn": "Det du tillät {day} kl. {time} kan redan ha körts.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",
+  "novie.task.g.put_off": "Uppskjuten av Novie",
+  "novie.task.s.put_off": "Uppskjuten av Novie",
+  "novie.task.askAgain": "Fråga igen",
+  "novie.task.r.putOffAt": "Uppskjuten kl. {time}.",
+  "novie.task.r.putOffOn": "Uppskjuten {day} kl. {time}.",
 };

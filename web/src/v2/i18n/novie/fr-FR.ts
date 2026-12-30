@@ -385,4 +385,9 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowedOn": "Ce que vous avez autorisé le {day} à {time} a peut-être déjà été exécuté.",
   "novie.task.why.one_at_a_time": "Novie est sur une autre tâche. Tes mots restent ici jusqu’à ce qu’elle ait fini.",
   "novie.task.why.not_kept": "Impossible de l’enregistrer, donc rien n’a été envoyé.",
+  "novie.task.g.put_off": "Reportée par Novie",
+  "novie.task.s.put_off": "Reportée par Novie",
+  "novie.task.askAgain": "Redemander",
+  "novie.task.r.putOffAt": "Reportée à {time}.",
+  "novie.task.r.putOffOn": "Reportée le {day} à {time}.",
 };

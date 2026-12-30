@@ -384,5 +384,10 @@ export const EN_GB_NOVIE = {
   "novie.task.r.allowedOn": "What you allowed on {day} at {time} may already have run.",
   "novie.task.why.one_at_a_time": "Novie is on another task. Your words stay here until she is done.",
   "novie.task.why.not_kept": "It couldn’t be saved, so it wasn’t sent.",
+  "novie.task.g.put_off": "Put off by Novie",
+  "novie.task.s.put_off": "Put off by Novie",
+  "novie.task.askAgain": "Ask again",
+  "novie.task.r.putOffAt": "Put off at {time}.",
+  "novie.task.r.putOffOn": "Put off on {day} at {time}.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

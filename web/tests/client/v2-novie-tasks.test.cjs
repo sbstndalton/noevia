@@ -477,3 +477,36 @@ test('nine languages have all the words, and the sentence with a time keeps its 
   assert.ok(Object.keys(base).length > 60);
   for (const l of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) { const its = read(l); assert.deepEqual(Object.keys(its).sort(), Object.keys(base).sort(), l); for (const k of Object.keys(base)) { assert.equal(holes(its[k]), holes(base[k]), `${l} ${k}`); assert.doesNotMatch(its[k], /—/); } }
 });
+
+test('a task put off by her has no light, no count, keeps her words out of browser storage, and offers Ask again and Done', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), why = 'PUTOFFwords4412 the server is busy';
+    m.hers.putsOff(TITLE, why, 'I looked at it.');
+    let tab = await show(d, m, 'NovieTasks');
+    assert.deepEqual(d.qa('[data-task-group]').map((g) => [g.dataset.taskGroup, g.querySelectorAll('[data-task]').length]), [['put_off', 1]]);
+    assert.deepEqual(m.told.at(-1), { on: true, count: 0 }, 'never counted in needs_you');
+    assert.equal(d.q('[data-task] .nk-sign').hasAttribute('data-sign'), false, 'no light');
+    assert.match(d.q('[data-task]').textContent, /PUTOFFwords4412/);
+    assert.ok(!(store(d) ?? '').includes(why), 'never in browser storage');
+
+    await show(d, m, 'NovieTask', { id }, tab);
+    assert.equal(d.q('[data-novie-task]').dataset.state, 'put_off');
+    assert.match(d.q('[data-task-stands]').textContent, /Put off by Novie/);
+    assert.match(d.q('[data-task-line]').textContent, /Put off (at|on) /);
+    assert.equal(d.q('[data-task-put-off]').textContent, why);
+    assert.doesNotMatch(d.q('.nk-record').textContent, /TASK-NOT-NOW/, 'her words stand once');
+    assert.match(d.q('.nk-record').textContent, /I looked at it\./);
+    assert.ok(!d.q('[data-task-retry]') && !d.q('[data-task-stop]') && d.q('[data-task-done]') && d.q('[data-task-ask-again]') && box(d));
+    assert.ok(!(store(d) ?? '').includes(why), 'never in browser storage');
+
+    await press(d, d.q('[data-task-ask-again]'));
+    assert.deepEqual(m.writes('reply').map(({ write: _, ...b }) => b), [{ act: 'reply', task: id, text: TITLE }]);
+    assert.equal(d.q('[data-novie-task]').dataset.state, 'working');
+
+    m.hers.putsOff(TITLE, why);
+    await look(d, tab);
+    await press(d, d.q('[data-task-done]'));
+    assert.equal(d.q('[data-novie-task]').dataset.state, 'done');
+    tab.close();
+  });
+});

@@ -385,4 +385,9 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowedOn": "Wat je op {day} om {time} hebt toegestaan, is misschien al uitgevoerd.",
   "novie.task.why.one_at_a_time": "Novie is met een andere taak bezig. Je woorden blijven hier tot ze klaar is.",
   "novie.task.why.not_kept": "Het kon niet worden opgeslagen en is daarom niet verstuurd.",
+  "novie.task.g.put_off": "Uitgesteld door Novie",
+  "novie.task.s.put_off": "Uitgesteld door Novie",
+  "novie.task.askAgain": "Opnieuw vragen",
+  "novie.task.r.putOffAt": "Uitgesteld om {time}.",
+  "novie.task.r.putOffOn": "Uitgesteld op {day} om {time}.",
 };

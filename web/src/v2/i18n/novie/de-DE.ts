@@ -385,4 +385,9 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowedOn": "Was du am {day} um {time} erlaubt hast, ist vielleicht schon gelaufen.",
   "novie.task.why.one_at_a_time": "Novie ist an einer anderen Aufgabe. Deine Worte bleiben hier, bis sie fertig ist.",
   "novie.task.why.not_kept": "Es ließ sich nicht speichern und wurde deshalb nicht gesendet.",
+  "novie.task.g.put_off": "Von Novie aufgeschoben",
+  "novie.task.s.put_off": "Von Novie aufgeschoben",
+  "novie.task.askAgain": "Nochmal fragen",
+  "novie.task.r.putOffAt": "Aufgeschoben um {time}.",
+  "novie.task.r.putOffOn": "Aufgeschoben am {day} um {time}.",
 };

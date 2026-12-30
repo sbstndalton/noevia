@@ -385,4 +385,9 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowedOn": "Det du tillot {day} kl. {time}, kan allerede ha kjørt.",
   "novie.task.why.one_at_a_time": "Novie holder på med en annen oppgave. Ordene dine blir her til hun er ferdig.",
   "novie.task.why.not_kept": "Det kunne ikke lagres, så det ble ikke sendt.",
+  "novie.task.g.put_off": "Utsatt av Novie",
+  "novie.task.s.put_off": "Utsatt av Novie",
+  "novie.task.askAgain": "Spør igjen",
+  "novie.task.r.putOffAt": "Utsatt kl. {time}.",
+  "novie.task.r.putOffOn": "Utsatt {day} kl. {time}.",
 };

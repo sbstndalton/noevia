@@ -385,4 +385,9 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.allowedOn": "O que você permitiu em {day} às {time} talvez já tenha sido executado.",
   "novie.task.why.one_at_a_time": "A Novie está em outra tarefa. Suas palavras ficam aqui até ela terminar.",
   "novie.task.why.not_kept": "Não foi possível salvar, por isso não foi enviada.",
+  "novie.task.g.put_off": "Adiada pela Novie",
+  "novie.task.s.put_off": "Adiada pela Novie",
+  "novie.task.askAgain": "Perguntar de novo",
+  "novie.task.r.putOffAt": "Adiada às {time}.",
+  "novie.task.r.putOffOn": "Adiada em {day} às {time}.",
 };
