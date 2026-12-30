@@ -282,7 +282,7 @@ those switches them on for a device in Settings. Without both the routes answer 
 |---|---|
 | `GET /tasks` | All open tasks, the last fifty that are done, how many wait for his answer (`needs_you`), and `number`, which `status` says too (`tasks`): the page asks again when it changes |
 | `GET /task?task=` | One, with its whole talk, read from her door each time. `before` for earlier messages |
-| `POST /task` | `act`: `add`, `reply`, `answer`, `retry`, `done`, `stop`; `write` is a number of the page's for this one press |
+| `POST /task` | `act`: `add`, `reply`, `answer`, `retry`, `done`, `stop`, `delete`; `write` is a number of the page's for this one press |
 | `GET /task-write?write=` | Whether that press has arrived |
 
 - **A talk of its own.** Each task has one at her door, under a random key (`own`) that the server makes and no page gets. A door that doesn't say `own` in
@@ -302,6 +302,10 @@ those switches them on for a device in Settings. Without both the routes answer 
 - **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
   That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is
   asked again now and then. Nothing is sent to find out.
+- **Her helpers.** While somebody she has sent out is still at it (`helpers`), nothing is ready. When her door says that nobody is any more (`helps` is empty, and
+  `own_has` names it), nobody else would wake her in that talk. So the server sends one line of its own there (`HELPED`), once for each time, saved before it is sent, only while he has her open,
+  never after a Stop. While another task is with her it waits (`waiting`, `helped`). It has no words of his; the page shows it as the app's. An older door can't say it: then the task is `ready` with what she said before.
+- **Delete** takes a task with its messages out of the file and out of memory, unless it is with her. The same press again finds nothing and is no mistake. Her own talk about it stays with her.
 - **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so.
 
 ## What is kept

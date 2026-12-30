@@ -10,6 +10,8 @@
 //! - The answer is read to its end by a task of its own ([`follow`]), whether or not a page listens. What it saw is the
 //!   state. When nobody saw the end (the line broke, the app restarted), it is "checking" until her door has said what
 //!   became of that very message ([`settle`]). Nothing is guessed, and nothing is sent to find out.
+//! - One thing is sent without a press of his: a helper she had sent out is done, and nobody else wakes her in that
+//!   talk. Then she gets one line that says so ([`wake`]), saved before it is sent like every other message.
 //! - Asking her door takes his unlock, which is stored nowhere. So checking waits until he opens her page.
 //! - Kept: his words, the state, the runs, the times, her question with its choices, his answers and the first
 //!   [`RESULT`] letters of what she said. Once her door doesn't say for sure that the Diary was not touched, only his
@@ -81,9 +83,15 @@ const HEAD: &str = "[Noevia task ";
 const MARK: &str = "TASK-QUESTION:";
 const FOOT: &str = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". Otherwise finish the task.]";
 
-/// His words as she gets them. This is the only place that says how; she has been told, and he can open it on the page.
+/// The app's own line. It stands where nothing of his stands: his words are never empty ([`his_words`]), so the two can't
+/// be taken for each other, here or on the page.
+const HELPED: &str = "\n\n[Noevia: Your helper is done, and nobody else tells you in this talk. Look at what came of it and finish the task. If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \".]";
+
+/// His words as she gets them, or the app's line when there are none. This is the only place that says how; she has
+/// been told, and he can open it on the page.
 fn framed(task: &str, words: &str) -> String {
-    format!("{HEAD}{task}]\n{words}{FOOT}")
+    let foot = if words.is_empty() { HELPED } else { FOOT };
+    format!("{HEAD}{task}]\n{words}{foot}")
 }
 
 /// What stands before his words, his words, and what stands after them, letter for letter. `None`: nothing was added.
@@ -281,9 +289,13 @@ impl Task {
         matches!(self.state.as_str(), "waiting" | "working" | "checking")
             || (self.state == "needs_you" && self.why.as_deref() == Some("approval"))
     }
-    /// Her own work at it is over, and only a helper goes on: there is nothing to stop, and it is in no other's way.
+    /// Her own work at it is over, and only a helper goes on, or is done and she hasn't been told yet: there is nothing
+    /// to stop, and it is in no other's way.
     fn only_helpers(&self) -> bool {
-        self.state == "working" && self.why.as_deref() == Some("helpers")
+        matches!(
+            (self.state.as_str(), self.why.as_deref()),
+            ("working", Some("helpers")) | ("waiting", Some("helped"))
+        )
     }
     fn asks(&self) -> bool {
         self.state == "needs_you" && !self.with_her()
@@ -369,7 +381,7 @@ impl Tasks {
                 let c = open(&it.dir)?;
                 c.execute(
                     "UPDATE tasks SET state='checking',why=NULL,since=?1,stopping=CASE stopping WHEN 2 THEN 2 ELSE 0 END \
-                     WHERE state IN ('waiting','working') OR (state='needs_you' AND why='approval')",
+                     WHERE (state IN ('waiting','working') AND ifnull(why,'') NOT IN ('helpers','helped')) OR (state='needs_you' AND why='approval')",
                     [identity::now_ms()],
                 )?;
                 *db = Some(c);
@@ -443,7 +455,7 @@ impl Tasks {
                     (question, choices, result)
                 };
                 if touched && !was {
-                    tx.execute("UPDATE turns SET words=NULL WHERE task_id=?1", [&which])?;
+                    tx.execute("UPDATE turns SET words=NULL WHERE task_id=?1 AND words<>''", [&which])?;
                 }
                 tx.execute(
                     "UPDATE tasks SET since=CASE WHEN state=?2 AND why IS ?3 THEN since ELSE ?9 END,state=?2,why=?3,question=?4,choices=?5,result=?6,cut=?7,touched=?8,updated_at=?9,\
@@ -489,6 +501,19 @@ impl Tasks {
         let mut all = kept.await.unwrap_or_default();
         self.live(id, |l| all.extend(l.words.values().cloned()));
         all
+    }
+
+    /// Everything of it: the row, and with it its messages and presses, and what is in memory.
+    async fn delete(self: &Arc<Self>, user: &str, id: &str) -> Result<(), Unkept> {
+        let which = [user.to_owned(), id.to_owned()];
+        self.with(move |c| {
+            c.execute("DELETE FROM tasks WHERE user_id=?1 AND id=?2", which)
+                .map(|_| ())
+        })
+        .await?;
+        held(&self.live).remove(id);
+        self.changed();
+        Ok(())
     }
 
     async fn stops(self: &Arc<Self>, id: &str, how: i64) -> Result<(), Unkept> {
@@ -688,6 +713,11 @@ enum Act {
         write: String,
         task: String,
     },
+    /// Out of the file and out of memory. Her own talk about it stays with her: her door takes nothing out of it.
+    Delete {
+        write: String,
+        task: String,
+    },
 }
 
 impl Act {
@@ -698,7 +728,8 @@ impl Act {
             | Act::Answer { write, .. }
             | Act::Retry { write, .. }
             | Act::Done { write, .. }
-            | Act::Stop { write, .. } => write,
+            | Act::Stop { write, .. }
+            | Act::Delete { write, .. } => write,
         }
     }
 }
@@ -806,7 +837,7 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
     json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
         "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at,
-        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
+        "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over, "delete": !t.with_her()}})
 }
 
 /// A page of the task's own talk: his words without what was sent along, and beside them exactly that.
@@ -889,6 +920,16 @@ pub async fn act(
     let_in(settings, &pass).await?;
     let _one = tasks.begins.lock().await;
     let user = settings.account.clone();
+    // Its presses go with it, so the same one again finds nothing: it is gone, and that is what he wanted.
+    if let Act::Delete { task, .. } = &act {
+        if let Some(t) = tasks.one(&user, task).await? {
+            if t.with_her() {
+                return Err(Not::MovedOn);
+            }
+            tasks.delete(&user, task).await?;
+        }
+        return Ok(json!({"deleted": true}));
+    }
     if let Some(id) = written(tasks, &user, act.write()).await? {
         let t = tasks.one(&user, &id).await?.ok_or(Not::Gone)?;
         return match &act {
@@ -969,14 +1010,14 @@ pub async fn act(
             tasks.changed();
             task
         }
-        Act::Stop { .. } => return Err(super::bad_request().into()),
+        Act::Stop { .. } | Act::Delete { .. } => return Err(super::bad_request().into()),
     };
     let t = tasks.one(&user, &id).await?.ok_or(Not::Gone)?;
     Ok(json!({"task": told(tasks, &t)}))
 }
 
 /// His next message in a task, or the first one (`was` is `None`): saved, and only then sent. One of his tasks at a
-/// time is with her.
+/// time is with her. No words: the app's line, that her helper is done.
 async fn begin(
     settings: &Settings,
     tasks: &Arc<Tasks>,
@@ -996,8 +1037,11 @@ async fn begin(
     let place = place.try_acquire_owned().map_err(|_| too_many())?;
     let n = was.map_or(1, |t| t.n + 1);
     let own = was.map_or_else(own_key, |t| t.own.clone());
-    // His first words are the task. A later answer of his stays out of the file once the Diary was touched.
-    let kept = was.filter(|t| !t.touched).map(|_| words.clone());
+    // His first words are the task. A later answer of his stays out of the file once the Diary was touched. The app's own
+    // line says nothing of either, and that it was one stays known.
+    let kept = was
+        .filter(|t| !t.touched || words.is_empty())
+        .map(|_| words.clone());
     let begun = Followed::new(tasks, id);
     let row = (
         id.to_owned(),
@@ -1037,6 +1081,32 @@ async fn begin(
         super::note("task", how, since);
     });
     Ok(())
+}
+
+/// Her helper is done, and only a message wakes her in that talk: the app's line, once for each time. The turn it makes is
+/// what stops a second one, and it is in the file before anything is sent. It is never sent after a Stop, nor to a task
+/// that has moved on, nor while another one is with her: then it says that she still has to be told.
+async fn wake(
+    settings: &Settings,
+    tasks: &Arc<Tasks>,
+    pass: &Pass,
+    t: &Task,
+) -> Result<(), Refusal> {
+    let_in(settings, pass).await?;
+    let _one = tasks.begins.lock().await;
+    let now = tasks.one(&settings.account, &t.id).await;
+    let now = now.map_err(|_| Refusal::Lost)?;
+    let Some(now) = now.filter(|now| now.n == t.n && now.only_helpers() && now.stopping == 0)
+    else {
+        return Ok(());
+    };
+    let write = door::new_uuid();
+    match begin(settings, tasks, pass, &write, &t.id, Some(&now), String::new()).await {
+        Ok(()) => Ok(()),
+        Err(Not::OneAtATime) => put(tasks, &now, bare("waiting", Some("helped"))).await,
+        Err(Not::Door(why)) => Err(why),
+        Err(_) => Err(Refusal::Lost),
+    }
 }
 
 /// Never "stopped" before her door has said so. When it can't be told, nothing stays behind that would say it later.
@@ -1360,7 +1430,7 @@ async fn settle(
     pass: &Pass,
     t: &Task,
 ) -> Result<(), Refusal> {
-    let _place = place(&settings.shorts).await?;
+    let mine = place(&settings.shorts).await?;
     let fields = json!({"pass": pass.secret(), "own": t.own, "message_id": t.message_id});
     let asked = match door::once(settings, Ask::new("answer", fields)).await {
         Ok(events) => only(events),
@@ -1441,7 +1511,18 @@ async fn settle(
                 _ => (Ending::Failed, code),
             };
             let said = read(&text, cut, &his);
-            helped(helpers, ended(&how, code, said, cut, touched))
+            let now = helped(helpers, ended(&how, code, said, cut, touched));
+            // What she has said was said before her helper was done.
+            if t.only_helpers()
+                && t.stopping == 0
+                && now.state == "ready"
+                && nobody_helps(settings, pass, t).await?
+            {
+                // Sending looks at her door for itself.
+                drop(mine);
+                return wake(settings, tasks, pass, t).await;
+            }
+            now
         }
         // After these she may still finish: then it becomes an answer by itself.
         Became::Failed if matches!(code, Some(Why::Away | Why::Door)) => {
@@ -1489,6 +1570,22 @@ async fn its(
             let unread = waiting.is_some_and(|all| all.iter().any(|w| w.is(&t.message_id)));
             Ok((approval.map(|card| *card), unread, !runs.is_empty()))
         }
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Her door says for sure that nobody helps her in this talk any more. One that can't say it says nothing.
+async fn nobody_helps(settings: &Settings, pass: &Pass, t: &Task) -> Result<bool, Refusal> {
+    let ask = Ask::new("status", json!({"pass": pass.secret(), "own": t.own}));
+    match only(door::once(settings, ask).await?)? {
+        Event::State {
+            unlocked,
+            own_has,
+            helps,
+            ..
+        } => Ok(unlocked
+            && own_has.is_some_and(|all| all.iter().any(|word| word == "helps"))
+            && helps.is_some_and(|all| all.is_empty())),
         _ => Err(Refusal::Odd),
     }
 }

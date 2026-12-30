@@ -52,7 +52,7 @@ function standing(r: TaskRow, now: number | null, t: Translate): string {
   if (r.state === 'working' && now !== null && aMinute(r.since, now)) return t('novie.task.workingFor', { time: lasts(r.since, now) });
   return t(`novie.task.s.${r.state}`);
 }
-const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
+const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', helped: 'novie.task.r.helped', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
 /** Why it stands so, where there is more to say than the state. */
 function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
@@ -73,7 +73,7 @@ let left: { top: number; task: string } | null = null;
 
 export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
   const t = useT(), { tab, open, store, state } = useHers(given), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock);
-  const [words, setWords] = useState(''), [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set()), scroll = useRef<HTMLDivElement>(null);
+  const [words, setWords] = useState(''), [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set()), scroll = useRef<HTMLDivElement>(null), name = useRef<HTMLHeadingElement>(null);
   const shown = open && state.on, { list, lost } = state;
   useEffect(() => (shown ? store.watch() : undefined), [shown, store]);
   const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), groups = useMemo(() => groupTasks(rows), [rows]);
@@ -84,14 +84,15 @@ export function NovieTasks({ tab: given }: { tab?: NovieTab }) {
     const { top, task } = left, row = scroll.current.querySelector<HTMLElement>(`[data-task="${task}"]`);
     left = null;
     scroll.current.scrollTop = top;
-    row?.focus({ preventScroll: true });
+    // One he has deleted has no row any more.
+    (row ?? name.current)?.focus({ preventScroll: true });
   }, [ready]);
   if (!shown) return null;
   if (!list && lost) return <section className="nk" data-novie-tasks="lost" aria-label={t('novie.task.list')}><Unreached unloaded={state.unloaded} again={() => tab.open()} /></section>;
   const go = (task: string) => { left = { top: scroll.current?.scrollTop ?? 0, task }; openTask(task); };
   return (
     <section className="nk" data-novie-tasks={lost ? 'lost' : 'here'} aria-label={t('novie.task.list')}>
-      <h1 className="sr-only">{t('novie.task.list')}</h1>
+      <h1 ref={name} tabIndex={-1} className="sr-only">{t('novie.task.list')}</h1>
       <div ref={scroll} className="nk-scroll run-scroll">
         <div className="nk-col">
           {!!list?.rows.length && <input type="search" className="nk-search" data-task-search="" value={words} placeholder={t('novie.task.search')} aria-label={t('novie.task.search')} onChange={(e) => setWords(e.target.value)} />}
@@ -158,6 +159,9 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
   useEffect(() => (shown ? store.watch(id) : undefined), [shown, store, id]);
   const here = !!it;
   useEffect(() => { if (here && opening === id) { opening = null; title.current?.focus({ preventScroll: true }); } }, [here, id]);
+  // He has just deleted it: back to the others.
+  const deletes = store.busy('delete', id), deleted = useRef(false);
+  useEffect(() => { if (deletes) deleted.current = true; else if (deleted.current) { deleted.current = false; if (one?.how === 'gone') openTasks(); } }, [deletes, one?.how]);
   if (!shown) return null;
   if (!it) {
     const how = state.lost ? 'lost' : one?.how ?? 'loading';
@@ -170,7 +174,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
+  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.why !== 'helpers' && it.why !== 'helped' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
   const going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id);
   return (
     <section className="nk" data-novie-task="here" data-state={it.state} aria-label={plain(it.title)}>
@@ -196,6 +200,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
             </div>
           )}
           <Along lines={it.talk ?? []} />
+          {it.can.delete && <DeleteTask key={id} busy={state.lost || deletes} go={() => store.delete(id)} />}
         </div>
       </div>
       {/* While she asks, his words here answer that. Otherwise they go to the task. */}
@@ -222,8 +227,12 @@ function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore;
     </section>
   );
 }
+/** The app's own line to her (`HELPED` in tasks.rs): his words are never empty. */
+const ours = (l: TaskLine): boolean => l.who === 'him' && !!l.along && !l.text;
 function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: NovieTab }) {
-  const t = useT(), when = formatTime(new Date(l.at)), name = t(l.who === 'him' ? 'novie.task.you' : 'novie.task.her');
+  const t = useT(), when = formatTime(new Date(l.at));
+  if (ours(l)) return <p className="nk-whose" data-entry={l.id} data-task-ours="">{t('novie.task.helperDone')} · {when}</p>;
+  const name = t(l.who === 'him' ? 'novie.task.you' : 'novie.task.her');
   return (
     <article className="nk-entry" data-entry={l.id} data-who={l.who === 'him' ? 'him' : 'her'} aria-label={`${name}, ${when}`}>
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
@@ -233,6 +242,23 @@ function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: Nov
     </article>
   );
 }
+/** Deleting asks once more, where the button was, and says what it doesn't take away. */
+export function DeleteTask({ busy, go }: { busy: boolean; go: () => void }) {
+  const t = useT(), [asks, setAsks] = useState(false), box = useRef<HTMLDivElement>(null), says = useId(), was = useRef(false);
+  // The focus goes along, so that nobody has to look for where it went. Never to the one that deletes.
+  useEffect(() => { if (asks || was.current) box.current?.querySelector<HTMLElement>(asks ? '[data-task-delete-no]' : '[data-task-delete]')?.focus(); was.current = asks; }, [asks]);
+  return (
+    <div ref={box} role="group" aria-describedby={asks ? says : undefined} onKeyDown={(e) => { if (asks && e.key === 'Escape') { e.stopPropagation(); setAsks(false); } }}>
+      {!asks ? <div className="nk-acts"><HerButton kind="text" data-task-delete="" disabled={busy} onClick={() => setAsks(true)}>{t('novie.task.delete')}</HerButton></div> : <>
+        <p id={says} className="nk-says">{t('novie.task.deleteSure')}</p>
+        <div className="nk-acts">
+          <HerButton kind="pill" data-task-delete-no="" onClick={() => setAsks(false)}>{t('common.cancel')}</HerButton>
+          <HerButton kind="pill" data-task-delete-yes="" disabled={busy} onClick={go}>{t('common.delete')}</HerButton>
+        </div></>}
+    </div>
+  );
+}
+
 /** Exactly what went to her along with his words, message by message. Nothing is hidden from him, and nothing of it stands in his way. */
 function Along({ lines }: { lines: TaskLine[] }) {
   const t = useT(), [out, setOut] = useState(false), id = useId(), his = lines.filter((l) => l.along);
@@ -281,7 +307,7 @@ function TaskBox({ store, state, name, placeholder, asks = null, busy, send }: {
 function LeftOpen({ store, state: { left, lost } }: { store: NovieTasksStore; state: TasksState }) {
   const t = useT();
   // Which one it was: he may have done something new meanwhile, and that is not what this is about.
-  const what = { add: t('novie.task.left.add'), reply: t('novie.task.left.reply'), answer: t('novie.task.left.answer'), retry: `“${t('common.tryAgain')}”`, done: `“${t('novie.task.done')}”`, stop: `“${t('novie.task.stop')}”` };
+  const what = { add: t('novie.task.left.add'), reply: t('novie.task.left.reply'), answer: t('novie.task.left.answer'), retry: `“${t('common.tryAgain')}”`, done: `“${t('novie.task.done')}”`, stop: `“${t('novie.task.stop')}”`, delete: `“${t('novie.task.delete')}”` };
   return (
     <div role="status">
       {left.map(({ write, act, how }) => (

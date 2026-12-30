@@ -14,7 +14,7 @@ export interface TaskRow {
   question: string | null; choices: string[]; /** The beginning of what she said. Null: it stands in the talk of the task only. */ result: string | null; cut: boolean;
   /** Her words are written down here, too. `false` once the Diary may have been touched. */ kept: boolean;
   /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number;
-  can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
+  can: { reply: boolean; stop: boolean; retry: boolean; done: boolean; /** Not with an older server. */ delete: boolean };
 }
 /** One message of the task's own talk. `along`: what was sent before and after his words, letter for letter. */
 export interface TaskLine { id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; along: [string, string] | null; made: Made[] }
@@ -46,7 +46,7 @@ const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Why something didn't work. `lost`: nobody knows whether it arrived. */
 export type TaskWhy = 'lost' | 'stop' | 'moved_on' | 'gone' | 'too_large' | 'one_at_a_time' | 'not_kept' | 'wrong' | 'locked';
-export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop';
+export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop' | 'delete';
 /** One write that is under way. It keeps its id until the door has said what became of it. */
 export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost'; /** When that was the last time: nobody could say whether it had arrived. From then on a refusal that comes before her door looks at the id says nothing about it. */ unsure?: number }
 /** A write of the page before this one: its words are gone with that page. `asking`: nobody here knows yet whether it arrived; `unknown`: it was asked, and nobody can say just now. */
@@ -110,7 +110,7 @@ export function rowOf(raw: unknown): TaskRow | null {
   const state = typeof r.state === 'string' && Object.hasOwn(IN, r.state) ? r.state as TaskState : 'unknown', may = (x: unknown) => state !== 'unknown' && x === true, time = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
   return {
     task: r.task, title: r.title, state, why: word(r.why), round: typeof r.round === 'number' ? r.round : 0, question: word(r.question), choices: Array.isArray(r.choices) ? r.choices.filter((c): c is string => word(c) !== null).slice(0, 8) : [],
-    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
+    result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done), delete: may(can.delete) },
   };
 }
 function lineOf(raw: unknown): TaskLine | null {
@@ -170,7 +170,9 @@ export class NovieTasksStore {
   /** No word, no title, no choice and no task: a random id, what kind of write it was, when, and whether he has still to hear that it didn't arrive. */
   private keep(): void {
     const { tries, left } = this.state;
-    const open: KeptTask[] = [...left.filter((x) => x.how !== 'arrived').map(({ write, act, at, how }) => ({ write, act, at, ...(how === 'not' ? { how } : {}) })), ...tries.map(({ write, act, at }) => ({ write, act, at }))];
+    const open: KeptTask[] = [...left.filter((x) => x.how !== 'arrived').map(({ write, act, at, how }) => ({ write, act, at, ...(how === 'not' ? { how } : {}) })), 
+      // A deleted task takes its presses with it, so nobody could say of one that it arrived. Whether it did, the list shows.
+      ...tries.filter((x) => x.act !== 'delete').map(({ write, act, at }) => ({ write, act, at }))];
     keepTasks(this.userId, this.deps.tab(), open, this.deps.now());
   }
   /** For the time between a session that has run out and his signing in again, in the same page. */
@@ -311,6 +313,12 @@ export class NovieTasksStore {
       ...(list ? { list: { ...list, rows: list.rows.map((r) => (r.task === it.task ? rowIn(it) : r)) } } : {}),
     });
   }
+  /** It is deleted: nothing of it stays here, nor what he had begun to write to it. */
+  private gone(id: string): void {
+    const { list } = this.state;
+    this.turns.set(id, (this.turns.get(id) ?? 0) + 1);
+    this.set({ tasks: { ...this.state.tasks, [id]: { it: null, how: 'gone', loadingOlder: false } }, drafts: without(this.state.drafts, id), why: without(this.state.why, id), ...(list ? { list: { ...list, rows: list.rows.filter((r) => r.task !== id) } } : {}) });
+  }
   /** Earlier messages of its talk. */
   async readOlder(id: string): Promise<void> {
     const one = this.state.tasks[id];
@@ -353,6 +361,7 @@ export class NovieTasksStore {
   retry(task: string): void { this.begin('retry', task, {}); }
   done(task: string): void { this.begin('done', task, {}); }
   stop(task: string): void { this.begin('stop', task, {}); }
+  delete(task: string): void { this.begin('delete', task, {}); }
   private words(act: TaskAct, task: string | null, typed: string, more: Record<string, unknown> = {}): void {
     // Before the first try: later it would be another text under the same write.
     const text = sendable(typed);
@@ -405,6 +414,7 @@ export class NovieTasksStore {
     try {
       const said = await this.within(this.deps.ask<{ task?: unknown; stopping?: true }>('POST', '/task', { act, write, ...body }), act === 'stop' ? STOP_MS : ANSWER_MS), its = taskOf(said.task);
       if (!there()) return;
+      if (act === 'delete' && task) this.gone(task);
       this.drop(write);
       if (its) { this.turns.set(its.task, (this.turns.get(its.task) ?? 0) + 1); this.put(its); if (this.open.has(its.task)) void this.read(its.task); }
       void this.load();

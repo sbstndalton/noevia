@@ -11,15 +11,18 @@ function madeUpTasks({ now = () => Date.now() } = {}) {
   const line = (who, text, more = {}) => ({ message: `m_${crypto.randomBytes(8).toString('hex')}`, who, at: new Date(now()).toISOString(), text, cut: false, ...more });
   const withHer = (t) => t.state === 'waiting' || t.state === 'working' || t.state === 'checking' || (t.state === 'needs_you' && t.why === 'approval');
   const asks = (t) => t.state === 'needs_you' && !withHer(t), over = (t) => ['ready', 'failed', 'stopped', 'unclear'].includes(t.state);
-  const row = ({ talk: _, ...t }) => ({ ...t, can: t.can ?? { reply: over(t), stop: withHer(t) || asks(t), retry: over(t) && t.state !== 'ready', done: over(t) } });
+  const row = ({ talk: _, ...t }) => ({ ...t, can: t.can ?? { reply: over(t), stop: withHer(t) || asks(t), retry: over(t) && t.state !== 'ready', done: over(t), delete: !withHer(t) } });
   const to = (t, state, more = {}) => { Object.assign(t, { state, why: null, question: null, choices: [], result: null, cut: false, stopping: false, since: now(), ...more }); changed(t); return t; };
   const says = (t, text) => { t.round += 1; t.talk.push(line('him', text, { along: [HEAD(t.task), FOOT] })); to(t, 'working'); };
+  /** The app's own line, after a helper of hers is done: nothing of his is in it. */
+  const told = (t) => { t.round += 1; t.talk.push(line('him', '', { along: [HEAD(t.task), '\n\n[Noevia: Your helper is done.]'] })); to(t, 'working'); };
   const find = (which) => { const t = all.get(which) ?? [...all.values()].find((x) => x.title === which); if (!t) throw new Error(`no such task: ${which}`); return t; };
   /** What Novie does, by the name of the task. */
   const hers = {
     asks: (which, question, choices = [], before = null) => { const t = find(which); t.talk.push(line('novie', `${before ? `${before}\n\n` : ''}TASK-QUESTION: ${question}${choices.map((c) => `\n- ${c}`).join('')}`)); return to(t, 'needs_you', { why: 'question', question, choices, result: before?.slice(0, 500) ?? null, cut: (before?.length ?? 0) > 500 }); },
     ends: (which, text, more = {}) => { const t = find(which); t.talk.push(line('novie', text, more.made ? { made: more.made } : {})); const { made: _, ...rest } = more; return to(t, 'ready', { result: text.slice(0, 500), cut: text.length > 500, ...rest }); },
     is: (which, state, more = {}) => to(find(which), state, more),
+    helperDone: (which) => told(find(which)),
     wantsToRun: (which) => to(find(which), 'needs_you', { why: 'approval' }),
   };
   /** A task that is there already. */
@@ -35,6 +38,7 @@ function madeUpTasks({ now = () => Date.now() } = {}) {
       const done = () => { writes.set(write, t); changed(t); return [200, open ? { task: row(t) } : { stopping: true }]; };
       if (act === 'stop') { if (!t) return no('not_found'); if (writes.has(write)) return done(); if (asks(t)) to(t, 'stopped'); else if (withHer(t)) t.stopping = true; else return no('moved_on'); return done(); }
       if (!open) return no('locked', 423);
+      if (act === 'delete') { if (t && withHer(t)) return no('moved_on'); all.delete(task); for (const [w, x] of writes) if (x === t) writes.delete(w); changed(); return [200, { deleted: true }]; }
       if (writes.has(write)) return [200, { task: row(writes.get(write)) }];
       const busy = [...all.values()].some((x) => withHer(x) && x !== t);
       if (act === 'add') { if (busy) return no('one_at_a_time'); const mine = add(text.trim()); writes.set(write, mine); changed(mine); return [200, { task: row(mine) }]; }

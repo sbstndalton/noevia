@@ -1006,6 +1006,12 @@ pub enum Event {
         /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
         #[serde(default, deserialize_with = "if_good")]
         own: Option<bool>,
+        /// What this door can say of a task's own talk, word by word. A word that isn't there says nothing.
+        #[serde(default, deserialize_with = "if_good")]
+        own_has: Option<Vec<String>>,
+        /// Who still helps her in this talk. Empty: nobody any more.
+        #[serde(default, deserialize_with = "if_good")]
+        helps: Option<Vec<Value>>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {

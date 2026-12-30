@@ -612,6 +612,172 @@ async fn while_a_helper_is_at_it_nothing_is_ready() {
     him.until(&task, "ready").await;
 }
 
+/// The app's own line to her, as she got it.
+fn told_her(door: &Door) -> Vec<Value> {
+    let all = sent(door, "send").into_iter();
+    all.filter(|m| m["text"].as_str().unwrap().contains("]\n\n\n[Noevia: Your helper is done"))
+        .collect()
+}
+
+impl Him {
+    /// The task, once it stands so because of that.
+    async fn until_why(&self, task: &Value, why: &str) -> Value {
+        for _ in 0..240 {
+            self.get("/status").await;
+            let now = self.task(task).await;
+            if now["why"] == why {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never {why}: {:?}", self.tasks().await);
+    }
+    async fn looks(&self, times: usize) {
+        for _ in 0..times {
+            self.get("/status").await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    }
+}
+
+/// A helper is done and nobody else wakes her: one line for that, in this talk, saved and then sent. It isn't his, and
+/// it is one for each time.
+#[tokio::test]
+async fn when_her_helper_is_done_she_gets_one_line() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"helpers": 1, "helps": true}));
+    let task = him.add("Plan the shelf").await;
+    him.until_why(&task, "helpers").await;
+    him.looks(12).await;
+    assert!(told_her(&door).is_empty(), "a helper is still at it");
+    door.set(json!({"helpers": 0}));
+    let now = him.until(&task, "ready").await;
+    let lines = told_her(&door);
+    assert_eq!((lines.len(), &now["round"]), (1, &json!(2)));
+    assert_eq!(lines[0]["own"], sent(&door, "send")[0]["own"]);
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let kept: (String, String) = c
+        .query_row("SELECT message_id,words FROM turns WHERE n=2", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((json!(kept.0), kept.1.as_str()), (lines[0]["message_id"].clone(), ""));
+    // In the talk nothing of it is given out as his words.
+    let talk = now["talk"].as_array().unwrap().clone();
+    let ours: Vec<_> = talk.iter().filter(|l| l["who"] == "him" && l["text"] == "").collect();
+    assert_eq!(ours.len(), 1);
+    assert!(ours[0]["along"][1].as_str().unwrap().contains("Your helper is done"));
+    him.looks(12).await;
+    assert_eq!(told_her(&door).len(), 1);
+    // The next one she sends out is another time.
+    door.set(json!({"helpers": 2}));
+    let more = json!({"task": task["task"], "text": "And the roof"});
+    him.does("reply", more).await;
+    him.until_why(&task, "helpers").await;
+    door.set(json!({"helpers": 0}));
+    him.until(&task, "ready").await;
+    assert_eq!(told_her(&door).len(), 2);
+}
+
+/// The app goes while a helper is at it, or right after the line was saved: never a second one.
+#[tokio::test]
+async fn the_line_is_sent_once_over_a_restart() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"helpers": 1, "helps": true}));
+    let task = him.add("Plan the shelf").await;
+    him.until_why(&task, "helpers").await;
+    let app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&task).await["why"], "helpers");
+    door.set(json!({"helpers": 0}));
+    for _ in 0..240 {
+        him.get("/status").await;
+        if !told_her(&door).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _app = app.again(data.path(), &door, &mut him);
+    him.until(&task, "ready").await;
+    him.looks(12).await;
+    assert_eq!(told_her(&door).len(), 1);
+}
+
+/// While another task is with her nothing is sent, and it isn't said that a helper is still at it. Then it is her turn.
+#[tokio::test]
+async fn the_line_waits_until_she_is_free() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"helpers": 1, "helps": true}));
+    let task = him.add("Plan the shelf").await;
+    him.until_why(&task, "helpers").await;
+    let other = him.add("#tillstop Plan the roof").await;
+    him.until(&other, "working").await;
+    door.set(json!({"helpers": 0}));
+    let now = him.until_why(&task, "helped").await;
+    assert_eq!((&now["state"], &now["can"]["stop"]), (&json!("waiting"), &json!(false)));
+    him.looks(12).await;
+    assert!(told_her(&door).is_empty());
+    him.just("stop", &other).await;
+    him.until(&other, "stopped").await;
+    him.until(&task, "ready").await;
+    assert_eq!(told_her(&door).len(), 1);
+}
+
+/// Not while she is locked, not after a Stop, not once it is done, and not with a door that can't say who helps.
+#[tokio::test]
+async fn the_line_is_not_sent_when_it_must_not_be() {
+    let (data, door, _app, mut him) = begin().await;
+    door.set(json!({"helpers": 1, "helps": true}));
+    let task = him.add("Plan the shelf").await;
+    him.until_why(&task, "helpers").await;
+    // The hours are over.
+    door.set(json!({"forget": true, "helpers": 0}));
+    him.looks(12).await;
+    assert!(told_her(&door).is_empty(), "locked");
+    // He had pressed Stop, too late for her: nothing goes on by itself, and it is ready as she left it.
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute("UPDATE tasks SET stopping=2", []).unwrap();
+    him.unlock(&door).await;
+    assert_eq!(him.until(&task, "ready").await["round"], 1);
+    him.just("done", &task).await;
+    him.looks(10).await;
+    // An older door.
+    door.set(json!({"helpers": 1, "helps": false}));
+    let old = him.add("Plan the roof").await;
+    him.until_why(&old, "helpers").await;
+    door.set(json!({"helpers": 0}));
+    assert_eq!(him.until(&old, "ready").await["round"], 1);
+    assert!(told_her(&door).is_empty());
+}
+
+/// Gone from the file and from every list, and its number is no longer anything. Not while she has it.
+#[tokio::test]
+async fn he_deletes_a_task() {
+    let (data, door, _app, him) = begin().await;
+    let task = him.add("#tillstop Plan the quiet shelf").await;
+    him.until(&task, "working").await;
+    let early = him.press("delete", &task).await;
+    assert_eq!((early.status, &early.json()["code"]), (409, &json!("moved_on")));
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+    let stays = him.add("Plan the roof").await;
+    him.until(&stays, "ready").await;
+    let press = act("delete", json!({"task": task["task"]}));
+    let before = door.heard().len();
+    // The same press again, as after an answer that got lost: it is gone.
+    for _ in 0..2 {
+        let said = him.post("/task", press.clone()).await;
+        assert_eq!((said.status, said.json()), (200, json!({"deleted": true})));
+    }
+    // Her door is only asked whether he may.
+    assert!(door.heard()[before..].iter().all(|h| h["do"] == "status"));
+    let left = him.tasks().await;
+    assert_eq!((left.len(), &left[0]["task"]), (1, &stays["task"]));
+    let id = task["task"].as_str().unwrap();
+    assert_eq!(him.get(&format!("/task?task={id}")).await.status, 409);
+    let disk = on_disk(data.path());
+    assert!(!disk.contains("quiet shelf") && !disk.contains(id));
+}
+
 /// Her door doesn't know a message sent just now: it may still be on its way, and a second one could make two of it. Only
 /// a minute later she didn't get it.
 #[tokio::test]

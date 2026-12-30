@@ -115,6 +115,29 @@ test('while only a helper is at it the page says that, and neither that his talk
   await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }); assert.ok(d.q('[data-task-chat-waits]')); m.hers.is(TITLE, 'working', { why: 'helpers', can: { reply: false, stop: false, retry: false, done: false } }); await look(d, tab); assert.match(d.q('[data-task-line]').textContent, /a helper is still at it/); assert.ok(!d.q('[data-task-chat-waits]')); assert.ok(!d.q('[data-task-stop]')); tab.close(); });
 });
 
+test('her helper is done: until she is free it says so, and what the app told her is never shown as his words', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), can = { reply: false, stop: false, retry: false, done: false }; m.hers.is(TITLE, 'waiting', { why: 'helped', can }); const tab = await show(d, m, 'NovieTask', { id });
+    assert.match(d.q('[data-task-line]').textContent, /helper is done/); assert.ok(!d.q('[data-task-chat-waits], [data-task-stop], [data-task-delete]'));
+    delete m.its.find(TITLE).can; m.hers.helperDone(TITLE); m.hers.ends(TITLE, 'All sorted.'); await look(d, tab);
+    const ours = d.qa('[data-task-ours]'); assert.equal(ours.length, 1); assert.match(ours[0].textContent, /^Noevia told her that her helper is done\. · /); assert.equal(d.qa('[data-who="him"]').length, 0, 'nothing of it is his');
+    assert.match([...d.q('[data-task-along] ol').children].at(-1).textContent, /Your helper is done/, 'what she got can be read'); tab.close();
+  });
+});
+
+test('Delete: asks once more, says that her own talk stays, and then it is gone here and he is back at the list; not while she has it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), other = m.its.add('Water plan'); let tab = await show(d, m, 'NovieTask', { id }); assert.ok(!d.q('[data-task-delete]'), 'she has it');
+    m.hers.ends(TITLE, 'All sorted.'); await look(d, tab); await press(d, d.q('[data-task-delete]')); assert.equal(m.writes('delete').length, 0, 'one press deletes nothing');
+    const no = d.q('[data-task-delete-no]'); assert.equal(d.w.document.activeElement, no); assert.match(d.q('.nk-one').textContent, /Her own talk about it stays with Novie/);
+    await press(d, no); assert.ok(!d.q('[data-task-delete-yes]')); assert.equal(d.w.document.activeElement, d.q('[data-task-delete]')); assert.equal(m.tasks().length, 2);
+    await press(d, d.q('[data-task-delete]')); await press(d, d.q('[data-task-delete-yes]')); assert.deepEqual(m.writes('delete').map((b) => b.task), [id]); assert.deepEqual(m.tasks().map((x) => x.task), [other.task]);
+    assert.equal(d.w.location.hash, '#/agents/our-tasks'); assert.ok(!tab.tasks.snapshot().list?.rows.some((r) => r.task === id)); assert.equal(tab.tasks.snapshot().tasks[id].it, null); tab.close();
+  });
+  // An older server says nothing of deleting: no button that would do nothing.
+  await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'x'); m.its.find(TITLE).can = { reply: true, stop: false, retry: false, done: true }; const tab = await show(d, m, 'NovieTask', { id }); assert.ok(d.q('[data-task-done]')); assert.ok(!d.q('[data-task-delete]')); tab.close(); });
+});
+
 test('C: more than three choices: three are buttons, the others stand below as text, and he can write one of them', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter', 'None']); const tab = await show(d, m, 'NovieTask', { id });
