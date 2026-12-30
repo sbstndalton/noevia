@@ -179,9 +179,11 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const skyH = low || letter > 20 ? 0 : skyHeight(width, height);
     const startH = low || letter > 20 ? 0 : wordStart(width, height);
-    g.el.style.setProperty('--sky', `${skyH}px`);
-    g.el.style.setProperty('--start', `${startH}px`);
+    // Its room at the top of what scrolls (tokens.css): none on a low view, with large letters, and without dots.
+    g.el.toggleAttribute('data-sky-on', startH > 0);
     g.el.style.setProperty('--sky-h', `${startH}px`);
+    const above = stageEl && scroll ? stageEl.getBoundingClientRect().top + scroll.scrollTop - scroll.getBoundingClientRect().top : 0;
+    g.el.style.setProperty('--sky-above', `${Math.max(0, Math.round(above))}px`);
     const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect();
     const sx = col ? col.left - g.x : 0;
     const sw = col ? col.width : g.width;
@@ -189,8 +191,9 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
     if (stageEl) {
+      // From the top of what scrolls, as on his page; the room only says where the words begin.
       const sr = stageEl.getBoundingClientRect();
-      const top = Math.max(0, sr.top + (scroll?.scrollTop ?? 0) - g.y);
+      const top = Math.max(0, scroll ? edge : sr.top - g.y);
       const h = Math.max(0, Math.min(floor - top, skyH || sr.height));
       it.current?.place({ x: sx, width: sw, top, height: h, floor, edge });
     } else {
@@ -231,9 +234,9 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     });
     return () => {
       unwatch();
-      el.style.removeProperty('--sky');
-      el.style.removeProperty('--start');
+      el.removeAttribute('data-sky-on');
       el.style.removeProperty('--sky-h');
+      el.style.removeProperty('--sky-above');
       unlistenFinger();
     };
   }, [words]);
