@@ -749,6 +749,28 @@ async fn the_line_is_not_sent_when_it_must_not_be() {
     assert!(told_her(&door).is_empty());
 }
 
+/// Nobody read along to the end, and her door says afterwards that the Diary wasn't touched. That is believed of a door
+/// that is newer than its repair, and of no other; and never what isn't a clear no.
+#[tokio::test]
+async fn after_a_restart_no_diary_is_believed_of_a_newer_door_only() {
+    for (newer, diary, kept) in [
+        (true, json!(false), true),
+        (false, json!(false), false),
+        (true, json!("missing"), false),
+        (true, json!(true), false),
+    ] {
+        let (data, door, app, mut him) = begin().await;
+        door.set(json!({"helps": newer, "says": [{"ms": 3000, "text": "Two boards and a saw."}]}));
+        let task = him.add("Plan the shelf").await;
+        him.until(&task, "working").await;
+        let _app = app.again(data.path(), &door, &mut him);
+        door.set(json!({"diary": diary}));
+        let now = him.until(&task, "ready").await;
+        assert_eq!(now["kept"], kept, "{newer} {diary}");
+        assert_eq!(on_disk(data.path()).contains("Two boards"), kept, "{newer} {diary}");
+    }
+}
+
 /// Gone from the file and from every list, and its number is no longer anything. Not while she has it.
 #[tokio::test]
 async fn he_deletes_a_task() {

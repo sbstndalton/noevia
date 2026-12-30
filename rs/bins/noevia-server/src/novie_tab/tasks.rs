@@ -1436,7 +1436,7 @@ async fn settle(
         Ok(events) => only(events),
         Err(why) => Err(why),
     };
-    let (state, run, why, code, message, helpers) = match asked {
+    let (state, run, why, code, message, helpers, diary) = match asked {
         Ok(Event::Answer {
             state,
             run,
@@ -1444,8 +1444,8 @@ async fn settle(
             code,
             message,
             helpers,
-            diary: _,
-        }) => (state, run, why, code, message, helpers),
+            diary,
+        }) => (state, run, why, code, message, helpers, diary),
         // Her door remembers a number for days: one it doesn't know so soon never got there. Later nobody can say.
         Err(Refusal::Door {
             code: Code::NotFound,
@@ -1471,9 +1471,9 @@ async fn settle(
     if let (Some(run), None) = (&run, &t.run) {
         let _ = tasks.ran(&t.id, t.n, run).await;
     }
-    // Her door can say "no Diary" here after it had died in the middle of an answer. Until it looks through the whole talk
-    // for this (`begun` in its `own_has`), only the `reply` of an answer that was read along with is believed.
-    let touched = true;
+    // An older door can say "no Diary" here after it had died in the middle of an answer. One that names what it can do is
+    // newer than the repair of that, and is believed. Of any other only the `reply` of an answer that was read along with.
+    let touched = t.touched || diary != Some(false) || !newer(settings, pass, t).await?.0;
     let now = match state {
         // Her door says "waiting" also while she is at it, and while she waits for him. What she hasn't read is in its list.
         Became::Waiting | Became::Running => {
@@ -1516,7 +1516,7 @@ async fn settle(
             if t.only_helpers()
                 && t.stopping == 0
                 && now.state == "ready"
-                && nobody_helps(settings, pass, t).await?
+                && newer(settings, pass, t).await?.1
             {
                 // Sending looks at her door for itself.
                 drop(mine);
@@ -1574,8 +1574,9 @@ async fn its(
     }
 }
 
-/// Her door says for sure that nobody helps her in this talk any more. One that can't say it says nothing.
-async fn nobody_helps(settings: &Settings, pass: &Pass, t: &Task) -> Result<bool, Refusal> {
+/// Whether her door names what it can say of a task's talk (`own_has`), and whether it says for sure that nobody helps her
+/// in this one any more. One that can't say it says nothing.
+async fn newer(settings: &Settings, pass: &Pass, t: &Task) -> Result<(bool, bool), Refusal> {
     let ask = Ask::new("status", json!({"pass": pass.secret(), "own": t.own}));
     match only(door::once(settings, ask).await?)? {
         Event::State {
@@ -1583,9 +1584,12 @@ async fn nobody_helps(settings: &Settings, pass: &Pass, t: &Task) -> Result<bool
             own_has,
             helps,
             ..
-        } => Ok(unlocked
-            && own_has.is_some_and(|all| all.iter().any(|word| word == "helps"))
-            && helps.is_some_and(|all| all.is_empty())),
+        } => {
+            let has = own_has.filter(|_| unlocked).unwrap_or_default();
+            let says = has.iter().any(|word| word == "helps");
+            let nobody = says && helps.is_some_and(|all| all.is_empty());
+            Ok((!has.is_empty(), nobody))
+        }
         _ => Err(Refusal::Odd),
     }
 }
