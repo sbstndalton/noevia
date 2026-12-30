@@ -6,13 +6,14 @@
 // - nothing sent from the box answers; a question that ends by itself moves nothing under his finger
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(ROOT, 'qa-out', 'v2-novie-question'));
-const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright'), ENGINE = process.env.QA_ENGINE || 'chromium', CHROME = ENGINE === 'chromium';
 
 let passed = 0, failed = 0;
 const check = (ok, label, detail = '') => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${detail ? `: ${detail}` : ''}`); };
@@ -43,6 +44,28 @@ const openKeyboard = (page, px) => page.evaluate((left) => {
   document.documentElement.toggleAttribute('data-short-viewport', (left || innerHeight) <= 550);
   real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
 }, px);
+/** Her passkey, signed here: WebKit has no virtual one. As in v2-allow-keyboard.cjs. */
+async function byHand({ page, ctx, door, base }) {
+    // The made-up passkey, signed here: WebKit has no virtual one.
+    const { key } = await door(), own = crypto.createPrivateKey({ key: Buffer.from(key.privateKey, 'base64'), format: 'der', type: 'pkcs8' }), sha = (x) => crypto.createHash('sha256').update(x).digest();
+    { // WebKit keeps no `Secure` cookie from plain http, not from localhost either: her unlock is put there by hand. The real address is https.
+    await page.route(/\/api\/novie-tab\/unlock$/, async (route) => {
+      const r = await route.fetch(); for (const h of r.headersArray()) if (h.name.toLowerCase() === 'set-cookie') { const [pair, ...rest] = h.value.split(';').map((x) => x.trim()), at = pair.indexOf('='), p = rest.find((x) => /^path=/i.test(x)); if (pair.slice(at + 1)) await ctx.addCookies([{ name: pair.slice(0, at), value: pair.slice(at + 1), domain: 'localhost', path: p ? p.slice(5) : '/', httpOnly: true, secure: false, sameSite: 'Strict' }]); }
+      await route.fulfill({ response: r });
+    });
+    }
+    await page.exposeFunction('qaSign', (challenge) => {
+      const said = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: base, crossOrigin: false })), n = Buffer.alloc(4); n.writeUInt32BE(Math.floor(Date.now() / 1000));
+      const data = Buffer.concat([sha('localhost'), Buffer.from([5]), n]);
+      return [said, data, crypto.sign('sha256', Buffer.concat([data, sha(said)]), own)].map((b) => b.toString('base64'));
+    });
+    await page.addInitScript((id) => {
+      const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)).buffer, text = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      window.PublicKeyCredential ??= function PublicKeyCredential() {};
+      const get = async (o) => { const [said, data, sig] = await window.qaSign(text(o.publicKey.challenge)); return { id, rawId: bytes(id), type: 'public-key', authenticatorAttachment: 'platform', getClientExtensionResults: () => ({}), response: { clientDataJSON: bytes(said), authenticatorData: bytes(data), signature: bytes(sig), userHandle: null } }; };
+      Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get } });
+    }, key.id);
+}
 async function one(browser, name, how, run) {
   const port = takePort(), base = `http://localhost:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
@@ -58,10 +81,12 @@ async function one(browser, name, how, run) {
     await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
     if (how.letters) await ctx.addInitScript((n) => { const set = () => { document.documentElement.style.fontSize = `${n}%`; }; if (document.documentElement) set(); else document.addEventListener('DOMContentLoaded', set); }, how.letters);
     page = await ctx.newPage(); page.setDefaultTimeout(8000); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+    if (CHROME) {
     const cdp = await ctx.newCDPSession(page), { key } = await door();
     await cdp.send('WebAuthn.enable');
     const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
     await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+    } else await byHand({ page, ctx, door, base });
     await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
     if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
@@ -148,7 +173,7 @@ CASES.push((b) => one(b, 'two-devices', { w: 393, h: 852, locale: EN, ...PH }, a
 
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error('build first'); process.exit(2); }
-  const browser = await pw.chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
+  const browser = await pw[ENGINE].launch(CHROME ? { executablePath: process.env.QA_CHROME_PATH || undefined } : {});
   try { const list = [...CASES]; await Promise.all(Array.from({ length: 3 }, async () => { while (list.length) await list.shift()(browser); })); } finally { await browser.close(); }
   console.log(`SUMMARY: ${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();
