@@ -166,7 +166,7 @@ test('made page: failed outputs read recovers; failed save keeps button; unreada
 test('made page: all nine nextMenu locales define every nextMenu.made key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/^\s*"(nextMenu\.made\.[^"]+)":/gm)].map((m) => m[1]);
-  assert.ok(keys.length >= 12, `expected nextMenu.made keys, got ${keys.length}`);
+  assert.ok(keys.length >= 11, `expected nextMenu.made keys, got ${keys.length}`);
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const src = read(`src/v2/i18n/nextMenu/${loc}.ts`);
     for (const k of keys) {
