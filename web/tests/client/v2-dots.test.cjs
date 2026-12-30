@@ -52,7 +52,7 @@ function start(more = {}, paint = PAINT) {
 
 test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and while a question stands: its light is lent from the dust', () => {
   const { COUNT } = engine, all = Object.values(parts.PICTURES);
-  assert.equal(COUNT, 2400); assert.equal(all.length, 9);
+  assert.equal(COUNT, 2400); assert.equal(all.length, 10);
   let frames = 0, asked = 0;
   for (const reduced of [false, true]) for (const fps of [120, 60, 24]) {
     const { e, run, size } = start({ reduced }); e.working = true;
