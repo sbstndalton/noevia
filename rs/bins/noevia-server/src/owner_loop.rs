@@ -173,7 +173,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn percent_decode_ascii_lower(raw: &str) -> String {
+pub(crate) fn percent_decode_ascii_lower(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0;
@@ -197,7 +197,7 @@ fn percent_decode_ascii_lower(raw: &str) -> String {
     out
 }
 
-fn collapse_slashes_and_dots(path: &str) -> String {
+pub(crate) fn collapse_slashes_and_dots(path: &str) -> String {
     let mut segs: Vec<&str> = Vec::new();
     for seg in path.split('/') {
         match seg {

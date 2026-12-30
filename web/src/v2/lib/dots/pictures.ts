@@ -1,21 +1,27 @@
 // The pictures behind Novie's talk, made of dots. Each says one thing she is doing, and every picture gives exactly PICTURE places, so that one can become another.
+import { PICS } from './pics';
+import { litMoon, moonPhase } from './moon';
 
 /** How many dots there are, once and for all, and what they are for. The only place with these numbers. */
 export const PICTURE = 1600, HORIZON = 300, FIELD = 500;
 export const COUNT = PICTURE + HORIZON + FIELD; // 2400
-const TAU = Math.PI * 2;
 
-/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pen. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. */
-export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice';
+/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. planet: ringed planet for tasks. */
+export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice' | 'planet';
 type Point = [number, number];
-interface Place { u: number; v: number; a: number; tag: number }
-/** One dot of a picture: where it is (1 = half the height of the box, from its middle, v downwards), how large in px and how bright (0 to 1). */
-export interface Dot { u: number; v: number; s: number; a: number }
+/** A dot of a picture before it moves. `tag`: the part it belongs to. The page that turns: `s0` across it, `y` down it. The handwriting: `at` along it. */
+interface Place { u: number; v: number; a: number; s: number; tag: number; s0?: number; y?: number; at?: number }
+/** One dot of a picture: where it is (1 = half the height of the box, from its middle, v downwards), how large in px, how bright (0 to 1), and optional accent flag. */
+export interface Dot { u: number; v: number; s: number; a: number; c?: 1 }
 /** A picture is data: a list of exactly PICTURE dots. The engine takes any such list (`sound`), wherever it comes from. */
 export interface Picture {
   dots: readonly Dot[];
   /** The horizon under it: [height of the hill, where its top is (0 to 1), half width]. */
   line: readonly [number, number, number];
+  /** It holds letters. They never stand in one line with the page's words. */
+  letters?: boolean;
+  /** It is the ringed planet: working tasks orbit it as moons. */
+  planet?: boolean;
   /** How it moves while she works: writes where dot k is at time t into `o`. Without it, it is a still one. */
   move?: (k: number, t: number, o: Dot) => void;
 }
@@ -23,15 +29,7 @@ export interface Picture {
 export const sound = (p: Picture | undefined): p is Picture => !!p && Array.isArray(p.dots) && p.dots.length === PICTURE && p.dots.every((d) => !!d && [d.u, d.v, d.s, d.a].every(Number.isFinite)) && Array.isArray(p.line) && p.line.length === 3 && p.line.every(Number.isFinite) && p.line[2] > 0;
 
 /** How the pictures below are written down; `picture` makes the list of it. */
-interface Scene { live: boolean; at: (k: number, t: number, o: { u: number; v: number; a: number }) => void }
-type Piece = { share: number; tag: number; a: number } & ({ kind: 'line'; pts: Point[]; w: number } | { kind: 'disc'; cu: number; cv: number; r: number; keep: ((u: number, v: number) => boolean) | null });
-interface Pieces {
-  list: Piece[];
-  line: (pts: Point[], share: number, w?: number, tag?: number, a?: number) => Pieces;
-  curve: (fn: (s: number) => Point, share: number, w?: number, tag?: number, a?: number, steps?: number) => Pieces;
-  disc: (cu: number, cv: number, r: number, share: number, tag?: number, a?: number, keep?: ((u: number, v: number) => boolean) | null) => Pieces;
-}
-
+interface Scene { live: boolean; at: (k: number, t: number, o: Dot) => void }
 // Same numbers every time, so a picture is always the same picture.
 export function rng(seed: number): () => number {
   let s = seed >>> 0;
@@ -43,189 +41,207 @@ const smooth = (t: number): number => { t = clamp(t, 0, 1); return t * t * (3 - 
 export const hill = (x: number): number => (Math.abs(x) >= 1 ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * x));
 
 // ---- Pictures -------------------------------------------------------------------------------
-// A picture is made from pieces (line, disc, sphere ...). Every picture gives exactly PICTURE places.
-// Units: 1 = half the stage height. v grows downwards.
+// The things come as data (pics.ts). What moves in them is worked out here: the page that turns, the glass that makes bigger, the pencil that writes.
+// Units: about half of the picture's height. v grows downwards. What lies behind something has no light: the engine draws it as faint as a dot may be, and never leaves it out.
 
-function pieces(): Pieces {
-  const list: Piece[] = [];
-  const api: Pieces = {
-    list,
-    /** Points along a polyline, evenly spaced; w = thickness. */
-    line(pts, share, w = 0.02, tag = 0, a = 1) { list.push({ kind: 'line', pts, share, w, tag, a }); return api; },
-    curve(fn, share, w = 0.02, tag = 0, a = 1, steps = 64) {
-      const pts: Point[] = []; for (let i = 0; i <= steps; i++) pts.push(fn(i / steps));
-      return api.line(pts, share, w, tag, a);
-    },
-    disc(cu, cv, r, share, tag = 0, a = 1, keep = null) { list.push({ kind: 'disc', cu, cv, r, share, tag, a, keep }); return api; }
-  };
-  return api;
-}
-function polyLength(pts: Point[]): number { let l = 0; for (let i = 1; i < pts.length; i++) l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return l; }
-function along(pts: Point[], d: number): [number, number, number, number] {
-  for (let i = 1; i < pts.length; i++) {
-    const dx = pts[i][0] - pts[i - 1][0], dy = pts[i][1] - pts[i - 1][1], l = Math.hypot(dx, dy);
-    if (d <= l || i === pts.length - 1) { const k = l ? clamp(d / l, 0, 1) : 0; return [pts[i - 1][0] + dx * k, pts[i - 1][1] + dy * k, l ? -dy / l : 0, l ? dx / l : 0]; }
-    d -= l;
+const TAU = Math.PI * 2;
+/** The dots of a picture from its data; `fill` adds the ones that are worked out. What is still missing stands on dots that are there. */
+function baked(name: keyof typeof PICS, fill?: (out: Place[], missing: number) => void): Place[] {
+  const s = atob(PICS[name]), out: Place[] = [];
+  for (let i = 0; i < s.length; i += 4) {
+    const q = ((s.charCodeAt(i) << 24) | (s.charCodeAt(i + 1) << 16) | (s.charCodeAt(i + 2) << 8) | s.charCodeAt(i + 3)) >>> 0;
+    out.push({ u: (q >>> 20) / 4095 * 4 - 2, v: ((q >>> 9) & 2047) / 2047 * 3.4 - 1.8, a: ((q >>> 5) & 15) / 15, s: 1.25 + 0.2 * ((q >>> 3) & 3), tag: q & 7 });
   }
-  return [pts[0][0], pts[0][1], 0, 0];
-}
-/** Turns pieces into exactly PICTURE places: {u, v, a, tag}. */
-function places(p: Pieces): Place[] {
-  const total = p.list.reduce((s, x) => s + x.share, 0), out: Place[] = [];
-  p.list.forEach((x, n) => {
-    const last = n === p.list.length - 1;
-    const want = last ? PICTURE - out.length : Math.round((x.share / total) * PICTURE);
-    if (x.kind === 'line') {
-      const len = polyLength(x.pts);
-      for (let i = 0; i < want; i++) {
-        const q = along(x.pts, ((i + 0.5) / want) * len), off = (((i * 0.618034) % 1) - 0.5) * x.w; // golden-ratio steps: even, no clumps
-        out.push({ u: q[0] + q[2] * off, v: q[1] + q[3] * off, a: x.a, tag: x.tag });
-      }
-    } else {
-      // Sunflower order: how seeds fill a round head without rows or gaps.
-      const seed = (all: number, i: number): Point => { const rad = x.r * Math.sqrt((i + 0.5) / all), th = i * 2.399963; return [x.cu + rad * Math.cos(th), x.cv + rad * Math.sin(th)]; };
-      const fits = (all: number): number => { let c = 0; for (let i = 0; i < all; i++) { const q = seed(all, i); if (!x.keep || x.keep(q[0], q[1])) c++; } return c; };
-      let all = want; while (fits(all) < want) all += Math.max(1, want - fits(all));
-      for (let i = 0, made = 0; i < all && made < want; i++) { const q = seed(all, i); if (!x.keep || x.keep(q[0], q[1])) { out.push({ u: q[0], v: q[1], a: x.a, tag: x.tag }); made++; } }
-    }
-  });
-  while (out.length < PICTURE) out.push({ ...out[out.length % 100]! });
+  fill?.(out, PICTURE - out.length);
+  const have = Math.min(900, out.length); for (let i = 0; out.length < PICTURE; i++) out.push({ ...out[(i * 7) % have]! });
   out.length = PICTURE;
   return out;
 }
-const still = (pl: Place[]): Scene['at'] => (k, _t, o) => { const p = pl[k]; o.u = p.u; o.v = p.v; o.a = p.a; };
+/** Words of a page: short rows of dots with gaps between the words. */
+function wordsOf(r: () => number, from: number, to: number, gap = 0.028): number[] {
+  const xs: number[] = []; let x = from;
+  while (x < to - 0.1) { const w = Math.min(to - x, 0.12 + r() * 0.24); for (let q = 0; q <= w; q += gap) xs.push(x + q); x += w + 0.075; }
+  return xs;
+}
+const inside = (poly: readonly Point[], u: number, v: number): boolean => {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if (poly[i][1] > v !== poly[j][1] > v && u < ((poly[j][0] - poly[i][0]) * (v - poly[i][1])) / (poly[j][1] - poly[i][1]) + poly[i][0]) c = !c;
+  return c;
+};
 
 const SCENES = {} as Record<SceneName, Scene>;
 
-// Nothing is running: the sun half up, resting on the horizon.
-SCENES.rest = ((): Scene => {
-  const p = pieces().disc(0, 1.06, 1.3, 1500, 0, 1, (_u, v) => v <= 1.05);
-  return { at: still(places(p)), live: false };
-})();
+// Nothing is running: the sun half up, clear at the top, still in the mist lower down.
+SCENES.rest = ((): Scene => { const pl = baked('rest'); return { live: false, at(k, _t, o) { const p = pl[k]; o.u = p.u; o.v = p.v; o.a = p.a; o.s = p.s; } }; })();
 
-// Looking: a lens moves over lines of text; the words under it light up.
+// Looking: a magnifying glass over a page. What lies under the glass really is bigger, and bright.
 SCENES.look = ((): Scene => {
-  const p = pieces();
-  for (let i = 0; i < 6; i++) p.line([[-1.35, -0.66 + i * 0.27], [[1.3, 1.05, 1.3, 0.7, 1.2, 0.35][i], -0.66 + i * 0.27]], 110, 0.018, 1, 0.34);
-  p.curve((s) => [0.5 * Math.cos(s * TAU), 0.5 * Math.sin(s * TAU)], 620, 0.035, 2);
-  p.line([[0.37, 0.37], [0.84, 0.84]], 260, 0.085, 2);
-  p.curve((s) => [0.36 * Math.cos(3.5 + s * 0.9), 0.36 * Math.sin(3.5 + s * 0.9)], 60, 0.02, 2);
-  const pl = places(p);
+  const r = rng(21), pl = baked('look', (out, n) => {
+    const all: Point[] = []; for (let i = 0; i < 8; i++) for (const x of wordsOf(r, -1.45, [1.45, 1.3, 1.45, 0.9, 1.45, 1.35, 1.45, 0.4][i], 0.0242)) all.push([x, -0.72 + i * 0.235]);
+    for (let i = 0; i < n; i++) { const q = all[Math.floor((i * all.length) / n)]; out.push({ u: q[0], v: q[1], a: 0.36, s: 1.5, tag: 1 }); }
+  }), G = 0.465;
   return { live: true, at(k, t, o) {
-    const q = pl[k], cu = 0.62 * Math.sin(t * 0.8), cv = -0.12 + 0.24 * Math.sin(t * 1.23);
-    if (q.tag === 2) { o.u = q.u + cu; o.v = q.v + cv; o.a = 1; return; }
-    o.u = q.u; o.v = q.v; o.a = Math.hypot(q.u - cu, q.v - cv) < 0.46 ? 1 : q.a;
+    const q = pl[k], cu = 0.1 + 0.42 * Math.sin(t * 0.7), cv = -0.06 + 0.17 * Math.sin(t * 1.07); o.s = q.s; o.a = q.a;
+    if (q.tag === 2) { o.u = q.u + cu; o.v = q.v + cv; return; }
+    o.u = q.u; o.v = q.v; const x = q.u - cu, y = q.v - cv, d = Math.hypot(x, y) / G;
+    if (d < 1) { const m = 1.5 - 0.5 * d * d; o.u = cu + x * m; o.v = cv + y * m; o.a = 1; o.s = 2.1 - 0.5 * d; }
+    else if (d < 1.24 || (Math.abs(x - y) < 0.13 && x + y > 0 && x + y < 2.05)) o.a = 0; // behind the rim or the handle
   } };
 })();
 
-// Reading: an open book, and a page that turns.
+// Reading: an open book seen from above, and a page that bends as it turns.
 SCENES.read = ((): Scene => {
-  const p = pieces(), sag = (s: number) => 0.12 * hill(s * 2 - 1), W = 1.12;
-  const edge = (side: number, y: number) => (s: number): Point => [side * s * W, y - sag(s) + 0.1 * s];
-  for (const side of [-1, 1]) {
-    p.curve(edge(side, -0.72), 170, 0.02); p.curve(edge(side, 0.66), 200, 0.024); p.curve(edge(side, 0.74), 130, 0.016, 0, 0.6);
-    p.line([[side * W, -0.62], [side * W, 0.76]], 150, 0.02);
-    for (let i = 0; i < 5; i++) p.curve((s) => { const x = 0.14 + s * [0.74, 0.8, 0.62, 0.78, 0.4][(i + (side > 0 ? 2 : 0)) % 5]; const q = edge(side, -0.44 + i * 0.22)(x); return q; }, 42, 0.014, 0, 0.5);
-  }
-  p.line([[0, -0.72], [0, 0.72]], 120, 0.02);
-  p.curve((s) => [s * W, -0.72], 70, 0.016, 5); p.curve((s) => [s * W, 0.66], 70, 0.016, 5); p.line([[W, -0.72], [W, 0.66]], 110, 0.02, 5);
-  const pl = places(p);
+  const W = 1.22, D = 0.8, co = Math.cos((50 * Math.PI) / 180), si = Math.sin((50 * Math.PI) / 180), N = 16, r = rng(22);
+  const see = (x: number, y: number, h: number): Point => { const k = 1 / (1 - 0.16 * y); return [x * k, (y * si - h * co) * k + 0.06]; };
+  const rise = (x: number): number => { const q = Math.min(1, x / W); return 0.045 + 0.15 * Math.sin(Math.PI * Math.sqrt(q)) * (1 - 0.25 * q) + 0.085 * Math.sqrt(q); };
+  const pl = baked('read', (out, n) => {
+    const add = (s0: number, y: number, a: number, s = 1.6) => out.push({ u: 0, v: 0, s0, y, a, s, tag: 5 }), rows: Point[] = [];
+    for (let i = 0; i < 6; i++) for (const x of wordsOf(r, 0.12, i === 5 ? 0.6 : 0.88, 0.027)) rows.push([x, -0.62 + i * 0.24]);
+    const e = Math.floor((n - rows.length) / 3); for (let i = 0; i < e; i++) { add((i + 0.5) / e, -1, 0.95); add((i + 0.5) / e, 1, 0.95); }
+    const m = n - rows.length - 2 * e; for (let i = 0; i < m; i++) add(1, ((i + 0.5) / m) * 2 - 1, 1);
+    for (const q of rows) add(q[0], q[1], 0.6, 1.4);
+  });
+  const nx = new Float32Array(N + 1), nh = new Float32Array(N + 1); let now = NaN, box: Point[] = [];
+  const bend = (t: number): void => { // the page as a strip of short straight pieces, leaning back at its free edge
+    now = t; const th = Math.PI * smooth(((t % 5) / 5) * 1.7 - 0.12), up = Math.sin(th); let x = 0, h = 0;
+    for (let i = 0; i <= N; i++) { const s = i / N; nx[i] = x; nh[i] = 0.05 + h + (1 - up) * (rise(Math.abs(x)) - 0.045) + 0.004; const f = th + up * 0.95 * (0.42 - s); x += (Math.cos(f) * W) / N; h += (Math.max(0, Math.sin(f)) * W * 0.86) / N; }
+    box = []; for (let i = 0; i <= N; i++) box.push(see(nx[i], -D, nh[i])); for (let i = N; i >= 0; i--) box.push(see(nx[i], D, nh[i]));
+  };
   return { live: true, at(k, t, o) {
-    const q = pl[k]; o.a = q.a; o.u = q.u; o.v = q.v;
-    if (q.tag !== 5) return;
-    const th = Math.PI * smooth(((t % 3.2) / 3.2) * 1.5), s = q.u / W;
-    o.u = Math.cos(th) * q.u; o.v = q.v + 0.1 * s - sag(s) - Math.sin(th) * 0.34 * s;
+    const q = pl[k]; if (t !== now) bend(t); o.a = q.a; o.s = q.s;
+    if (q.tag !== 5) { o.u = q.u; o.v = q.v; if (inside(box, q.u, q.v)) o.a = 0; return; }
+    const f = q.s0! * N, i = Math.min(N - 1, Math.floor(f)), m = f - i, p = see(nx[i] + (nx[i + 1] - nx[i]) * m, q.y! * D, nh[i] + (nh[i + 1] - nh[i]) * m); o.u = p[0]; o.v = p[1];
   } };
 })();
 
-// Writing: the line exists only up to the nib; the dots still to come wait at the nib.
+// Writing: a pencil and its handwriting. The line exists only up to the point; the dots still to come wait there.
 SCENES.write = ((): Scene => {
-  const script = (s: number): Point => { const u = -1.6 + s * 2.3; return [u, 0.5 + 0.13 * Math.sin(s * 34) * (0.55 + 0.45 * Math.sin(s * 9 + 1)) - 0.05 * Math.sin(s * 68)]; };
-  const p = pieces();
-  const a: Point = [0.0, 0.0], b: Point = [0.16, -0.2], c: Point = [0.86, -1.24], d: Point = [1.02, -1.12], e: Point = [0.3, -0.09];
-  p.line([a, b, c, d, e, a], 620, 0.02, 2); p.line([b, e], 60, 0.016, 2); p.line([[0.27, -0.19], [0.9, -1.12]], 150, 0.014, 2, 0.6);
-  p.line([[0.78, -1.12], [0.94, -1.0]], 60, 0.016, 2);
-  p.curve(script, 710, 0.016, 1, 1, 260);
-  const pl: (Place & { s?: number })[] = places(p), T = 5.2;
-  pl.forEach((q) => { if (q.tag === 1) q.s = clamp((q.u + 1.6) / 2.3, 0, 1); });
+  const tall = [1, 1, 2.3, 1, 0, 1, 2.4, 2.2, 1, 0, 1, -1.7, 1, 2.1], step = 0.15, pts: Point[] = [], T = 11; // heights of the loops; 0 is the space between two words
+  for (let i = 0, x = -1.66; i < tall.length; i++) {
+    const h = tall[i];
+    for (let j = 0; j < 24; j++) { const f = (j / 24) * TAU, y = h * 0.075 * (1 - Math.cos(f)); pts.push([x + (step * j) / 24 + (h ? (0.05 + 0.006 * Math.abs(h)) * Math.sin(f) : 0) + 0.3 * y, 0.62 - y]); }
+    x += step;
+  }
+  const L = [0]; for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const all = L[L.length - 1], here = (s: number, out: Point): Point => {
+    const d = s * all; let a = 0, b = L.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (L[m] <= d) a = m; else b = m; }
+    const k = clamp((d - L[a]) / (L[b] - L[a] || 1), 0, 1); out[0] = pts[a][0] + (pts[b][0] - pts[a][0]) * k; out[1] = pts[a][1] + (pts[b][1] - pts[a][1]) * k; return out;
+  };
+  const pl = baked('write', (out, n) => { for (let i = 0; i < n; i++) { const s = (i + 0.5) / n, q = here(s, [0, 0]); out.push({ u: q[0], v: q[1], a: 0.9, s: 1.6, tag: 1, at: s }); } });
+  const tip: Point = [0, 0]; let now = NaN, pr = 0;
   return { live: true, at(k, t, o) {
-    const q = pl[k], pr = smooth(((t % T) / T) * 1.12), nib = script(pr);
-    o.a = q.a;
-    if (q.tag === 2) { o.u = q.u + nib[0]; o.v = q.v + nib[1]; return; }
-    if (q.s! <= pr) { o.u = q.u; o.v = q.v; } else { o.u = nib[0]; o.v = nib[1]; }
+    const q = pl[k]; if (t !== now) { now = t; pr = clamp(((t % T) / T) * 1.18 - 0.02, 0, 1); here(pr, tip); }
+    o.a = q.a; o.s = q.s;
+    if (q.tag === 2) { o.u = q.u + tip[0]; o.v = q.v + tip[1]; return; }
+    if (q.at! <= pr) { o.u = q.u; o.v = q.v; } else { o.u = tip[0]; o.v = tip[1]; }
   } };
 })();
 
-// Comparing: a pair of scales that has not made up its mind.
+// Comparing: scales that have not made up their mind. A weight on one side, a ball on the other.
 SCENES.weigh = ((): Scene => {
-  const p = pieces();
-  p.line([[0, -0.86], [0, 0.72]], 260, 0.04); p.line([[-0.42, 0.74], [0.42, 0.74]], 150, 0.045);
-  p.curve((s) => [0.07 * Math.cos(s * TAU), -0.9 + 0.07 * Math.sin(s * TAU)], 60, 0.03);
-  p.line([[-1, -0.72], [1, -0.72]], 330, 0.035, 1);
-  for (const g of [-1, 1]) {
-    const tag = g < 0 ? 2 : 3;
-    p.line([[g, -0.72], [g - 0.36, 0.1]], 95, 0.012, tag, 0.7); p.line([[g, -0.72], [g + 0.36, 0.1]], 95, 0.012, tag, 0.7);
-    p.curve((s) => { const th = Math.PI * s; return [g + 0.4 * Math.cos(th), 0.1 + 0.2 * Math.sin(th)]; }, 190, 0.026, tag);
-    p.line([[g - 0.4, 0.1], [g + 0.4, 0.1]], 120, 0.02, tag);
-  }
-  const pl = places(p);
+  const pl = baked('weigh'), P0 = -0.54;
   return { live: true, at(k, t, o) {
-    const q = pl[k], th = 0.17 * Math.sin(t * 1.15); o.a = q.a; o.u = q.u; o.v = q.v;
-    if (q.tag === 1) { o.u = q.u * Math.cos(th) - (q.v + 0.72) * Math.sin(th); o.v = -0.72 + q.u * Math.sin(th) + (q.v + 0.72) * Math.cos(th); }
-    else if (q.tag > 1) { const g = q.tag === 2 ? -1 : 1; o.u = q.u + g * (Math.cos(th) - 1); o.v = q.v + g * Math.sin(th); }
+    const q = pl[k], th = 0.13 * Math.sin(t * 1.05), c = Math.cos(th), s = Math.sin(th); o.a = q.a; o.s = q.s; o.u = q.u; o.v = q.v;
+    if (q.tag === 1) { o.u = q.u * c - (q.v - P0) * s; o.v = P0 + q.u * s + (q.v - P0) * c; }
+    else if (q.tag > 1) { const g = q.tag === 2 ? -1 : 1, w = 0.035 * Math.sin(t * 1.05 - 0.9) * (q.v - P0); o.u = q.u + g * (c - 1) + w; o.v = q.v + g * s; } // the pans hang, and swing a little behind
   } };
 })();
 
-// Code: lines of code. She types the newest one; the top line's dots come down to write it.
-const CODE = { rows: 9, gap: 0.215, top: -0.88, step: 1.5 };
+// Code: real lines, in letters of 5 x 7 dots. She types the newest one; the top line's dots come down to write it.
+const CODE = { rows: 9, gap: 0.236, top: -0.86, step: 1.8, text: ['def tidy(names):', '  out = []', '  for n in names:', '    n = n.strip()', '    if n in out:', '      continue', '    out.append(n)', '  return out', 'files = tidy(files)'] };
 SCENES.code = ((): Scene => {
-  const r = rng(18), rows: [number, number][][] = [], indent = [0, 1, 1, 2, 2, 1, 0, 1, 2];
-  for (let j = 0; j < CODE.rows; j++) {
-    const words: [number, number][] = []; let x = -1.5 + indent[j] * 0.24; const end = x + 1.1 + r() * 1.2;
-    while (x < end) { const w = 0.14 + r() * 0.4; words.push([x, Math.min(x + w, end)]); x += w + 0.09; }
-    rows.push(words);
-  }
-  const pl: { j: number; u: number; dv: number; a: number }[] = [], total = rows.reduce((s, w) => s + w.reduce((q, z) => q + z[1] - z[0], 0), 0);
-  rows.forEach((words, j) => words.forEach((w, n) => {
-    const want = Math.round(((w[1] - w[0]) / total) * PICTURE);
-    for (let i = 0; i < want; i++) pl.push({ j, u: w[0] + ((i + 0.5) / want) * (w[1] - w[0]), dv: (i % 2 ? 0.5 : -0.5) * 0.05, a: n === 0 ? 0.95 : 0.6 });
-  }));
-  while (pl.length < PICTURE) pl.push({ ...pl[pl.length % 200]! }); pl.length = PICTURE;
+  const A: Record<string, number[]> = { a: [0, 14, 1, 15, 17, 15, 0], d: [1, 1, 15, 17, 17, 15, 0], e: [0, 14, 17, 31, 16, 14, 0], f: [6, 9, 28, 8, 8, 8, 0], i: [4, 0, 12, 4, 4, 14, 0], c: [0, 14, 16, 16, 17, 14, 0], l: [12, 4, 4, 4, 4, 14, 0], m: [0, 26, 21, 21, 21, 21, 0], n: [0, 30, 17, 17, 17, 17, 0], o: [0, 14, 17, 17, 17, 14, 0], p: [0, 30, 17, 17, 30, 16, 16], r: [0, 22, 25, 16, 16, 16, 0], s: [0, 15, 16, 14, 1, 30, 0], t: [8, 28, 8, 8, 9, 6, 0], u: [0, 17, 17, 17, 19, 13, 0], y: [0, 17, 17, 17, 15, 1, 14], '(': [2, 4, 8, 8, 4, 2, 0], ')': [8, 4, 2, 2, 4, 8, 0], '[': [14, 8, 8, 8, 8, 14, 0], ']': [14, 2, 2, 2, 2, 14, 0], ':': [0, 4, 0, 0, 4, 0, 0], '=': [0, 0, 31, 0, 31, 0, 0], '.': [0, 0, 0, 0, 12, 12, 0] };
+  const p = 0.0247, wide = 6 * p, left = -1.42, pl: { j: number; u: number; dv: number; a: number; s: number }[] = [], key = /^(def|for|in|if|continue|return)$/;
+  CODE.text.forEach((line, j) => {
+    let at = 0;
+    for (const w of line.split(/([^a-z])/)) for (const ch of w) {
+      const g = A[ch]; if (g) for (let y = 0; y < 7; y++) for (let x = 0; x < 5; x++) if (g[y] & (16 >> x)) pl.push({ j, u: left + at * wide + x * p, dv: (y - 3) * p, a: key.test(w) ? 1 : /[a-z]/.test(ch) ? 0.72 : 0.45, s: key.test(w) ? 1.85 : 1.7 });
+      at++;
+    }
+  });
+  const n = pl.length; for (let i = 0; pl.length < PICTURE; i++) pl.push({ ...pl[(i * 11) % n]! }); pl.length = PICTURE;
   return { live: true, at(k, t, o) {
     const q = pl[k], turn = Math.floor(t / CODE.step), at = (t / CODE.step) % 1, row = (((q.j - turn) % CODE.rows) + CODE.rows) % CODE.rows;
-    o.v = CODE.top + row * CODE.gap + q.dv; o.u = q.u; o.a = q.a;
-    if (row === CODE.rows - 1) { const pen = -1.5 + at * 1.25 * 3; o.u = Math.min(q.u, pen); o.a = 1; }
+    o.v = CODE.top + row * CODE.gap + q.dv; o.u = q.u; o.a = q.a; o.s = q.s;
+    if (row === CODE.rows - 1) { const pen = left + (Math.floor(at * 24) + 1) * wide - p; if (q.u > pen) { o.u = pen; o.a = 1; } } // what is still to come waits as the cursor
   } };
 })();
 
-// Asleep: a paper boat on the water. It lies still: what moves is her work, and asleep she does none.
+// Asleep: the paper boat on the water, with its reflection. It lies still: what moves is her work, and asleep she does none.
 SCENES.sleep = ((): Scene => {
-  const p = pieces();
-  p.line([[-0.82, 0.12], [0.82, 0.12], [0.5, 0.52], [-0.5, 0.52], [-0.82, 0.12]], 520, 0.02, 1);
-  p.line([[-0.44, 0.12], [0, -0.78], [0.44, 0.12]], 420, 0.02, 1); p.line([[0, -0.78], [0, 0.12]], 130, 0.014, 1, 0.6); p.line([[-0.5, 0.52], [0, 0.12], [0.5, 0.52]], 160, 0.014, 1, 0.5);
-  for (let i = 0; i < 3; i++) p.line([[-1.7 + i * 0.1, 0.56 + i * 0.13], [1.7 - i * 0.1, 0.56 + i * 0.13]], 150, 0.012, 2, 0.55 - i * 0.12);
-  const pl = places(p);
-  return { live: false, at(k, t, o) {
-    const q = pl[k]; o.a = q.a;
-    if (q.tag === 2) { o.u = q.u; o.v = q.v + 0.035 * Math.sin(q.u * 4 + t * 0.7 + q.v * 9); return; }
-    const th = 0.05 * Math.sin(t * 0.7), y = q.v - 0.5; o.u = q.u * Math.cos(th) - y * Math.sin(th); o.v = 0.5 + q.u * Math.sin(th) + y * Math.cos(th) + 0.03 * Math.sin(t * 0.7 + 1);
+  const r = rng(19), pl = baked('sleep', (out, n) => {
+    const boat = out.slice(), m = Math.floor(n * 0.36), row = 0.05;
+    for (let i = 0; i < m; i++) { const q = boat[(i * 37) % boat.length], v = Math.round((0.47 + (0.43 - q.v) * 0.5) / row) * row; out.push({ u: Math.round(q.u / 0.03) * 0.03, v, a: 0.2 + 0.42 * q.a * (1.2 - v), s: 1.4, tag: 3 }); } // the reflection, broken into rows by the water
+    while (out.length < PICTURE) {
+      const d = Math.pow(r(), 0.75), v = 0.33 + Math.round(d * 20) * 0.042, half = 0.5 + 1.25 * Math.sin(Math.PI * Math.min(1, 0.22 + d * 0.62)), c = (r() * 2 - 1) * half, len = 3 + Math.floor(r() * (5 + 9 * d));
+      if (Math.abs(c) < (v < 0.46 ? 0.86 : 0.5 + 0.5 * (0.7 - v))) continue; // calm water: short bright strokes, longer the nearer they are
+      for (let i = 0; i < len && out.length < PICTURE; i++) out.push({ u: c + (i - len / 2) * 0.027, v, a: 0.2 + 0.55 * Math.sin((Math.PI * (i + 0.5)) / len) * (1 - 0.5 * Math.abs(c) / half), s: 1.3 + 0.35 * d, tag: 2 });
+    }
+  });
+  return { live: false, at(k, _t, o) {
+    const q = pl[k], up = 0.02 * Math.sin(1); o.a = q.a; o.s = q.s;
+    if (q.tag === 1) { o.u = q.u; o.v = q.v + up; return; }
+    if (q.tag === 3) { o.u = q.u + 0.022 * Math.sin(q.v * 40) * (0.4 + (q.v - 0.4) * 2); o.v = q.v - up; return; }
+    o.u = q.u + 0.03 * Math.sin(q.v * 21); o.v = q.v + 0.014 * Math.sin(q.u * 5 + q.v * 9); o.a = q.a * (0.72 + 0.28 * Math.sin(q.u * 4 + q.v * 30));
   } };
 })();
 
-// Voice: the loudness of what is said.
+// Voice: five strands that swell with the loudness of what is said.
 SCENES.voice = ((): Scene => {
-  const r = rng(20), pl: Point[] = []; for (let i = 0; i < PICTURE; i++) pl.push([-1.75 + (3.5 * (i + 0.5)) / PICTURE, (r() - 0.5)]);
-  const level = 0.75; // how loud it is: nobody measures that here
+  const n = 5, m = PICTURE / n, level = 0.75; // how loud it is: nobody measures that here
   return { live: true, at(k, t, o) {
-    const q = pl[k], e = Math.pow(hill(q[0] / 1.75), 1.6), l = level * (0.6 + 0.4 * Math.sin(t * 2.3) * Math.sin(t * 1.1 + 2));
-    o.u = q[0]; o.v = 0.05 + e * l * 0.62 * Math.sin(q[0] * 9 + t * 5) * Math.cos(q[0] * 3.1 - t * 2.2) + q[1] * (0.03 + 0.1 * e * l); o.a = 0.4 + 0.6 * e;
+    const j = k % n, x = -1.75 + (3.5 * (Math.floor(k / n) + 0.5)) / m, e = Math.pow(hill(x / 1.75), 1.5), f = 1 - j * 0.2, l = level * (0.6 + 0.4 * Math.sin(t * 2.3) * Math.sin(t * 1.1 + 2));
+    o.u = x; o.v = 0.05 + e * l * 0.66 * f * Math.sin(x * (5.2 + j * 0.5) + t * 4.2 + j * 0.55) * Math.cos(x * 1.7 - t * 1.3); o.a = (0.3 + 0.7 * e) * (1 - j * 0.16); o.s = 1.85 - j * 0.12;
   } };
 })();
 
-const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1] };
+// Tasks: ringed planet with tilted ring, blush stripes, and shadow. Two dots make one bead.
+export const SAT = 0.8;
+export const RING = { a: 1.28, b: 0.3456, tilt: (-20 * Math.PI) / 180 } as const;
+export const ringAt = (th: number, m = 1): Point => {
+  const x = RING.a * m * Math.cos(th), y = RING.b * m * Math.sin(th), c = Math.cos(RING.tilt), s = Math.sin(RING.tilt);
+  return [x * c - y * s, x * s + y * c];
+};
+SCENES.planet = ((): Scene => {
+  const ROWS = 20, BLUSH = [3, 6, 7, 10, 14, 15], ct = Math.cos(-RING.tilt), st = Math.sin(-RING.tilt), se = 0.27, ce = Math.sqrt(1 - se * se), lean = Math.asin(se);
+  const M = [ct, -st, 0] as const, P = [-st * ce, -ct * ce, se] as const, D = [st * se, ct * se, ce] as const, L = [-0.62, -0.55, 0.56] as const;
+  const LP = L[0] * P[0] + L[1] * P[1] + L[2] * P[2], beads: [number, number, number, boolean][] = [], ring: [number, number, number][] = [];
+  const lat = Array.from({ length: ROWS }, (_, j) => lean + Math.asin(1 - (2 * j + 1) / ROWS)), sum = lat.reduce((n, f) => n + Math.abs(Math.cos(f)), 0);
+  lat.forEach((f, j) => { const n = Math.max(3, Math.round((560 * Math.abs(Math.cos(f))) / sum)); for (let i = 0; i < n; i++) beads.push([Math.sin(f), Math.cos(f), (i + (j % 2) / 2) / n, BLUSH.includes(j)]); });
+  const S = beads.length * 2, Q = Math.floor((PICTURE - S) / 6);
+  [[0.81, 0.85], [0.89, 1], [1, 0.82]].forEach(([m, a], j) => { for (let i = 0; i < Q; i++) ring.push([((i + (j % 2) / 2) / Q) * TAU, m, a]); });
+  return { live: true, at(k, t, o) {
+    o.c = undefined;
+    if (k < S) {
+      const q = beads[k >> 1]!, f = (q[2] + t * 0.03) % 1, th = f < 0.9 ? (f / 0.9 - 0.5) * Math.PI : (0.5 + (f - 0.9) / 0.1) * Math.PI, a = q[1] * Math.sin(th), b = q[1] * Math.cos(th);
+      const x = q[0] * P[0] + a * M[0] + b * D[0], y = q[0] * P[1] + a * M[1] + b * D[1], z = q[0] * P[2] + b * D[2]; o.u = x * SAT; o.v = y * SAT;
+      const u = x * ct - y * st, v = x * st + y * ct, w = Math.hypot((u * SAT) / RING.a, (v * SAT) / RING.b);
+      if (z < 0.06 || (v > 0 && w > 0.72 && w < 1.12)) { o.a = 0; o.s = 2.9; return; }
+      const day = Math.pow(clamp((x * L[0] + y * L[1] + z * L[2]) * 1.3 + 0.12, 0, 1), 0.8), d = -q[0] / LP; let shade = 1;
+      if (d > 0) { const rr = Math.hypot(x + d * L[0], y + d * L[1], z + d * L[2]); if (rr > 1.24 && rr < 1.64) shade = 0.5; }
+      const lit = day * shade; if (lit < 0.2) { o.c = 1; o.a = 0.16; o.s = 2.9; return; }
+      const a2 = 0.3 + 0.7 * lit; o.s = 4 + 2.3 * lit * Math.sqrt(z); if (q[3]) { o.s *= 0.88; if (k & 1) o.c = 1; o.a = a2 * (k & 1 ? 0.7 : 0.45); } else o.a = 1 - Math.sqrt(1 - Math.min(0.97, a2)); return;
+    }
+    const g = ring[Math.min(ring.length - 1, (k - S) >> 1)]!, th = g[0] + t * 0.1, q = ringAt(th, g[1]), sn = Math.sin(th), r = (g[1] * RING.a) / SAT, X = [r * (Math.cos(th) * M[0] + sn * D[0]), r * (Math.cos(th) * M[1] + sn * D[1]), r * sn * D[2]];
+    const l = X[0] * L[0] + X[1] * L[1] + X[2] * L[2], off = Math.hypot(X[0] - l * L[0], X[1] - l * L[1], X[2] - l * L[2]); o.u = q[0]; o.v = q[1]; o.c = 1; o.s = g[2] === 1 ? 4.5 + sn : 3.3 + 0.6 * sn;
+    o.a = sn < 0 && Math.hypot(q[0], q[1]) < SAT + 0.05 ? 0 : g[2] * (l < 0 && off < 1 ? 0.16 : 0.5 + 0.12 * sn);
+  } };
+})();
+
+// Diary: tonight's real moon, still. Always built from the date on open via `moonPicture` so it never goes stale over midnight.
+const MOON_PLACES: readonly Dot[] = baked('moon').map((p) => ({ u: p.u, v: p.v, s: p.s, a: p.a }));
+export const MOON_LINE: readonly [number, number, number] = [20, 0.74, 0.6];
+
+const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1], planet: [4, 0.5, 0.9] };
 const picture = (name: SceneName): Picture => {
   const { at, live } = SCENES[name];
-  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(live ? { move: at } : {}) };
+  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(name === 'code' ? { letters: true } : {}), ...(name === 'planet' ? { planet: true } : {}), ...(live ? { move: at } : {}) };
 };
 /** Every picture there is, by its name. A page only ever says the name. */
 export const PICTURES = Object.fromEntries(Object.keys(SCENES).map((n) => [n, picture(n as SceneName)])) as Record<SceneName, Picture>;
+/** Tonight's moon lit for `date`. Returns the sun if the date cannot be read. */
+export function moonPicture(date: Date = new Date()): Picture {
+  const phase = moonPhase(date);
+  if (phase === null) return PICTURES.rest;
+  return { dots: litMoon(MOON_PLACES, phase), line: MOON_LINE };
+}

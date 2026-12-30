@@ -18,8 +18,8 @@ import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
-import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
-import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
+import { hashCommand, renamedHash, requestArchivedList, requestTag, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
+import { go, goPath, hashIsUnknownSurface, useHashParts, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -42,7 +42,19 @@ import { usePageSlide } from './use-page-slide';
 import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent, type ModeIntent } from './mode-intent';
 import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
+import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } from './novie-home';
+import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
+import { navLook } from './nav-look';
+import { isNext } from '../front';
+import { FILTER_TAG_EVENT } from '../components/ChatLinks';
+import { MORE_SUB, menuPageOf } from '../next/menu/pages';
+import { NextBar, NextSide } from '../next/Frame';
+import { backToDay, toHers, watchSteps } from '../next/steps';
+import '../i18n/next';
+import { HerMenu, type HerLinesProps } from '../next/HerMenu';
+import { useTrying } from '../data/try-new';
+import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
+import { useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
@@ -58,6 +70,18 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
+// The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
+const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
+const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
+const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
+const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
+const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
+/** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
+const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks/NextTasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
+const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
+const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -72,6 +96,11 @@ import '../i18n/engine';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { openSettingsPage, closeSettingsPage } from './settings-nav';
+
+/** Her places in the next front end. */
+const NEXT_HREF: Partial<Record<NavPlace['id'], string>> = { agent: '#/agents', tasks: `#/agents/${TASKS_SUB}`, made: `#/agents/${MORE_SUB}/made`, screen: workspaceHash('novie-computer') };
+/** The next front end's page of earlier talks. */
+const EARLIER = `#/agents/${MORE_SUB}/earlier`;
 
 /** The phone's bottom bar (owner, 22 Dec 2026): the modes this account has, in the order of its home (novie-home.ts), then Settings (Code since 23 Dec, his words: "a dedicated tab at the bottom"). The same in every mode and every preset. Everything else is in a tab's own menu (PhoneMenu) or in Settings. */
 const PHONE_TABS = [
@@ -94,15 +123,35 @@ function NotLoaded() {
   );
 }
 
+/** An address that is no page there: the talk stands in its place, also in the history. */
+function ToTalk() {
+  useEffect(() => { window.location.replace('#/agents'); }, []);
+  return null;
+}
+
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
+  const t = useT();
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
+  const tasks = useTrying('tasks'), parts = useHashParts();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
+  if (novie.on && isNext()) {
+    const page = menuPageOf(parts);
+    // A page her menu doesn't have (any more): the talk.
+    if (parts[0] === MORE_SUB && !page) return <ToTalk />;
+    if (plain) return <NextChat />;
+    if (parts[0] === TASKS_SUB) return <Cover title={t('next.bar.tasks')}><NextTasks id={parts[1]} /></Cover>;
+    if (page === 'made') return <Cover title={t('next.menu.made')}><NextMenuPage page={page} rest={parts.slice(2)} /></Cover>;
+    if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
+  }
   if (novie.on && plain) return <NovieChat />;
+  if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;
+  // Not said yet: the old page doesn't flash first.
+  if (parts[0] === TASKS_SUB && tasks.wanted && (!novie.known || tasks.offered === null) && !novie.failed && !tasks.failed) return null;
   // The old page is not drawn first and then taken away again.
   if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
@@ -119,11 +168,17 @@ function CodeRoute() {
   return access === 'allowed' ? <CodeSurface /> : <CodeRouteOff />;
 }
 
+/** The next front end's Diary: covered while she is locked, open where she can't be asked. */
+function CoveredDiary() {
+  const t = useT();
+  return <Cover diary title={surfaceLabel(t, 'diary')}><NextDiary /></Cover>;
+}
+
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
     case 'projects': return <ProjectsSurface />;
-    case 'diary': return <DiarySurface />;
+    case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
     case 'spaces': return <SpacesSurface />;
@@ -159,12 +214,15 @@ function Shell() {
   const novie = useNovieHome();
   const { failed: agentsFailed } = useAgentsProbeError();
   const userId = sessionUser?.id ?? '';
-  const home: Home | null = novie.on ? 'novie' : novie.known && agentsProbed && !agentsFailed ? (canOpenAgent ? 'agents' : 'chat') : null;
-  useEffect(() => { if (home) keepHome(userId, home); }, [home, userId]);
-  const order = home ?? lastHome(userId);
-  /** Her place is kept, empty, until the server has said that she is there. */
-  const keepsPlace = order === 'novie' && !novie.on;
-  const startMode = useStartMode(userId, canOpenAgent, agentsProbed);
+  const last = lastHome(userId);
+  // The one navigation, where the server offers it and this device has it switched on (data/try-new.ts). Everybody else has today's.
+  const tries = useTrying('nav');
+  // The next front end has a navigation of its own, built on that one (nav-list.ts, `next`).
+  const next = isNext();
+  const look = next ? 'next' : navLook(tries);
+  const one = look !== 'today';
+  useEffect(() => { if (!next) return undefined; const soon = window.setTimeout(fetchNextPages, 1500); return () => window.clearTimeout(soon); }, [next]);
+  const startMode = useStartMode(userId, canOpenAgent, agentsProbed, one);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
   useState(() => redirectModelsHash());
   useLayoutEffect(() => {
@@ -184,19 +242,13 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
-  // #/code where there is no Code is a panel that says so: no entry is lit for it.
-  const routed = routedMode === CODE_MODE && !canOpenCode ? null : routedMode;
-  const kept = (modeIntent === AGENT_MODE && !canOpenAgent) || (modeIntent === CODE_MODE && !canOpenCode) ? CLASSIC_MODE : modeIntent;
-  const switchMode = routed ?? kept ?? CLASSIC_MODE;
-  const switchModes = [
-    ...((canOpenAgent || surface === 'agents') && !keepsPlace ? [AGENT_MODE] : []),
-    CLASSIC_MODE,
-    ...(surfaceVisible('code', facts) ? [CODE_MODE] : []),
-    ...(surfaceVisible('diary', facts) || switchMode === DIARY_MODE ? [DIARY_MODE] : []),
-  ];
-  // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
-  // Settings from Agents keeps the Agents rail (L38-008).
-  const railMode = railModeOf(switchMode);
+  const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
+  const who: NavWho = {
+    novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, last,
+  };
+  // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
+  const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
   const homeHref = !agentsProbed || canOpenAgent ? '#/agents' : '#/chat';
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
@@ -239,9 +291,13 @@ function Shell() {
   // Her page, before it is open: no menu beside it.
   const { at: herAt } = useHer();
   const pageSub = useSubroute();
+  const hashParts = useHashParts();
   /** On the talk with her itself, not on the earlier tasks beside it. */
   const withHer = novie.on && !activeApp && surface === 'agents' && !pageSub;
   const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
+  // There, Chat, Tasks and the pages of her menu are pages of their own: each comes in as one. What lies under the Settings dialog stays.
+  const pageParts = overlaid ? parseHash(beneath).rest : hashParts;
+  const pageKey = next && pageSurface === 'agents' ? `agents/${pageParts[0] === MORE_SUB ? pageParts.slice(0, 2).join('/') : pageParts[0] ?? ''}` : pageSurface;
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
@@ -270,10 +326,24 @@ function Shell() {
     setEngineDrawerOpenState((v) => !v);
   }, []);
   const activeTasks = useActiveTasks();
-  const phoneMenuOn = isMobile && !onSettings && !herClosed;
-  // Make and Assistants belong to no mode, but on a phone each sits in one tab's menu: that tab is where you are.
-  const phoneRail: RailMode = navSurface === 'make' && canOpenAgent && !novie.on ? 'agents' : navSurface === 'assistants' || navSurface === 'make' ? 'chat' : railMode;
-  const phoneMenu = usePhoneMenu(phoneMenuOn);
+  // What the bar, the menu and the header hold is decided in one place, for everybody and both widths (nav-list.ts).
+  // The Settings dialog lies over a page: in the one navigation that page is where he still is.
+  const beneathDialog = one && settingsDialog;
+  const nav = navigation(look, who, {
+    wide: !isMobile, page: beneathDialog ? pageSurface : navSurface, sub: beneathDialog ? parseHash(beneath).rest : hashParts, app: activeApp, routed: routedMode, intent: modeIntent,
+    locked: herAt !== 'open' && herAt !== 'unreachable', closed: herClosed,
+  });
+  const { home, order } = nav;
+  // Where the way out of Novie's bar leads somebody who came straight to her.
+  const dayHash = surfaceVisible('diary', facts) ? '#/diary' : '#/chat';
+  // Not before it is known what this account has, or the page put behind him would be a guess.
+  const settledHere = next && novie.known && flagsSettled;
+  useEffect(() => (settledHere ? watchSteps(dayHash) : undefined), [settledHere, dayHash]);
+  useEffect(() => { if (home) keepHome(userId, home); }, [home, userId]);
+  const phoneMenuOn = isMobile && nav.menu.on;
+  // Her menu, or while she is locked only its frame.
+  const phoneRail: RailMode = nav.menu.list === 'hers' || nav.menu.list === null ? 'agents' : nav.menu.list;
+  const phoneMenu = usePhoneMenu(phoneMenuOn, next);
   const showPhoneMenu = phoneMenu.show;
   const [menuAsked, setMenuAsked] = useState(false);
   useEffect(() => { if (menuAsked && phoneMenuOn) { setMenuAsked(false); showPhoneMenu(true); } }, [menuAsked, phoneMenuOn, showPhoneMenu]);
@@ -302,13 +372,29 @@ function Shell() {
     const run = () => {
       const cmd = hashCommand(window.location.hash);
       if (!cmd) return;
+      // The next front end has a page for them.
+      if (next && novie.on) { requestArchivedList(); window.location.replace(EARLIER); return; }
+      // Whether it is hers isn't known yet: the address waits for it.
+      if (next && !novie.known && !novie.failed) return;
       window.location.replace('#/chat');
       setMenus({ ...menus, chat: true }); requestArchivedList(); if (isMobile) setMenuAsked(true);
     };
     run();
     window.addEventListener('hashchange', run);
     return () => window.removeEventListener('hashchange', run);
-  }, [isMobile, menus, setMenus]);
+  }, [isMobile, menus, setMenus, next, novie.on, novie.known, novie.failed]);
+  // There, a tag pressed in a chat goes to that page too, which shows the chats that have it. On the page already, it hears the press itself.
+  useEffect(() => {
+    if (!next || !novie.on) return undefined;
+    const onTag = (e: Event) => {
+      const tag = (e as CustomEvent<{ tag?: unknown }>).detail?.tag;
+      if (typeof tag !== 'string' || !tag || window.location.hash === EARLIER) return;
+      requestTag(tag);
+      window.location.hash = EARLIER;
+    };
+    window.addEventListener(FILTER_TAG_EVENT, onTag);
+    return () => window.removeEventListener(FILTER_TAG_EVENT, onTag);
+  }, [next, novie.on]);
 
   // The apps beside Noevia: Hermes and Novie's Place (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
   const lastNoevia = useRef('#/chat');
@@ -321,10 +407,11 @@ function Shell() {
   const noPage = activeApp === 'novies-place' && health.noPage === true;
   // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
   useEffect(() => {
-    if (!activeApp || !healthSettled || health[activeApp] || noPage) return;
+    // In the next front end her screen always has its place: the page itself says that there is nothing to show.
+    if (!activeApp || !healthSettled || health[activeApp] || noPage || (next && activeApp === 'novie-computer')) return;
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
-  }, [activeApp, healthSettled, health, noPage, t]);
+  }, [activeApp, healthSettled, health, noPage, t, next]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
   /** An app as a row of the Agents menu, while there is one. */
   const railPlace = (id: WorkspaceId): RailPlace | undefined => {
@@ -402,7 +489,7 @@ function Shell() {
   const [tabletRailOpen, setTabletRailOpen] = useState(false);
   const [workspaceRailOpen, setWorkspaceRailOpen] = useState(false);
   useEffect(() => { setWorkspaceRailOpen(false); }, [activeApp]);
-  const hasMenu = navSurface !== 'make' && !herClosed;
+  const hasMenu = !one && nav.menu.on;
   const menuOpen = hasMenu && (activeApp ? workspaceRailOpen : isTablet ? tabletRailOpen : menus[railMode] ?? !railCollapsed);
   const showMenu = (open: boolean) => {
     if (activeApp) setWorkspaceRailOpen(open); else if (isTablet) setTabletRailOpen(open); else setMenus({ ...menus, [railMode]: open });
@@ -410,7 +497,7 @@ function Shell() {
   const pageRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   usePageSlide(pageRef, menuRef, !isMobile && menuOpen);
-  const currentEntry: MenuEntry = surface === 'settings' && !activeApp ? 'settings' : navSurface === 'make' ? 'make' : switchMode;
+  const currentEntry: MenuEntry = navSurface === 'settings' || navSurface === 'make' ? navSurface : nav.mode;
   const pickEntry = (entry: MenuEntry) => {
     if (entry === 'settings') { openSettingsPage(); return; }
     if (entry === 'make') { go('make'); return; }
@@ -446,6 +533,10 @@ function Shell() {
   const [smallInspector, setSmallInspector] = useState(false);
   const small = isMobile || isTablet;
 
+  const { end: headerEnd, back: wayBack } = nav.header;
+  // Kept aside: it is new on every render, and what every page reads must not be.
+  const choose = useRef(startMode.choose);
+  choose.current = startMode.choose;
   const shell: ShellState = useMemo(() => ({
     isMobile,
     isTablet,
@@ -459,7 +550,8 @@ function Shell() {
     setEngineDrawerOpen,
     toggleEngineDrawer,
     phoneMenu: phoneMenuOn ? { open: phoneMenuOpen, show: () => showPhoneMenu(true) } : undefined,
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
+    one: one ? { end: headerEnd, back: wayBack, onEnd: () => (headerEnd === 'back' ? choose.current(wayBack) : openSettingsPage()) } : undefined,
+  }), [one, headerEnd, wayBack, isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
 
   // Pressed again, a tab opens its menu. Novie's goes to the end of the talk instead: her menu has its button in the bar.
   const pickTab = (mode: ModeIntent, lit: boolean) => {
@@ -468,10 +560,39 @@ function Shell() {
     else if (again && !(mode === AGENT_MODE && novie.on)) phoneMenu.show(true);
     else startMode.choose(mode);
   };
-  const phoneTabs = TAB_ORDER[order].map((mode) => PHONE_TABS.find((m) => m.mode === mode)!).filter((m) => surfaceVisible(m.surface, facts) || (keepsPlace && m.mode === AGENT_MODE)).map((m) => {
-    if (keepsPlace && m.mode === AGENT_MODE) return <span key={m.mode} data-tab-kept="" aria-hidden="true" />;
+  // The one navigation: a press on any of its places, in the bar or a menu.
+  const pickPlace = (place: NavPlace) => {
+    const { id } = place;
+    // The next front end: Code begins with a small page and its two ways. Today's Code stays at #/code, and every address into it.
+    if (next && novie.on && id === 'code') goPath('agents', MORE_SUB, 'code');
+    // Its two bars (next/steps.ts).
+    else if (next && place.lit && (id === 'agent' || id === 'tasks' || id === 'made' || id === 'screen')) { if (id === 'agent' && withHer) pickTab(id, true); else if (id === 'agent' || (id === 'tasks' && hashParts[1])) toHers(NEXT_HREF[id]!); }
+    // Pressed again, an everyday place leads to its own beginning; her menu has its button.
+    else if (next && place.lit) { if (hashParts.length > 0) window.location.hash = `#/${id === 'classic' ? 'chat' : id}`; }
+    else if (next && id === 'back') backToDay(dayHash);
+    else if (next && id === 'novie') window.location.hash = '#/agents';
+    else if (next && NEXT_HREF[id]) toHers(NEXT_HREF[id]!);
+    else if (id === 'settings') openSettingsPage();
+    else if (id === 'tasks') goPath('agents', TASKS_SUB);
+    else if (id === 'screen') pickWorkspace('novie-computer');
+    else if (id === 'make') go('make');
+    // Pressed again: hers goes to the end of the talk, on a phone the others open their menu.
+    else if (place.lit && !activeApp && routedMode === id && (isMobile || id === AGENT_MODE)) pickTab(id, true);
+    else if (id !== 'novie' && id !== 'back' && id !== 'made') startMode.choose(id);
+  };
+  /** What her menu holds, in the drawer and at the side. */
+  const herLines = (onGo?: () => void): HerLinesProps => ({
+    hers: novie.on, locked: nav.menu.list === null, page: navSurface, sub: hashParts, app: activeApp, onGo,
+    places: { screen: !!railPlace('novie-computer'), place: !!railPlace('novies-place') || !!health.noPage, projects: surfaceVisible('projects', facts), spaces: surfaceVisible('spaces', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent },
+    apps: visibleApps.filter((w) => w.id !== 'novies-place' && w.id !== 'novie-computer'),
+  });
+  const pickRow = (place: NavPlace) => { pickPlace(place); showPhoneMenu(false); };
+  const barHere = isMobile && !keyboardOpen;
+  const phoneTabs = one ? [] : (nav.bar ?? []).filter((place) => place.id !== 'settings').map((place) => {
+    const m = PHONE_TABS.find((x) => x.mode === place.id)!;
+    if (place.kept) return <span key={m.mode} data-tab-kept="" aria-hidden="true" />;
     const Icon = SURFACE_META[m.surface].icon;
-    const lit = !onSettings && phoneRail === m.rail;
+    const { lit } = place;
     return (
       <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => pickTab(m.mode, lit)} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
         {novie.on && m.mode === AGENT_MODE ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} />}
@@ -495,8 +616,9 @@ function Shell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
-          {phoneMenuOn && (
+        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} data-sky-ground={next ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
+          {phoneMenuOn && next && <HerMenu menu={phoneMenu} lines={herLines(() => showPhoneMenu(false))} />}
+          {phoneMenuOn && !next && (
             <PhoneMenu
               panel={phoneMenu.panel}
               mode={phoneRail}
@@ -505,15 +627,20 @@ function Shell() {
               mounted={phoneMenu.mounted}
               rail={layout.rail}
               agentNav={{ recent: layout.agentRecent }}
-              places={{ projects: surfaceVisible('projects', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent, novie: novie.on, place: railPlace('novies-place'), computer: railPlace('novie-computer') }}
+              places={{ projects: surfaceVisible('projects', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent, novie: novie.on, place: railPlace('novies-place'), computer: one ? undefined : railPlace('novie-computer') }}
+              noList={nav.menu.list === null}
+              below={one && <MenuPlaces nav={nav} surface={navSurface} onPick={pickRow} onNavigate={() => showPhoneMenu(false)} sheet />}
+              line={one && <MenuLine nav={nav} codeWaits={activeTasks.needsYou} onPick={pickRow} />}
               homeHref={homeHref}
               onHome={() => { if (!activeApp) return false; pickWorkspace('noevia'); return true; }}
               onClose={() => showPhoneMenu(false)}
             />
           )}
-          <div ref={phoneMenu.page} data-menu-open={!isMobile && menuOpen ? '' : undefined} className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? 'phone-page' : 'shell-row md:flex-row')}>
+          <div ref={phoneMenu.page} data-no-bar={one && barHere && !nav.bar ? '' : undefined} data-menu-open={!isMobile && menuOpen ? '' : undefined} className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? 'phone-page' : 'shell-row md:flex-row')}>
           {/* A phone has its bottom bar and the menu above instead. */}
-          {!isMobile && <SlimMenu modes={switchModes} pending={!agentsProbed || keepsPlace} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
+          {!isMobile && next && <NextSide nav={nav} onPick={pickPlace} lines={herLines()} />}
+          {!isMobile && one && !next && <OneSide nav={nav} surface={navSurface} codeWaits={activeTasks.needsYou} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} place={railPlace('novies-place')} onPick={pickPlace} />}
+          {!isMobile && !one && <SlimMenu places={nav.menu.first} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
             menuOpen={hasMenu && currentEntry !== 'settings' ? menuOpen : undefined} needsYou={activeTasks.needsYou} onPick={pickEntry} />}
           {!isMobile && hasMenu && (
             <div ref={menuRef} id={SECOND_MENU_ID} className="second-menu print:hidden" data-open={menuOpen ? '' : undefined} inert={!menuOpen}>
@@ -539,16 +666,17 @@ function Shell() {
               </div>
             )}
             {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
-            <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>
+            {/* The next front end says it in the header of its pages (next/WaitingChip.tsx); an app inside the shell has no such header. */}
+            {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
               : activeApp
-              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <div key={pageSurface} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
+                    <div key={pageKey} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
                   )}
                   {surface === 'settings' && (
                     <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
@@ -597,7 +725,9 @@ function Shell() {
               <EngineDrawer open={engineDrawerOpen} onOpenChange={setEngineDrawerOpen} />
             </Later>
           )}
-          {isMobile && !keyboardOpen && (
+          {barHere && next && <NextBar nav={nav} onPick={pickPlace} inert={phoneMenu.open} />}
+          {barHere && one && !next && <OneBar nav={nav} codeWaits={activeTasks.needsYou} onPick={pickPlace} inert={phoneMenu.open} />}
+          {barHere && !one && (
             // The same bar in every mode and every preset: Diary, Chat, Novie, Code (without her Agents, Chat, Code, Diary), then Settings, under the names of the computer's slim menu. The tab you are on opens
             // its menu. Engine, or an app opened from Settings, belongs to no tab and keeps the one you came from lit (L38 PR 4).
             <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className={cn('tabbar h-tabbar', order === 'novie' && 'tabbar-novie')} inert={phoneMenu.open}>
@@ -612,10 +742,11 @@ function Shell() {
             </nav>
           )}
           {/* A finger on the page beside the open menu puts it away; nothing under it is pressed. A keyboard and a screen reader use Close in the menu. */}
-          {isMobile && <div ref={phoneMenu.shade} className="phone-shade" data-open={phoneMenu.open ? '' : undefined} aria-hidden="true" onClick={() => phoneMenu.show(false)} />}
+          {isMobile && !next && <div ref={phoneMenu.shade} className="phone-shade" data-open={phoneMenu.open ? '' : undefined} aria-hidden="true" onClick={() => phoneMenu.show(false)} />}
           </div>
         </div>
 
+        {next && novie.on && <Later fallback={null}><KeepsLights userId={userId} /></Later>}
         <CommandPalette />
 
         <ToastViewport />
