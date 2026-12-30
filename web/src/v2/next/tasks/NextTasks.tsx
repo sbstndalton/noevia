@@ -41,7 +41,7 @@ function NotYet({ what, name }: { what: string; name: string }) {
 
 /** All tasks, or one of them. Locked, the frame stands in front of this page (WhileLocked). */
 export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
-  const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on;
+  const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on, foot = useRunFoot(), it = id ? state.tasks[id]?.it ?? null : null;
   useEffect(() => store.looks(), [store]);
   // The planet behind both: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
   const sky = useMemo(() => skyOf(shown, state), [shown, state]);
@@ -57,6 +57,10 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
               <Board state={state} store={store} tab={tab} at={id ?? null} />
               {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}
             </div>
+            {/* One box for the whole page: for a new task, or for the one that is open. What scrolls runs on under it. */}
+            {(!id || it) && <div ref={foot} className="run-foot">{it && id
+              ? <Foot it={it} id={id} store={store} state={state} t={t} />
+              : <TaskBox floor store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} />}</div>}
           </div>
         )
         : <Closed her={her} tab={tab} state={state} />}
@@ -79,7 +83,7 @@ export function TasksBeside({ tab: given }: { tab?: NovieTab }) {
 }
 
 function Board({ state, store, tab, at, beside = false }: { state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null; beside?: boolean }) {
-  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null), foot = useRunFoot(), [seeks, setSeeks] = useState(false), field = useRef<HTMLInputElement>(null), [plans, setPlans] = useState(false);
+  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null), [seeks, setSeeks] = useState(false), field = useRef<HTMLInputElement>(null), [plans, setPlans] = useState(false);
   useEffect(() => store.watch(), [store]);
   const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), ready = !!list;
   // Back from a task: the same place, with the focus on its row.
@@ -132,7 +136,6 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
           </div>
         </div>
       </div>
-      {!beside && <div ref={foot} className="run-foot"><TaskBox floor={!at} store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} /></div>}
     </section>
   );
 }
@@ -173,7 +176,7 @@ function Row({ row, here, now, t, go }: { row: TaskRow; here: boolean; now: numb
 
 /** One task from the inside: its question or result first, then what the two of them said about it, and nothing else. */
 function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; tab: NovieTab; store: NovieTasksStore; state: TasksState }) {
-  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it, foot = useRunFoot();
+  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
   useEffect(() => store.watch(id), [store, id]);
   useEffect(() => { if (here) title.current?.focus({ preventScroll: true }); }, [here, id]);
   const all = inOrder(state.list?.rows ?? []), n = all.findIndex((r) => r.task === id), next = all.length > 1 && n >= 0 ? all[(n + 1) % all.length]! : null;
@@ -198,7 +201,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = isOn(it);
   return (
     <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />
@@ -230,7 +233,6 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
           <Along lines={it.talk ?? []} />
         </div>
       </div>
-      <div ref={foot} className="run-foot"><Foot it={it} id={id} store={store} state={state} works={works} t={t} /></div>
     </section>
   );
 }
@@ -240,7 +242,7 @@ function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost
   const t = useT(), busy = lost || store.busy('answer', task.task);
   return (
     <section className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
-      <h2 className="nx-heading" dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
+      <h2 dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
       {asButtons(task.choices)
         ? <div className="nx-actions nxt-acts">{task.choices.map((c, i) => <Chip key={i} data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></Chip>)}</div>
         : task.choices.length > 0 && <ul data-task-choices="text">{task.choices.map((c, i) => <li key={i} dir="auto">{plain(c)}</li>)}</ul>}
@@ -249,8 +251,11 @@ function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost
   );
 }
 
-function Foot({ it, id, store, state, works, t }: { it: Task; id: string; store: NovieTasksStore; state: TasksState; works: boolean; t: Translate }) {
-  const asks = asksNow(it);
+/** She has it, or may have it. */
+const isOn = (it: Task): boolean => it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
+
+function Foot({ it, id, store, state, t }: { it: Task; id: string; store: NovieTasksStore; state: TasksState; t: Translate }) {
+  const asks = asksNow(it), works = isOn(it);
   if (asks || it.can.reply) return <TaskBox floor store={store} state={state} name={id} placeholder={t(asks ? 'novie.task.answer' : 'nextTasks.reply')} asks={asks ? it.round : null} busy={store.busy(asks ? 'answer' : 'reply', id)} send={(text) => { if (asks) store.answer(id, it.round, { text }); else store.reply(id, text); }} />;
   return <div className="nxt-foot" data-sky-floor=""><Way task={id} store={store} why={state.why[id]} />{(works || it.state === 'done') && <NotYet name="reply" what={t(works ? 'nextTasks.not.join' : 'nextTasks.not.reopen')} />}</div>;
 }

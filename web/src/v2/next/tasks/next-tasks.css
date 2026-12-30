@@ -1,6 +1,6 @@
 /* Tasks in the new front end (NextTasks.tsx, Schedules.tsx): ported line by line from concept noevia.html v61 + noevia-look.css (data-g=d).
  * Uses only existing tokens from tokens.css / look.css (no hard-coded colours). */
-.nxt { position: relative; isolation: isolate; display: flex; flex: 1; min-width: 0; min-height: 0; }
+.nxt { position: relative; isolation: isolate; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .nxt-ws { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .nxt-list, .nxt-one { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 
@@ -199,6 +199,8 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   font-size: 1rem;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  font-family: inherit;
+  font-weight: 600;
 }
 .nxt-ask .nxt-acts { margin: 8px 0 0; }
 .nxt-foot {
@@ -234,12 +236,16 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
     display: grid;
     grid-template-columns: minmax(230px, 290px) minmax(0, 760px);
     gap: 0 28px;
-    justify-content: center;
+    padding-inline: 24px;
   }
   .nxt[data-inside] .nxt-list { display: flex; }
-  .nxt[data-inside] .nxt-top .nx-chip { display: none; }
+  /* Beside an open task only the groups; a search that is open keeps its way to be closed. */
+  .nxt[data-inside] .nxt-chips:not(:has([aria-expanded="true"])) { display: none; }
   .nxt[data-inside] .nxt-cols { display: block; }
-  .nxt[data-inside] .nxt-board-page { padding-inline: 16px; }
+  /* The cards reach 4 px over the edge of their words on both sides. */
+  .nxt[data-inside] .nxt-list { margin-inline: -4px; }
+  .nxt[data-inside] .nxt-board-page { padding-inline: 4px; }
+  .nxt[data-inside] .nxt-tv { padding-inline: 4px; }
   .nxt[data-inside] .nxt-big,
   .nxt[data-inside] .nxt-sub { display: none; }
 }
