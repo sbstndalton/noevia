@@ -28,3 +28,10 @@ test('talk: empty .nt-sky collapses so messages start at --start without a 40 px
   const css = parse('src/v2/next/chat/chat.css');
   assert.equal(declsFor(css, 'html[data-front="next"] .nt > .nt-sky:empty')['min-height'], '0');
 });
+
+test('what opens her: .nx-group matches concept margin-inline (-4px) and padding-inline (14px)', () => {
+  const css = parse('src/v2/next/menu/opens/opens.css');
+  const d = declsFor(css, 'html[data-front="next"] .nx-opens .nx-group');
+  assert.equal(d['margin-inline'], '-4px');
+  assert.equal(d['padding-inline'], '14px');
+});
