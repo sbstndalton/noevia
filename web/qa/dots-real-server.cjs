@@ -486,6 +486,33 @@ const checkSunStill = async (page, waitMs = 1_200) => {
     if (!pass) throw new Error(`unlock: ${begin.status} ${open.status} ${open.text.slice(0, 200)}`);
     jar += `; ${pass}`;
 
+    // The server only answers feature flags after its startup grace window (~20 s); wait before opening the first page.
+    const featStart = Date.now();
+    let novieReady = false;
+    while (Date.now() - featStart < 45_000) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${uiPort}/api/features`, {
+          headers: {
+            origin: ORIGIN,
+            'sec-fetch-site': 'same-origin',
+            'x-forwarded-proto': 'https',
+            cookie: jar,
+          },
+        });
+        if (res.ok) {
+          const body = await res.json();
+          if (body?.flags?.novieTab === true) {
+            novieReady = true;
+            break;
+          }
+        }
+      } catch { /* not ready yet */ }
+      await wait(500);
+    }
+    const featMs = Date.now() - featStart;
+    console.log(`  setup: /api/features novieTab=${novieReady} after ${featMs} ms`);
+    if (!novieReady) throw new Error(`/api/features did not report novieTab: true within 45 s (${featMs} ms)`);
+
     br = await browserType.launch(
       process.env.QA_CHROME_PATH && ENG === 'chromium' ? { executablePath: process.env.QA_CHROME_PATH } : {},
     );
@@ -640,8 +667,9 @@ const checkSunStill = async (page, waitMs = 1_200) => {
           pic: e.pic,
           ms: Math.round(stepData.log[i + 2].at - e.at),
         }));
+        const activeCount = durations.filter((d) => d.pic !== 'rest').length;
         const leastMs = durations.length ? Math.min(...durations.map((d) => d.ms)) : 0;
-        check(durations.length === EXPECTED_SCENES.length && leastMs >= 1_150, `${at}: state 3: every picture shown >= 1,150 ms (min ${leastMs} ms)`, durations);
+        check(activeCount === EXPECTED_SCENES.length && leastMs >= 1_150, `${at}: state 3: every picture shown >= 1,150 ms (min ${leastMs} ms; ${activeCount} non-rest)`, durations);
         const mismatches = activeLog.filter((e) => {
           const w = cleanStepText(e.words);
           return !WORDS_FOR[e.pic]?.has(w);
@@ -749,6 +777,8 @@ const checkSunStill = async (page, waitMs = 1_200) => {
         // State 7: the answer ends -> sun, then still: the loop stops.
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
         check(await settled(page), `${at}: state 7: after answer ends it settles`);
+        // Wait 3.5 s so the free top's 2 s return redraw finishes before counting the quiet window.
+        await wait(3_500);
         const beforeRest = await page.evaluate(() => window.qa.pictures);
         await wait(REST_MS);
         const afterRest = await page.evaluate(() => window.qa.pictures);
