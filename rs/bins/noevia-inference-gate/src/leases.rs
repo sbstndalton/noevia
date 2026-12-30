@@ -94,6 +94,22 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
             Some(live) => crate::live::state(&gate, live, request.headers()),
             None => no_such_endpoint(),
         },
+        (Method::GET, crate::live::SEATS_PATH)
+            if gate.live.as_ref().is_some_and(|l| l.seats_enabled()) =>
+        {
+            match &gate.live {
+                Some(live) => crate::live::seats(live, request.headers()),
+                None => no_such_endpoint(),
+            }
+        }
+        (Method::GET, crate::live::SEATS_EVENTS_PATH)
+            if gate.live.as_ref().is_some_and(|l| l.seats_enabled()) =>
+        {
+            match gate.live.clone() {
+                Some(live) => crate::live::seats_events(live, request.into_parts().0.headers).await,
+                None => no_such_endpoint(),
+            }
+        }
         (Method::GET, "/gate/v1/metrics") => metrics(&gate),
         (Method::POST, "/gate/v1/leases") => acquire(gate, request).await,
         (Method::DELETE, p) if p.starts_with("/gate/v1/leases/") => {

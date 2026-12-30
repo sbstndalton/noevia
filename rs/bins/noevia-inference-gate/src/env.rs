@@ -696,7 +696,13 @@ pub fn from_env_os_with_writer(
     };
     let log_cache_stats = strict_bool("INFERENCE_GATE_LOG_CACHE_STATS")?;
     let emit_no_persist = strict_bool("INFERENCE_GATE_EMIT_NO_PERSIST")?;
-    let live_status = strict_bool("INFERENCE_GATE_LIVE_STATUS")?.then(Default::default);
+    let seats_token = lane_token("INFERENCE_GATE_SEATS_TOKEN")?;
+    let seats_ctx_total = count("INFERENCE_GATE_SEATS_CTX_TOTAL", 262_144, 16_777_216)?;
+    let live_status = strict_bool("INFERENCE_GATE_LIVE_STATUS")?.then(|| crate::live::LiveStatus {
+        seats_token,
+        seats_ctx_total,
+        ..Default::default()
+    });
     let eof_watch_ms = {
         let raw = get(EOF_WATCH_MS_FLAG);
         parse_strict_bounded_u64_env_os(
@@ -1034,6 +1040,42 @@ mod tests {
             let err = from_env(env(&[base, ("GATE_AGENT_STATUS_FILE", bad)])).unwrap_err();
             assert!(err.contains("GATE_AGENT_STATUS_FILE"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn seats_token_and_ctx_total_are_validated_and_wired_into_live_status() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let cfg = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_LIVE_STATUS", "1"),
+            ("INFERENCE_GATE_SEATS_TOKEN", "door-seats-secret"),
+            ("INFERENCE_GATE_SEATS_CTX_TOTAL", "131072"),
+        ]))
+        .unwrap();
+        let ls = cfg.live_status.unwrap();
+        assert_eq!(ls.seats_token.as_deref(), Some("door-seats-secret"));
+        assert_eq!(ls.seats_ctx_total, 131_072);
+
+        let cfg_def = from_env(env(&[base, ("INFERENCE_GATE_LIVE_STATUS", "1")])).unwrap();
+        let ls_def = cfg_def.live_status.unwrap();
+        assert!(ls_def.seats_token.is_none());
+        assert_eq!(ls_def.seats_ctx_total, 262_144);
+
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_LIVE_STATUS", "1"),
+            ("INFERENCE_GATE_SEATS_TOKEN", "has space"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("INFERENCE_GATE_SEATS_TOKEN"), "{err}");
+
+        let err_ctx = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_LIVE_STATUS", "1"),
+            ("INFERENCE_GATE_SEATS_CTX_TOTAL", "0"),
+        ]))
+        .unwrap_err();
+        assert!(err_ctx.contains("INFERENCE_GATE_SEATS_CTX_TOTAL"), "{err_ctx}");
     }
 
     #[test]

@@ -36,6 +36,12 @@ use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 
 pub(crate) const EVENTS_PATH: &str = "/gate/v1/events";
 pub(crate) const STATE_PATH: &str = "/gate/v1/state";
+pub(crate) const SEATS_PATH: &str = "/gate/v1/seats";
+pub(crate) const SEATS_EVENTS_PATH: &str = "/gate/v1/seats/events";
+pub(crate) const SEATS_TOKEN_HEADER: &str = "x-noevia-seats-token";
+/// Number of protected Novie/owner seats exposed to Novie's door (seats 0 and 1 only; wire slot >= 2 is strictly excluded).
+const DOOR_SEATS: usize = 2;
+type SeatsTransitionKey = (&'static str, [(bool, SeatPhase, Whose); DOOR_SEATS]);
 
 /// The limits of the live status. Only tests use other values than the defaults.
 #[derive(Clone, Debug)]
@@ -56,6 +62,13 @@ pub struct LiveStatus {
     pub every: Duration,
     /// A keep-alive line after this long without an event.
     pub keep_alive: Duration,
+    /// Door-only credential (`INFERENCE_GATE_SEATS_TOKEN`, header `x-noevia-seats-token`) for
+    /// `GET /gate/v1/seats` and `GET /gate/v1/seats/events`. `None`: those two routes return 404.
+    pub seats_token: Option<String>,
+    /// Total shared KV context size reported as `ctxTotal` on `/gate/v1/seats`.
+    pub seats_ctx_total: u64,
+    /// Maximum concurrent `/gate/v1/seats/events` streams open at once.
+    pub seats_feeds: usize,
 }
 
 impl Default for LiveStatus {
@@ -68,6 +81,9 @@ impl Default for LiveStatus {
             keep: Duration::from_secs(60),
             every: Duration::from_secs(1),
             keep_alive: Duration::from_secs(15),
+            seats_token: None,
+            seats_ctx_total: 262_144,
+            seats_feeds: 4,
         }
     }
 }
@@ -449,6 +465,137 @@ struct Load {
     ms: u64,
 }
 
+/// Whose turn is running on a door-visible seat (0 or 1). Wire slot 2 never enters this table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Whose {
+    #[default]
+    Idle,
+    Him,
+    Novie,
+}
+
+impl Whose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Him => "him",
+            Self::Novie => "novie",
+        }
+    }
+}
+
+/// Phase reported per seat to Novie's door (no `waiting` or `thinking`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SeatPhase {
+    #[default]
+    Idle,
+    Loading,
+    Reading,
+    Writing,
+}
+
+impl SeatPhase {
+    fn of_phase(phase: Phase) -> Self {
+        match phase {
+            Phase::Loading => Self::Loading,
+            Phase::Reading => Self::Reading,
+            Phase::Writing => Self::Writing,
+            Phase::Waiting | Phase::Between | Phase::Done | Phase::Stopped | Phase::Failed => Self::Idle,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Loading => "loading",
+            Self::Reading => "reading",
+            Self::Writing => "writing",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SeatState {
+    active_run: Option<u64>,
+    whose: Whose,
+    phase: SeatPhase,
+    /// Unix epoch ms when `(busy, phase, whose)` last changed.
+    since_ms: u64,
+    /// Gate monotonic ms when `SeatPhase::Writing` started for the current run.
+    writing_from: Option<u64>,
+    tokens_written: u64,
+    tok_per_s: Option<f64>,
+    tokens_kept: Option<u64>,
+}
+
+impl Default for SeatState {
+    fn default() -> Self {
+        Self {
+            active_run: None,
+            whose: Whose::Idle,
+            phase: SeatPhase::Idle,
+            since_ms: unix_ms(),
+            writing_from: None,
+            tokens_written: 0,
+            tok_per_s: None,
+            tokens_kept: None,
+        }
+    }
+}
+
+impl SeatState {
+    fn set_phase(&mut self, next: SeatPhase, now_unix: u64) -> bool {
+        if self.phase == next {
+            return false;
+        }
+        self.phase = next;
+        self.since_ms = now_unix;
+        if next != SeatPhase::Writing {
+            self.writing_from = None;
+            self.tokens_written = 0;
+            self.tok_per_s = None;
+        }
+        true
+    }
+
+    fn release_if(&mut self, run_id: u64, now_unix: u64) -> bool {
+        if self.active_run != Some(run_id) {
+            return false;
+        }
+        self.active_run = None;
+        self.whose = Whose::Idle;
+        self.phase = SeatPhase::Idle;
+        self.since_ms = now_unix;
+        self.writing_from = None;
+        self.tokens_written = 0;
+        self.tok_per_s = None;
+        true
+    }
+
+    fn key(&self) -> (bool, SeatPhase, Whose) {
+        (self.active_run.is_some(), self.phase, self.whose)
+    }
+
+    fn json(&self, seat: usize) -> Value {
+        json!({
+            "seat": seat,
+            "busy": self.active_run.is_some(),
+            "phase": self.phase.as_str(),
+            "whose": self.whose.as_str(),
+            "tokPerS": self.tok_per_s,
+            "tokensKept": self.tokens_kept,
+            "sinceMs": self.since_ms,
+        })
+    }
+}
+
+fn round_tenth(v: f64) -> Option<f64> {
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    Some((v * 10.0).round() / 10.0)
+}
+
 #[derive(Default)]
 struct Runs {
     next: u64,
@@ -460,6 +607,8 @@ struct Runs {
     ready: Option<(String, u64)>,
     /// The engine's state as a word, and since when (unix ms).
     engine: Option<(&'static str, u64)>,
+    /// Door-only status for seats 0 and 1 (never wire slot >= 2).
+    seats: [SeatState; DOOR_SEATS],
 }
 
 impl Runs {
@@ -559,6 +708,8 @@ pub(crate) struct Live {
     runs: Mutex<Runs>,
     feeds: Arc<Semaphore>,
     strangers: Arc<Semaphore>,
+    seats_changed: watch::Sender<()>,
+    seats_feeds: Arc<Semaphore>,
 }
 
 fn key_of(lane: Lane, headers: &HeaderMap) -> Option<Key> {
@@ -572,12 +723,54 @@ impl Live {
         Arc::new(Self {
             feeds: Arc::new(Semaphore::new(limits.feeds)),
             strangers: Arc::new(Semaphore::new(limits.feeds)),
+            seats_feeds: Arc::new(Semaphore::new(limits.seats_feeds.max(1))),
+            seats_changed: watch::Sender::new(()),
             limits,
             start,
             tracks: Mutex::default(),
             added: Notify::new(),
             runs: Mutex::default(),
         })
+    }
+
+    /// Whether the door-only `/gate/v1/seats` routes are configured (`INFERENCE_GATE_SEATS_TOKEN`).
+    pub(crate) fn seats_enabled(&self) -> bool {
+        self.limits.seats_token.is_some()
+    }
+
+    fn seats_authorized(&self, headers: &HeaderMap) -> bool {
+        let Some(expected) = self.limits.seats_token.as_deref() else {
+            return false;
+        };
+        crate::queue::single(headers, SEATS_TOKEN_HEADER)
+            .is_some_and(|given| crate::queue::token_matches(given, expected))
+    }
+
+    fn notify_seats(&self) {
+        self.seats_changed.send_replace(());
+    }
+
+    fn seats_snapshot(&self) -> (Value, SeatsTransitionKey, bool) {
+        let runs = guard(&self.runs);
+        let busy_count = runs
+            .seats
+            .iter()
+            .filter(|s| s.active_run.is_some())
+            .count();
+        let mode = match busy_count {
+            0 => "idle",
+            1 => "single",
+            _ => "split",
+        };
+        let [s0, s1] = &runs.seats;
+        let keys = [s0.key(), s1.key()];
+        let value = json!({
+            "v": 1,
+            "mode": mode,
+            "ctxTotal": self.limits.seats_ctx_total,
+            "seats": [s0.json(0), s1.json(1)],
+        });
+        (value, (mode, keys), busy_count > 0)
     }
 
     fn now(&self) -> u64 {
@@ -708,6 +901,7 @@ impl Live {
         LiveCall {
             live: Arc::clone(self),
             id,
+            seat: None,
             turn,
             tap: Tap::Off,
             answered: false,
@@ -728,6 +922,7 @@ impl Live {
         let sched = &inner.sched;
         let now = self.now();
         let mut moved: Vec<(Arc<Track>, u64, Phase)> = Vec::new();
+        let mut seats_dirty = false;
         {
             let mut runs = guard(&self.runs);
             runs.listing = sched.listing_ticket();
@@ -748,6 +943,12 @@ impl Live {
                     continue;
                 }
                 runs.advance(id, next, now);
+                let now_u = unix_ms();
+                for s in &mut runs.seats {
+                    if s.active_run == Some(id) && s.set_phase(SeatPhase::of_phase(next), now_u) {
+                        seats_dirty = true;
+                    }
+                }
                 if let Some(run) = runs.map.get_mut(&id) {
                     run.asleep = sleeps == Some(true);
                     if let Some((track, turn)) = &run.turn {
@@ -756,6 +957,21 @@ impl Live {
                 }
             }
             runs.see_engine(sched);
+            if let Some(rows) = sched.slot_rows() {
+                let any_present = rows.iter().any(|(_, st, _)| {
+                    matches!(st, RowStatus::Loaded | RowStatus::Sleeping | RowStatus::Loading)
+                });
+                if !any_present {
+                    for s in &mut runs.seats {
+                        if s.active_run.is_none() && s.tokens_kept.take().is_some() {
+                            seats_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+        if seats_dirty {
+            self.notify_seats();
         }
         for (track, turn, phase) in moved {
             track.update(turn, |v| {
@@ -1056,6 +1272,8 @@ enum Tap {
 pub(crate) struct LiveCall {
     live: Arc<Live>,
     id: u64,
+    /// Door-visible seat index (`0` or `1`); `None` for wire slot >= 2 or unassigned calls.
+    seat: Option<usize>,
     turn: Option<Turn>,
     tap: Tap,
     /// The engine's headers are here.
@@ -1107,6 +1325,8 @@ struct Said {
     word: Option<bool>,
     ended: Option<&'static str>,
     tokens: Option<u64>,
+    prompt_tokens: Option<u64>,
+    predicted_per_second: Option<f64>,
     failure: Option<End>,
 }
 
@@ -1167,6 +1387,18 @@ fn read_answer(v: &Value, part: &str, said: &mut Said) {
     }
     let count = |at: &str, key: &str| v.get(at).and_then(|u| u.get(key)).and_then(Value::as_u64);
     said.tokens = count("usage", "completion_tokens").or_else(|| count("timings", "predicted_n"));
+    let timings_prompt = match (count("timings", "cache_n"), count("timings", "prompt_n")) {
+        (Some(c), Some(p)) => Some(c.saturating_add(p)),
+        (Some(c), None) => Some(c),
+        (None, Some(p)) => Some(p),
+        (None, None) => None,
+    };
+    said.prompt_tokens = count("usage", "prompt_tokens").or(timings_prompt);
+    said.predicted_per_second = v
+        .get("timings")
+        .and_then(|t| t.get("predicted_per_second"))
+        .and_then(Value::as_f64)
+        .and_then(round_tenth);
 }
 
 /// The line without its `prompt_progress` field (which the engine writes last or in between).
@@ -1239,6 +1471,33 @@ impl LiveCall {
         self.strip && matches!(self.tap, Tap::Stream(_))
     }
 
+    /// Records the assigned engine slot for door-only seat telemetry. Seats `>= 2` (such as the
+    /// dedicated wire slot 2) are strictly ignored so they never appear in `/gate/v1/seats`.
+    pub(crate) fn set_seat(&mut self, seat: usize, whose: Whose) {
+        if seat >= DOOR_SEATS {
+            return;
+        }
+        self.seat = Some(seat);
+        let now_u = unix_ms();
+        {
+            let mut runs = guard(&self.live.runs);
+            let phase = runs
+                .map
+                .get(&self.id)
+                .map_or(SeatPhase::Reading, |r| SeatPhase::of_phase(r.phase));
+            if let Some(s) = runs.seats.get_mut(seat) {
+                s.active_run = Some(self.id);
+                s.whose = whose;
+                s.phase = phase;
+                s.since_ms = now_u;
+                s.writing_from = None;
+                s.tokens_written = 0;
+                s.tok_per_s = None;
+            }
+        }
+        self.live.notify_seats();
+    }
+
     /// The engine's headers arrived. A streamed answer starts when the engine begins to read.
     pub(crate) fn headers(&mut self, status: u16, stream: bool) {
         self.answered = true;
@@ -1247,7 +1506,7 @@ impl LiveCall {
         if ok && stream {
             self.begins();
         }
-        if self.turn.is_some() {
+        if self.turn.is_some() || (self.seat.is_some() && self.live.seats_enabled()) {
             self.tap = if ok && stream {
                 Tap::Stream(Lines::default())
             } else {
@@ -1270,6 +1529,16 @@ impl LiveCall {
             if run.chat {
                 runs.ready = Some(ready);
             }
+            if let Some(seat) = self.seat {
+                if let Some(s) = runs.seats.get_mut(seat) {
+                    if s.active_run == Some(self.id) {
+                        s.set_phase(SeatPhase::Reading, unix_ms());
+                    }
+                }
+            }
+        }
+        if self.seat.is_some() {
+            self.live.notify_seats();
         }
         self.show(|v| v.enter(Phase::Reading));
     }
@@ -1291,6 +1560,32 @@ impl LiveCall {
             }
         }
         self.tokens = self.tokens.saturating_add(u64::from(thinking.is_some()));
+        if let Some(seat) = self.seat {
+            let mut notify = false;
+            {
+                let mut runs = guard(&self.live.runs);
+                if let Some(s) = runs.seats.get_mut(seat) {
+                    if s.active_run == Some(self.id) {
+                        if s.set_phase(SeatPhase::Writing, unix_ms()) {
+                            notify = true;
+                        }
+                        let from = *s.writing_from.get_or_insert(now);
+                        s.tokens_written = s.tokens_written.saturating_add(u64::from(thinking.is_some()));
+                        let elapsed = now.saturating_sub(from);
+                        if s.tokens_written >= 2 && elapsed >= 100 {
+                            let tps = round_tenth((s.tokens_written as f64) * 1000.0 / (elapsed as f64));
+                            if tps != s.tok_per_s {
+                                s.tok_per_s = tps;
+                                notify = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if notify {
+                self.live.notify_seats();
+            }
+        }
         self.show(|v| {
             let write = v.write.get_or_insert_with(|| Write {
                 from: now,
@@ -1313,6 +1608,42 @@ impl LiveCall {
         }
         if let Some(tokens) = said.tokens {
             self.tokens = self.tokens.max(tokens);
+        }
+        if let Some(seat) = self.seat {
+            let kept_update = said
+                .progress
+                .map(|p| p.total)
+                .filter(|&t| t > 0)
+                .or_else(|| {
+                    said.prompt_tokens
+                        .map(|p| p.saturating_add(self.tokens))
+                        .filter(|&t| t > 0)
+                });
+            if kept_update.is_some() || said.predicted_per_second.is_some() {
+                let mut notify = false;
+                {
+                    let mut runs = guard(&self.live.runs);
+                    if let Some(s) = runs.seats.get_mut(seat) {
+                        if s.active_run == Some(self.id) {
+                            if let Some(k) = kept_update {
+                                if s.tokens_kept != Some(k) {
+                                    s.tokens_kept = Some(k);
+                                    notify = true;
+                                }
+                            }
+                            if let Some(tps) = said.predicted_per_second {
+                                if s.phase == SeatPhase::Writing && s.tok_per_s != Some(tps) {
+                                    s.tok_per_s = Some(tps);
+                                    notify = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if notify {
+                    self.live.notify_seats();
+                }
+            }
         }
         // `[DONE]` after a `finish_reason` says nothing new.
         self.ended = self.ended.or(said.ended);
@@ -1436,6 +1767,17 @@ impl LiveCall {
                     read_answer(&v, "message", &mut said);
                 }
                 self.tokens = self.tokens.max(said.tokens.unwrap_or(0));
+                if let (Some(seat), Some(pt)) = (self.seat, said.prompt_tokens) {
+                    let kept = pt.saturating_add(self.tokens);
+                    if kept > 0 {
+                        let mut runs = guard(&self.live.runs);
+                        if let Some(s) = runs.seats.get_mut(seat) {
+                            if s.active_run == Some(self.id) {
+                                s.tokens_kept = Some(kept);
+                            }
+                        }
+                    }
+                }
                 self.ended = said.ended;
                 if finish == FinishKind::Completed {
                     self.ended = self.ended.or(Some("finished"));
@@ -1457,7 +1799,18 @@ impl LiveCall {
             (_, None, None) => End::new("engine_error", true),
         };
         let now = self.live.now();
-        let run = guard(&self.live.runs).map.remove(&self.id);
+        let (run, seat_released) = {
+            let mut runs = guard(&self.live.runs);
+            let run = runs.map.remove(&self.id);
+            let rel = self
+                .seat
+                .and_then(|seat| runs.seats.get_mut(seat))
+                .is_some_and(|s| s.release_if(self.id, unix_ms()));
+            (run, rel)
+        };
+        if seat_released {
+            self.live.notify_seats();
+        }
         if let Some(run) = run {
             let ms = now.saturating_sub(run.since);
             match run.phase {
@@ -1476,7 +1829,16 @@ impl LiveCall {
 
 impl Drop for LiveCall {
     fn drop(&mut self) {
-        guard(&self.live.runs).map.remove(&self.id);
+        let seat_released = {
+            let mut runs = guard(&self.live.runs);
+            runs.map.remove(&self.id);
+            self.seat
+                .and_then(|seat| runs.seats.get_mut(seat))
+                .is_some_and(|s| s.release_if(self.id, unix_ms()))
+        };
+        if seat_released {
+            self.live.notify_seats();
+        }
     }
 }
 
@@ -1643,6 +2005,108 @@ pub(crate) fn state(gate: &Arc<Gate>, live: &Live, headers: &HeaderMap) -> Respo
             "leftS": left,
         }),
     ))
+}
+
+/// `GET /gate/v1/seats`: door-only snapshot of seats 0 and 1 (numbers only, never wire slot 2).
+pub(crate) fn seats(live: &Live, headers: &HeaderMap) -> Response {
+    if !live.seats_authorized(headers) {
+        return refused(
+            401,
+            "seats_token_required",
+            "This endpoint requires the door seats credential.",
+        );
+    }
+    let (value, _, _) = live.seats_snapshot();
+    no_store(respond::json(200, &value))
+}
+
+/// `GET /gate/v1/seats/events`: door-only SSE stream of seats 0 and 1 (~1 Hz while busy, immediate
+/// on state transitions, keep-alive while idle). Never readable by the page directly.
+pub(crate) async fn seats_events(live: Arc<Live>, headers: HeaderMap) -> Response {
+    if !live.seats_authorized(&headers) {
+        return refused(
+            401,
+            "seats_token_required",
+            "This endpoint requires the door seats credential.",
+        );
+    }
+    let Ok(permit) = Arc::clone(&live.seats_feeds).try_acquire_owned() else {
+        return refused(503, "feeds_full", "Too many seat feeds are open already.");
+    };
+    let feed = SeatsFeed {
+        changed: live.seats_changed.subscribe(),
+        live,
+        sent: None,
+        last_line: tokio::time::Instant::now(),
+        _permit: permit,
+    };
+    let stream = futures_util::stream::unfold(feed, |mut feed| async move {
+        let line = feed.next().await?;
+        Some((Ok::<Bytes, std::io::Error>(line), feed))
+    });
+    let mut response = no_store(Response::new(Body::from_stream(stream)));
+    let headers = response.headers_mut();
+    headers.insert(
+        "content-type",
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response
+}
+
+type SeatsKey = (&'static str, [(bool, SeatPhase, Whose); DOOR_SEATS]);
+
+struct SeatsFeed {
+    live: Arc<Live>,
+    changed: watch::Receiver<()>,
+    sent: Option<(tokio::time::Instant, SeatsKey, Value)>,
+    last_line: tokio::time::Instant,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl SeatsFeed {
+    async fn next(&mut self) -> Option<Bytes> {
+        let limits = &self.live.limits;
+        loop {
+            self.changed.borrow_and_update();
+            let (value, key, _any_busy) = self.live.seats_snapshot();
+            let now = tokio::time::Instant::now();
+            let wait = match &self.sent {
+                None => Duration::ZERO,
+                Some((_, before_key, _)) if *before_key != key => Duration::ZERO,
+                Some((at, _, before_val)) => {
+                    if *before_val != value {
+                        limits.every.saturating_sub(now - *at)
+                    } else {
+                        limits.keep_alive
+                    }
+                }
+            };
+            if wait.is_zero() {
+                self.last_line = now;
+                self.sent = Some((now, key, value.clone()));
+                return Some(Bytes::from(format!("event: seats
+data: {value}
+
+")));
+            }
+            let quiet = limits.keep_alive.saturating_sub(now - self.last_line);
+            if quiet.is_zero() {
+                self.last_line = now;
+                return Some(Bytes::from_static(b": keep-alive
+
+"));
+            }
+            tokio::select! {
+                res = self.changed.changed() => {
+                    if res.is_err() {
+                        return None;
+                    }
+                }
+                () = tokio::time::sleep(wait.min(quiet)) => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
