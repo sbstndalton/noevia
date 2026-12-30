@@ -47,6 +47,12 @@ async function open(browser, base, size, focus = true) {
   return { ctx, page };
 }
 
+/** The number on Tasks lies on no word, at any size of letters. */
+const covered = (page) => page.evaluate(() => [...document.querySelectorAll('.nx-place em')].filter((e) => e.getClientRects().length).flatMap((em) => {
+  const a = em.getBoundingClientRect(), w = [...em.closest('.nx-place').querySelectorAll('span:not(.sr-only)')].flatMap((e) => { const r = document.createRange(); r.selectNodeContents(e); return e.children.length ? [] : [r.getBoundingClientRect()]; });
+  return w.filter((b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 3).map((b) => [a, b].map((x) => [x.left, x.top, x.right, x.bottom].map(Math.round)));
+}));
+
 /** What anybody can see of the frame as it stands. */
 const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
