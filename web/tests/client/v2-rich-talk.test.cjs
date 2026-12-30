@@ -240,11 +240,13 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
   let pushEvent;
   let closeStream;
   const encoder = new TextEncoder();
+  const finalText = `Done:\n\n${fence(CARDS.chart)}`;
+  let historyMessages = [];
   const deps = {
     fetch: async (url) => {
       const p = url.replace('/api/novie-tab', '');
       if (p === '/status') return new Response(JSON.stringify({ unlocked: true, until: ago(-300), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null }), { status: 200 });
-      if (p.startsWith('/history')) return new Response(JSON.stringify({ messages: [], older: null }), { status: 200 });
+      if (p.startsWith('/history')) return new Response(JSON.stringify({ messages: historyMessages, older: null }), { status: 200 });
       if (p === '/send') {
         const stream = new ReadableStream({
           start(controller) {
@@ -272,9 +274,12 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
   await d.act(async () => { pushEvent({ event: 'text', add: 'Working:\n```noevia-card\n{"v":1,"nodes":[{"type":"chart"' }); await d.settle(20); });
   assert.equal(d.q('[data-novie-live] [data-novie-card="drawing"]')?.textContent, 'Drawing a chart…');
   assert.ok(!d.q('[data-novie-live]').textContent.includes('{"v":1'));
-  // Final reply with full chart draws the chart card cleanly.
-  await d.act(async () => { pushEvent({ event: 'reply', run: 'r_stream', message: 'm_final', at: ago(0), text: `Done:\n\n${fence(CARDS.chart)}`, cut: false }); closeStream(); await sending; await d.settle(30); });
-  assert.ok(d.q('[data-line="reply-r_stream"] [data-novie-card="chart"] svg'), 'final reply draws chart card');
+  // Final reply with full chart draws the chart card cleanly (both before and after history refresh).
+  historyMessages = [{ message: 'm_final', at: ago(0), who: 'novie', text: finalText, cut: false, pictures: 0 }];
+  await d.act(async () => { pushEvent({ event: 'reply', run: 'r_stream', result: 'completed', text: finalText, cut: false, pictures: 0 }); await d.settle(20); });
+  assert.ok(d.q('[data-line="reply-r_stream"] [data-novie-card="chart"] svg'), `final reply draws chart card: ${d.q('[data-novie-tab]')?.innerHTML?.slice(0, 600)}`);
+  await d.act(async () => { closeStream(); await sending; await d.settle(30); });
+  assert.ok(d.q('[data-novie-said="completed"] [data-novie-card="chart"] svg'), 'chart card stays after history refresh');
 }));
 
 test('chart width: <=8 points fit the card width without wide scroll; >8 points scroll with all bars intact and x-label centered outside', () => withDom(server, {}, async (d) => {
