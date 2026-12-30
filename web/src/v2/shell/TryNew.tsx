@@ -4,6 +4,7 @@ import { TRYABLE, useTrying, type NewThing } from '../data/try-new';
 import { useT, type V2Key } from '../i18n';
 import '../i18n/settings';
 import { useNovieHome } from './novie-home';
+import { isNext } from '../front';
 
 const WORDS: Record<NewThing, V2Key> = { tasks: 'settings.tryNew.tasks', nav: 'settings.tryNew.nav' };
 
@@ -25,7 +26,7 @@ export function TryNew({ things = TRYABLE }: { things?: readonly NewThing[] }) {
   const novie = useNovieHome().on;
   // Her tasks are at her door: without her there is nothing to try.
   const mine = things.filter((x) => x !== 'tasks' || novie);
-  if (offered !== true || mine.length === 0) return null;
+  if (offered !== true || mine.length === 0 || isNext()) return null;
   return (
     <section aria-label={t('settings.tryNew.title')} data-try-new-list="" className="mt-4 flex flex-col gap-1">
       <h3 className="text-sm font-medium">{t('settings.tryNew.title')}</h3>

@@ -1,7 +1,7 @@
 'use strict';
 // Reads the colour tokens in src/v2/tokens.css the way a browser would for one theme (dark, light or true black) and one preset, so a test can measure
 // contrast between tokens that are written as color-mix(in oklab, …) of other tokens. Only what tokens.css uses is supported: hex colours, var(--x),
-// transparent, and color-mix(in oklab, <colour> [p%], <colour> [p%]). A colour with alpha is composited over a backdrop in sRGB, as a browser paints it.
+// transparent, rgba(), and color-mix(in oklab | in srgb, <colour> [p%], <colour> [p%]). A colour with alpha is composited over a backdrop in sRGB, as a browser paints it.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -89,6 +89,8 @@ function resolve(value, vars, seen = []) {
   const v = value.trim();
   if (v === 'transparent') return { rgb: [0, 0, 0], alpha: 0, transparent: true };
   if (v.startsWith('#')) return hex(v);
+  const plain = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(v);
+  if (plain) return { rgb: plain.slice(1, 4).map(Number), alpha: plain[4] == null ? 1 : Number(plain[4]) };
   let m = /^var\((--[\w-]+)\)$/.exec(v);
   if (m) {
     if (seen.includes(m[1]) || !(m[1] in vars)) throw new Error(`cannot resolve ${m[1]}`);
@@ -97,7 +99,7 @@ function resolve(value, vars, seen = []) {
   m = /^color-mix\((.*)\)$/s.exec(v);
   if (m) {
     const [space, ...stops] = splitTop(m[1]);
-    if (space !== 'in oklab' || stops.length !== 2) throw new Error(`unsupported colour: ${v}`);
+    if (!['in oklab', 'in srgb'].includes(space) || stops.length !== 2) throw new Error(`unsupported colour: ${v}`);
     const parsed = stops.map((st) => {
       const pm = /^(.*?)(?:\s+([\d.]+)%)?$/s.exec(st.trim());
       return { colour: resolve(pm[1], vars, seen), pct: pm[2] == null ? null : Number(pm[2]) };
@@ -109,6 +111,7 @@ function resolve(value, vars, seen = []) {
     const alpha = (sum < 100 ? sum / 100 : 1) * (parsed[0].colour.alpha * w1 + parsed[1].colour.alpha * w2);
     // A transparent stop carries no colour of its own (premultiplied): the mix is the other colour with less opacity.
     const [c1, c2] = parsed.map((p) => p.colour);
+    if (space === 'in srgb') { const [a1, a2] = [c1.alpha * w1, c2.alpha * w2], all = a1 + a2; return { rgb: c1.rgb.map((x, i) => (all ? (x * a1 + c2.rgb[i] * a2) / all : 0)), alpha }; }
     let lab;
     if (c1.transparent && !c2.transparent) lab = toOklab(c2.rgb);
     else if (c2.transparent && !c1.transparent) lab = toOklab(c1.rgb);

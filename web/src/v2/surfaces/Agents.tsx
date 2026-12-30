@@ -49,6 +49,9 @@ import '../i18n/agents';
 import '../i18n/shell';
 import '../i18n/common';
 import { toolListRetryDelay } from '../data/tool-list-retry';
+import { isNext } from '../front';
+import { MORE_SUB } from '../next/menu/pages';
+import { Later, lazyNamed } from '../shell/lazy';
 import { useAgentsBackend, type ApiAgentRun, type ApiFeedItemBase, type ApprovalState } from '../data/agents-api';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval } from '../../shared/code/api';
@@ -59,6 +62,8 @@ import { isInAppBox, toolboxCopy } from '../../shared/toolbox-copy';
 import { toolLabel } from '../../shared/tool-copy';
 import { t as sharedT } from '../../shared/i18n';
 import type { AgentTask, FeedItem, RunNode, TaskState } from '../data/agents-types';
+
+const NextChannelNote = lazyNamed(() => import('../next/menu/channels'), 'NextChannelNote');
 
 function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; depth?: number; selected: string; onSelect: (id: string) => void }) {
   const t = useT();
@@ -774,6 +779,8 @@ export function AgentsSurface() {
 
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
   const onTask = (id: string) => goPath('agents', 'tasks', id);
+  /** Out of a channel. The next front end has no feed of everything: there it is the list of channels. */
+  const toChannels = () => (isNext() ? goPath('agents', MORE_SUB, 'channels') : go('agents'));
   const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} runs={liveRuns} onSelectRun={onTask} remoteBrowser={remoteBrowser} />;
 
   // #/agents/tasks/<run>: that run in full (every point of a brief, the whole result, its links, its timeline).
@@ -840,8 +847,8 @@ export function AgentsSurface() {
               <Button type="button" size="sm" variant="secondary" data-channel-retry="" onClick={() => void channelState.refresh()}>
                 {t('common.tryAgain')}
               </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => go('agents')}>
-                <ArrowLeft className="size-3.5" aria-hidden /> {t('agents.channel.backToEverything')}
+              <Button type="button" size="sm" variant="ghost" onClick={toChannels}>
+                <ArrowLeft className="size-3.5" aria-hidden /> {t(isNext() ? 'next.menu.allChannels' : 'agents.channel.backToEverything')}
               </Button>
             </div>
           </div>
@@ -857,8 +864,8 @@ export function AgentsSurface() {
           <div data-channel-not-found="" className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6">
             <h2 className="font-display text-lg font-medium text-fg">#{channelSlug}</h2>
             <p className="text-sm text-fg-muted">{t('agents.channel.notFound')}</p>
-            <Button type="button" size="sm" variant="secondary" onClick={() => go('agents')}>
-              <ArrowLeft className="size-3.5" aria-hidden /> {t('agents.channel.backToEverything')}
+            <Button type="button" size="sm" variant="secondary" onClick={toChannels}>
+              <ArrowLeft className="size-3.5" aria-hidden /> {t(isNext() ? 'next.menu.allChannels' : 'agents.channel.backToEverything')}
             </Button>
           </div>
         </Column>
@@ -887,6 +894,8 @@ export function AgentsSurface() {
       inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
       inspector={tasksPanel}
     >
+      {/* The next front end says whose a channel is, and has the way back to all of them. */}
+      {isNext() && activeChannel && <Later fallback={null}><NextChannelNote /></Later>}
       {live ? (
         <EverythingFeed
           backend={backend}

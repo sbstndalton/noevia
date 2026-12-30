@@ -8,7 +8,7 @@
 const NOTICE_TAG = 'noevia-notice';
 const NOTICE_ICON = '/icon-192.png';
 const NOVIE_HASH = '/#/agents';
-const APP_PATHS = new Set(['/', '/ui-v2.html', '/index.html']);
+const APP_PATHS = new Set(['/', '/ui-v2.html', '/index.html', '/next']);
 
 const COPY = {
   'en-GB': { title: 'Noevia', 'novie-wrote': 'Novie wrote to you.', 'new-device': 'A new device opened Novie.', 'password-changed': 'The password for Novie was changed or removed.', 'wrong-tries': 'Too many wrong passwords for Novie.', test: 'Test notice from Noevia.', unknown: 'Noevia: something new' },

@@ -203,7 +203,7 @@ impl Work {
             }
         }
         let left = cleanup(&self.app, &self.data_dir, &target).await;
-        if left.folder {
+        if left.folder || left.novie_tasks {
             return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FOLDER_LEFT, true);
         }
         if !left.cli_revoke_unconfirmed.is_empty() {
@@ -252,6 +252,8 @@ fn parse(body: Option<server_account::Body>) -> Result<JValue, &'static str> {
 pub struct Left {
     /// The account's folder could not be removed completely.
     pub folder: bool,
+    /// Its tasks for Novie are still in their file.
+    pub novie_tasks: bool,
     /// CLI providers whose remote revoke was not confirmed during account wipe (#4110).
     pub cli_revoke_unconfirmed: Vec<String>,
 }
@@ -281,6 +283,27 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
                 folder_path(&dir_root, &dir_id).display()
             ),
         }
+        false
+    };
+    let (dir, user) = (data_dir.to_path_buf(), id.to_owned());
+    let tab = app.config.novie_tab.as_ref().filter(|tab| tab.is_for(id));
+    let kept = tab.and_then(|tab| tab.tasks().cloned());
+    let novie_tasks = async move {
+        for wait in [0u64, 50, 250, 1000] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let (dir, user) = (dir.clone(), user.clone());
+            let gone = move || crate::novie_tab::tasks::forget(&dir, &user);
+            if tokio::task::spawn_blocking(gone).await.unwrap_or(false) {
+                if let Some(kept) = kept {
+                    kept.forgotten();
+                }
+                return true;
+            }
+        }
+        // As with the folder: the account is gone, so it is said, and it can be removed by hand.
+        eprintln!(
+            "noevia-server: warning: the tasks for Novie of a deleted account were not removed"
+        );
         false
     };
     let drive = async {
@@ -353,10 +376,11 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
         }
         unconfirmed
     };
-    let (folder, (), (), (), (), cli_revoke_unconfirmed) =
-        tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
+    let (folder, (), (), (), (), cli_revoke_unconfirmed, novie_tasks) =
+        tokio::join!(folder, drive, mcp, chatgpt, diary, cli, novie_tasks);
     Left {
         folder: !folder,
+        novie_tasks: !novie_tasks,
         cli_revoke_unconfirmed,
     }
 }

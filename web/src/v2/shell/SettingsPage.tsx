@@ -80,6 +80,7 @@ import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutS
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
 import { AppearancePage } from './AppearancePage';
+import { TryNext } from './TryNext';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -765,6 +766,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             </div>
           );
         })}
+        {!searching && <div className="snav-group"><TryNext /></div>}
       </nav>
     </div>
   );
