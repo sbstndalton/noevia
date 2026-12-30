@@ -29,7 +29,7 @@ import { madeOf, NovieMadeStore, type Made } from './novie-made';
 import { saveBlob } from '../lib/download';
 import { NoviePassword } from './novie-password';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
-import { backOf, namedOf, NovieTasksStore, setActiveTasks, type NamedTask, type TaskBack } from './novie-tasks';
+import { backKey, backOf, namedOf, NovieTasksStore, setActiveTasks, type Mine as MyTasks, type NamedTask, type TaskBack } from './novie-tasks';
 import { tellNavTasks } from '../shell/nav-tasks';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
 
@@ -132,7 +132,7 @@ export interface NovieState {
   /** He has gone back as far as this chat goes. */
   begins: boolean;
   /** The message a task began with isn't in this talk, or too far back. */
-  notThere: boolean;
+  /** `far`: this page couldn't look back to the beginning, so nobody says that it isn't there. */ notThere: false | 'gone' | 'far';
   /** As she was at the last look; null when nobody knows. */
   doing: Doing | null;
   live: Live | null;
@@ -239,7 +239,7 @@ interface Hint { id: string; text: string; line: Said; since: number; run: strin
 
 /** `since`: when it left, by the server's clock. */
 interface Mine { id: string; text: string; since?: number; files?: string }
-interface Unsent { userId: string; draft: string; kept: Mine | null }
+interface Unsent { userId: string; /** The same for her tasks. */ tasks?: MyTasks; draft: string; kept: Mine | null }
 
 const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, notThere: false, doing: null, live: null, files: [], takesFiles: false, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardTouch: false, byTap: false, cardWhy: null,
@@ -331,7 +331,7 @@ export class NovieTab {
       ...(deps === realDeps || deps.shell ? { shell: deps.shell ?? tellNavTasks } : {}),
       talk: { open: () => this.chat, goTo: (line) => { void this.goTo(line); } },
       uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
-    });
+    }, unsent?.tasks);
     if (deps === realDeps) setActiveTasks(this.tasks);
     // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.
     this.made = new NovieMadeStore({ fetch: deps.fetch, locked: () => this.lock(), save: (bytes, name) => { saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name); } });
@@ -372,7 +372,8 @@ export class NovieTab {
   unsent(): Unsent | null {
     const going = this.going().filter((t) => !t.run);
     const words = joined([...this.told.filter((h) => h.how === 'going' || h.how === 'asking').map((h) => h.text), ...going.map((t) => t.text), this.state.draft]);
-    return words ? { userId: this.userId, draft: words, kept: this.kept ?? (going[0] ? { id: going[0].id, text: going[0].text, since: going[0].since } : null) } : null;
+    const tasks = this.tasks.unsent();
+    return words || tasks ? { userId: this.userId, ...(tasks ? { tasks } : {}), draft: words, kept: this.kept ?? (going[0] ? { id: going[0].id, text: going[0].text, since: going[0].since } : null) } : null;
   }
   private going(): Talk[] { return this.now ? [this.now, ...this.talks] : this.talks; }
 
@@ -483,8 +484,14 @@ export class NovieTab {
     this.wanted = line;
     this.set({ notThere: false });
     // Further back than this page has: page after page, as he would, until it is there. He can go somewhere else meanwhile (`leave`).
-    for (let page = 0; page < BACK && this.wanted === line && !this.has(line) && this.state.older; page += 1) { const { older } = this.state; await this.loadOlder(); if (this.state.older === older) break; }
-    if (this.wanted === line && !this.has(line)) { this.wanted = null; this.set({ notThere: true }); }
+    for (let page = 0; page < BACK && this.wanted === line && !this.has(line) && this.state.older; page += 1) {
+      // He has just asked for older ones himself: that comes first.
+      if (this.state.loadingOlder) { await new Promise<void>((done) => { this.deps.later(done, 250); }); continue; }
+      const { older } = this.state;
+      await this.loadOlder();
+      if (this.state.older === older) break;
+    }
+    if (this.wanted === line && !this.has(line)) { this.wanted = null; this.set({ notThere: this.state.older === null ? 'gone' : 'far' }); }
   }
   /** He has moved the talk himself, or shut the note: nothing takes him elsewhere any more. */
   leave(): void { this.wanted = null; if (this.state.notThere) this.set({ notThere: false }); }
@@ -832,6 +839,9 @@ export class NovieTab {
   /** One of them was really before him, from its beginning to its end (use-seen.ts). Never on a page that is hidden, or locked. */
   saw(id: string): void {
     if (this.state.at !== 'open' || !this.deps.visible() || !this.news.has(id) || this.viewed.has(id)) return;
+    // One that came twice is drawn once (`onceEach`): with it he has seen the other, or that would stay new for ever.
+    const back = this.known.find((l) => l.id === id)?.back, key = back && backKey(back);
+    for (const l of key ? this.known : []) if (l.back && backKey(l.back) === key && this.news.has(l.id)) this.viewed.add(l.id);
     this.viewed.add(id);
     this.tellUnread();
     void this.tellSeen();

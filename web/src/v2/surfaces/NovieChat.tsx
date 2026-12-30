@@ -482,7 +482,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {state.notThere && <p role="alert" className="nt-under" data-novie-not-there="">{t('novie.task.notThere')}</p>}
+          {state.notThere && <p role="alert" className="nt-under" data-novie-not-there={state.notThere}>{t(state.notThere === 'gone' ? 'novie.task.notThere' : 'novie.task.notFar')}</p>}
           {lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} made={tab.made} tasks={trying ? tab.tasks : null} things={tab.things} side={side} tapped={tapped} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
@@ -716,7 +716,7 @@ const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, 
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;
-  const named = tasks && line.who === 'novie' && line.tasks && <TaskLinks tasks={line.tasks} />, inTask = (what: ReactNode) => (tasks && line.back ? <TaskCameBack back={line.back} words={line.text} store={tasks}>{what}</TaskCameBack> : what);
+  const named = tasks && line.who === 'novie' && line.tasks && <TaskLinks tasks={line.tasks} />, inTask = (what: ReactNode) => (tasks && line.back ? <TaskCameBack back={line.back} at={line.at} words={line.text} store={tasks}>{what}</TaskCameBack> : what);
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
