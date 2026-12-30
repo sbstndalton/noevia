@@ -26,8 +26,10 @@ async function mountSearch(d, props = {}) {
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(NextSearchPage, props))))));
 }
 
-test('search page: Diary-only word finds nothing; Diary as a place is found; short placeholder and Never the Diary line', async () => {
+test('search page: Diary-only word finds nothing and asks no diary URL; Diary as a place is found; short placeholder and Never the Diary line', async () => {
+  const seenUrls = [];
   const handler = (rel) => {
+    seenUrls.push(rel);
     if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Garden', files: [{ name: 'notes.md' }], chats: [] }], freeChats: [{ id: 'c1', title: 'Lemon tree', updatedAt: 5, createdAt: 1 }] };
     if (rel === '/api/features') return { flags: { diary: true, chatFraming: true }, features: [] };
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
@@ -42,6 +44,8 @@ test('search page: Diary-only word finds nothing; Diary as a place is found; sho
     assert.match(d.q('[data-next-search-not-yet]').textContent, /her tasks/);
     assert.ok(d.q('[data-next-search-hit="new-chat"]'));
     assert.ok(d.q('[data-next-search-hit="settings"]'));
+    assert.equal(d.q('[data-next-search-hit="new-chat"] .nx-mark').getAttribute('data-state'), null);
+    assert.equal(d.q('[data-state="working"]'), null);
     assert.equal(d.q('[data-next-search-hit="place:chat"]').textContent.includes('Chat with a model'), true);
 
     await d.setValue(d.q('[data-next-search-input]'), 'secret-diary-only-token');
@@ -52,6 +56,7 @@ test('search page: Diary-only word finds nothing; Diary as a place is found; sho
     await d.waitFor(() => d.q('[data-next-search-hit="place:diary"]'), { what: 'Diary place hit' });
     assert.equal(d.q('[data-next-search-hit="place:diary"]').textContent.includes('Place'), true);
     assert.equal(d.q('[data-next-search-hit="place:diary"] .nx-mark').getAttribute('data-state'), null);
+    assert.equal(seenUrls.some((u) => /diary/i.test(u)), false, `unexpected diary request: ${seenUrls.join(', ')}`);
   });
 });
 
@@ -126,6 +131,14 @@ test('search page: more than 12 chats shows a more row that expands the list; ke
     await d.waitFor(() => d.q('[data-next-search-hit="chat:c14"]'), { what: 'expanded chat row' });
 
     const input = d.q('[data-next-search-input]');
+    // Composition keys (IME) must not move selection or open a result.
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', isComposing: true, bubbles: true }));
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowUp', isComposing: true, bubbles: true }));
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    await d.settle(30);
+    assert.equal(d.q('#next-search-opt-0')?.getAttribute('aria-selected'), 'true');
+    assert.equal(d.w.location.hash, '#/agents/more/search');
+
     input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await d.waitFor(() => d.q('#next-search-opt-1')?.getAttribute('aria-selected') === 'true', { what: 'second option selected' });
     input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));

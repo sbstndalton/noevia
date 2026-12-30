@@ -315,6 +315,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
               value={query}
               onChange={(e) => { setQuery(e.target.value); setActive(0); }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === 'ArrowDown') { e.preventDefault(); setActive((safeActive + 1) % Math.max(1, flat.length)); }
                 else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((safeActive - 1 + flat.length) % Math.max(1, flat.length)); }
                 else if (e.key === 'Enter') { e.preventDefault(); choose(flat[safeActive]); }
