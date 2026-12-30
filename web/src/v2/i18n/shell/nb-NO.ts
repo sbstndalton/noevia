@@ -345,6 +345,8 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-post",
   "rail.hers.keys": "Hva som åpner henne",
   "rail.hers.newKey": "Ny nøkkel",
+  "shell.one.tasks": "Oppgaver",
+  "shell.one.screen": "Skjerm",
   "rail.hers.tasks": "Oppgavene våre",
   "shell.waiting.hers": "Novie spør deg om noe",
   "rail.hers.asks": "spør deg om noe",

@@ -4,9 +4,10 @@ import {
 } from '../components/ui/alert-dialog';
 import { buttonVariants } from '../components/ui/button';
 import { useAgentsAvailable } from '../data/agents-availability';
-import { AGENTS_CHANGED, announceAgentsChanged, fetchAgentsSettings, putAgentsSettings, stopAllAgents, type AgentsSettings } from '../data/agents-api';
+import { AGENTS_CHANGED, announceAgentsChanged, fetchAgentsSettings, fetchAgentsSummary, putAgentsSettings, stopAllAgents, type AgentsSettings } from '../data/agents-api';
 import { useT } from '../i18n';
 import { useHer } from '../data/novie-mood';
+import { useVisibleInterval } from '../lib/poll';
 import { useNovieHome } from './novie-home';
 import '../i18n/common';
 import '../i18n/shell';
@@ -16,6 +17,8 @@ export interface AgentStop {
   shown: boolean;
   paused: boolean;
   busy: boolean;
+  /** Its question stands open. */
+  asking: boolean;
   /** The last result, for a polite status line. */
   note: { tone: 'ok' | 'error'; text: string } | null;
   askStop: () => void;
@@ -24,6 +27,29 @@ export interface AgentStop {
   dialog: ReactNode;
   /** What the two controls are called. */
   names: { stop: string; resume: string };
+}
+
+/** How often it is asked whether there is anything to stop, while the button could be in view. Tests shorten it. */
+export const STOPPABLE = { ms: 15_000 };
+/** Whether there is anything to stop: the server counts what the button would end (`running` with what is queued, and what waits for an answer), and her own answer runs. True as long as
+ *  nobody knows, and when nobody could say: a Stop may only be missing where there is surely nothing. `on` false: not asked, and always true (today's look shows the button at all times). */
+export function useStoppable(on: boolean): boolean {
+  const available = useAgentsAvailable(), hers = useHer().running;
+  const [active, setActive] = useState<number | null>(null);
+  const load = useCallback(async () => {
+    try { const s = await fetchAgentsSummary(); setActive(s ? s.running + s.needsYou : null); } catch { setActive(null); }
+  }, []);
+  const ask = on && available;
+  useEffect(() => {
+    if (!ask) { setActive(null); return undefined; }
+    void load();
+    const again = () => void load();
+    window.addEventListener(AGENTS_CHANGED, again);
+    window.addEventListener('focus', again);
+    return () => { window.removeEventListener(AGENTS_CHANGED, again); window.removeEventListener('focus', again); };
+  }, [ask, load]);
+  useVisibleInterval(ask, load, STOPPABLE.ms);
+  return !on || hers || active !== 0;
 }
 
 /** Beside Novie what this stops is called tasks. It says exactly what it stops: her answer too, but only while the app knows of one; locked, it can't know. */
@@ -97,5 +123,5 @@ export function useAgentStop(): AgentStop {
       </AlertDialogContent>
     </AlertDialog>
   );
-  return { shown: settings !== null, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
+  return { shown: settings !== null, paused: settings?.paused === true, busy, asking: confirm, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
 }
