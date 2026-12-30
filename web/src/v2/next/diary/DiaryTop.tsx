@@ -30,7 +30,9 @@ export function DiaryTop({ place, day, today, talks, onDay, onCalendar, onList, 
   /** The other places are part of the plain Diary's address. */
   const then = (open: () => void) => () => { if (inFiles) go('diary'); open(); };
   const title = inFiles ? t('nextDiary.files') : place === 'calendar' ? t('diary.cal.calendar') : place === 'list' ? t('diary.entries') : day === today ? t('diary.talk.hello') : formatLongDay(at(day), !day.startsWith(today.slice(0, 4)), t.locale);
-  return (
+  return <>
+    {/* The first row of what scrolls: the moon has its room here (next/Sky gives it its height; without the moving background it has none). Nothing of the Diary reaches it. */}
+    <div data-sky-stage="" aria-hidden="true" />
     <div className="nd-top" data-diary-top={place}>
       <h1 className="nd-big display" data-diary-heading={place}>{title}</h1>
       <p>{t('nextDiary.private')}</p>
@@ -54,5 +56,5 @@ export function DiaryTop({ place, day, today, talks, onDay, onCalendar, onList, 
         </nav>
       )}
     </div>
-  );
+  </>;
 }

@@ -27,6 +27,7 @@ test('on top: the day before and after, calendar, list, search and files', async
   const p = play(), y = yest(); day(p, y);
   await next(p, async (t) => {
     assert.equal(place(t), 'talk'); assert.equal(t.q('.dt-steps'), null); assert.equal(t.qa('h1').length, 1);
+    assert.ok(t.q('.thread > [data-sky-stage]:first-child:empty'), 'room for the moon, first in what scrolls, and nothing in it');
     assert.match(t.q('[data-diary-top]').textContent, /How was today\?.*Nothing you write here becomes a task\./);
     assert.equal(t.q('[data-day-after]'), null, 'there is no tomorrow');
     await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles()[0] === `Said on ${y}.`);
