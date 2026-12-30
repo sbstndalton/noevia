@@ -1,9 +1,17 @@
-// Under her screen (#/workspace/novie-computer) in the next front end: the old agents' browser, folded. It isn't hers, and says so. Only where the server has it.
+// Her screen (#/workspace/novie-computer) in the next front end, under the header every page has. Below it the old agents' browser, folded. It isn't hers, and says so. Only where the server has it.
 import { useAgentsAvailable } from '../../../data/agents-availability';
 import { useT } from '../../../i18n';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import '../../../i18n/next';
+import '../../../i18n/shell';
+import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { RemoteDesktop, useRemoteBrowserEnabled } from '../../../surfaces/Agents';
+import { NovieComputer } from '../../../surfaces/NovieComputer';
+import { NextHead } from '../../Head';
+import { Sky } from '../../Sky';
+import { SkyRoom } from '../../sky-room';
+import '../hers.css';
 
 export function NextOldBrowser() {
   const t = useT(), there = useRemoteBrowserEnabled(useAgentsAvailable());
@@ -13,5 +21,19 @@ export function NextOldBrowser() {
       <summary className="nx-row-title flex min-h-touch cursor-pointer items-center">{t('nextMenu.screen.oldBrowser')}</summary>
       <RemoteDesktop />
     </details>
+  );
+}
+
+/** `there`: her computer answers. Without it the page says so, and the way back to her is there. */
+export function NextScreen({ there }: { there: boolean }) {
+  const t = useT();
+  if (there) return <><NextHead title={t('next.menu.screen')} /><NovieComputer framed /></>;
+  return (
+    <div className="nxm-ground"><Sky picture="last" /><SkyRoom.Provider value>
+      <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page">
+        <p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p>
+        <div className="nx-actions"><a className="nx-chip" href="#/agents" data-next-screen-back="">{t('rail.hers.talk')}</a></div>
+      </div></SurfaceLayout>
+    </SkyRoom.Provider></div>
   );
 }

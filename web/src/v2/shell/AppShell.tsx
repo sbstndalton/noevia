@@ -76,7 +76,8 @@ const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
-const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
+const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
+const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 /** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
 const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks/NextTasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
@@ -667,12 +668,14 @@ function Shell() {
             )}
             {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
             {/* The next front end says it in the header of its pages (next/WaitingChip.tsx); an app inside the shell has no such header. */}
-            {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
+            {(!next || (activeApp && activeApp !== 'novie-computer' && activeApp !== 'novies-place')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}><NextScreen there={!!health[activeApp]} /></Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
+              : next && activeApp === 'novies-place'
+              ? (healthSettled && (health[activeApp] || noPage) ? <Later><NextPlace /></Later> : null)
               : activeApp
-              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

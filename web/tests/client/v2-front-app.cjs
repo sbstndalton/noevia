@@ -7,7 +7,7 @@ module.exports = (getServer) => {
   const BOTH = { agents: true, novieTab: true, tryNew: true, nextPage: true, codeHarness: true, workspaceNovieComputer: true };
   const markIt = (w) => { const m = w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); w.document.head.append(m); };
 
-  async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0, waits = {} }, fn) {
+  async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0, waits = {}, place = null }, fn) {
     const status = open ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { unlocked: false };
     const handler = (p) => {
       if (p === '/api/workspace') return { projects: [], freeChats: [] };
@@ -19,6 +19,8 @@ module.exports = (getServer) => {
       if (p === '/api/channels') return { channels: [] };
       if (p.startsWith('/api/code/active')) return { tasks: waits.code ?? [], total: waits.total ?? waits.code?.length ?? 0 };
       if (p === '/api/novie-tab/status') return status;
+      if (place && p === '/app/novies-place/') return new Response('<title>x</title>', { status: 200, headers: { 'x-noevia-workspace': 'novies-place', 'x-noevia-snapshot-state': place } });
+      if (place && p.startsWith('/app/novies-place/meta')) return { state: place, caption: 'Morning walk', generatedAt: null, ageSeconds: 7200, snapshot: 's1', parts: 1, covered: 0 };
       if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: soon(), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
       return undefined;
     };

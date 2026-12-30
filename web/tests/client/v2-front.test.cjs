@@ -200,7 +200,7 @@ test('the cover: while she is locked nothing of the page is there; not known yet
   const src = read('src', 'v2', 'next', 'Cover.tsx');
   assert.match(src, /useNovieHome\(\)\.on \? <Covered/, 'without her nothing is asked');
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
-  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', "<Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer />"]) assert.ok(shell.includes(what), what);
+  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', "<Cover title={t('next.menu.screen')}><NextScreen there={!!health[activeApp]} />"]) assert.ok(shell.includes(what), what);
   assert.equal(shell.match(/<Cover /g).length, 4);
 });
 
@@ -359,6 +359,22 @@ test('the chip in the header names what it counts, so its number never seems to 
   for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, 'Code 1', BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Code 1 · Earlier 2', BOTH], [{ code, total: 9 }, 'Code 1+', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
     await d.settle(500); const chip = d.q('main .nx-waits a'); assert.equal(chip?.textContent, said, JSON.stringify(said));
     if (chip) { assert.equal(chip.getAttribute('href'), '#/waiting'); assert.ok(chip.getAttribute('aria-label').startsWith(`${said}. `), 'its name begins with what is seen'); assert.match(chip.getAttribute('aria-label'), /wait/); }
+  });
+});
+
+test('her place has the header of every page: her name for it, what she is doing, the menu once, and no line of today\'s above it', async () => {
+  const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
+  for (const phone of [true, false]) await app({ phone, place: 'ok', waits: { code }, hash: '#/workspace/novies-place', flags: { ...BOTH, workspaceNoviesPlace: true } }, async (d) => {
+    await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]'), { what: 'her page' });
+    assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
+    assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a').textContent, 'Code 1'); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
+  });
+});
+
+test('her screen that can\'t be shown says so, with the way back to her', async () => {
+  await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
+    await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Our talk']);
+    assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
   });
 });
 
