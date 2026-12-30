@@ -123,6 +123,10 @@ test('her place has the header of every page: her name for it, what she is doing
     await d.waitFor(() => d.q('main [data-next-her]'), { what: 'the talk' }); await moves(d, '#/workspace/novies-place', () => { d.w.location.hash = '#/workspace/novies-place'; });
     await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]') && d.q('main .nx-word')?.textContent === 'Her place', { what: 'her page' });
     assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
+    assert.ok(d.q('.nxm-ground [data-sky-stage]') && d.q('.nxm-ground [data-sky-scroll]'), 'sky stage on her place');
+    assert.equal(d.q('.nx-place-head h1.nx-title')?.textContent, 'Her place');
+    assert.equal(d.q('.nx-place-head .nx-subtitle')?.textContent, 'What Novie keeps on her own page.');
+    assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
     assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a')?.textContent ?? null, phone ? 'Code 1' : null); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
   });
 });
@@ -153,6 +157,7 @@ test('her screen while he watches: under her picture stand the two ways on, to t
   const css = read('src', 'v2', 'next', 'menu', 'hers.css'); assert.match(css, /\.her-screen\[data-framed\]:not\(\[data-full\]\) \.her-screen-room \{ order: -1 \}/);
   await app({ hash: '#/workspace/novie-computer' }, async (d) => {
     const back = await d.waitFor(() => d.q('.her-screen[data-framed] [data-next-screen-back]'), { what: 'the way back' }); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
+    assert.ok(d.q('.nxm-ground .nx-screen-scroll[data-sky-scroll] > [data-sky-stage]'), 'picture stage sits above her screen');
   });
   await app({ next: false, hash: '#/workspace/novie-computer' }, async (d) => { await quiet(d); assert.equal(d.qa('[data-next-screen-back], [data-framed]').length, 0, 'today\'s page has neither'); });
 });

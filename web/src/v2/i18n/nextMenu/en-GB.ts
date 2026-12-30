@@ -81,6 +81,7 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.channels.emptyMatch": "Nothing with that word.",
   "nextMenu.channels.runsUnknown": "Can’t tell right now which ones are at work.",
   "nextMenu.screen.oldBrowser": "The old agents’ browser",
+  "nextMenu.place.subtitle": "What Novie keeps on her own page.",
   "nextMenu.place.thingsHeading": "Things she is showing",
   "nextMenu.projects.subtitle": "Folders for work that belongs together.",
   "nextMenu.opens.about": "Passkeys, devices and the password.",

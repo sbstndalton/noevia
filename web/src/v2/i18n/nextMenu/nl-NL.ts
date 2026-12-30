@@ -82,6 +82,7 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.emptyMatch": "Niets met dat woord.",
   "nextMenu.channels.runsUnknown": "Kan nu niet zeggen welke er bezig zijn.",
   "nextMenu.screen.oldBrowser": "De browser van de oude agenten",
+  "nextMenu.place.subtitle": "Wat Novie op haar eigen pagina bewaart.",
   "nextMenu.place.thingsHeading": "Dingen die ze laat zien",
   "nextMenu.projects.subtitle": "Mappen voor werk dat bij elkaar hoort.",
   "nextMenu.opens.about": "Toegangssleutels, apparaten en het wachtwoord.",

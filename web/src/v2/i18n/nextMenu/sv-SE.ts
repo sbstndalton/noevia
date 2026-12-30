@@ -82,6 +82,7 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.emptyMatch": "Inget med det ordet.",
   "nextMenu.channels.runsUnknown": "Kan inte säga just nu vilka som arbetar.",
   "nextMenu.screen.oldBrowser": "De gamla agenternas webbläsare",
+  "nextMenu.place.subtitle": "Det Novie har på sin egen sida.",
   "nextMenu.place.thingsHeading": "Saker hon visar",
   "nextMenu.projects.subtitle": "Mappar för arbete som hör ihop.",
   "nextMenu.opens.about": "Passnycklar, enheter och lösenordet.",

@@ -1,6 +1,10 @@
 /* Her screen and her place in the next front end: today's parts, under the frame's own header and without a bar of their own. */
 /* The header has the notch already; full, the picture has the whole window and nothing of the frame lies over it. */
 html[data-front="next"] .her-screen:not([data-full]) { --edge-top: 0px; padding-block-start: var(--sp-3) }
+html[data-front="next"] .nx-screen-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+html[data-front="next"] .nxm-ground[data-sky-on] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { flex: 0 0 auto; padding-block-start: 0 }
+html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) { display: flex; flex-direction: column; overflow: hidden }
+html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) > [data-sky-stage] { display: none }
 :root[data-front="next"]:has(.her-screen[data-full]) :is([data-next-head], .nx-bar, .nx-side) { visibility: hidden }
 html[data-front="next"] .her-screen-act .her-screen-go { border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow); color: var(--text) }
 /* While he watches: her picture first, under it what it is, then the two ways on beside each other. Only a little rounded, because her panel and her clock sit in the corners. Taken over it is square
@@ -12,7 +16,10 @@ html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: 
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) :is(.her-screen-act, .her-screen-note) { order: 1 }
 html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 0.9375rem }
 /* What stands under her picture stands in its middle, also where the picture is narrower than the page. */
-@media (min-width: 768px) and (min-height: 480.16px) { html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-head { width: fit-content; max-width: 100%; margin-inline: auto; gap: var(--sp-4) } }
+@media (min-width: 768px) and (min-height: 480.16px) {
+  html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-head { width: fit-content; max-width: 100%; margin-inline: auto; gap: var(--sp-4) }
+  html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-room { max-width: 860px; margin-inline: auto }
+}
 html[data-front="next"] .her-screen-back { text-align: center }
 @media (max-width: 767px) and (min-height: 480.16px) {
   html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room { flex: none; aspect-ratio: var(--screen-w) / var(--screen-h) }
@@ -23,6 +30,8 @@ html[data-front="next"] .her-screen-back { text-align: center }
   html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act > * { flex: 1 1 9em; min-width: 0; height: auto; min-height: var(--tap); white-space: normal }
 }
 /* Her place: what is said about her page stands on the page's own ground, and her page is one card. */
+html[data-front="next"] .nx-place-head { flex: none; padding-bottom: var(--sp-2) }
+html[data-front="next"] .nx-place-scroll > [data-workspace-sandbox="novies-place"] { flex: none; min-height: clamp(420px, 60dvh, 720px) }
 html[data-front="next"] [data-workspace-sandbox="novies-place"] { padding: 0 var(--sp-4) var(--sp-2); background: none }
 html[data-front="next"] [data-workspace-sandbox="novies-place"] > :is(header, footer, [data-novies-place-notes]) { padding-inline: 0; border: 0; background: none }
 html[data-front="next"] [data-workspace-frame="novies-place"] { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge) }

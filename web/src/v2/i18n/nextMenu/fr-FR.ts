@@ -82,6 +82,7 @@ export const FR_FR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.channels.emptyMatch": "Rien avec ce mot.",
   "nextMenu.channels.runsUnknown": "Impossible à dire pour le moment lesquels travaillent.",
   "nextMenu.screen.oldBrowser": "Le navigateur des anciens agents",
+  "nextMenu.place.subtitle": "Ce que Novie garde sur sa propre page.",
   "nextMenu.place.thingsHeading": "Ce qu’elle montre",
   "nextMenu.projects.subtitle": "Des dossiers pour le travail qui va ensemble.",
   "nextMenu.opens.about": "Clés d’accès, appareils et mot de passe.",
