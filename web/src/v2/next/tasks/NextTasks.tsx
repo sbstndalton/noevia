@@ -104,6 +104,7 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
   // The chip leads into the field it opens.
   useEffect(() => { if (seeks) field.current?.focus(); }, [seeks]);
   const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
+  const waiting = list?.rows.filter((r) => groupOf(r.state) === 'waiting').length ?? 0;
   return (
     <section className="nxt-list" aria-label={t('nextTasks.title')}>
       {/* Scrollable board: the heading scrolls over the planet sky, matching concept `board()`. */}
@@ -116,7 +117,7 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
               <h2 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
                 {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
               </h2>
-              {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
+              {list && !lost && <p className="nx-subtitle nxt-sub">{working ? `${t.plural('nextTasks.working', working)}${waiting ? ` ${t('nextTasks.workingWait')}` : ''}` : t('nextTasks.idle')}</p>}
             </header>
           )}
           <Known state={state} />
