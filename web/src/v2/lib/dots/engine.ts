@@ -50,7 +50,7 @@ const FITS = { above: 0.95, below: 1.19, line: 28 };
 export interface Colours { ink: string; accent?: string; dust: string | null; yellow: string; flow: readonly string[]; green?: string; greenFlow?: readonly string[] }
 export interface Rect { x: number; y: number; w: number; h: number }
 /** A frosted glass box on the page. Dots behind it draw soft instead of grey. */
-export interface GlassBox { x: number; y: number; w: number; h: number; thick?: boolean }
+export interface GlassBox { x: number; y: number; w: number; h: number; thick?: boolean; /** The phone's whole-screen sheet: every dot is a little soft and none brighter for it. How much light is left is the canvas's own opacity (next/side/side.css). */ sheet?: boolean }
 /** `flow`: a colour runs out through the dots. Without it, a ring that only moves them a little. */
 interface Wave { x: number; y: number; t: number; flow: boolean; hue?: 2 | 3; speed?: number; band?: number; life?: number; done?: boolean }
 
@@ -153,7 +153,7 @@ export class NoeviaDots {
 
   /** Frosted glass boxes on the page: dots inside them (5 px inset) draw soft instead of grey. */
   through(list: readonly GlassBox[]): void {
-    if (list.length === this.lens.length && list.every((b, i) => { const p = this.lens[i]!; return p.x === b.x && p.y === b.y && p.w === b.w && p.h === b.h && !!p.thick === !!b.thick; })) return;
+    if (list.length === this.lens.length && list.every((b, i) => { const p = this.lens[i]!; return p.x === b.x && p.y === b.y && p.w === b.w && p.h === b.h && !!p.thick === !!b.thick && !!p.sheet === !!b.sheet; })) return;
     this.lens = list; this.wake();
   }
 
@@ -505,7 +505,7 @@ export class NoeviaDots {
     return busy;
   }
   private draw(): void {
-    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = [], leaves = new Set(this.going.map((g) => g.i)), head = this.waits?.crew[0], planet = this.picture.planet === true; let drawn = 0;
+    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = [], leaves = new Set(this.going.map((g) => g.i)), head = this.waits?.crew[0], planet = this.picture.planet === true, sheet = !this.softOff && this.lens.some((b) => b.sheet); let drawn = 0;
     const clear: [number, number, number][] = [];
     if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
     for (const k of this.taskList) {
@@ -538,7 +538,11 @@ export class NoeviaDots {
       const m = !this.softOff && !mine && this.lens.length ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
       const baseIndex = i < PICTURE && this.picColour[i] === 1 ? 1 : 0;
       const frostStamp = m ? this.frost[tint > 0.4 ? hue : baseIndex] : null;
-      if (m && frostStamp) {
+      const veiled = sheet ? this.frost[mine ? this.dotColour[i] : tint > 0.4 ? hue : baseIndex] : null;
+      if (veiled) {
+        const z = s * 1.6 + 4; // as a blur of 2 px would leave it
+        pen.globalAlpha = a; pen.drawImage(veiled, x - z / 2, y - z / 2, z, z);
+      } else if (m && frostStamp) {
         const z = m.thick ? 20 : 9;
         pen.globalAlpha = Math.min(1, m.thick ? a * 2 : a * 0.95);
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
