@@ -205,7 +205,7 @@ async fn allow_by_a_tap_is_the_same_with_the_password() {
     let said = there.post("/approval", once.clone()).await;
     assert_eq!(said.json(), json!({"choice": "once"}), "{}", said.text);
     let again = there.post("/approval", once).await;
-    assert_eq!(code(&again), (409, "approval_over".into()));
+    assert!(is_over(&again), "{} {}", again.status, again.text);
     // The rest needs a passkey as before.
     let said = there
         .post("/password", set("another one, long enough"))
