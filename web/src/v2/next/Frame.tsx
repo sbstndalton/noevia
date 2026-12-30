@@ -77,7 +77,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   useLayoutEffect(() => {
     if (known.current === hers) return;
     known.current = hers;
-    if (!hers && inside.current) bar.current?.querySelector<HTMLElement>('[aria-current], [data-next-place="novie"]')?.focus({ preventScroll: true });
+    if (!hers && inside.current) (bar.current?.querySelector<HTMLElement>('[aria-current]') ?? bar.current?.querySelector<HTMLElement>('[data-next-place="novie"]'))?.focus({ preventScroll: true });
   }, [hers]);
   if (!nav.bar) return null;
   if (places.length === 0) return <div ref={bar as never} className="nx-bar" data-next-bar="kept" data-sky-floor="" data-sky-glass="thick" aria-hidden="true" />;
