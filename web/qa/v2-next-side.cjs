@@ -544,6 +544,9 @@ async function runPlanetMotion(browser) {
       return pp ? getComputedStyle(pp).opacity : '1';
     });
     check(pageOpacity === '0', 'planet sheet fades out page and bottom bar completely', pageOpacity);
+    const behind = () => page.evaluate(() => { const c = document.querySelector('[data-sky-canvas]'), p = getComputedStyle(document.querySelector('.nx-menu-panel')); return { light: c ? Number(getComputedStyle(c).opacity) : null, filter: p.backdropFilter || p.webkitBackdropFilter || 'none' }; });
+    const sheetSky = await behind();
+    check(sheetSky.light !== null && sheetSky.light <= 0.43 && sheetSky.filter === 'none', 'behind the sheet the sky itself is dim, without a filter', sheetSky);
     const t0Path = path.join(OUT, 'phone-sheet-planet-t0.png');
     const t1Path = path.join(OUT, 'phone-sheet-planet-t1.png');
     const t0 = await page.screenshot({ path: t0Path });

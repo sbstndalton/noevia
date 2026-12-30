@@ -63,7 +63,7 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
   // Tinted glass and the next front end: their recipes are written once on the root, and only panels and menus take them, never a card, a bubble or a button.
   const TINTED = new Set([':root[data-transparency="tinted"]', ':root[data-transparency="tinted"][data-theme="light"]', '&:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass)', '.glass-mini[data-t="tinted"] em',
     'html[data-front="next"]', 'html[data-front="next"][data-theme="light"]', '& :is(.nx-box, .nx-bar)', '& .nx-shot-cap', '& :is(.nx-menu-panel, .nx-tray)',
-    '& :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel)',
+    '& .nx-side[data-next-side]',
     'html[data-front="next"] [data-slot="dialog-content"][data-settings-modal]',
     'html[data-front="next"] [data-shell="phone"] main:has([data-settings-page])']);
   // A sign of the next front end's bar is a little soft while it turns: its own picture, not what lies behind it. Those two keyframes and no others.
