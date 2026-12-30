@@ -86,6 +86,8 @@ _LINE_BREAKS_RE = re.compile("[" + _LINE_BREAK_CHARS + "]+")
 _HEADING_LINE_RE = re.compile(r"#{1,6}(?=[ \t]|\Z)")
 _ROLE_LINE_RE = re.compile(r"\*\*(?:Me|Assistant|Claude):\*\*")
 _MARKER_OPEN_RE = re.compile(r"<!--(?=\s*xid:)")
+# A heading with one '#' that is a date, with a weekday or without: the day's own page may begin like that.
+_DAY_TITLE_RE = re.compile(r"# +(?:[^\W\d_]+\.?,? +)?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[^\W\d_]+ [0-9]{1,2}, [0-9]{4})\b")
 
 
 def escape_entry_text(text: str) -> str:
@@ -255,7 +257,9 @@ def _exchange_bounds(text: str, xid: str):
     # the exchange and both the Me: and Assistant: blocks sit between the
     # opener and the marker, so this bounds the whole block. A marker without
     # a Me: opener above it is malformed (never written by this codebase) —
-    # refuse rather than risk editing the wrong exchange's words.
+    # refuse rather than risk editing the wrong exchange's words. The marker of
+    # another exchange on the way up says the same: that one ends there, and
+    # the next opener is its own. Markers inside saved words are escaped.
     me_re = re.compile(r"^\*\*Me:\*\*[ \t]?")
     # Only day/subsection headers and another Me: opener bound the backward
     # walk. '**Assistant:**' must NOT terminate it — the assistant block sits
@@ -268,8 +272,8 @@ def _exchange_bounds(text: str, xid: str):
         if me_re.match(lines[i]):
             me_start = i
             break
-        if struct_re.match(lines[i]):
-            return None  # malformed: no Me: opener between the header and the marker
+        if struct_re.match(lines[i]) or MARKER_RE.search(lines[i]) or _DAY_TITLE_RE.match(lines[i]):
+            return None  # malformed: no Me: opener between the header (or the exchange above) and the marker
     if me_start is None:
         return None
     return lines, me_start, marker_idx
