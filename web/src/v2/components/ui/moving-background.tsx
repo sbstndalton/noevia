@@ -1,0 +1,84 @@
+// The picture of dots behind a page: no box and no edge, the page's words scroll over it. For the eye only: what it shows is always said in words as well, and it takes no press.
+// The dots are made once for the life of the page and are the same ones wherever it is opened.
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { usePrefersReducedMotion } from '../../lib/motion';
+import { normalizeColor } from '../../shell/theme';
+import { counted } from '../../lib/dots/count';
+import { dustColour } from '../../lib/dots/dust';
+import { NoeviaDots } from '../../lib/dots/engine';
+import { PICTURES, type SceneName } from '../../lib/dots/pictures';
+import type { Words } from '../../lib/dots/words';
+
+interface Made { dots: NoeviaDots; back: HTMLCanvasElement }
+let made: Made | null = null;
+function theDots(): Made | null {
+  if (made) return made;
+  const back = document.createElement('canvas');
+  if (!back.getContext('2d')) return null;
+  back.dataset.dots = 'back';
+  return (made = { dots: new NoeviaDots({ back, stats: counted }), back });
+}
+const TOKENS = { ink: '--text', muted: '--text-muted', subtle: '--text-subtle', accent: '--accent', danger: '--danger', yellow: '--warning', bg: '--bg' } as const;
+/** The page's colours as they are now, or null when one can't be read. */
+function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
+  const cs = getComputedStyle(document.documentElement);
+  const all = Object.entries(TOKENS).map(([k, token]) => [k, normalizeColor(cs.getPropertyValue(token).trim(), (name) => cs.getPropertyValue(name))] as const);
+  return all.every(([, hex]) => hex) ? (Object.fromEntries(all) as { [k in keyof typeof TOKENS]: string }) : null;
+}
+
+/** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
+export interface Place { top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
+export interface MovingBackgroundRef { /** The element it stands in, and where its canvas begins on the screen. */ ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void }
+/** It lies behind the element it stands in. `asks`: what waits for an answer, one small yellow dot of its own until then. `words`: where they stand. */
+export function MovingBackground({ picture, works, asks, words, ref }: { picture: SceneName; works: boolean; asks: string | null; words: Words; ref: Ref<MovingBackgroundRef> }) {
+  const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(''), last = useRef<Place | null>(null);
+  const reduced = usePrefersReducedMotion();
+  // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
+  const [broken, setBroken] = useState<{ error: unknown } | null>(null);
+  if (broken) throw broken.error;
+  const ground = () => {
+    const el = here.current?.parentElement;
+    if (!el) return null;
+    // Not under the bar at the top, which would cover the dots there.
+    const r = el.getBoundingClientRect(), bar = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    return { el, x: r.left, y: r.top + bar, width: r.width, height: r.height - bar };
+  };
+  const place = (at: Place) => {
+    last.current = at;
+    const g = ground(), host = all.current, el = here.current;
+    const strip = fade.current, around = strip?.offsetParent?.getBoundingClientRect();
+    if (g && strip && around) { strip.style.top = `${at.edge + g.y - around.top}px`; strip.style.left = `${g.x - around.left}px`; strip.style.width = `${g.width}px`; }
+    if (!g || !host || !el || !made) return;
+    const room = at.height >= 40 && g.width >= 1, from = el.getBoundingClientRect(), now = room ? [g.width, g.height, from.left - g.x, from.top - g.y, at.top, at.height, at.floor].map(Math.round) : [];
+    if (now.join() === was.current) return;
+    was.current = now.join(); host.hidden = !room;
+    if (!room) { made.dots.leaveOff(); return; }
+    const [w, h, x, y, top, height, floor] = now;
+    host.style.left = `${-x}px`; host.style.top = `${-y}px`; host.style.width = `${w}px`; host.style.height = `${h}px`;
+    made.dots.place(w, h, { x: 0, y: top, w, h: height }, floor);
+  };
+  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over() }));
+  useEffect(() => {
+    const it = theDots(), host = all.current;
+    if (!host) return undefined;
+    if (!it) { setBroken({ error: new Error('no canvas') }); return undefined; }
+    it.dots.broken = (error) => { made = null; setBroken({ error }); };
+    it.dots.words = words;
+    host.append(it.back);
+    let had = '';
+    const paint = () => {
+      const c = pageColours(), key = JSON.stringify(c);
+      if (!c || key === had) return;
+      had = key;
+      it.dots.paint({ ink: c.ink, yellow: c.yellow, dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
+    };
+    paint(); was.current = ''; if (last.current) place(last.current);
+    const watch = new MutationObserver(paint);
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
+    return () => { watch.disconnect(); it.dots.asks(null); it.dots.leaveOff(); it.back.remove(); };
+  }, [words]);
+  useEffect(() => { const d = made?.dots; if (!d) return; d.reduced = reduced; d.working = works; d.show(PICTURES[picture]); d.go(); }, [reduced, works, picture]);
+  useEffect(() => { made?.dots.asks(asks); }, [asks]);
+  // The strip stands in the page itself: whoever asks how high it is (components/use-seen.ts) finds the strip and not a box around it.
+  return <><div ref={here} aria-hidden="true" data-moving-background={picture} data-works={works ? '' : undefined}><div ref={all} /></div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
+}

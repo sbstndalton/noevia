@@ -1,6 +1,6 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
+import { Component, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton, type Missed } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
@@ -19,6 +19,7 @@ import { useRunFoot } from '../lib/run-foot';
 import { useTallBox } from '../lib/tall-box';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
+import { useMovingBackground } from '../lib/moving-background';
 import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
@@ -61,6 +62,16 @@ const FILE_WHY = {
   locked: 'novie.why.locked', lost: 'novie.file.lost', too_old: 'novie.file.tooOld', gone: 'novie.file.gone', wrong: 'novie.why.wrong',
 } as const satisfies Record<FileWhy, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
+
+/** The moving background: fetched only when somebody has switched it on, and her page is the same without it, also when it can't be fetched. */
+const NovieDots = lazy(() => import('./NovieDots').then((m) => ({ default: m.NovieDots }), () => ({ default: (() => null) as unknown as typeof import('./NovieDots').NovieDots })));
+
+/** Whatever goes wrong with it, her page goes on, as without it. */
+class OnlyForTheEye extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? null : this.props.children; }
+}
 
 function awayTime(iso: string, nowMs: number): string {
   const at = new Date(iso), now = new Date(nowMs);
@@ -111,6 +122,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
     return () => window.clearTimeout(timer);
   }, [ends]);
+  const moving = useMovingBackground();
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
@@ -121,6 +133,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
           <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
+          {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={state.card && !over ? state.card.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
           {at === 'open' && <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>}

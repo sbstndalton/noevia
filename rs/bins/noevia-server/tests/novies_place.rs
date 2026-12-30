@@ -255,6 +255,11 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
                 "NOEVIA_NOVIE_TAB_HOST_KEY_FILE".into(),
                 secret("door-host", &host),
             ),
+            // Two accounts may try what is new (try_new.rs), one of them no administrator.
+            (
+                "NOEVIA_TRY_NEW_ACCOUNTS".into(),
+                format!("{OWNER_A}, {MEMBER}"),
+            ),
             // And speaking into its box (novie_tab/hear.rs).
             ("NOEVIA_NOVIE_HEAR".into(), "1".into()),
             (
@@ -361,6 +366,7 @@ async fn flag_off_returns_404_and_omits_feature_flag() {
     let v = f.json();
     assert_ne!(v["flags"]["workspaceNoviesPlace"], json!(true));
     assert!(!f.body.to_lowercase().contains("noviecomputer"));
+    assert!(!f.body.contains("tryNew"), "nobody may try what is new");
 }
 
 #[tokio::test]
@@ -676,6 +682,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     assert_eq!(f.json()["flags"]["novieTab"], json!(true));
     assert_eq!(f.json()["flags"]["novieHears"], json!(true));
     assert_eq!(f.json()["flags"]["workspaceNovieHand"], json!(true));
+    assert_eq!(f.json()["flags"]["tryNew"], json!(true));
     let bearer = format!("Bearer {DEVICE_TOKEN}");
     for (name, value) in [
         ("Cookie", COOKIE_OTHER_ADMIN),
@@ -689,6 +696,8 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
         for word in ["noviecomputer", "noviehand", "novietab", "noviehears"] {
             assert!(!said.contains(word), "{value}: {word}");
         }
+        // What is new is offered to whoever is on its list, administrator or not, and to nobody else.
+        assert_eq!(said.contains("trynew"), value == COOKIE_MEMBER, "{value}");
     }
 
     // Direct WHATWG mismatch without forbidden characters returns 400 from novies_place_routes
