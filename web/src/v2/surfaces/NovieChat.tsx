@@ -108,7 +108,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // What she does, beside the talk or in its place: her question, and a device that asks, come before it. Opened with the password he can't answer that device: then the log doesn't wait for it, and it is said on the log.
   const answers = usePassword(tab.password).with !== 'password';
   const log = useLogPlace(tab.log, side, at !== 'open' ? null : state.card ? 'question' : asking && answers ? 'device' : null), clock = useCallback(() => tab.clock(), [tab]);
-  const logButton = at === 'open' && !(side && log.state.open) && <NovieLogButton log={tab.log} place={log} />, logPane = at === 'open' && (side ? log.state.open : log.over) && <NovieLogPane log={tab.log} state={log.state} side={side} asleep={state.mood === 'asleep'} clock={clock} top={log.over && <div className="nt-over-list"><Notices tab={tab} /></div>} />;
+  const logButton = at === 'open' && !(side && log.state.open) && <NovieLogButton log={tab.log} place={log} />, logPane = at === 'open' && (side ? log.state.open : log.over) && <NovieLogPane log={tab.log} state={log.state} side={side} clock={clock} top={log.over && <div className="nt-over-list"><Notices tab={tab} /></div>} />;
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (

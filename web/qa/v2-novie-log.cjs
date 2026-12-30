@@ -48,8 +48,8 @@ async function one(browser, name, how, run) {
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
     await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
-    let engine = null;
-    await ctx.route('**/api/engine/devices', (r) => (engine ? r.fulfill({ json: { measuredAt: new Date().toISOString(), ...engine } }) : r.fulfill({ status: 404, json: {} })));
+    let engine = null, asks = 0;
+    await ctx.route('**/api/engine/devices', (r) => { asks += 1; return engine ? r.fulfill({ json: { measuredAt: new Date().toISOString(), ...engine } }) : r.fulfill({ status: 404, json: {} }); });
     page = await ctx.newPage(); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
     const cdp = await ctx.newCDPSession(page), { key } = await door();
     await cdp.send('WebAuthn.enable');
@@ -59,7 +59,7 @@ async function one(browser, name, how, run) {
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
     if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 });
-    await run({ page, door, shot, engine: (e) => { engine = e; } });
+    await run({ page, door, shot, engine: (e) => { engine = e; }, asked: () => asks });
     const side = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); check(side <= 0, `${name}: nothing sideways`, String(side));
     check(!errors.length, `${name}: no page error`, errors.join(' | '));
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); if (page) await shot('broken').catch(() => {}); } finally { await ctx?.close().catch(() => {}); child.kill(); }
@@ -86,11 +86,11 @@ const inPane = (page, f, x) => page.evaluate(([src, y]) => { const list = docume
 
 const cutIn = (page) => page.evaluate(() => [...document.querySelectorAll('[data-novie-log] :is(li, li p, h2, h3, p:not(.sr-only), a)')].filter((x) => { const r = x.getBoundingClientRect(), p = document.querySelector('[data-novie-log]').getBoundingClientRect(); return x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline' || r.right > p.right + 1 || r.left < p.left - 1; }).map((x) => x.textContent.slice(0, 40)));
 
-const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how, async ({ page, door, shot, engine }) => {
+const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how, async ({ page, door, shot, engine, asked }) => {
   const side = how.w >= 1200, close = side ? '[data-novie-log-close]' : BUTTON, press = (sel) => (how.phone ? page.locator(sel).tap() : page.locator(sel).click());
   await page.locator(BUTTON).waitFor(); await page.locator('[data-novie-log-count]').waitFor(); await quiet(page); await shot('closed');
   const no = await inReach(page, BUTTON), size = await rect(page, BUTTON); check(!no && size.w >= 44 && size.h >= 44, `${name}: the button is in reach and large enough`, `${no} ${JSON.stringify(size)}`);
-  check(await page.locator('[data-novie-log-count]').innerText() === '2', `${name}: it says that two run`);
+  check(await page.locator('[data-novie-log-count]').innerText() === '1', `${name}: it says that one runs`);
   const title = await page.evaluate(() => { const el = document.querySelector('.nt-bar b, .nt-bar h1'), r = document.createRange(); r.selectNodeContents(el); const t = r.getBoundingClientRect(); return { left: t.left, right: t.right, mid: (t.left + t.right) / 2 }; });
   check(title.right <= size.left && (!how.phone || Math.abs(title.mid - how.w / 2) <= 2), `${name}: her name stays in the middle, clear of it`, JSON.stringify(title));
 
@@ -107,7 +107,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
     check(through === 0, `${name}, ${when}: nothing of the talk shows through or can be pressed`, String(through));
   };
   await covers('open');
-  check(await page.locator('[data-novie-log-now] li').count() === 2 && /2/.test(await page.locator('[data-novie-log-line]').innerText()), `${name}: two run, and the line says so`);
+  check(await page.locator('[data-novie-log-now] li').count() === 1 && await page.locator(`[data-line="${id(30)}"]`).count() === 0, `${name}: a talk with him runs; what she does by herself stands there only when it is over`);
   const cut = await cutIn(page);
   check(!cut.length, `${name}: nothing is cut`, cut.join(' | '));
   check(await page.locator(`[data-line="${id(17)}"]`).count() === 0 && await page.locator(`[data-line="${id(18)}"]`).count() === 1, `${name}: nothing stands for her private time`);
@@ -118,12 +118,20 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   const rows = await page.evaluate(() => { const low = Math.min(document.querySelector('[data-novie-log]').getBoundingClientRect().bottom, document.querySelector('[data-novie-log-engine]').getBoundingClientRect().top); return [...document.querySelectorAll('.nt-log-row')].filter((x) => x.getBoundingClientRect().bottom <= low + 1).length; }); check(rows >= (how.h < 400 ? 2 : 3), `${name}: enough of the log is in view`, String(rows));
   check(await page.evaluate(() => window.__bad === undefined && !document.querySelector('[data-novie-log] :is(img, li a, li strong)')) && (await page.locator(PANE).textContent()).includes(EVIL), `${name}: her words are only text`);
   check(await page.evaluate(() => document.activeElement?.matches('[data-novie-log] h2')), `${name}: the focus is on the title`);
-  check(await page.locator('[data-novie-log-memory="unknown"]').count() === 1 && await page.locator('.nt-log-bar').count() === 0, `${name}: unknown card memory has no bar`);
-  check((await page.locator('[data-novie-log-model]').evaluateAll((x) => x.map((m) => m.dataset.novieLogModel))).join() === 'busy,idle', `${name}: the busy model first, two at most`);
-  engine(ENGINE(18.4 * GB)); await page.locator('[data-novie-log-memory="known"]').waitFor({ timeout: 8000 }); check(await page.locator('.nt-log-bar').count() === 1, `${name}: known card memory has one`);
+  // What the engine is at is not told here, and not asked for.
+  engine(ENGINE(18.4 * GB)); await page.waitForTimeout(2500); check(asked() === 0 && !/Model A|Model B/.test(await page.locator(PANE).innerText()), `${name}: nothing of the engine`, String(asked()));
+  // The same hour without her private time, from an older door that tells of it, and from the one that leaves it out and takes lengths away beside it: the same page, drawn to the letter.
+  let n = 0; const at = ago(0), own = DONE.filter((x) => x.kind !== 'private'), hour = [RUNS[1], { entry: id(60), kind: 'private', at: ago(1), open: true }, ...DONE];
+  const drawn = async (entries, hides) => {
+    n += 1; const mark = { entry: id(5000 + n), kind: 'job', at, ...over(1, 'done', `mark ${n}`) };
+    await door({ log: { number: 100 + n, entries: [mark, ...entries], hides } }); await again(page); await page.locator(`[data-line="${mark.entry}"]`).waitFor({ timeout: 9000 }); await quiet(page);
+    const html = await page.evaluate(() => [document.querySelector('[data-novie-log]').outerHTML, document.querySelector('[data-novie-log-button]')?.outerHTML ?? ''].join('\n')); return html.replaceAll(mark.entry, '').replaceAll(`mark ${n}`, '');
+  };
+  const plain = await drawn(own, false), older = await drawn(hour, false), since = await drawn(hour, true);
+  check(plain.length > 2000 && plain === older && plain === since, `${name}: an hour with her private time looks like one without`, `${plain.length} ${older.length} ${since.length}`);
 
   // Untouched, a new line just comes. While he reads, it is counted and nothing moves.
-  await door({ log: { number: 6, entries: [{ entry: id(40), kind: 'heartbeat', at: ago(0), open: true }, ...RUNS, ...DONE] } }); await again(page); await page.waitForFunction(() => document.querySelectorAll('[data-novie-log-now] li').length === 3, null, { timeout: 9000 });
+  await door({ log: { number: 6, entries: [{ entry: id(40), kind: 'heartbeat', at: ago(0), ...over(20, 'done') }, ...RUNS, ...DONE] } }); await again(page); await page.locator(`[data-line="${id(40)}"]`).waitFor({ timeout: 9000 });
   check(await page.locator('[data-novie-log-new]').count() === 0, `${name}: at the top it just comes`);
   await inPane(page, (el) => { el.scrollTop = 500; }); await quiet(page);
   const first = await inPane(page, (el) => { const v = el.getBoundingClientRect().top; const li = [...el.querySelectorAll('[data-line]')].find((x) => x.getBoundingClientRect().top >= v + 60); return { id: li.dataset.line, top: li.getBoundingClientRect().top }; });
@@ -164,7 +172,7 @@ const TWICE = ['320-de', '393-light', 840, 1280].map((size) => (b, large) => one
   const name = `${size}-twice`, how = SIZES[size], side = how.w >= 1200, px = (sel) => page.evaluate((s) => parseFloat(getComputedStyle(document.querySelector(s)).fontSize), sel);
   await page.locator('[data-novie-log-count]').waitFor(); await quiet(page);
   const button = await rect(page, BUTTON), count = await rect(page, '[data-novie-log-count]'); check(!(await inReach(page, BUTTON)) && count.top >= button.top && count.right <= button.right + 1 && count.h <= 24, `${name}: the number stays on its button`, JSON.stringify({ button, count }));
-  engine(ENGINE(18.4 * GB)); await (how.phone ? page.locator(BUTTON).tap() : page.locator(BUTTON).click()); await page.locator(`${PANE} li`).first().waitFor(); await page.locator('[data-novie-log-memory="known"]').waitFor({ timeout: 8000 }); await quiet(page); await shot('open');
+  engine(ENGINE(18.4 * GB)); await (how.phone ? page.locator(BUTTON).tap() : page.locator(BUTTON).click()); await page.locator(`${PANE} li`).first().waitFor(); await page.locator('[data-novie-log-engine]').waitFor({ timeout: 8000 }); await quiet(page); await shot('open');
   const sizes = [await px('.nt-log-head h2'), await px('.nt-log-row'), await px('.nt-log-row time'), await px('.nt-log-engine h3')]; check(sizes.join() === '34,30,26,26', `${name}: its letters are twice as large`, sizes.join());
   const pane = await rect(page, PANE), box = await rect(page, BOX), bar = await rect(page, how.phone ? '.top[data-mobile]' : 'header.nt-bar');
   if (!side) check(pane.top >= bar.bottom - 1 && pane.top - bar.bottom < 48 && pane.bottom <= box.top + 1, `${name}: from the bar down to the message box`, JSON.stringify({ pane, box, bar }));

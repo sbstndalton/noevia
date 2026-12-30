@@ -1,19 +1,14 @@
-// What she is doing (data/novie-log.ts, the server's novie_tab/log.rs): how many run, one line for each, and the log by day. On a computer beside the talk; on a phone in its place, from
+// What she is doing (data/novie-log.ts, the server's novie_tab/log.rs): a talk with him that runs, and the log by day of what is over. On a computer beside the talk; on a phone in its place, from
 // the bar down to the message box, which stays free. Her question always comes first. Every word of hers is plain text; a line without words shows only its kind.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ListTree, X } from 'lucide-react';
-import { countOf, LOG_KINDS, runsNow, useNovieLog, type LogEntry, type NovieLog as LogStore, type NovieLogState } from '../data/novie-log';
-import { useDevicesStream } from '../data/engine-devices-stream';
-import { memoryFigure, type DeviceReading, type ModelActivity } from '../data/engine-devices-parse';
-import { formatBinaryBytes } from '../../shared/number-format';
+import { runsNow, useNovieLog, type LogEntry, type NovieLog as LogStore, type NovieLogState } from '../data/novie-log';
 import { useHeldPlace } from '../lib/held-place';
 import { activeLocale, useT } from '../i18n';
-import { formatDay, formatFixed, formatLongDay, formatPct, formatTime } from '../i18n/format';
+import { formatDay, formatLongDay, formatTime } from '../i18n/format';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { Flow } from './EngineNow';
 import type { Behind } from './NovieView';
 import '../i18n/common';
-import '../i18n/engine';
 import '../i18n/novie';
 import './novie-log.css';
 
@@ -36,19 +31,14 @@ export function useLogPlace(log: LogStore, side: boolean, asks: Behind): LogPlac
   return { state, over, rests };
 }
 
-function runningWords(state: NovieLogState, t: T): string {
-  const { running } = state;
-  if (!running) return '';
-  const count = countOf(running), kinds = LOG_KINDS.filter((k) => running[k] > 0).map((k) => t.plural(`novie.log.n.${k}`, running[k]));
-  return count ? t('novie.log.now', { running: t.plural('novie.log.running', count), kinds: kinds.join(', ') }) : '';
-}
+const runningWords = ({ running, lost }: NovieLogState, t: T): string => (running && !lost ? t.plural('novie.log.running', running) : '');
 
 /** At the top right of her page. Where the log lies in the talk's place, the same button is the cross that closes it. */
 export function NovieLogButton({ log, place: { state, over, rests } }: { log: LogStore; place: LogPlace }) {
   const t = useT();
   if (!state.able) return null;
-  const count = state.running && !state.lost ? countOf(state.running) : 0, title = t('novie.log.title');
-  const name = over ? t('common.close') : rests ? t(rests === 'question' ? 'novie.log.answerFirst' : 'novie.new.title') : count ? t('novie.log.button', { title, running: t.plural('novie.log.running', count) }) : title;
+  const count = (!state.lost && state.running) || 0, title = t('novie.log.title');
+  const name = over ? t('common.close') : rests ? t(rests === 'question' ? 'novie.log.answerFirst' : 'novie.new.title') : count ? t('novie.log.button', { title, running: runningWords(state, t) }) : title;
   return (
     <button type="button" className="nt-log-button" data-novie-log-button="" aria-expanded={state.open && !rests} aria-disabled={rests ? true : undefined} aria-label={name} title={name} onClick={() => { if (over) log.shut(); else if (!rests) log.show(); }}>
       {over ? <X aria-hidden className="size-5" /> : <ListTree aria-hidden className="size-5" />}
@@ -75,8 +65,8 @@ const Row = memo(function Row({ row, now }: { row: LogEntry; now?: number }) {
         <b>{row.line ? t('novie.log.colon', { kind }) : kind}</b>
         {row.line && <> <bdi>{showDirectionControls(row.line)}</bdi></>}
         <small>
-          {now !== undefined ? (since < 60 ? t('novie.log.begun') : t('novie.log.for', { length: length(since, t) })) : row.seconds !== undefined && length(row.seconds, t)}
-          {row.end && <>{row.seconds !== undefined && ' · '}<span data-novie-log-end={row.end}>{t(`novie.log.${row.end}`)}</span></>}
+          {now !== undefined ? (since < 60 ? t('novie.log.begun') : t('novie.log.for', { length: length(since, t) })) : null}
+          {row.end && <span data-novie-log-end={row.end}>{t(`novie.log.${row.end}`)}</span>}
         </small>
       </p>
     </li>
@@ -111,7 +101,7 @@ function useSaid(words: string): string {
 }
 
 /** `clock`: the server's time. `top`: what must not wait behind the log, where that lies over the talk. */
-export function NovieLogPane({ log, state, side, asleep, clock, top }: { log: LogStore; state: NovieLogState; side: boolean; asleep: boolean; clock: () => number; top?: ReactNode }) {
+export function NovieLogPane({ log, state, side, clock, top }: { log: LogStore; state: NovieLogState; side: boolean; clock: () => number; top?: ReactNode }) {
   const t = useT(), titleId = useId();
   const title = useRef<HTMLHeadingElement>(null), pane = useRef<HTMLElement>(null), list = useRef<HTMLDivElement>(null);
   useEffect(() => { title.current?.focus({ preventScroll: true }); }, []);
@@ -155,7 +145,7 @@ export function NovieLogPane({ log, state, side, asleep, clock, top }: { log: Lo
 
   /** As many signs as the longest time of day in his language: "22:58", "10:58 PM". */
   const signs = formatTime(new Date(2026, 0, 1, 22, 58)).length;
-  const line = lost ? '' : runningWords(state, t) || (state.seenAt === null ? '' : asleep ? t('novie.log.asleep') : t('novie.log.nothing')), said = useSaid(line);
+  const said = useSaid(runningWords(state, t));
   const out = lost ? [t('novie.log.lost'), state.seenAt !== null && t('novie.log.seen', { time: formatTime(new Date(state.seenAt)) })].filter(Boolean).join(' ') : '';
   const older = async () => { await log.loadOlder(); if (!document.activeElement || document.activeElement === document.body) list.current?.focus({ preventScroll: true }); };
   return (
@@ -164,7 +154,8 @@ export function NovieLogPane({ log, state, side, asleep, clock, top }: { log: Lo
       <header className="nt-log-head">
         <div>
           <h2 ref={title} id={titleId} tabIndex={-1}>{t('novie.log.title')}</h2>
-          {line && <p data-novie-log-line="">{line}</p>}
+          {/* Always the same words. Whether she is at something is never said: not everything is told here. */}
+          <p data-novie-log-line="">{t('novie.log.once')}</p>
           {out && <p role="alert" data-novie-log-lost="">{out}</p>}
         </div>
         <p role="status" className="sr-only">{said}</p>
@@ -178,52 +169,13 @@ export function NovieLogPane({ log, state, side, asleep, clock, top }: { log: Lo
         {state.older && <button type="button" className="nt-log-older" data-novie-log-older="" aria-disabled={state.loadingOlder} onClick={() => { if (!state.loadingOlder) void older(); }}>{t('novie.log.older')}</button>}
         {state.full && <p className="nt-log-note" data-novie-log-full="">{t('novie.log.full')}</p>}
       </div>
-      <EngineSmall />
+      <EngineLink />
     </section>
   );
 }
 
-const STATE_KEY = { idle: 'engine.now.idle', busy: 'engine.now.busy', loading: 'engine.now.loading', unknown: 'engine.live.notMeasured' } as const satisfies Record<ModelActivity['state'], string>;
-const BUSY_FIRST = { busy: 0, loading: 1, idle: 2, unknown: 3 } as const;
-/** The same reading as on the Engine page, asked for only while this is here. It says whether the engine is busy, never that it is busy for her. */
-function EngineSmall() {
+/** Only the way to the Engine page. What stands there moves with whatever she does, also when that is not to be told: whether a model is busy, which ones are loaded, how full the card is. */
+function EngineLink() {
   const t = useT(), titleId = useId();
-  const { available, reading, live } = useDevicesStream(true);
-  if (!available || !reading) return null;
-  const models = [...(reading.activity ?? [])].sort((a, b) => BUSY_FIRST[a.state] - BUSY_FIRST[b.state]).slice(0, 2);
-  // Memory that is part of the computer's own is no card's.
-  const cards = reading.machines.flatMap((m) => m.devices).filter((d) => d.inference === true && !d.usesRam);
-  return (
-    <section className="nt-log-engine" data-novie-log-engine="" aria-labelledby={titleId}>
-      <header><h3 id={titleId}>{t('novie.log.engine')}</h3><a href="#/engine">{t('novie.log.enginePage')}</a></header>
-      {models.map((a) => {
-        const speed = live && a.tokensPerSecond !== null ? t('engine.now.finished', { speed: t('engine.tune.tokS', { n: formatFixed(a.tokensPerSecond, 1) }) }) : null;
-        return (
-          <div key={`${a.machineId ?? ''}:${a.model}`} data-novie-log-model={a.state}>
-            <p><bdi>{a.model}</bdi><span>{[t(STATE_KEY[a.state]), speed].filter(Boolean).join(' · ')}</span></p>
-            {live && a.state === 'busy' && <Flow />}
-          </div>
-        );
-      })}
-      {!live && <p className="nt-log-note">{t('engine.now.old')}</p>}
-      {cards.length > 0 && <CardMemory cards={cards} />}
-      <p className="nt-log-note">{t('novie.log.engineAll')}</p>
-    </section>
-  );
-}
-
-/** Of all the cards that run models, together. One that wasn't measured makes the sum unknown, never smaller. */
-function CardMemory({ cards }: { cards: DeviceReading[] }) {
-  const t = useT(), locale = activeLocale(), bytes = (n: number) => formatBinaryBytes(n, locale);
-  const sum = (of: (d: DeviceReading) => number | null) => cards.reduce<number | null>((all, d) => { const n = of(d); return all === null || n === null ? null : all + n; }, 0);
-  const total = sum((d) => d.memTotalBytes), used = sum((d) => d.memUsedBytes), fig = memoryFigure(used, total);
-  const words: ReactNode = used !== null && total !== null && fig && !fig.disagree ? t('engine.dev.memText', { used: bytes(used), total: bytes(total), pct: formatPct(fig.ratioPct, locale) })
-    : total !== null ? t('engine.dev.memTotalOnly', { total: bytes(total) }) : t('engine.live.notMeasured');
-  const known = typeof words === 'string' && used !== null && total !== null && !!fig && !fig.disagree;
-  return (
-    <div data-novie-log-memory={known ? 'known' : 'unknown'}>
-      <p><span>{t('novie.log.memory')}</span><span>{words}</span></p>
-      {known && <i aria-hidden className="nt-log-bar"><i style={{ width: `${fig.barPct}%` }} /></i>}
-    </div>
-  );
+  return <section className="nt-log-engine" data-novie-log-engine="" aria-labelledby={titleId}><h3 id={titleId}>{t('novie.log.engine')}</h3><a href="#/engine">{t('novie.log.enginePage')}</a></section>;
 }

@@ -193,6 +193,18 @@ const diffLists = (prevValues, nextValues) => {
   return { added, removed, ticked, unticked };
 };
 
+/** As her door does it (activity.py, `_left_out` and `_untimed`). */
+function hiding(all) {
+  const gone = new Set(), at = (e) => Date.parse(e.at) / 1000;
+  for (let e of all.filter((x) => x.kind === 'private')) while (e && !gone.has(e.entry)) { gone.add(e.entry); const { of } = e; e = all.find((x) => x.entry === of); }
+  const entries = all.filter((e) => !gone.has(e.entry)).map((e) => ({ ...e })), begins = entries.map(at);
+  for (const hole of all.filter((e) => gone.has(e.entry))) {
+    const ends = hole.open ? Infinity : at(hole) + (hole.seconds ?? 0), before = Math.max(-Infinity, ...begins.filter((t) => t <= at(hole))), after = Math.min(Infinity, ...begins.filter((t) => t >= ends));
+    for (const e of entries) if ('seconds' in e && at(e) <= after && at(e) + e.seconds >= before) delete e.seconds;
+  }
+  return { entries, kinds: ['heartbeat', 'chat', 'helper', 'job'] };
+}
+
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, pauseMs = 30000, passwordMs = 4 * 3600000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
   const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [], attach: [] };
@@ -600,13 +612,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (upTo > door.seenTo) door.seenTo = upTo;
       return [{ event: 'seen', mark: door.seenTo }];
     },
-    /** Her live log (section 17), as a test has set it: `door.log` is `{ number, entries }`, newest first, and one with `open` runs. Without it this is a door from before the log. */
+    /** Her live log (section 17), as a test has set it: `door.log` is `{ number, entries }`, newest first, and one with `open` runs. Without it this is a door from before the log.
+     *  With `hides` it is the door since Dec 29, 2026: her private time is left out with every turn it came out of (`of`), and lines beside it tell no length. */
     log(body) {
       needPass(body);
       if (door.falsely?.log) return clone(door.falsely.log);
-      const { entries } = door.log, from = body.before ? entries.findIndex((e) => e.entry === body.before) + 1 || entries.length : 0, shown = entries.slice(from, from + 100);
-      const running = Object.fromEntries(['heartbeat', 'chat', 'helper', 'job', 'private'].map((k) => [k, entries.filter((e) => e.open && e.kind === k).length]));
-      return [{ event: 'running', ...running }, ...shown.map(({ open: _, ...e }) => ({ event: 'entry', ...e })), { event: 'page', older: from + 100 < entries.length ? shown.at(-1).entry : null }];
+      const { entries, kinds } = door.log.hides ? hiding(door.log.entries) : { entries: door.log.entries, kinds: ['heartbeat', 'chat', 'helper', 'job', 'private'] }, from = body.before ? entries.findIndex((e) => e.entry === body.before) + 1 || entries.length : 0, shown = entries.slice(from, from + 100);
+      const running = Object.fromEntries(kinds.map((k) => [k, entries.filter((e) => e.open && e.kind === k).length]));
+      return [{ event: 'running', ...running }, ...shown.map(({ open: _, of: __, ...e }) => ({ event: 'entry', ...e })), { event: 'page', older: from + 100 < entries.length ? shown.at(-1).entry : null }];
     },
     things(body) {
       needPass(body);

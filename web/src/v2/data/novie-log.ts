@@ -1,21 +1,20 @@
 // Her live log (server: rs/bins/noevia-server/src/novie_tab/log.rs, FORMAT.md section 17): what she does, one line a turn, newest first. `status` carries a number that differs whenever
 // something changed; then what is here is asked for again, from the first line down. Everything is in memory only and gone with the unlock.
-// - Of her private time nothing comes here, not even a number: the server takes it out (log.rs). A line that turns private is one that her door no longer names, and goes.
-// - The page never makes a subject itself, and says that something runs only while her door says so.
+// - Of her private time nothing comes here, not even a number: the server takes it out (log.rs), and with it whatever would have a hole there, like how long something took. A line that turns private is one that her door no longer names, and goes.
+// - The page never makes a subject itself, and says that a talk with him runs only while her door says so. It never says that she is quiet: she may be at something that isn't told.
 import { useSyncExternalStore } from 'react';
 
 export type LogKind = 'heartbeat' | 'chat' | 'helper' | 'job';
 export const LOG_KINDS: readonly LogKind[] = ['heartbeat', 'chat', 'helper', 'job'];
-export interface LogEntry { entry: string; kind: LogKind; at: string; /** Not while it runs. */ seconds?: number; end?: 'done' | 'stopped' | 'failed'; /** Her own words, or the name of a job. */ line?: string }
-export type Running = Record<LogKind, number>;
-interface LogPage { running: Running; entries: LogEntry[]; older: string | null }
+export interface LogEntry { entry: string; kind: LogKind; at: string; /** Not while it runs. */ end?: 'done' | 'stopped' | 'failed'; /** Her own words, or the name of a job. */ line?: string }
+interface LogPage { /** Talks with him that run. */ running: number; entries: LogEntry[]; older: string | null }
 
 export interface NovieLogState {
   /** Her door has a log. */
   able: boolean;
   open: boolean;
-  /** How many run by kind, as of the last answer; null: there was none yet. While `lost`, nobody knows whether it still holds. */
-  running: Running | null;
+  /** How many talks with him run, as of the last answer. What she does by herself is a line only when it is over, so nothing here says that she is quiet; null: there was none yet. While `lost`, nobody knows whether it still holds. */
+  running: number | null;
   rows: LogEntry[];
   /** What to ask for the lines before these. */
   older: string | null;
@@ -44,32 +43,25 @@ const OPEN_MS = 5000;
 /** The server looks as far down for a change (HELD in log.rs). */
 export const MOST_ROWS = 500;
 const START: NovieLogState = { able: false, open: false, running: null, rows: [], older: null, loadingOlder: false, full: false, lost: false, seenAt: null };
-const NONE: Running = { heartbeat: 0, chat: 0, helper: 0, job: 0 };
 
 const ENTRY = /^e_[a-z0-9]{10}$/, ENDS = new Set<unknown>(['done', 'stopped', 'failed']), KINDS = new Set<unknown>(LOG_KINDS);
 const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 /** The server has checked it; what this page can't use is no answer all the same. */
 export function readLog(raw: unknown): LogPage | null {
   const page = raw as Partial<LogPage> | null;
-  if (!page || typeof page !== 'object' || !Array.isArray(page.entries) || page.entries.length > 100 || !page.running || !(page.older === null || typeof page.older === 'string')) return null;
-  const running = { ...NONE };
-  for (const kind of LOG_KINDS) { const n = page.running[kind]; if (!whole(n)) return null; running[kind] = n; }
+  if (!page || typeof page !== 'object' || !Array.isArray(page.entries) || page.entries.length > 100 || !whole(page.running) || !(page.older === null || typeof page.older === 'string')) return null;
   const entries: LogEntry[] = [], seen = new Set<string>();
   for (const e of page.entries as Partial<LogEntry>[]) {
     if (typeof e?.entry !== 'string' || !ENTRY.test(e.entry) || seen.has(e.entry) || !KINDS.has(e.kind) || typeof e.at !== 'string' || Number.isNaN(Date.parse(e.at))) return null;
     seen.add(e.entry);
-    entries.push({ entry: e.entry, kind: e.kind!, at: e.at, ...(whole(e.seconds) ? { seconds: e.seconds } : {}), ...(ENDS.has(e.end) ? { end: e.end } : {}), ...(typeof e.line === 'string' && e.line.trim() ? { line: e.line } : {}) });
+    entries.push({ entry: e.entry, kind: e.kind!, at: e.at, ...(ENDS.has(e.end) ? { end: e.end } : {}), ...(typeof e.line === 'string' && e.line.trim() ? { line: e.line } : {}) });
   }
-  return { running, entries, older: page.older };
+  return { running: page.running, entries, older: page.older };
 }
-const isOver = (e: LogEntry): boolean => e.seconds !== undefined || e.end !== undefined;
-/** Which of the lines run: without a length and an end, and no more of a kind than her door says. */
-export function runsNow(rows: readonly LogEntry[], running: Running | null): Set<string> {
-  const left = { ...(running ?? NONE) }, found = new Set<string>();
-  for (const e of rows) if (!isOver(e) && left[e.kind] > 0) { left[e.kind] -= 1; found.add(e.entry); }
-  return found;
+/** Which of the lines run: talks without an end, and no more of them than her door says. */
+export function runsNow(rows: readonly LogEntry[], running: number | null): Set<string> {
+  return new Set(rows.filter((e) => e.kind === 'chat' && !e.end).slice(0, running ?? 0).map((e) => e.entry));
 }
-export const countOf = (running: Running): number => LOG_KINDS.reduce((sum, k) => sum + running[k], 0);
 
 export class NovieLog {
   private state = START;

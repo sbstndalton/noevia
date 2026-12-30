@@ -7,7 +7,9 @@
 //! **Her private time never shows, not even as a number** (her word, Dec 29, 2026). An older door still sends lines about it.
 //! What the page gets is byte for byte what it would get from a door that never had them: a page is filled up from the ones
 //! behind it, the mark for the next is the last line that is shown, and the number in `status` is made from what is shown
-//! ([`number`]), because the door's own rises with her private time too.
+//! ([`number`]), because the door's own rises with her private time too. Nor does anything stand here that would have a hole where
+//! her private time was, or that would vanish when it begins: no line says how long it took, and what she does by herself is a
+//! line only when it is over. What runs is only a talk with him.
 
 use super::door::{self, Ask, Event, Id, Pass, Refusal, Time};
 use super::things::PlainLine;
@@ -25,8 +27,6 @@ pub const MOST_ENTRIES: usize = 100;
 const HELD: usize = 500;
 /// Her door keeps 2,000 lines. More pages than that are no log.
 const MOST_PAGES: usize = 25;
-/// The longest a line can say it took, as the door has it.
-const LONGEST: u64 = 10_000_000;
 /// A whole number that a page can hold exactly.
 const EXACT: u64 = 1 << 53;
 
@@ -79,34 +79,11 @@ pub enum End {
     Failed,
 }
 
-/// How long it took, in seconds.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(try_from = "u64")]
-pub struct Seconds(u64);
-
-impl TryFrom<u64> for Seconds {
-    type Error = &'static str;
-    fn try_from(v: u64) -> Result<Self, Self::Error> {
-        (v < LONGEST).then_some(Seconds(v)).ok_or("not a length")
-    }
-}
-
-/// How many run now, by kind.
-#[derive(Clone, Copy, Serialize)]
-pub struct Running {
-    pub heartbeat: u16,
-    pub chat: u16,
-    pub helper: u16,
-    pub job: u16,
-}
-
 #[derive(Clone, Serialize)]
 struct Entry {
     entry: EntryId,
     kind: Doing,
     at: Time,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seconds: Option<Seconds>,
     #[serde(skip_serializing_if = "Option::is_none")]
     end: Option<End>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,14 +92,16 @@ struct Entry {
 
 #[derive(Serialize)]
 struct Log {
-    running: Running,
+    /// How many talks with him run now.
+    running: u16,
     entries: Vec<Entry>,
     older: Option<EntryId>,
 }
 
 /// One page as the door gives it, without what is hers.
 struct Part {
-    running: Running,
+    /// How many talks with him run now.
+    running: u16,
     entries: Vec<Entry>,
     /// What the door wants for the next one. It can name a line of hers, so it is never passed on.
     older: Option<Id>,
@@ -130,23 +109,12 @@ struct Part {
     bare: bool,
 }
 
-/// Exactly one `running`, first; at most 100 lines, none of them twice; exactly one `page`, last.
+/// Exactly one `running`, first; at most 100 lines, none of them twice; exactly one `page`, last. What she does by herself and hasn't
+/// ended is left out: it could turn private, and would be gone.
 fn checked(events: Vec<Event>) -> Result<Part, Refusal> {
     let mut events = events.into_iter();
-    let Some(Event::Running {
-        heartbeat,
-        chat,
-        helper,
-        job,
-    }) = events.next()
-    else {
+    let Some(Event::Running { chat: running }) = events.next() else {
         return Err(Refusal::Odd);
-    };
-    let running = Running {
-        heartbeat,
-        chat,
-        helper,
-        job,
     };
     let (mut entries, mut seen, mut given) = (Vec::new(), HashSet::new(), 0);
     loop {
@@ -163,21 +131,21 @@ fn checked(events: Vec<Event>) -> Result<Part, Refusal> {
                 entry,
                 kind,
                 at,
-                seconds,
                 end,
                 line,
             }) => {
                 if !seen.insert(entry.clone()) {
                     return Err(Refusal::Odd);
                 }
-                entries.push(Entry {
-                    entry,
-                    kind,
-                    at,
-                    seconds,
-                    end,
-                    line,
-                });
+                if end.is_some() || kind == Doing::Chat {
+                    entries.push(Entry {
+                        entry,
+                        kind,
+                        at,
+                        end,
+                        line,
+                    });
+                }
             }
             Some(Event::Page { older }) if events.next().is_none() => {
                 return Ok(Part {
@@ -306,7 +274,7 @@ mod tests {
     use serde_json::Value;
 
     fn running() -> Value {
-        json!({"event": "running", "heartbeat": 0, "chat": 1, "helper": 0, "job": 0})
+        json!({"event": "running", "heartbeat": 1, "chat": 1, "helper": 0, "job": 0})
     }
     fn entry(n: usize, more: Value) -> Value {
         let mut v = json!({"event": "entry", "entry": format!("e_{n:010}"), "kind": "chat", "at": "2026-12-28T22:08:41Z"});
@@ -330,16 +298,18 @@ mod tests {
         let log = told(vec![
             running(),
             entry(1, json!({"chat": "t_1", "title": "x"})),
+            entry(2, json!({"kind": "heartbeat", "line": "not over yet"})),
+            entry(3, json!({"kind": "helper", "seconds": 5})),
             json!({"event": "entry", "entry": "e_k1j5h9g3fd", "kind": "heartbeat", "at": "2026-12-28T21:30:02Z", "seconds": 412, "end": "done", "line": "sorting ideas for the shop"}),
             json!({"event": "page", "older": "e_k1j5h9g3fd"}),
         ]);
         assert_eq!(
             log.unwrap(),
             json!({
-                "running": {"heartbeat": 0, "chat": 1, "helper": 0, "job": 0},
+                "running": 1,
                 "entries": [
                     {"entry": "e_0000000001", "kind": "chat", "at": "2026-12-28T22:08:41Z"},
-                    {"entry": "e_k1j5h9g3fd", "kind": "heartbeat", "at": "2026-12-28T21:30:02Z", "seconds": 412, "end": "done", "line": "sorting ideas for the shop"}
+                    {"entry": "e_k1j5h9g3fd", "kind": "heartbeat", "at": "2026-12-28T21:30:02Z", "end": "done", "line": "sorting ideas for the shop"}
                 ],
                 "older": "e_k1j5h9g3fd"
             })
@@ -407,9 +377,8 @@ mod tests {
         for good in [
             json!({"line": "<img src=x onerror=alert(1)> **x** https://elsewhere.invalid"}),
             json!({"line": "x".repeat(80)}),
+            json!({"seconds": "whatever", "end": "stopped"}),
             json!({"line": "\u{1f468}\u{200d}\u{1f469}"}),
-            json!({"seconds": 0}),
-            json!({"seconds": 9_999_999, "end": "stopped"}),
         ] {
             assert!(one(good).is_some());
         }
@@ -420,9 +389,6 @@ mod tests {
             json!({"line": "a\u{202e}b"}),
             json!({"line": "a\nb"}),
             json!({"line": 7}),
-            json!({"seconds": -1}),
-            json!({"seconds": 1.5}),
-            json!({"seconds": 10_000_000}),
             json!({"end": "kept"}),
             json!({"kind": "dream"}),
             json!({"at": "yesterday"}),
@@ -434,7 +400,7 @@ mod tests {
         }
         for bad in [json!(-1), json!("1"), json!(70_000), json!(null)] {
             let mut r = running();
-            r["job"] = bad;
+            r["chat"] = bad;
             assert!(told(vec![r, last()]).is_none());
         }
     }

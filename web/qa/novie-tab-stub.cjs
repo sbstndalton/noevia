@@ -172,13 +172,13 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'GET /log') {
       if (!pass) { locked(); return; }
-      // As log.rs does it: nothing of her private time, and a page is filled up from the ones behind it.
+      // As log.rs does it: nothing of her private time, no length, nothing of her own before it is over, and a page is filled up from the ones behind it.
       let running = null, before = query.get('before'); const entries = [];
       do {
         const lines = await all({ do: 'log', pass, ...(before ? { before } : {}) });
         if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
-        if (!running) { const { event, private: hers, ...counts } = lines[0]; running = counts; }
-        entries.push(...lines.filter((l) => l.event === 'entry' && l.kind !== 'private').map(({ event, ...x }) => x));
+        running ??= lines[0].chat;
+        entries.push(...lines.filter((l) => l.event === 'entry' && l.kind !== 'private' && (l.end || l.kind === 'chat')).map(({ event, seconds, ...x }) => x));
         before = lines.find((l) => l.event === 'page').older;
       } while (before && entries.length <= 100);
       said(200, { running, entries: entries.slice(0, 100), older: entries.length > 100 ? entries[99].entry : null });

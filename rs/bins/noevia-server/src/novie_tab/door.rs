@@ -5,7 +5,7 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
-use super::log::{Change, Doing as Kinds, End, EntryId, Seconds};
+use super::log::{Change, Doing as Kinds, End, EntryId};
 use super::made;
 use super::things::{By, PlainLine, ThingRefs, ThingRevs};
 use super::Settings;
@@ -903,24 +903,18 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
-    /// How many run now, by kind; checked in `log.rs` with the lines that follow it (Section 17). An older door also counts her private
-    /// time here: that isn't read.
+    /// How many talks with him run now; checked in `log.rs` with the lines that follow it (Section 17). What else the door counts isn't read.
     Running {
-        heartbeat: u16,
         chat: u16,
-        helper: u16,
-        job: u16,
     },
     /// A line of her log about her private time, as an older door sends it. Nothing of it is kept, whatever else it says ([`Lines::next`]).
     #[serde(skip)]
     Hers,
-    /// One line of her live log. While it runs it has no length and no end.
+    /// One line of her live log. While it runs it has no end. How long it took isn't read: the door leaves that out beside her private time.
     Entry {
         entry: EntryId,
         kind: Kinds,
         at: Time,
-        #[serde(default)]
-        seconds: Option<Seconds>,
         #[serde(default)]
         end: Option<End>,
         #[serde(default)]

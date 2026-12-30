@@ -13,8 +13,9 @@ const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promis
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString().replace(/\.\d+/, '');
 const id = (n) => `e_${String(n).padStart(10, '0')}`;
 const e = (n, kind, min, more = {}) => ({ entry: id(n), kind, at: ago(min), ...more });
-const over = (seconds = 40, end = 'done', line) => ({ seconds, end, ...(line ? { line } : {}) });
-const NONE = { heartbeat: 0, chat: 0, helper: 0, job: 0 };
+const over = (_, end = 'done', line) => ({ end, ...(line ? { line } : {}) });
+/** No talk with him runs. */
+const NONE = 0, ONCE = 'What she does appears here once it’s finished.';
 const refuse = (code, status) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
 const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
 
@@ -23,8 +24,7 @@ function madeUp(rows = [], log = 1) {
   const she = { rows, log, down: false, unlocked: true, approval: null, runs: [], messages: [], keys: undefined, with: null, list: [], novie: 'awake', special: null }, asked = [], waits = [];
   let clock = 0;
   const page = (before) => {
-    const from = before ? she.rows.findIndex((r) => r.entry === before) + 1 || she.rows.length : 0, shown = she.rows.slice(from, from + 100), running = { ...NONE };
-    for (const r of she.rows) if (r.open) running[r.kind] += 1;
+    const from = before ? she.rows.findIndex((r) => r.entry === before) + 1 || she.rows.length : 0, shown = she.rows.slice(from, from + 100), running = she.rows.filter((r) => r.open && r.kind === 'chat').length;
     return { running, entries: shown.map(({ open, ...r }) => r), older: from + 100 < she.rows.length ? shown.at(-1).entry : null };
   };
   const deps = {
@@ -65,22 +65,22 @@ async function bare(d, m) {
   const log = () => tab.log.snapshot(); return { tab, log, ids: () => log().rows.map((x) => x.entry), five: () => m.five(), older: async () => { await tab.log.loadOlder(); await tick(10); } };
 }
 
-test('what runs, by kind and one by one, and the log below it: her words as text, the kind alone without them, length and end', () => withDom(server, {}, async (d) => {
-  const m = madeUp([e(2, 'chat', 2, { open: true, line: 'planning **the** <b>beds</b> https://elsewhere.invalid' }), e(3, 'job', 0, { open: true }), e(4, 'heartbeat', 60, over(40)), e(5, 'helper', 70, over(360, 'stopped', 'comparing')), e(6, 'job', 80, over(3900, 'failed', 'Weather')), e(8, 'chat', 95, { seconds: 5 })]);
+test('a talk with him that runs, and the log below it: her words as text, the kind alone without them, how it ended and never how long it took', () => withDom(server, {}, async (d) => {
+  const m = madeUp([e(2, 'chat', 2, { open: true, line: 'planning **the** <b>beds</b> https://elsewhere.invalid' }), e(4, 'heartbeat', 60, over(40)), e(5, 'helper', 70, over(360, 'stopped', 'comparing')), e(6, 'job', 80, over(3900, 'failed', 'Weather')), { ...e(8, 'chat', 95, over(5)), seconds: 5 }]);
   const p = await page(d, m);
-  assert.deepEqual([p.button().getAttribute('aria-label'), d.q('[data-novie-log-count]').textContent, !!p.pane()], ['What she’s doing, 2 running', '2', false]);
+  assert.deepEqual([p.button().getAttribute('aria-label'), d.q('[data-novie-log-count]').textContent, !!p.pane()], ['What she’s doing, 1 running', '1', false]);
   await p.open();
-  assert.equal(d.q('[data-novie-log-line]').textContent, '2 running: 1 chat, 1 job');
+  assert.equal(d.q('[data-novie-log-line]').textContent, ONCE);
   assert.equal(d.w.document.activeElement === p.pane().querySelector('h2'), true);
-  assert.deepEqual(d.qa('[data-novie-log-now] li').map((r) => r.querySelector('p').textContent.replace(/\s+/g, ' ')), ['Chat: planning **the** <b>beds</b> https://elsewhere.invalidfor 2 min', 'Jobjust started']);
-  assert.deepEqual(p.rows().slice(2), ['Heartbeat40 s · done', 'Helper: comparing6 min · stopped', 'Job: Weather1 h 5 min · failed', 'Chat5 s']);
+  assert.deepEqual(d.qa('[data-novie-log-now] li').map((r) => r.querySelector('p').textContent.replace(/\s+/g, ' ')), ['Chat: planning **the** <b>beds</b> https://elsewhere.invalidfor 2 min']);
+  assert.deepEqual(p.rows().slice(1), ['Heartbeatdone', 'Helper: comparingstopped', 'Job: Weatherfailed', 'Chatdone']);
   assert.equal(p.pane().querySelectorAll('li b b, li a, li strong').length, 0, 'nothing in her words is read as a page');
   assert.equal(p.pane().querySelector('li bdi').textContent.includes('<b>beds</b>'), true);
 }));
 
-test('a line without a length that isn’t counted says neither that it runs nor how long; a clock that is ahead says "just started"', () => withDom(server, {}, async (d) => {
+test('a line without an end that isn’t counted doesn’t run; a clock that is ahead says "just started"', () => withDom(server, {}, async (d) => {
   const m = madeUp([e(1, 'chat', -5, { open: true }), e(2, 'job', 60)]), p = await page(d, m); await p.open();
-  assert.deepEqual([d.q('[data-novie-log-line]').textContent, p.rows()], ['1 running: 1 chat', ['Chatjust started', 'Job']]);
+  assert.deepEqual([d.q('[data-novie-log-line]').textContent, p.rows()], [ONCE, ['Chatjust started', 'Job']]);
 }));
 
 test('an older door: no button, and nothing is asked', () => withDom(server, {}, async (d) => {
@@ -88,10 +88,10 @@ test('an older door: no button, and nothing is asked', () => withDom(server, {},
   assert.deepEqual([!!p.button(), m.logs()], [false, []]);
 }));
 
-test('nothing runs, she sleeps, an empty log', () => withDom(server, {}, async (d) => {
+test('it never says that she is quiet: awake, asleep, with an empty log and with one, the same words', () => withDom(server, {}, async (d) => {
   const m = madeUp([]), p = await page(d, m); await p.open();
-  assert.deepEqual([!!d.q('[data-novie-log-count]'), d.q('[data-novie-log-line]').textContent, p.pane().querySelector('.nt-log-note').textContent], [false, 'Nothing is running here right now.', 'Nothing in the log yet.']);
-  m.she.novie = 'asleep'; await p.look(); assert.equal(d.q('[data-novie-log-line]').textContent, 'Novie is asleep.');
+  assert.deepEqual([!!d.q('[data-novie-log-count]'), d.q('[data-novie-log-line]').textContent, p.pane().querySelector('.nt-log-note').textContent], [false, ONCE, 'Nothing in the log yet.']);
+  m.she.novie = 'asleep'; await p.look(); assert.equal(d.q('[data-novie-log-line]').textContent, ONCE);
 }));
 
 test('a line that her door takes back goes at once, wherever it stands: on an older page, as the last one, one that is over, and with the log closed', () => withDom(server, {}, async (d) => {
@@ -100,7 +100,7 @@ test('a line that her door takes back goes at once, wherever it stands: on an ol
   await d.click(d.q('[data-novie-log-older]')); await d.act(() => tick(20)); const all = () => JSON.stringify(p.tab.log.snapshot()) + p.pane()?.textContent;
   assert.ok(/DIARYword/.test(all()) && /DIARYhelp/.test(all()));
   m.change([...done, last]); await p.five();
-  assert.deepEqual([/DIARY/.test(all()), p.rows().length, d.q('[data-novie-log-line]').textContent], [false, 151, 'Nothing is running here right now.']);
+  assert.deepEqual([/DIARY/.test(all()), p.rows().length, d.q('[data-novie-log-line]').textContent], [false, 151, ONCE]);
   // The last one of a short log.
   m.change([e(1, 'job', 1, over()), e(2, 'chat', 2, { open: true, line: 'DIARYword' })]); await p.five(); assert.ok(/DIARYword/.test(all()));
   m.change([e(1, 'job', 1, over())]); await p.five(); assert.deepEqual([/DIARY/.test(all()), p.rows().length], [false, 1]);
@@ -160,7 +160,7 @@ test('an answer that comes after the lock or a sign-out is taken in by nobody: t
     {
       const m = madeUp([e(1, 'chat', 1, { open: true, line: 'WASword' }), ...Array.from({ length: 120 }, (_, i) => e(i + 10, 'job', i + 2, over()))]), p = await bare(d, m);
       let go; const held = new Promise((r) => { go = r; }); let once = true;
-      m.she.special = async (x) => { if (once && x.startsWith(late) && (late !== '/log' || x === '/log')) { once = false; const was = late === '/status' ? null : x; await held; if (was) return ok({ running: { ...NONE, chat: 1 }, entries: [e(700, 'chat', 0, { line: 'LATEword' })], older: null }); } return null; };
+      m.she.special = async (x) => { if (once && x.startsWith(late) && (late !== '/log' || x === '/log')) { once = false; const was = late === '/status' ? null : x; await held; if (was) return ok({ running: 1, entries: [e(700, 'chat', 0, { line: 'LATEword' })], older: null }); } return null; };
       const asks = late === '/log?before=' ? p.tab.log.loadOlder() : (m.change([e(2, 'chat', 0, { open: true, line: 'NEWword' }), ...m.she.rows]), m.five());
       await tick(20); assert.equal(once, false, `${late} is on its way`);
       if (ends === 'locked') { m.she.unlocked = false; await p.tab.open(); } else p.tab.close();
@@ -197,7 +197,7 @@ test('older lines that were on their way while something changed are asked for a
   const rows = Array.from({ length: 100 }, (_, i) => e(i, 'job', i, over()));
   let go, turned = false; const asks = [];
   const log = new NovieLog({
-    page: async (before) => { asks.push(before); if (!before) return { running: { ...NONE, chat: 1 }, entries: rows, older: id(99) }; const now = turned ? e(201, 'job', 301) : e(200, 'chat', 300, { line: 'SECRETword' }); if (!turned) await new Promise((r) => { go = r; }); return { running: NONE, entries: [now], older: null }; },
+    page: async (before) => { asks.push(before); if (!before) return { running: 1, entries: rows, older: id(99) }; const now = turned ? e(201, 'job', 301) : e(200, 'chat', 300, { line: 'SECRETword' }); if (!turned) await new Promise((r) => { go = r; }); return { running: NONE, entries: [now], older: null }; },
     status: async () => ({ unlocked: true, log: 1 }), now: () => 0, later: () => () => {}, visible: () => true, locked: () => {}, isLocked: () => false,
   });
   log.told(1); await tick(); log.show(); const loads = log.loadOlder(); await tick();
@@ -235,16 +235,16 @@ test('joined by id: what ended ends, older lines stay, what is gone goes, and at
   // What the page takes over of an answer.
   const good = { running: NONE, entries: [], older: null }, one = (more) => readLog({ ...good, entries: [{ ...e(1, 'chat', 1), ...more }] });
   assert.deepEqual(readLog(good), good);
-  for (const bad of [null, {}, { ...good, running: { chat: 1 } }, { ...good, running: { ...NONE, job: -1 } }, { ...good, entries: Array.from({ length: 101 }, (_, i) => e(i, 'job', 1)) }, { ...good, entries: [e(1, 'job', 1), e(1, 'job', 1)] }, { ...good, older: 7 }]) assert.equal(readLog(bad), null);
+  for (const bad of [null, {}, { ...good, running: { chat: 1 } }, { ...good, running: -1 }, { ...good, entries: Array.from({ length: 101 }, (_, i) => e(i, 'job', 1)) }, { ...good, entries: [e(1, 'job', 1), e(1, 'job', 1)] }, { ...good, older: 7 }]) assert.equal(readLog(bad), null);
   for (const bad of [{ kind: 'dream' }, { kind: 'private' }, { entry: 'x' }, { at: 'soon' }]) assert.equal(one(bad), null);
-  assert.deepEqual(Object.keys(one({ line: '   ', end: 'kept', seconds: -4 }).entries[0]), ['entry', 'kind', 'at']);
+  assert.deepEqual(Object.keys(one({ line: '   ', end: 'kept', seconds: 4 }).entries[0]), ['entry', 'kind', 'at']);
 });
 
 test('no answer: the lines stay, nothing says that it runs any more, and when she was last seen; the lock leaves nothing', () => withDom(server, {}, async (d) => {
   const m = madeUp([e(1, 'chat', 3, { open: true, line: 'beds' }), e(2, 'job', 9, over())]), p = await page(d, m); await p.open();
   m.she.special = async (x) => (x === '/status' ? refuse('away', 503) : null); await p.five();
   assert.match(d.q('[data-novie-log-lost]').textContent, /^Can’t reach her log right now\. Last seen .+\.$/);
-  assert.deepEqual([!!d.q('[data-novie-log-line]'), p.rows()[0], d.qa('[data-runs]').length, p.pane().querySelectorAll('li i').length], [false, 'Chat: beds', 0, 0]);
+  assert.deepEqual([!d.q('[data-novie-log-line]'), p.rows()[0], d.qa('[data-runs]').length, p.pane().querySelectorAll('li i').length], [false, 'Chat: beds', 0, 0]);
   await d.click(d.q('[data-novie-log-close]')); assert.deepEqual([!!d.q('[data-novie-log-count]'), p.button().getAttribute('aria-label')], [false, 'What she’s doing'], 'no number that nobody knows'); await p.open();
   m.she.special = null; await p.five(); assert.deepEqual([!!d.q('[data-novie-log-lost]'), d.qa('[data-runs]').length], [false, 1]);
   m.she.unlocked = false; await p.look();
@@ -312,7 +312,7 @@ const SIGNED = (id, more = {}) => ({ session: id, with: 'password', here: false,
 const ASKS = () => ({ most: 8, asking: { ask: 'k_1', name: 'Edge', since: ago(0), until: ago(-5) }, list: [{ ask: null, name: null, at: null, noted: true }] });
 
 test('opened with the password: her door gives the same log, every line of it, and the page claims nothing else', () => withDom(server, {}, async (d) => {
-  const rows = [e(3, 'chat', 1, { open: true, line: 'planning' }), e(2, 'heartbeat', 5, { seconds: 60 }), e(1, 'job', 9, over(30, 'failed', 'Weather'))], seen = [];
+  const rows = [e(3, 'chat', 1, { open: true, line: 'planning' }), e(2, 'heartbeat', 5, over()), e(1, 'job', 9, over(30, 'failed', 'Weather'))], seen = [];
   for (const how of ['passkey', 'password']) {
     const m = madeUp(rows); m.she.with = how; m.she.list = [SIGNED('s_me', { with: how, here: true })];
     const p = await page(d, m); await p.open(); seen.push([p.rows(), p.pane().textContent]); assert.equal(p.rows().length, 3); p.tab.close(); await d.mount(null);
@@ -356,26 +356,17 @@ test('while he reads, what is new is counted and leads up; untouched it just com
   await d.click(d.q('[data-novie-log-new]')); assert.deepEqual([top, fresh()], [0, undefined]);
 }));
 
-const GB = 1024 ** 3;
-const card = (memUsedBytes, more = {}) => ({ id: 'c1', kind: 'gpu', name: 'Card', inference: true, memTotalBytes: 32 * GB, memUsedBytes, ...more });
-const engineWith = (reading) => (rel) => (/engine\/devices/.test(rel) ? reading : undefined);
-async function engine(reading, f) {
-  await withDom(server, { handler: engineWith(reading) }, async (d) => {
-    const stream = await d.ssr('/src/v2/data/engine-devices-stream.ts'); stream.resetDevicesStream();
-    const p = await page(d, madeUp([])); assert.equal(d.requests?.some((r) => /engine\/devices/.test(r.rel ?? r)) ?? false, false, 'nothing is asked while the log is closed');
-    await p.open(); await d.act(() => new Promise((r) => { setTimeout(r, 60); }));
-    try { await f(d.q('[data-novie-log-engine]'), d); } finally { await d.click(d.q('[data-novie-log-close]')); stream.resetDevicesStream(); }
-  });
-}
-test('the engine: busy first and two at most; card memory that is known, partly known and unknown', async () => {
-  const say = (el) => el.querySelector('[data-novie-log-memory]')?.textContent, at = new Date().toISOString();
-  const busy = ['A', 'B', 'C', 'D'].map((model, i) => ({ model, state: ['idle', 'unknown', 'busy', 'loading'][i], tokensPerSecond: i === 0 ? 41.23 : null }));
-  await engine({ measuredAt: at, activity: busy, machines: [{ machineId: 'm', devices: [card(18.4 * GB), card(4 * GB, { id: 'i', kind: 'igpu', sharesMemoryWith: 'ram' })] }] }, (el) => {
-    assert.deepEqual([...el.querySelectorAll('[data-novie-log-model]')].map((x) => x.textContent), ['CBusy', 'DLoading']);
-    assert.match(say(el), /18\.4.*32.*58/); assert.equal(el.querySelectorAll('.nt-log-bar').length, 1);
-    assert.equal(el.querySelector('a').getAttribute('href'), '#/engine'); assert.match(el.textContent, /All of Noevia uses this engine, not only Novie\./);
-  });
-  await engine({ measuredAt: at, activity: [], machines: [{ machineId: 'm', devices: [card(null)] }] }, (el) => { assert.match(say(el), /32 G.*in total\. How much is in use was not measured\./); assert.equal(el.querySelectorAll('.nt-log-bar').length, 0); });
-  await engine({ measuredAt: at, activity: [], machines: [{ machineId: 'm', devices: [card(8 * GB), card(null, { id: 'c2' })] }] }, (el) => { assert.match(say(el), /64 G.*not measured/); assert.equal(el.querySelectorAll('.nt-log-bar').length, 0); });
-  await engine(undefined, (el) => assert.equal(!!el, false, 'without the route there is no such part'));
+const card = (memUsedBytes) => ({ id: 'c1', kind: 'gpu', name: 'Card', inference: true, memTotalBytes: 32 * 1024 ** 3, memUsedBytes });
+const HEARS = [[], [{ model: 'A', state: 'busy', tokensPerSecond: 41.2 }], [{ model: 'A', state: 'idle' }, { model: 'B', state: 'loading' }], undefined];
+test('nothing on it moves with what the engine does: no model, no memory, and it isn’t even asked', async () => {
+  const at = new Date().toISOString(), seen = [];
+  for (const [n, activity] of HEARS.entries()) {
+    let asked = 0;
+    await withDom(server, { handler: (rel) => { if (!/engine/.test(rel)) return undefined; asked += 1; return activity && { measuredAt: at, activity, machines: [{ machineId: 'm', devices: [card(n * 1024 ** 3)] }] }; } }, async (d) => {
+      const p = await page(d, madeUp([e(1, 'job', 1, over())])); await p.open(); await d.act(() => new Promise((r) => { setTimeout(r, 60); }));
+      seen.push(d.q('[data-novie-log-engine]').innerHTML.replace(/id="[^"]*"/g, '')); assert.equal(d.q('[data-novie-log-engine] a').getAttribute('href'), '#/engine');
+    });
+    assert.equal(asked, 0);
+  }
+  assert.deepEqual([...new Set(seen)].length, 1);
 });

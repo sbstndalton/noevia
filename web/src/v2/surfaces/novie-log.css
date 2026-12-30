@@ -48,17 +48,9 @@ header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inl
 @media (hover: hover) and (pointer: fine) { .nt-log-older:hover { background: var(--hover) } }
 @media (pointer: coarse) { .nt-log-older, .nt-log-new, .nt-log-engine a { min-height: var(--tap) } }
 
-.nt-log-engine { display: flex; flex: none; flex-direction: column; gap: 6px; padding: var(--sp-2) var(--sp-4) var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-14); line-height: 1.4 }
-.nt-log-engine header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3) }
+.nt-log-engine { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4) var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-14); line-height: 1.4 }
 .nt-log-engine h3 { font-size: var(--fs-13); font-weight: 600 }
 .nt-log-engine a { display: inline-flex; align-items: center; color: var(--text); font-size: var(--fs-13); text-decoration: underline; text-underline-offset: 3px }
-.nt-log-engine div > p { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--sp-3) }
-.nt-log-engine div > p > :first-child { min-width: 0; overflow-wrap: anywhere }
-.nt-log-engine div > p > :last-child { color: var(--text-muted); font-variant-numeric: tabular-nums }
-.nt-log-engine > .nt-log-note { padding: 0; font-size: var(--fs-13) }
-.nt-log-engine > div > :nth-child(2) { margin-top: 4px }
-.nt-log-bar { display: block; height: 5px; overflow: hidden; border-radius: var(--radius-full); background: var(--surface) }
-.nt-log-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent) }
 /* A low view, also what the keyboard leaves, and a small phone: all of it scrolls, and the engine comes after the log. Standing there it would leave the log two lines. */
 :root[data-short-viewport] .nt-log { overflow-y: auto; overscroll-behavior: contain }
 :root[data-short-viewport] .nt-log > * { flex: none }
