@@ -3117,10 +3117,15 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     max-height: none !important;
     border-radius: 0 !important;
     border: 0 !important;
-    background: transparent !important;
+    background: color-mix(in srgb, var(--bg) 56%, transparent) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+    backdrop-filter: blur(8px) !important;
+    box-shadow: none !important;
+  }
+  html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"]) [data-slot="dialog-content"][data-settings-modal] {
+    background: var(--bg) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
-    box-shadow: none !important;
   }
   html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] { display: none !important; }
   html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }

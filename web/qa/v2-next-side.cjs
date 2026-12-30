@@ -226,7 +226,7 @@ async function runDesktop(browser) {
             lazyCount: lazy.length,
           };
         });
-        check(sCheck.bg === 'rgba(0, 0, 0, 0)', 'desktop settings sits directly over sky glass (transparent bg)', sCheck);
+        check(sCheck.bg !== 'rgb(255, 255, 255)' && sCheck.bg !== 'rgb(0, 0, 0)' && !/^rgb\(\d+, \d+, \d+\)$/.test(sCheck.bg || ''), 'desktop settings sits over translucent sky glass (not flat opaque bg)', sCheck);
         check(sCheck.closeDisplay === 'none', 'desktop settings hides X close button (Back does it)', sCheck);
         check(sCheck.lazyCount === 0, 'desktop settings shows no Loading... flash', sCheck);
       }
@@ -454,6 +454,19 @@ async function runPlanetMotion(browser) {
     await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     const page = await ctx.newPage();
     page.on('pageerror', (e) => check(false, `planet pageerror: ${e.message}`));
+    // Seed one working task (+ one needs_you and one ready) so sky.works=true turns the planet and lights move behind the frost.
+    const now = Date.now();
+    await ctx.route(/\/api\/novie-tab\/tasks(?:\?|$)/, (r) => r.fulfill({
+      json: {
+        number: 3,
+        needs_you: 1,
+        tasks: [
+          { task: '11111111-1111-4111-8111-111111111111', title: 'QA orbit check', state: 'working', round: 1, since: now - 30_000, updated: now - 2_000, can: { stop: true } },
+          { task: '22222222-2222-4222-8222-222222222222', title: 'QA choice needed', state: 'needs_you', round: 1, question: 'Pick one?', choices: ['A', 'B'], since: now - 60_000, updated: now - 5_000, can: { reply: true, stop: true } },
+          { task: '33333333-3333-4333-8333-333333333333', title: 'QA ready note', state: 'ready', round: 1, result: 'Done.', since: now - 120_000, updated: now - 10_000, can: { done: true } },
+        ],
+      },
+    }));
     await page.goto(`${base}/next#/agents/our-tasks`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
     await unlockWithPasskey(ctx, page, base);
