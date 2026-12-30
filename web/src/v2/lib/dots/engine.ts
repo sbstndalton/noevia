@@ -6,7 +6,7 @@
 import { clamp, COUNT, FIELD, hill, HORIZON, PICTURE, PICTURES, rng, sound, type Dot, type Picture } from './pictures';
 import { fresh, type Counted } from './count';
 import { Words } from './words';
-import { ARRIVE_FLOW, BURST, colourOf, DONE_FLOW, MAX_TASKS, ROOM, steerTask, SWARM, TAIL, type TaskItem, type TaskLight, type TaskState } from './lights';
+import { arrange, ARRIVE_FLOW, BURST, colourOf, DONE_FLOW, MAX_TASKS, ROOM, steerTask, SWARM, TAIL, type TaskItem, type TaskLight, type TaskState } from './lights';
 
 export { COUNT, MAX_TASKS, SWARM, TAIL, type TaskItem, type TaskState };
 const TAU = Math.PI * 2;
@@ -196,7 +196,8 @@ export class NoeviaDots {
     if (this.taskList.length) {
       const box = { stage: this.stage, W: this.W, H: this.H, R: this.R, cx: this.cx, cy: this.cy, cover: this.cover, sky: this.sky, words: this.words, planet: this.picture.planet === true };
       const out = { tx: this.tx, ty: this.ty, ta: this.ta, ts: this.ts, dotColour: this.dotColour };
-      for (const k of this.taskList) steerTask(k, box, out);
+      const asks = this.waits?.crew[0]; arrange(this.taskList, box, asks === undefined ? [] : [[this.tx[asks], this.ty[asks]]]);
+      for (const k of this.taskList) if (k.hidden) for (const i of k.crew) { this.dotColour[i] = 0; this.rest(i, i - DUST); } else steerTask(k, box, out);
     }
     // Nothing may leave the page: a dot off the screen is a dot taken away.
     for (let i = 0; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
@@ -295,7 +296,7 @@ export class NoeviaDots {
     const taken = new Set(this.taskList.filter((k) => seen.has(k.id)).map((k) => k.place));
     for (const w of want) {
       let k = old.get(w.id); const was = k ? k.state : null;
-      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false, shift: 0 }; }
+      if (!k) { let p = 0; while (taken.has(p)) p++; taken.add(p); k = { id: w.id, place: p, state: w.state, crew: [], merged: false, loud: false, aside: false, behind: false, slot: 0, spot: [0, 0], hidden: false }; }
       k.state = w.state; next.push(k);
       if (was === w.state) continue;
       if (w.state === 'working') {
@@ -485,7 +486,7 @@ export class NoeviaDots {
     const clear: [number, number, number][] = [];
     if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
     for (const k of this.taskList) {
-      if (!k.crew.length || k.behind) continue;
+      if (!k.crew.length || k.behind || k.hidden) continue;
       if (k.merged) clear.push([this.x[k.crew[0]!], this.y[k.crew[0]!], 14]);
       else { let sx = 0, sy = 0; for (const i of k.crew) { sx += this.x[i]; sy += this.y[i]; } clear.push([sx / k.crew.length, sy / k.crew.length, planet ? 16 : ROOM]); }
     }
