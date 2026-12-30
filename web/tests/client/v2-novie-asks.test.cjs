@@ -15,12 +15,12 @@ const card = (ms = 240_000) => ({ run: 'r_1', request: 'q_1', generation: 1, com
 const HERS = { agents: true, novieTab: true };
 
 /** `door.status`: what her door says, read anew each time. */
-async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = [], role = 'admin', ms = {} }, fn) {
+async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = [], runs = () => ({ runs: [] }), role = 'admin', ms = {} }, fn) {
   const handler = (p) => {
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
     if (p === '/api/features') return { flags, features: [] };
     if (p.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null } };
-    if (p.startsWith('/api/agents/runs')) return { runs: [] };
+    if (p.startsWith('/api/agents/runs')) return runs();
     if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
     if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
     if (p === '/api/channels') return { channels: [] };
@@ -172,4 +172,43 @@ test('until when: this device\'s clock may be wrong, and never more than five mi
     assert.equal(asksUntil(said(60), at(600), now), 0);
     for (const none of [null, {}, { unlocked: 'yes', approval: { expires: new Date(now + 9e4).toISOString() } }, { unlocked: true, approval: {} }]) assert.equal(asksUntil(none, null, now), 0);
   });
+});
+
+/** Fingers and the mouse, as the page hears them. */
+const hands = (d) => { const send = (type, more) => d.act(async () => { const e = new d.w.Event(type, { bubbles: true }); Object.assign(e, more); d.w.document.body.dispatchEvent(e); }); return { finger: (n) => send(n ? 'touchstart' : 'touchend', { touches: Array(n).fill({}) }), mouse: (type) => send(type, { pointerType: 'mouse' }), scrolls: () => send('pointercancel', { pointerType: 'touch' }) }; };
+
+test('it doesn\'t come under a press: not while a finger is down, nor right after; with another page it comes at once', async () => {
+  const door = { status: open(null) };
+  await app({ door }, async (d) => {
+    const h = hands(d); await h.finger(1); door.status = open(card()); await d.look(); assert.equal(line(d), null, 'a finger is down');
+    await h.scrolls(); await d.settle(20); assert.equal(line(d), null, 'he scrolls with it: it is still down');
+    await h.finger(0); await d.settle(20); assert.equal(line(d), null, 'just let go'); await d.settle(650); assert.ok(line(d), 'and then it stands there');
+    await h.finger(1); await d.settle(20); assert.ok(line(d), 'a press takes nothing away'); await h.finger(0);
+    door.status = open(null); await d.look(); assert.equal(line(d), null, 'it goes at once');
+    await h.mouse('pointerdown'); door.status = open(card()); await d.look(); assert.equal(line(d), null, 'the mouse, too'); await d.goTo('#/projects'); assert.ok(line(d), 'another page: it is there from the beginning');
+  });
+});
+
+test('a finger whose going nobody told holds it back for a while only, and that is so for the line of the others, too', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useComesCalmly, CALM_MS } = await d.ssr('/src/v2/lib/calm-hands.ts'), was = { ...CALM_MS }, E = d.React.createElement, Line = ({ there, place }) => E('p', null, useComesCalmly(there, place) ? 'here' : 'not');
+    const says = () => d.q('p').textContent, h = hands(d); Object.assign(CALM_MS, { after: 60, most: 200 });
+    try {
+      await d.mount(E(Line, { there: false, place: 'a' })); await h.finger(1); await d.mount(E(Line, { there: true, place: 'a' })); assert.equal(says(), 'not'); await d.settle(60); assert.equal(says(), 'not'); await d.settle(300); assert.equal(says(), 'here');
+    } finally { Object.assign(CALM_MS, was); }
+  });
+  const fs = require('node:fs'), path = require('node:path'), src = fs.readFileSync(path.join(__dirname, '../../src/v2/components/WaitingLine.tsx'), 'utf8');
+  assert.match(src, /useComesCalmly\(hers \|\| says !== null, hash\)/);
+});
+
+test('beside hers: how much else there is, at least; with very large letters only a screen reader hears that', async () => {
+  const door = { status: open(card()) };
+  await app({ door, code: [waits('a'), waits('b')], flags: { ...HERS, codeHarness: true } }, async (d) => {
+    await d.waitFor(() => line(d)?.dataset.short === '3', { what: 'all three' }); assert.equal(line(d).textContent, 'Novie asks you something · 2 more things wait for you'); assert.equal(line(d).querySelector('.waiting-rest').textContent, ' · 2 more things wait for you');
+  });
+  await app({ door, code: [waits('a')], runs: () => new Response('{}', { status: 502 }), flags: { ...HERS, codeHarness: true } }, async (d) => {
+    await d.waitFor(() => line(d)?.dataset.short === '2+', { what: 'one more at least' }); assert.match(line(d).textContent, /^Novie asks you something · At least 1 thing/);
+  });
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/components/waiting.css'), 'utf8');
+  assert.match(css, /@media \(max-width: 18rem\) \{[^}]*\}\s*(?:\/\*[^*]*\*\/\s*)?\.waiting-rest \{[^}]*clip-path/);
 });

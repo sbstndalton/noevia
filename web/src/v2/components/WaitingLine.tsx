@@ -1,6 +1,7 @@
 import { ChevronRight, ShieldAlert } from 'lucide-react';
 import { useHer } from '../data/novie-mood';
 import { useWaiting, waitingFrom } from '../data/waiting';
+import { useComesCalmly } from '../lib/calm-hands';
 import { waitingLine } from '../lib/waiting-model';
 import { parseHash, useHash } from '../shell/routes';
 import '../i18n/shell';
@@ -24,16 +25,20 @@ export function WaitingLine({ codeListed = false, only }: { codeListed?: boolean
   const more = hers || (codeListed && code.items.length > 0);
   const words = says === null ? '' : says === 'unknown' ? t('shell.waiting.unknown') : t.plural(says.atLeast ? 'shell.waiting.atLeast' : more ? 'shell.waiting.more' : 'shell.waiting.line', says.n);
   const n = says !== null && says !== 'unknown' ? says.n : 0;
+  /** Not known in full: there may be more than that. */
+  const plus = says !== null && (says === 'unknown' || says.atLeast) ? '+' : '';
+  // It pushes the page down when it comes, so it doesn't come under a press.
+  const comes = useComesCalmly(hers || says !== null, hash);
   return (
     <div role="status" data-active-tasks="" className="waiting-slot">
-      {hers ? (
-        <a href="#/agents" className="waiting-line" data-waiting-line="hers" data-short={String(1 + n)}>
+      {!comes ? null : hers ? (
+        <a href="#/agents" className="waiting-line" data-waiting-line="hers" data-short={`${1 + n}${plus}`}>
           <ShieldAlert className="waiting-mark" strokeWidth={1.75} aria-hidden />
-          <span>{t('shell.waiting.hers')}{n > 0 && ` · ${words}`}</span>
+          <span>{t('shell.waiting.hers')}{n > 0 && <span className="waiting-rest">{` · ${words}`}</span>}</span>
           <ChevronRight className="waiting-go" strokeWidth={1.75} aria-hidden />
         </a>
       ) : says !== null && (
-        <a href="#/waiting" className="waiting-line" data-waiting-line={says === 'unknown' ? says : says.n} data-short={says === 'unknown' ? '?' : `${says.n}${says.atLeast ? '+' : ''}`} onClick={waitingFrom.note}>
+        <a href="#/waiting" className="waiting-line" data-waiting-line={says === 'unknown' ? says : says.n} data-short={says === 'unknown' ? '?' : `${n}${plus}`} onClick={waitingFrom.note}>
           <ShieldAlert className="waiting-mark" strokeWidth={1.75} aria-hidden />
           <span>{words}</span>
           <ChevronRight className="waiting-go" strokeWidth={1.75} aria-hidden />
