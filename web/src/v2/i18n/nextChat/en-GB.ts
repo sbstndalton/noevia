@@ -18,6 +18,10 @@ export const EN_GB_NEXTCHAT = {
   "nextChat.taskBack": "It didn’t become a task. Your words are in the box on Tasks.",
   "nextChat.taskLost": "Can’t tell whether it arrived. Look in Tasks.",
   "nextChat.taskNot": "Make it a task: not there yet",
+  "nextChat.asks": "Novie asks",
+  "nextChat.yours": "Your answer",
+  "nextChat.notYet": "Not yet",
+  "nextChat.findOut": "You find out",
   "nextChat.acts": "What you can do with this message",
 };
 export type NextChatKey = keyof typeof EN_GB_NEXTCHAT;

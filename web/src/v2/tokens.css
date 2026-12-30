@@ -2933,6 +2933,8 @@ html[data-front="next"] .nx-card-ready::before { --nx-state-colour: var(--succes
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
+  html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
 /* The row chosen with the arrow keys (Search): the ground of the active place in the menu, a little wider than its words, and the ring of the focus, because the ground alone differs by less than 3:1. The mouse chooses rows too: under it there is the ground only. */
 html[data-front="next"] .nx-row[aria-selected="true"] { position: relative; isolation: isolate; border-bottom-color: transparent; }

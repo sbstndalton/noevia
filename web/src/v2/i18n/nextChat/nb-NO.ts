@@ -19,5 +19,9 @@ export const NB_NO_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.taskBack": "Det ble ingen oppgave. Ordene dine står i feltet på Oppgaver.",
   "nextChat.taskLost": "Umulig å si om den kom frem. Se i Oppgaver.",
   "nextChat.taskNot": "Gjør det til en oppgave: ikke ennå",
+  "nextChat.asks": "Novie spør",
+  "nextChat.yours": "Ditt svar",
+  "nextChat.notYet": "Ikke ennå",
+  "nextChat.findOut": "Finn du det ut",
   "nextChat.acts": "Hva du kan gjøre med denne meldingen",
 };

@@ -103,7 +103,55 @@ test('without the mark today’s page is what it was: nothing of this shows', ()
   assert.equal(d.qa('[class*="nxc-"], [class*="nx-"]').length, 0); assert.equal(!!d.q('.nt-queue') && !!d.q('.nt-box form [data-novie-stop]') && !!d.q('.nt-row'), true);
 }));
 
+const asksRow = (more = {}) => ({ task: 't_1', title: 'Photos for the first listing', state: 'needs_you', why: null, round: 3, question: 'Which picture should come first?', choices: ['The dark one', 'The bright one'], result: null, cut: false, kept: true, stopping: false, since: 5, updated: 5, can: { reply: true, stop: true, retry: false, done: false }, ...more });
+/** Chat with these tasks of hers. What he answers is written down, and nothing is asked of a server. */
+async function withRows(d, rows, more = {}) {
+  const p = await chat(d, more), store = p.tab.tasks, said = []; store.answer = (...a) => { said.push(a); }; store.busy = () => d.busy ?? false;
+  const put = (list, over = {}) => d.act(async () => { store.set({ on: true, list: { rows: list, needs: list.length, number: 1, at: 1 }, ...over }); await tick(2); }); await put(rows);
+  return { ...p, said, put, ask: () => d.q('[data-next-ask]'), choices: () => d.qa('button[data-next-choice]').map((b) => b.textContent), his: (w) => d.q(`[data-next-his="${w}"]`) };
+}
+
+test('her question about a task stands in the box: her choices letter for letter, and a press answers this task and this round', () => withDom(server, {}, async (d) => {
+  const odd = ['  The dark one ', 'the BRIGHT one…'], p = await withRows(d, [asksRow({ choices: odd })]);
+  assert.equal(d.q('.nx-box').contains(p.ask()) && p.ask().closest('form') === null, true); assert.equal(p.ask().querySelector('b').textContent, 'Which picture should come first?');
+  assert.deepEqual(p.choices(), odd); await d.click(d.q('[data-next-choice="1"]')); assert.deepEqual(p.said, [['t_1', 3, { choice: 1 }]]);
+}));
+
+test('more than three choices, or one that is no button: all of them are plain text and none is a button, also not the first three', () => withDom(server, {}, async (d) => {
+  for (const choices of [['a', 'b', 'c', 'd'], ['a', 'x'.repeat(81)], ['a', 'two\nlines'], ['a', ' ']]) {
+    const p = await withRows(d, [asksRow({ choices })]); assert.deepEqual(p.choices(), [], JSON.stringify(choices)); assert.deepEqual(d.qa('[data-next-choices="text"] li').map((l) => l.textContent), choices); assert.equal(!!p.his('notYet'), true, 'he can still answer');
+  }
+  const p = await withRows(d, [asksRow({ choices: ['a', 'b', 'c'] })]); assert.deepEqual(p.choices(), ['a', 'b', 'c']);
+}));
+
+test('"Not yet" and "You find out" are his, apart from her choices, and go as these English words in every language', async () => {
+  for (const locale of ['en-GB', 'de-DE']) await withDom(server, {}, async (d) => {
+    const { applyPreferencesLocally } = await d.ssr('/src/shared/user-preferences.ts'); applyPreferencesLocally({ locale });
+    const p = await withRows(d, [asksRow()]); await d.waitFor(() => p.his('notYet')?.textContent === { 'en-GB': 'Not yet', 'de-DE': 'Noch nicht' }[locale], { what: `the button in ${locale}` }); const group = p.his('notYet').closest('[role=group]');
+    assert.equal(group === p.his('findOut').closest('[role=group]') && !group.querySelector('[data-next-choice]'), true); if (locale === 'en-GB') assert.equal(group.getAttribute('aria-label'), 'Your answer');
+    await d.click(p.his('notYet')); await d.click(p.his('findOut')); assert.deepEqual(p.said, [['t_1', 3, { text: 'Not yet' }], ['t_1', 3, { text: 'You find out' }]], locale);
+    applyPreferencesLocally({ locale: 'en-GB' });
+  });
+});
+
+test('his own words are always possible: the box stays, and what he writes goes as his words and answers nothing by itself', () => withDom(server, {}, async (d) => {
+  const p = await withRows(d, [asksRow()]); await p.type('The dark one'); await p.enter(); assert.deepEqual([p.did, p.said], [[['send']], []]); assert.equal(!!p.ask().querySelector('p > button'), true, 'and the way into the task, where they are the answer');
+}));
+
+test('buttons only while the question is open: off while an answer is under way, and gone once it is answered; one question at a time, the oldest first', () => withDom(server, {}, async (d) => {
+  const p = await withRows(d, [asksRow({ task: 't_2', since: 9, question: 'Later?' }), asksRow()]); assert.equal(p.ask().dataset.nextAsk, 't_1'); assert.equal(d.qa('[data-next-ask]').length, 1);
+  d.busy = true; await p.put([asksRow()]); assert.equal(d.qa('[data-next-ask] .nx-actions button, [data-next-his]').every((b) => b.disabled), true);
+  d.busy = false; await p.put([asksRow({ state: 'working' })]); assert.equal(p.ask(), null); await p.put([asksRow({ state: 'needs_you', question: null })]); assert.equal(p.ask(), null);
+}));
+
+test('never for a permission: none of these buttons stands at an Allow, whether a task asks for it or she does in the talk', () => withDom(server, {}, async (d) => {
+  const p = await withRows(d, [asksRow({ why: 'approval' })]); assert.equal(p.ask(), null);
+  const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() };
+  const q = await withRows(d, [asksRow()], { runs: RUN, she: { approval: card } }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' });
+  assert.equal(q.ask(), null, 'the permission comes first and alone'); assert.equal(d.q('[data-next-his], [data-next-choice]'), null); assert.equal(d.q('[data-novie-ask]').hasAttribute('data-sky-glass') || !!d.q('[data-novie-ask]').closest('[data-sky-glass]'), false, 'and nothing of the picture is drawn as seen through it');
+}));
+
 test('every rule of its stylesheet stands under the mark of the new front end', () => {
-  const css = fs.readFileSync(path.join(__dirname, '../../src/v2/next/chat/chat.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const rule of css.split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\] /, one);
+  const css = [...['chat/chat', 'chat/box', 'chat/question', 'his-answer']].map((f) => fs.readFileSync(path.join(__dirname, `../../src/v2/next/${f}.css`), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const rule of css.replace(/@(?:media|supports)[^{]*\{/g, '').split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\](\[data-short-viewport\])?(:root)? /, one);
 });

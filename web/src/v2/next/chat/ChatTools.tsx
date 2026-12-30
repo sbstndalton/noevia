@@ -21,9 +21,9 @@ export function ChatTools({ state, tab, when, choose, long }: { state: NovieStat
   const why = notNow(state, long), is: When = why ? 'after' : when;
   return (
     <div className="nxc-tools" data-next-tools="">
-      <div role="group" className="nx-seg" aria-label={t('nextChat.how')}>
-        <button type="button" className="nx-seg-item" data-novie-when="now" aria-pressed={is === 'now'} disabled={!!why} aria-describedby={why ? 'nxc-not-now' : undefined} onClick={() => choose('now')}>{t('nextChat.tell')}</button>
-        <button type="button" className="nx-seg-item" data-novie-when="after" aria-pressed={is === 'after'} onClick={() => choose('after')}>{t('nextChat.after')}</button>
+      <div role="group" aria-label={t('nextChat.how')}>
+        <button type="button" className="nx-chip" data-novie-when="now" aria-pressed={is === 'now'} disabled={!!why} aria-describedby={why ? 'nxc-not-now' : undefined} onClick={() => choose('now')}>{t('nextChat.tell')}</button>
+        <button type="button" className="nx-chip" data-novie-when="after" aria-pressed={is === 'after'} onClick={() => choose('after')}>{t('nextChat.after')}</button>
       </div>
       <button type="button" className="nx-chip" data-novie-stop="" disabled={!live.run || live.stopping} onClick={() => void tab.stop()}>{t(live.stopping ? 'nextChat.stopping' : 'nextChat.stop')}</button>
       {/* "Too long" has its own sentence above the box. */}

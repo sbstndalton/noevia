@@ -19,5 +19,9 @@ export const NL_NL_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.taskBack": "Het is geen taak geworden. Je woorden staan in het veld bij Taken.",
   "nextChat.taskLost": "Niet te zeggen of het is aangekomen. Kijk bij Taken.",
   "nextChat.taskNot": "Maak er een taak van: nog niet",
+  "nextChat.asks": "Novie vraagt",
+  "nextChat.yours": "Jouw antwoord",
+  "nextChat.notYet": "Nog niet",
+  "nextChat.findOut": "Zoek jij het uit",
   "nextChat.acts": "Wat je met dit bericht kunt doen",
 };

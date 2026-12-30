@@ -1,37 +1,75 @@
-/* Chat in the new front end. What several pages share is in next/look.css (nx-); here is only what this page has alone (nxc-). Everything is under the mark of that front end, so today's page
-   never sees a rule of it. */
-html[data-front="next"] .nxc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: var(--prose-max); margin-inline: auto; padding: var(--sp-1) var(--sp-1) 0 }
-html[data-front="next"] .nxc-tools > p { flex: 1 1 100%; color: var(--text-muted); font-size: 0.8125rem; line-height: 1.4 }
-html[data-front="next"] .nxc-tools .nx-seg-item:disabled { color: var(--text-muted); opacity: .6 }
-/* The box: + , his words, "Talk" and Send in one row; from the second line on his words have the whole width (lib/tall-box.ts). */
-html[data-front="next"] .nt-box .comp-row .nxc-end { flex: 1; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1) }
-html[data-front="next"] .nxc-told { flex: 1 1 100%; color: var(--text-muted); font-size: 0.8125rem; text-align: end }
-/* What a tap on a message opens. It is always there for the keyboard and a screen reader; to be seen it waits until he taps the message or gets to it with a key. */
-html[data-front="next"] .nxc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-1); color: var(--text-muted); font-size: 0.875rem; font-variant-numeric: tabular-nums }
-html[data-front="next"] .nt-msg[data-who] { flex-direction: column }
+/* Chat in the new front end, taken over from the concept page (version 61, data-g=d): #page, .me, .her, .acts.said, #box, #ask, #files, #say, #tools. The numbers are its numbers. What several pages share is in
+   next/look.css and tokens.css (nx-); here is what this page has alone (nxc-). Every rule stands under the mark of that front end, so today's page never sees one. */
+/* The ground. The dots lie behind everything on it (lib/dots). */
+html[data-front="next"] .nt { position: relative; isolation: isolate; background: none; --text-prose--line-height: 1.45 }
+/* #page: 680 px of words on a phone, 720 on a computer; below the picture, and out from under the box by its height. */
+html[data-front="next"] .nt-col { gap: 14px; max-width: none; padding: var(--dots-top, 14px) max(16px, calc((100% - 680px) / 2)) 16px; font-size: 1rem; line-height: 1.45 }
+@media (min-width: 900px) { html[data-front="next"] .nt-col { padding-inline: max(24px, calc((100% - 720px) / 2)) } }
+html[data-front="next"] .nt-col > :first-child { margin-top: 0 }
+/* It runs on under the box and is gone before the box ends. While she asks for a permission it ends above that. */
+html[data-front="next"] .nt > .nt-scroll { --nxc-end: calc(var(--bar-bottom, 0px) + 2px); scrollbar-width: none; -webkit-mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - var(--nxc-end) - 24px), transparent calc(100% - var(--nxc-end))); mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - var(--nxc-end) - 24px), transparent calc(100% - var(--nxc-end))) }
+@media (min-width: 900px) { html[data-front="next"] .nt > .nt-scroll { --nxc-end: calc(var(--bar-bottom, 0px) + 16px) } }
+html[data-front="next"] .nt[data-asks] > .nt-scroll { -webkit-mask-image: linear-gradient(transparent, #000 34px); mask-image: linear-gradient(transparent, #000 34px) }
+/* .me and .her */
+html[data-front="next"] .nt .msg-u { width: fit-content; max-width: 82%; padding: 10px 14px; border: 0; border-radius: var(--nx-radius-bubble); font-size: 1rem; line-height: 1.45 }
+html[data-front="next"] .nt-msg > .msg-u { max-width: 82% }
+html[data-front="next"] .nt-her { gap: 14px; text-shadow: var(--nx-text-glow) }
+html[data-front="next"] .nt-day, html[data-front="next"] .nt-under { color: var(--text-muted); font-size: 0.875rem }
+html[data-front="next"] .nt-under { margin-top: -8px }
+/* Round means a dot of the picture, so nothing round stands in a row: what she is doing is said in words. */
+html[data-front="next"] .nt-doing { font-size: 0.875rem }
+html[data-front="next"] .nt-doing i { display: none }
+/* .acts.said: what a tap on a message opens. It is always there for the keyboard and a screen reader; to be seen it waits until he taps the message or gets to it with a key. */
+html[data-front="next"] .nxc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-muted); font-size: 0.875rem; font-variant-numeric: tabular-nums }
+html[data-front="next"] .nt-msg[data-who] { flex-direction: column; cursor: pointer }
 html[data-front="next"] .nt-msg[data-who="him"] { align-items: flex-end }
 html[data-front="next"] .nt-msg[data-who="him"] .nxc-acts, html[data-front="next"] .nxc-waiting .nxc-acts { justify-content: flex-end }
-html[data-front="next"] .nt-msg { cursor: pointer }
-html[data-front="next"] .nxc-row { max-width: 100% }
-html[data-front="next"] .nt-msg:not([data-open]) > .nxc-row:not(:has(:focus-visible)) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
-/* What waits for her stands where it will be said, quieter than what she has. */
-html[data-front="next"] .nxc-waiting { display: flex; flex-direction: column; gap: var(--sp-2) }
-html[data-front="next"] .nxc-waiting ol { display: flex; flex-direction: column; gap: var(--sp-3) }
-html[data-front="next"] .nxc-waiting li { display: flex; flex-direction: column; align-items: flex-end; min-width: 0 }
-html[data-front="next"] .nxc-waiting .msg-u { max-width: 88%; opacity: .72 }
-html[data-front="next"] .nxc-went { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1) var(--sp-2); max-width: 88%; color: var(--text-muted); font-size: 0.875rem; overflow-wrap: anywhere }
+html[data-front="next"] .nxc-row { max-width: 100%; margin-top: 8px }
+html[data-front="next"] .nt-msg:not([data-open]) > .nxc-row:not(:has(:focus-visible)) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
+/* .me.waits: what waits for her stands where it will be said. */
+html[data-front="next"] .nxc-waiting, html[data-front="next"] .nxc-waiting ol { display: flex; flex-direction: column; gap: 14px }
+html[data-front="next"] .nxc-waiting li { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0 }
+html[data-front="next"] .nxc-waiting .msg-u { opacity: .62 }
+html[data-front="next"] .nxc-went { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 82%; color: var(--text-muted); font-size: 0.875rem; overflow-wrap: anywhere }
 html[data-front="next"] .nxc-went img { max-height: 96px; border-radius: var(--radius-md) }
-/* While he writes and there is hardly any room for her question (lib/question-room.ts), the row under the box waits. */
-html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { display: none }
-/* The dots lie behind everything on this ground (lib/dots). */
-html[data-front="next"] .nt { position: relative; isolation: isolate; background: none }
-/* One panel for his words, his files and the row under them (.nx-box, next/look.css), and it stands free: no band behind it, and no second ground inside. */
+
+/* #box: one free panel with her question, his files, his words and the row under them. */
 html[data-front="next"] .nt-foot-run > .nt-box.nx-box { width: calc(100% - 20px); max-width: 700px; margin: 0 auto; padding: 7px }
 @media (min-width: 900px) { html[data-front="next"] .nt-foot-run > .nt-box.nx-box { margin-bottom: 14px } }
-html[data-front="next"] .nt-docked + .nt-box.nx-box { border-start-start-radius: 0; border-start-end-radius: 0 }
+/* #say */
+html[data-front="next"] .nx-box .composer { align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0 }
+html[data-front="next"] .nx-box .composer > textarea { padding: 10px; line-height: 1.5 }
+html[data-front="next"] .nx-box .composer > textarea::placeholder { color: var(--nx-placeholder); opacity: 1 }
+html[data-front="next"] .nx-box .nt-plus { display: grid; flex: none; place-content: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; color: var(--nx-placeholder); font-size: 1.5rem; font-weight: 400; line-height: 1 }
+html[data-front="next"] .nx-box .comp-row .nxc-end { flex: 1; flex-wrap: nowrap; justify-content: flex-end; gap: 6px }
+html[data-front="next"] .nx-box .nxc-end .nx-chip { min-width: 44px; padding: 0 12px }
+html[data-front="next"] .nxc-told { color: var(--text-muted); font-size: 0.875rem }
+html[data-front="next"] .nx-box .nxc-end:has(> .nxc-told) { flex-wrap: wrap }
+html[data-front="next"] .nx-box .nxc-end > .nxc-told { flex: 1 1 100%; text-align: end }
+/* #files */
+html[data-front="next"] .nx-box .nt-files { display: flex; flex-flow: row wrap; gap: 6px; padding: 6px 6px 2px }
+html[data-front="next"] .nx-box .nt-files > .nt-file { width: auto; max-width: 100%; min-height: 40px; padding: 0 0 0 12px; border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-on-pane); box-shadow: var(--nx-edge); font-size: 0.875rem; font-weight: 500 }
+html[data-front="next"] .nx-box .nt-files > [data-novie-file="there"] :is(small, svg.size-5) { display: none }
+/* #tools */
+html[data-front="next"] .nxc-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 2px 2px }
+html[data-front="next"] .nxc-tools > div { display: contents }
+html[data-front="next"] .nxc-tools .nx-chip { flex: none; padding: 0 12px; font-size: 0.875rem }
+html[data-front="next"] .nxc-tools .nx-chip[aria-pressed="true"] { background: var(--nx-on2-pane) }
+html[data-front="next"] .nxc-tools .nx-chip:disabled { opacity: .55 }
+html[data-front="next"] .nxc-tools > p { flex: 1 1 100%; padding-inline: 8px; color: var(--text-muted); font-size: 0.875rem }
+/* #ask, for a question about a task */
+html[data-front="next"] .nxc-ask { max-height: 44dvh; overflow-y: auto; padding: 8px 8px 4px }
+html[data-front="next"] .nxc-ask > p { display: flex; align-items: center; gap: 8px; margin: 0; color: color-mix(in oklab, var(--text) 90%, transparent); font-size: 0.875rem }
+html[data-front="next"] .nxc-ask > p > button { min-height: 32px; text-align: start; overflow-wrap: anywhere }
+html[data-front="next"] .nxc-ask > p > button::after { content: ' \203A' }
+@media (pointer: coarse) { html[data-front="next"] .nxc-ask > p > button { min-height: 44px } }
+html[data-front="next"] .nxc-ask > b { display: block; margin: 3px 0 8px; font-weight: 600; overflow-wrap: anywhere; text-shadow: var(--nx-text-glow) }
+html[data-front="next"] .nxc-ask .nx-actions { gap: 8px; margin: 0 }
+html[data-front="next"] .nxc-ask .nx-chip { height: auto; max-width: 100%; padding-block: 8px; white-space: normal; overflow-wrap: anywhere; text-align: start }
+html[data-front="next"] .nxc-ask ul { margin: 0 0 8px; padding-inline-start: 18px; list-style: disc; overflow-wrap: anywhere }
+/* While he writes and there is hardly any room for a permission she asks for (lib/question-room.ts), the row under the box waits. */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { display: none }
+/* The ways in the talk: chips without a line. */
+html[data-front="next"] .nt-jump button { border: 0; background: var(--nx-card); box-shadow: var(--nx-edge) }
 /* The locked page fills what is left under the header (Locked.tsx). */
 html[data-front="next"] .nt > .nx-lock { min-height: 0 }
-/* Nothing covers the talk at the foot (tokens.css): it ends above the box and the way to what is new, and does not run on beneath them. */
-html[data-front="next"] .nt > .nt-foot-run { margin-top: 0 }
-html[data-front="next"] .nt > * { --foot-h: 0px }
-html[data-front="next"] .nt > .nt-scroll { --bar-bottom: 0px }

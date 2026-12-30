@@ -18,7 +18,7 @@ export function ChatWaiting({ state, tab }: { state: NovieState; tab: NovieTab }
             const text = (w.text || w.files.join(', ')).slice(0, 60);
             return (
               <li key={w.id} data-novie-waits={w.run ? 'there' : 'going'}>
-                {w.text && <div dir="auto" className="msg-u forced-outline whitespace-pre-wrap break-words">{w.text}</div>}
+                {w.text && <div dir="auto" data-sky-glass="" className="msg-u forced-outline whitespace-pre-wrap break-words">{w.text}</div>}
                 {w.previews.length > 0 && <p className="nxc-went">{w.previews.map((src, n) => <img key={n} src={src} alt={t('novie.picture.his')} />)}</p>}
                 {w.files.length > 0 && <p className="nxc-went">{w.files.map((name, n) => <bdi key={n}>{showDirectionControls(name)}</bdi>)}</p>}
                 <div className="nxc-acts">

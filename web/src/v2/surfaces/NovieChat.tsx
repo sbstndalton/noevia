@@ -32,6 +32,7 @@ import { ChatWaiting } from '../next/chat/ChatWaiting';
 import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
 import { OpensHerWanted } from '../next/chat/OpensHerWanted';
+import { TaskAsk, useTaskAsk } from '../next/chat/TaskAsk';
 import { questionAbove } from '../next/chat/place';
 import '../next/chat/box.css';
 import '../next/chat/question.css';
@@ -273,7 +274,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
   const saw = useCallback((id: string) => tab.saw(id), [tab]);
   const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
-  const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
+  const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i, front() === 'next')), [lines]);
   const drawn = useRef<Drawn[]>([]);
   const under = useMemo(() => (drawn.current = drawnUnder(drawn.current, lines)), [lines]);
   const last = lines[lines.length - 1];
@@ -513,7 +514,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           )}
           {told.map((h) => (
             <Fragment key={h.id}>
-              <div dir="auto" data-novie-told={h.how} className="msg-u forced-outline whitespace-pre-wrap break-words">{h.text}</div>
+              <div dir="auto" data-novie-told={h.how} data-sky-glass={next ? '' : undefined} className="msg-u forced-outline whitespace-pre-wrap break-words">{h.text}</div>
               <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
@@ -700,18 +701,21 @@ export function drawnUnder(before: readonly Drawn[], lines: readonly Line[]): Dr
 const isNext = (l: Line): boolean => l.kind === 'said' && !!l.next;
 const PAUSE = 30 * 60_000;
 /** "Yesterday, 7:50 PM", where a new day or a longer pause begins. */
-function whenBefore(lines: Line[], i: number): string | null {
+function whenBefore(lines: Line[], i: number, daysOnly = false): string | null {
   const line = lines[i]!;
   if (line.kind !== 'said') return null;
   const before = lines.slice(0, i).reverse().find((l) => l.kind === 'said');
   const at = new Date(line.at);
+  // The new front end says a day where it changes, and nothing at its beginning for today; the time of a message comes with a tap on it.
+  if (daysOnly && formatDay(before ? new Date(before.at) : new Date()) === formatDay(at)) return null;
   // What she writes first answers nothing: when that was belongs to it, unless it follows another one of these at once.
   const first = line.began && !(before?.kind === 'said' && before.began && at.getTime() - Date.parse(before.at) < PAUSE);
   if (!first && before && formatDay(new Date(before.at)) === formatDay(at) && at.getTime() - Date.parse(before.at) < PAUSE) return null;
   const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const ago = Math.round((midnight(new Date()) - midnight(at)) / 86_400_000);
   const day = ago === 0 || ago === 1 ? new Intl.RelativeTimeFormat(activeLocale(), { numeric: 'auto' }).format(-ago, 'day') : formatLongDay(at, at.getFullYear() !== new Date().getFullYear());
-  return `${day[0]!.toLocaleUpperCase(activeLocale())}${day.slice(1)}, ${formatTime(at)}`;
+  const said = `${day[0]!.toLocaleUpperCase(activeLocale())}${day.slice(1)}`;
+  return daysOnly ? said : `${said}, ${formatTime(at)}`;
 }
 
 /** Drawn once: a long talk is not drawn again for every letter he types or every piece of her answer. */
@@ -764,7 +768,7 @@ const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, 
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
         ? (line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)
-          ? <><Message line={line} tapped={tapped}><div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div></Message>{went}{pictures}</>
+          ? <><Message line={line} tapped={tapped}><div dir="auto" data-novie-him="" data-sky-glass={front() === 'next' ? '' : undefined} data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div></Message>{went}{pictures}</>
           : pictures ? <>{went}<Message line={line} tapped={tapped}>{pictures}</Message></> : <Message line={line} tapped={tapped}>{went}</Message>)
         : (
           <Message line={line} tapped={tapped} after={!line.began && over}>
@@ -945,9 +949,12 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const speak = mayHear && !answering && (listening || !something);
   // What stands beside his words takes width from them.
   const none = useRef<HTMLFormElement>(null); // today's box keeps its height
+  // A question about a task, never beside one for a permission.
+  const asked = useTaskAsk(tab), taskAsk = next && !state.card && !covered ? asked : null;
   useTallBox(next ? form : none, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
-    <div className={next ? 'nt-box nx-box' : 'nt-box'} data-sky-floor={next ? '' : undefined} data-novie-hears={at}>
+    <div className={next ? cn('nt-box nx-box', taskAsk && 'nx-box-asks') : 'nt-box'} data-sky-floor={next ? '' : undefined} data-sky-glass={next && !state.card && !taskAsk ? 'thick' : undefined} data-novie-hears={at}>
+      {taskAsk && <TaskAsk key={`${taskAsk.task} ${taskAsk.round}`} tab={tab} row={taskAsk} />}
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       {mayHear && (
@@ -985,7 +992,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
         {state.takesFiles && (
           <>
             <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
-            <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
+            <button type="button" className={next ? 'nt-plus nx-chip nx-chip-quiet' : 'nt-plus'} data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}>{next ? '+' : <Plus aria-hidden className="size-5" />}</button>
           </>
         )}
         <Textarea

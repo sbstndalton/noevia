@@ -25,8 +25,8 @@ export function MessageActs({ line, tab }: { line: SaidLine; tab: NovieTab }) {
   return (
     <div className="nxc-acts" role="group" aria-label={t('nextChat.acts')}>
       <time dateTime={line.at} title={`${formatLongDay(at, true)}, ${formatTime(at)}`}>{formatTime(at)}</time>
-      {line.text && <button type="button" className="nx-chip nx-chip-quiet" data-novie-copy="" onClick={() => void copy()}>{t('nextChat.copy')}</button>}
-      {line.text && <button type="button" className="nx-chip nx-chip-quiet" data-next-quote="" onClick={() => quoteIntoBox(tab, line.text)}>{t('nextChat.quote')}</button>}
+      {line.text && <button type="button" className="nx-chip" data-novie-copy="" onClick={() => void copy()}>{t('nextChat.copy')}</button>}
+      {line.text && <button type="button" className="nx-chip" data-next-quote="" onClick={() => quoteIntoBox(tab, line.text)}>{t('nextChat.quote')}</button>}
       {line.who === 'him' && line.text && !line.cut && <MakeTask text={line.text} tab={tab} />}
       <span role="status" className={copied === 'no' ? undefined : 'sr-only'}>{copied && t(copied === 'yes' ? 'common.copied' : 'novie.copy.failed')}</span>
     </div>
@@ -38,7 +38,7 @@ function MakeTask({ text, tab }: { text: string; tab: NovieTab }) {
   const t = useT(), store = tab.tasks, state = useTasksOf(store), [pressed, setPressed] = useState(false);
   const mine = sendable(text), its = state.tries.find((x) => x.act === 'add' && x.body.text === mine);
   if (!state.on) return <span data-next-task="off">{t('nextChat.taskNot')}</span>;
-  if (!pressed && !its) return <button type="button" className="nx-chip nx-chip-quiet" data-next-task="" disabled={store.busy('add')} onClick={() => { setPressed(true); store.add(text); }}>{t('nextChat.task')}</button>;
+  if (!pressed && !its) return <button type="button" className="nx-chip" data-next-task="" disabled={store.busy('add')} onClick={() => { setPressed(true); store.add(text); }}>{t('nextChat.task')}</button>;
   const how = its ? (its.how === 'lost' ? 'taskLost' : 'taskGoing') : state.why[''] ? 'taskBack' : 'taskMade';
   return <span role="status" data-next-task={how}>{t(`nextChat.${how}`)}</span>;
 }

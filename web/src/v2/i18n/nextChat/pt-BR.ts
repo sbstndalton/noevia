@@ -19,5 +19,9 @@ export const PT_BR_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.taskBack": "Não virou tarefa. Suas palavras estão no campo de Tarefas.",
   "nextChat.taskLost": "Não dá para saber se chegou. Veja em Tarefas.",
   "nextChat.taskNot": "Transformar em tarefa: ainda não",
+  "nextChat.asks": "A Novie pergunta",
+  "nextChat.yours": "Sua resposta",
+  "nextChat.notYet": "Ainda não",
+  "nextChat.findOut": "Descubra você",
   "nextChat.acts": "O que você pode fazer com esta mensagem",
 };

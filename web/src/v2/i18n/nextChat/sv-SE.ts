@@ -19,5 +19,9 @@ export const SV_SE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.taskBack": "Det blev ingen uppgift. Dina ord står i fältet på Uppgifter.",
   "nextChat.taskLost": "Det går inte att säga om det kom fram. Titta i Uppgifter.",
   "nextChat.taskNot": "Gör det till en uppgift: inte ännu",
+  "nextChat.asks": "Novie frågar",
+  "nextChat.yours": "Ditt svar",
+  "nextChat.notYet": "Inte ännu",
+  "nextChat.findOut": "Ta reda på det du",
   "nextChat.acts": "Vad du kan göra med det här meddelandet",
 };
