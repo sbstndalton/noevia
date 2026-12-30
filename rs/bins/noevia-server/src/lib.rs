@@ -297,6 +297,7 @@ pub mod sweep_host;
 pub mod task_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod text_write_op;
+pub mod try_new;
 pub mod tool_approval_routes;
 pub mod tool_runner;
 #[cfg(feature = "rust-storage-reads")]
