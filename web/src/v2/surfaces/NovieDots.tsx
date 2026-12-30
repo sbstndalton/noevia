@@ -24,8 +24,8 @@ const FADE = 24;
 const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre, [role="button"], [data-novie-ask], .msg-u, .nt-told, .nt-new-key, .nt-made, .nt-thing-card, .nt-picture, .nt-foot-run, .nt-bar';
 /** A touch this short that goes no further than this is a tap. */
 const TAP = { ms: 300, px: 8 };
-/** The room her page keeps for what she is doing (.nt-sky). */
-const STEP = 40;
+/** The room her page keeps for what she is doing (.nt-sky). In the next face that stands in the header, and the picture begins right under it. */
+const ROOM = 40;
 
 function useShown(now: Behind): Behind {
   const [picture, setPicture] = useState(now.picture), since = useRef(performance.now());
@@ -41,7 +41,7 @@ function useShown(now: Behind): Behind {
 }
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
-  const nextFace = isNext();
+  const nextFace = isNext(), STEP = nextFace ? 0 : ROOM;
   const lights = useTaskLights();
   const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }), told = useRef<Behind['picture']>('rest');
   if (now) told.current = now.picture;
@@ -60,7 +60,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     talk.current = scroll; g.el.toggleAttribute('data-dots-on', true);
     const { innerWidth: width, innerHeight: height } = window, edge = scroll.getBoundingClientRect().top - g.y, sky = g.el.querySelector('.nt-sky')?.getBoundingClientRect(),
       // Below the place of a step, whether one stands there or not: the picture doesn't move when that comes and goes.
-      top = sky?.width ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box ? Math.min(g.height, box.getBoundingClientRect().top - g.y) : g.height, free = floor - top;
+      top = sky?.width && !nextFace ? Math.max(sky.top - g.y + STEP, edge) : edge, floor = box ? Math.min(g.height, box.getBoundingClientRect().top - g.y) : g.height, free = floor - top;
     const low = document.documentElement.hasAttribute('data-short-viewport');
     const letter = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const want = nextFace ? (stands.current || low || letter > 20 ? 0 : wordStart(width, height)) : freeTop({ width, height, free, letter, asks: stands.current, low });

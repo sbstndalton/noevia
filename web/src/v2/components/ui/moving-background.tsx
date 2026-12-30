@@ -20,6 +20,7 @@ let skyHostTimer = 0;
 export function acquireSkyCanvasHost(root: HTMLElement): HTMLDivElement {
   window.clearTimeout(skyHostTimer);
   skyHostTimer = 0;
+  skyHost?.removeAttribute('data-leaving');
   if (skyHost && skyHostRoot === root && root.contains(skyHost)) return skyHost;
   if (skyHost && skyHostRoot !== root) { skyHost.remove(); skyHost = null; }
   const existing = root.querySelector<HTMLDivElement>(':scope > [data-sky-canvas]');
@@ -33,9 +34,10 @@ export function acquireSkyCanvasHost(root: HTMLElement): HTMLDivElement {
   return el;
 }
 
-/** Removes [data-sky-canvas] only after 1.5 s with no page using the dots. */
+/** No page wants dots: they fade at once (tokens.css), and after 1.5 s the element goes. A page that comes before that finds it again; one that comes with the change never saw it fade. */
 export function releaseSkyCanvasHost(): void {
   window.clearTimeout(skyHostTimer);
+  skyHost?.setAttribute('data-leaving', '');
   skyHostTimer = window.setTimeout(() => {
     skyHostTimer = 0;
     skyHost?.remove();
