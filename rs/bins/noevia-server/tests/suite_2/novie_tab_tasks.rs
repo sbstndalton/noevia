@@ -2122,6 +2122,25 @@ async fn her_real_door_and_this_server_understand_each_other() {
         println!("her real door: the helpers of that talk were ended after our server had gone");
     }
     him.until(&slow, "stopped").await;
+    // A door that can count them says what became of them, and with his unlock it is asked.
+    let door_can = std::fs::read_to_string(Path::new(&root).join("integrations/agents-door/door/service.py"));
+    if door_can.is_ok_and(|text| text.contains("stop_helpers")) {
+        let slow = him.add("Be slow about the fence").await;
+        him.until(&slow, "working").await;
+        let since = std::time::Instant::now();
+        him.just("stop", &slow).await;
+        assert!(since.elapsed() < Duration::from_millis(2_500), "he waits for the count");
+        let mut now = him.until(&slow, "stopped").await;
+        for _ in 0..200 {
+            if !now["helpers"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            now = him.task(&slow).await;
+        }
+        assert_eq!(now["helpers"], json!({"ended": 1, "left": 0}));
+        println!("her real door: how many helpers the Stop ended came after it");
+    }
 
     // The Diary: whatever her door says, no task counts as untouched.
     let touched = him.add("Look into the diary").await;
