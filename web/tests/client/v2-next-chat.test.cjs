@@ -166,10 +166,17 @@ test('while she asks for a permission the tasks don’t come in beside the talk 
       const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() }, she = first === 'asks' ? { approval: card } : {}, side = () => d.qa('[data-next-beside]').length;
       const p = await withRows(d, [asksRow({ state: 'working' })], { runs: RUN, she });
       if (first === 'asks') { await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 0, 'nothing comes in'); return; }
-      await d.waitFor(() => side() === 1, { what: 'the tasks' }); she.approval = card; await d.act(async () => { await p.tab.look(); await tick(2); }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 1, 'and nothing goes');
+      await d.waitFor(() => side() === 1, { what: 'the tasks' }); await d.act(async () => { p.tab.set({ card, cardEnds: Date.now() + 300000 }); await tick(2); }); await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her card' }); await d.settle(200); assert.equal(side(), 1, 'and nothing goes');
     } finally { d.w.matchMedia = was; }
   });
 });
+
+test('the logo stays, and the page with it, when she begins to ask and when that is over', () => withDom(server, {}, async (d) => {
+  const { NextLogo } = await d.ssr('/src/v2/next/NextLogo.tsx'), { SessionContext } = await d.ssr('/src/v2/data/session.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), lit = () => d.q('.nx-logo')?.dataset.lit;
+  const says = (asksUntil) => d.act(async () => { tellHer({ at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, wrote: false, stop: null, asksUntil }); await tick(2); });
+  await says(0); await d.mount(d.React.createElement(SessionContext.Provider, { value: { user: { id: 'u1' }, signOut() {}, setDiaryEnabled() {} } }, d.React.createElement(NextLogo, { size: 34 })));
+  assert.equal(lit(), undefined); await says(Date.now() + 60000); assert.equal(lit(), 'needs'); await says(0); assert.equal(lit(), undefined); assert.ok(d.q('.nx-logo') !== null); await d.act(async () => { tellHer(null); });
+}));
 
 test('every rule of its stylesheet stands under the mark of the new front end', () => {
   const css = [...['chat/chat', 'chat/box', 'chat/question', 'his-answer']].map((f) => fs.readFileSync(path.join(__dirname, `../../src/v2/next/${f}.css`), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');

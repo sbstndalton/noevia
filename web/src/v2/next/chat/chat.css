@@ -74,8 +74,14 @@ html[data-front="next"] .nxc-ask > b { display: block; margin: 3px 0 8px; font-w
 html[data-front="next"] .nxc-ask .nx-actions { gap: 8px; margin: 0 }
 html[data-front="next"] .nxc-ask .nx-chip { height: auto; max-width: 100%; padding-block: 8px; white-space: normal; overflow-wrap: anywhere; text-align: start }
 html[data-front="next"] .nxc-ask ul { margin: 0 0 8px; padding-inline-start: 18px; list-style: disc; overflow-wrap: anywhere }
-/* While he writes and there is hardly any room for a permission she asks for (lib/question-room.ts), the row under the box waits. */
-html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { display: none }
+html[data-front="next"] .nxc-sign { width: 14px; height: 14px; fill: currentColor }
+html[data-front="next"] .nxc-tools .nxc-sign { display: none }
+/* While he writes and there is hardly any room for a permission she asks for (lib/question-room.ts), the choice waits and Stop is a sign at the end of his line, with its word for a screen reader. */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { position: absolute; inset-inline-end: 7px; bottom: 7px; padding: 0 }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools > :is(div, p) { display: none }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools .nx-chip { width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0 }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools .nx-chip > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools .nxc-sign { display: block }
 /* The ways in the talk: chips without a line. */
 html[data-front="next"] .nt-jump button { border: 0; background: var(--nx-card); box-shadow: var(--nx-edge) }
 /* The locked page fills what is left under the header (Locked.tsx). */

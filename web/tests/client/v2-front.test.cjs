@@ -13,37 +13,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const soon = () => new Date(Date.now() + 300000).toISOString();
-const BOTH = { agents: true, novieTab: true, tryNew: true, nextPage: true, codeHarness: true, workspaceNovieComputer: true };
-const markIt = (w) => { const m = w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); w.document.head.append(m); };
-
-async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0 }, fn) {
-  const status = open ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { unlocked: false };
-  const handler = (p) => {
-    if (p === '/api/workspace') return { projects: [], freeChats: [] };
-    if (p === '/api/features') return { flags, features: [] };
-    if (p.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'x', status: 'idle', last: null } };
-    if (p.startsWith('/api/agents/runs')) return { runs: [] };
-    if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
-    if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
-    if (p === '/api/channels') return { channels: [] };
-    if (p.startsWith('/api/code/active')) return { tasks: [], total: 0 };
-    if (p === '/api/novie-tab/status') return status;
-    if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: soon(), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
-    return undefined;
-  };
-  await withDom(server, { role: 'admin', hash, handler }, async (d) => {
-    if (next) markIt(d.w);
-    d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
-    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-    const load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name];
-    const E = d.React.createElement;
-    const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
-    await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
-    await d.settle(500);
-    try { await fn(d); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); }
-  });
-}
+const { app, BOTH, markIt } = require('./v2-front-app.cjs')(() => server);
 const names = (d, where, what) => d.qa(`${where} [data-next-${what}]`).map((x) => x.getAttribute(`data-next-${what}`));
 
 test('its page is today\'s page with the mark, its look\'s word and its own start file, and nothing else', () => {
@@ -375,6 +345,15 @@ test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, 
     if (hash.endsWith('our-tasks')) { assert.equal(d.q('main .nx-name h1')?.textContent, 'Tasks'); assert.equal(d.qa('main [role="heading"][aria-level="1"]').length, 0); }
     if (hash.endsWith('/t1')) assert.equal(d.q('main .nx-name h1'), null, 'inside a task its own name is the heading');
     if (hash === '#/diary') assert.equal(d.q('[data-next-her]').textContent, 'Private');
+  });
+});
+
+test('the chip in the header names what it counts, so its number never seems to be the one on Tasks; nothing waits, no chip', async () => {
+  const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
+  const runs = [1, 2].map((n) => ({ id: `r${n}`, title: 'x', channel: 'tasks', state: 'needs-input', bucket: 'needs-you', elapsedMs: 5, createdAt: n, trigger: 'manual', kind: 'task', archived: false }));
+  for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, 'Code 1', BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Code 1 · Earlier 2', BOTH], [{ code, total: 9 }, 'Code 1+', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
+    await d.settle(500); const chip = d.q('main .nx-waits a'); assert.equal(chip?.textContent, said, JSON.stringify(said));
+    if (chip) { assert.equal(chip.getAttribute('href'), '#/waiting'); assert.ok(chip.getAttribute('aria-label').startsWith(`${said}. `), 'its name begins with what is seen'); assert.match(chip.getAttribute('aria-label'), /wait/); }
   });
 });
 

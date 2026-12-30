@@ -47,8 +47,6 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.code.needs.one": "1 behöver dig",
   "next.code.needs.other": "{count} behöver dig",
   "next.code.none": "Inget körs",
-  "next.waits.one": "1 väntar",
-  "next.waits.other": "{count} väntar",
   "next.waits.hers": "Hon frågar",
   "next.menu.newChannel": "Ny kanal",
   "next.menu.live": "Live",

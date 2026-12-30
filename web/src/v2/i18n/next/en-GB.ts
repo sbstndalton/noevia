@@ -46,8 +46,6 @@ export const EN_GB_NEXT = {
   "next.code.needs.one": "1 needs you",
   "next.code.needs.other": "{count} need you",
   "next.code.none": "Nothing running",
-  "next.waits.one": "1 waiting",
-  "next.waits.other": "{count} waiting",
   "next.waits.hers": "She asks",
   "next.menu.newChannel": "New channel",
   "next.menu.live": "Live",

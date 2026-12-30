@@ -8,11 +8,13 @@ import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
 import '../i18n/next';
 import '../i18n/shell';
-import { TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
+import { isHers, TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
-import { useHashParts, useSurface } from '../shell/routes';
+import { useHash, useHashParts, useSurface } from '../shell/routes';
+import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
+import { MORE_SUB } from './menu/pages';
 import { NextIcon, type NextIconName } from './icons';
 import { NextLogo } from './NextLogo';
 import './frame.css';
@@ -127,11 +129,14 @@ export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'st
     : her.step && STEPS.has(her.step) ? `next.step.${her.step}` as V2Key
     : her.working ? 'next.her.working' : her.mood === 'awake' ? 'next.her.awake' : her.mood === 'asleep' ? 'next.her.asleep' : 'next.unknown';
 
-/** The Diary says that it is private, Code what runs there; everywhere else it is what she is doing. */
+/** The Diary says that it is private, Code what runs there, and her own places what she is doing. Under any other name (Settings, a channel, Earlier) "Here" would read as if she were there: nothing stands there. */
 function useSays(): { id: string; text: string } | null {
-  const t: Translate = useT(), surface = useSurface(), her = herState(useHer()), hers = useNovieHome().on, code = useOptionalActiveTasks();
+  const t: Translate = useT(), surface = useSurface(), her = herState(useHer()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
+  // Her screen and her place are apps: the address alone says so, and `surface` is then the page before.
+  const app = workspaceFromHash(useHash()), hers = on && (app ? isHers(null, [], app) : surface === 'agents' && parts[0] !== 'channels' && isHers(surface, parts, null));
+  if (app) return hers && her ? { id: her, text: t(her) } : null;
   if (surface === 'diary') return { id: 'private', text: t('next.her.private') };
-  if (surface === 'code') {
+  if (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code')) {
     if (!code) return null;
     const { tasks, needsYou, error, loaded } = code;
     if (error) return { id: 'unknown', text: t('next.unknown') };

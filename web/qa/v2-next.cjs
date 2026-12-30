@@ -47,6 +47,12 @@ async function open(browser, base, size, focus = true) {
   return { ctx, page };
 }
 
+/** The number on Tasks lies on no word, at any size of letters. */
+const covered = (page) => page.evaluate(() => [...document.querySelectorAll('.nx-place em')].filter((e) => e.getClientRects().length).flatMap((em) => {
+  const a = em.getBoundingClientRect(), w = [...em.closest('.nx-place').querySelectorAll('span:not(.sr-only)')].flatMap((e) => { const r = document.createRange(); r.selectNodeContents(e); return e.children.length ? [] : [r.getBoundingClientRect()]; });
+  return w.filter((b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 3).map((b) => [a, b].map((x) => [x.left, x.top, x.right, x.bottom].map(Math.round)));
+}));
+
 /** What anybody can see of the frame as it stands. */
 const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
@@ -135,6 +141,9 @@ async function walk(browser, size) {
     l = await fits(page, 'Chat'); check(l.lit.join() === 'agent', `${at}: Chat is lit`, l.lit);
     check(!!l.name && ['next.her.awake', 'next.her.asleep', 'next.her.working'].includes(l.name.her), `${at}: open, and what she is doing stands under the name`, l.name);
     await shot(page, '2-chat');
+    // The tasks beside the talk begin at the top of the window, and the header ends where they begin.
+    const col = await page.evaluate(() => { const r = (e) => { const b = e?.getBoundingClientRect(); return b && b.width > 0 ? { x: Math.round(b.left), y: Math.round(b.top), end: Math.round(b.right) } : null; }; return { side: r(document.querySelector('.nxc-side')), name: r(document.querySelector('.nxt-beside-name')), top: r(document.querySelector('main .top')), chip: r(document.querySelector('main .top [data-next-waiting-chip], main .top > :last-child')) }; });
+    if (col.side) check(col.side.y <= 1 && col.name?.y >= 16 && col.name.y <= 44 && col.top.end <= col.side.x + 1, `${at}: the tasks stand beside the talk from the very top, and the header is as wide as the talk`, col); else check(size.width < 900, `${at}: no tasks beside the talk where there is no room`, col);
     const where = () => page.evaluate(() => location.hash);
     for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', '#/code'], ['novie', '#/agents'], ['day', '#/code'], ['diary', '#/diary']]) {
       if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === '#/code' ? 'code' : 'diary'}"]`); }

@@ -47,8 +47,6 @@ export const FR_FR_NEXT: Record<NextKey, string> = {
   "next.code.needs.one": "1 a besoin de vous",
   "next.code.needs.other": "{count} ont besoin de vous",
   "next.code.none": "Rien en cours",
-  "next.waits.one": "1 en attente",
-  "next.waits.other": "{count} en attente",
   "next.waits.hers": "Elle demande",
   "next.menu.newChannel": "Nouveau canal",
   "next.menu.live": "En direct",
