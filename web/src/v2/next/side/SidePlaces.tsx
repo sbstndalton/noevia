@@ -89,10 +89,11 @@ function Row({
   );
 }
 
-/** Strict Diary sidebar: Today, Calendar, On this day, recent dates ONLY, Files.
- *  (Search lives once in the Head field — never duplicated as a row.)
+/** Strict Diary sidebar: Today, Calendar, Files, and (ONLY while unlocked) recent ISO dates.
+ *  Search lives once in the Head field ("Find a day").
+ *  While locked (or checking), DiaryRecentDays is NOT mounted at all: zero requests to /api/diary/source or /api/diary/today.
  *  Text values from fetchDiaryMonth are discarded immediately; only valid ISO YYYY-MM-DD dates are kept. */
-export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null; sub: readonly string[]; query: string; onGo?: () => void }) {
+function DiaryRecentDays({ query, onGo }: { query: string; onGo?: () => void }) {
   const t = useT();
   const [dates, setDates] = useState<string[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -106,7 +107,9 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
         const newestMonths = [...new Set(src.months.map((m) => m.id))].sort((a, b) => b.localeCompare(a)).slice(0, 2);
         const collected: string[] = [];
         for (const monthId of newestMonths) {
+          if (!live) return;
           const corpus = await fetchDiaryMonth(monthId);
+          if (!live) return;
           // Immediately extract ONLY date keys and discard corpus.todayLog.
           const keys = Object.keys(splitDays(corpus.todayLog ?? ''));
           collected.push(...keys);
@@ -123,51 +126,8 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
     return dates.filter((d) => matchesQuery(d, query, t.locale) || matchesQuery(formatLongDay(new Date(`${d}T12:00:00`), false, t.locale), query, t.locale));
   }, [dates, query, t.locale]);
 
-  const activeSub = page === 'diary' ? sub[0] ?? '' : '';
-  const openCal = () => {
-    onGo?.();
-    window.location.hash = '#/diary';
-    window.setTimeout(() => {
-      document.querySelector<HTMLButtonElement>('[data-diary-calendar]')?.click();
-    }, 60);
-  };
-  const openDay = (iso: string) => {
-    onGo?.();
-    window.location.hash = '#/diary';
-    window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent('noevia:diary-open-day', { detail: { day: iso } }));
-    }, 40);
-  };
-
-  const links = [
-    { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub, onClick: onGo },
-    { id: 'diary-calendar', label: t('diary.cal.calendar'), to: '#/diary', lit: false, onClick: openCal },
-    { id: 'diary-on-this-day', label: t('next.side.onThisDay'), to: '#/diary', lit: false, onClick: onGo },
-    { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files', onClick: onGo },
-  ].filter((x) => matchesQuery(x.label, query, t.locale));
-
   return (
-    <div data-side-body="diary">
-      {links.map((item) => (
-        <a
-          key={item.id}
-          href={item.to}
-          className="nx-line nx-side-line"
-          data-next-line={item.id}
-          aria-current={item.lit ? 'page' : undefined}
-          onClick={(e) => {
-            if (item.id === 'diary-calendar') {
-              e.preventDefault();
-              item.onClick?.();
-            } else {
-              item.onClick?.();
-            }
-          }}
-        >
-          <span className="nx-side-lead" aria-hidden="true">{item.id === 'diary-today' ? <NextIcon name="diary" /> : null}</span>
-          <span className="nx-side-label">{item.label}</span>
-        </a>
-      ))}
+    <>
       <h2 className="nx-cat">{t('next.side.recentDays')}</h2>
       {dates === null && <p className="nx-side-note">{t('common.loading')}</p>}
       {failed && <p className="nx-side-note">{t('next.unknown')}</p>}
@@ -175,19 +135,49 @@ export function DiarySideBody({ page, sub, query, onGo }: { page: Surface | null
       {visibleDates.map((iso) => {
         const label = formatLongDay(new Date(`${iso}T12:00:00`), false, t.locale);
         return (
-          <a
+          <div
             key={iso}
-            href="#/diary"
             className="nx-line nx-side-line"
             data-next-line={`diary-day:${iso}`}
             data-diary-date={iso}
-            onClick={(e) => { e.preventDefault(); openDay(iso); }}
+            onClick={onGo}
           >
             <span className="nx-side-lead" aria-hidden="true" />
             <span className="nx-side-label">{label}</span>
-          </a>
+          </div>
         );
       })}
+    </>
+  );
+}
+
+export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: boolean; page: Surface | null; sub: readonly string[]; query: string; onGo?: () => void }) {
+  const t = useT();
+  const activeSub = page === 'diary' ? sub[0] ?? '' : '';
+
+  // Note: "Calendar", "On this day", and day-row navigation await next/diary/open.ts (ae564c4f).
+  // Until then, only truthful destinations are rendered (Today and Files).
+  const links = [
+    { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub },
+    { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files' },
+  ].filter((x) => matchesQuery(x.label, query, t.locale));
+
+  return (
+    <div data-side-body="diary" data-side-locked={locked ? 'true' : undefined}>
+      {links.map((item) => (
+        <a
+          key={item.id}
+          href={item.to}
+          className="nx-line nx-side-line"
+          data-next-line={item.id}
+          aria-current={item.lit ? 'page' : undefined}
+          onClick={onGo}
+        >
+          <span className="nx-side-lead" aria-hidden="true">{item.id === 'diary-today' ? <NextIcon name="diary" /> : null}</span>
+          <span className="nx-side-label">{item.label}</span>
+        </a>
+      ))}
+      {!locked && <DiaryRecentDays query={query} onGo={onGo} />}
     </div>
   );
 }
@@ -358,9 +348,6 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
       )}
       {places.place && keep(t('next.menu.place')) && (
         <Row id="place" to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Row>
-      )}
-      {keep(t('next.side.activityLog')) && (
-        <Row id="activity-log" to="#/agents/tasks" lit={page === 'agents' && sub[0] === 'tasks'} onGo={onGo}>{t('next.side.activityLog')}</Row>
       )}
       {keep(t('next.menu.opens')) && (
         <Row

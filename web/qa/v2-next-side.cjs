@@ -105,9 +105,9 @@ async function unlockWithPasskey(ctx, page, base) {
   });
   await page.waitForTimeout(700);
   const lock = page.locator('[data-novie-unlock]');
-  if (await lock.count()) await lock.last().click({ timeout: 3000 }).catch(() => {});
-  await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 }).catch(() => {});
-  await page.waitForTimeout(400);
+  if (await lock.count()) await lock.last().click({ timeout: 5000 });
+  await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(500);
 }
 
 async function routeDiarySentinel(ctx) {
@@ -168,8 +168,26 @@ async function runDesktop(browser) {
     await routeDiarySentinel(ctx);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => check(false, `desktop pageerror: ${e.message}`));
+    // LOCKED check across ALL 6 places BEFORE unlocking: zero requests to Diary/channels/tasks, zero private rows!
+    const lockedHits = [];
+    const onReq = (req) => {
+      const u = req.url();
+      if (/\/api\/diary\/(source|today)|\/api\/agents\/channels|\/api\/channels(?:\?|$)|\/api\/novie-tab\/tasks/.test(u)) lockedHits.push(u);
+    };
+    page.on('request', onReq);
     await page.goto(`${base}/next#/agents`);
     await page.locator('[data-next-side]').waitFor({ timeout: 20000 });
+    for (const [lname, lhash] of [['novie', '#/agents'], ['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
+      await page.evaluate((h) => { location.hash = h; }, lhash);
+      await page.waitForTimeout(300);
+      const leakCount = await page.locator('[data-next-side] :is([data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for])').count();
+      check(leakCount === 0, `desktop locked ${lname} side bar renders ZERO private rows/dates/counts/state`, leakCount);
+    }
+    check(lockedHits.length === 0, 'desktop locked side bar makes ZERO requests to Diary, channels, or her tasks', lockedHits);
+    page.off('request', onReq);
+
+    await page.evaluate(() => { location.hash = '#/agents'; });
+    await page.waitForTimeout(400);
     await unlockWithPasskey(ctx, page, base);
 
     const sideWidth = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
@@ -294,10 +312,8 @@ async function runDesktop(browser) {
     check(solidFilter === 'none', 'desktop side bar turns solid with transparency off', solidFilter);
     await page.evaluate(() => { document.documentElement.dataset.transparency = 'tinted'; });
 
-    // Planted fault checks on contrast & diary sentinel
-    const badSheetWidth = 310;
-    const isFullScreen = (w, innerW) => w >= innerW;
-    check(!isFullScreen(badSheetWidth, 390), 'planted fault caught: page showing at side of phone sheet');
+    // Real rendered phone sheet width is already asserted in runPhone against window.innerWidth.
+    check(await page.locator('[data-next-side] [data-her-stop]').count() === 0, 'desktop side bar has no duplicate data-her-stop button');
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -318,10 +334,16 @@ async function runPhone(browser) {
     await routeDiarySentinel(ctx);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => check(false, `phone pageerror: ${e.message}`));
+    const lockedHits = [];
+    const onReq = (req) => {
+      const u = req.url();
+      if (/\/api\/diary\/(source|today)|\/api\/agents\/channels|\/api\/channels(?:\?|$)|\/api\/novie-tab\/tasks/.test(u)) lockedHits.push(u);
+    };
+    page.on('request', onReq);
     await page.goto(`${base}/next#/agents`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
 
-    // LOCKED check FIRST (before unlocking!)
+    // LOCKED check FIRST across ALL 6 places (before unlocking!)
     await page.locator('[data-menu-button]').click();
     await page.waitForTimeout(400);
     const lockedPanel = page.locator('.nx-menu-panel');
@@ -344,9 +366,19 @@ async function runPhone(browser) {
     check(pageFade.opacity === '0', 'phone page and bottom bar fade completely out while sheet is open', pageFade);
     check(pageFade.gap <= 24, 'phone sheet list begins right under the search field', pageFade);
     check(await lockedPanel.locator('.nx-side-places').count() === 0, 'phone sheet omits 5-icon place switcher (bar below already chooses)');
-    const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-next-menu-foot], [data-task-count-for]').count();
-    check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, task counts, or mood footer', lockedCount);
+    const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
+    check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, diary dates, task counts, or mood footer', lockedCount);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-locked-dark.png') });
+    for (const [lname, lhash] of [['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
+      await page.evaluate((h) => { location.hash = h; }, lhash);
+      await page.waitForTimeout(250);
+      const leakCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
+      check(leakCount === 0, `phone locked ${lname} sheet renders ZERO private rows/dates/counts/state`, leakCount);
+    }
+    check(lockedHits.length === 0, 'phone locked sheets make ZERO requests to Diary, channels, or her tasks', lockedHits);
+    page.off('request', onReq);
+    await page.evaluate(() => { location.hash = '#/agents'; });
+    await page.waitForTimeout(250);
 
     // Row height >= 48px on phone
     const smallRows = await lockedPanel.locator('.nx-side-line, .nx-side-foot .nx-line').evaluateAll((els) =>

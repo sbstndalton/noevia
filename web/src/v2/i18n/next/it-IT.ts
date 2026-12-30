@@ -66,6 +66,7 @@ export const IT_IT_NEXT: Record<NextKey, string> = {
   "next.side.searchIn": "Cerca in {place}",
   "next.side.searchAll": "Cerca ovunque",
   "next.side.searchDiary": "Cerca nel Diario",
+  "next.side.findDay": "Trova un giorno",
   "next.side.onThisDay": "In questo giorno",
   "next.side.recentDays": "Giorni recenti",
   "next.side.noDays": "Ancora nessun giorno",
