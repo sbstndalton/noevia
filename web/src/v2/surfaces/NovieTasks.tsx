@@ -54,11 +54,7 @@ export function standing(r: TaskRow, now: number | null, t: Translate): string {
 }
 const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
 /** Why it stands so, where there is more to say than the state. */
-<<<<<<< HEAD
-export function reason(r: TaskRow, t: Translate): string | null {
-=======
-function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goes on right now. */ known = true): string | null {
->>>>>>> ce3579f4a
+export function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goes on right now. */ known = true): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
   // A Stop takes nothing back that had already run, and nobody here knows whether it had.
   // Nor does it end a helper she had sent out. The server says that only while it is known.
@@ -70,13 +66,8 @@ function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goe
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
 /** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */
-<<<<<<< HEAD
-export const nextOf = (r: TaskRow, t: Translate): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
+export const nextOf = (r: TaskRow, t: Translate, known = true): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t, known) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
 export const plain = (words: string): string => showDirectionControls(words);
-=======
-const nextOf = (r: TaskRow, t: Translate, known = true): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t, known) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
-const plain = (words: string): string => showDirectionControls(words);
->>>>>>> ce3579f4a
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
 export function useHers(given?: NovieTab): { tab: NovieTab; her: NovieState; open: boolean; store: NovieTasksStore; state: TasksState } {

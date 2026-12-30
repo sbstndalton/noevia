@@ -136,16 +136,17 @@ async function walk(browser, size) {
     check(!!l.name && ['next.her.awake', 'next.her.asleep', 'next.her.working'].includes(l.name.her), `${at}: open, and what she is doing stands under the name`, l.name);
     await shot(page, '2-chat');
     const where = () => page.evaluate(() => location.hash);
-    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', '#/code'], ['novie', '#/agents'], ['day', '#/code'], ['diary', '#/diary']]) {
-      if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === '#/code' ? 'code' : 'diary'}"]`); }
+    const CODE = '#/agents/more/code'; // its small first page; today's Code stays at #/code
+    for (const [id, hash] of [['tasks', '#/agents/our-tasks'], ['made', '#/agents/more/made'], ['screen', '#/workspace/novie-computer'], ['day', '#/diary'], ['classic', '#/chat'], ['code', CODE], ['novie', '#/agents'], ['day', CODE], ['diary', '#/diary']]) {
+      if (!size.phone && (id === 'day' || id === 'novie')) { if (id === 'novie') continue; await press(page, `[data-next-place="${hash === CODE ? 'code' : 'diary'}"]`); }
       else await press(page, `[data-next-place="${id === 'day' ? 'back' : id}"]`);
       check(await where() === hash, `${at}: ${id} leads to ${hash}`, await where());
-      l = await fits(page, id); const lit = id === 'day' ? hash.slice(2) : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
+      l = await fits(page, id); const lit = id === 'day' ? (hash === CODE ? 'code' : 'diary') : id === 'novie' ? 'agent' : id; check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
       if (size.phone) check(l.slots.length === 5 && l.slots.every((x, i) => Math.abs(x - (l.bar.x + 4 + i * (l.bar.w - 8) / 5)) <= 1), `${at}: ${id}: five equal places, the same in both bars`, l.slots);
       if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,made,agent,tasks,screen' : 'diary,classic,novie,tasks,code'), `${at}: ${id}: the bar that belongs there`, l.places);
     }
     await page.goBack(); await page.waitForTimeout(500);
-    check(await page.evaluate(() => location.hash) === '#/code' && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
+    check(await page.evaluate(() => location.hash) === CODE && (await look(page)).stands === '/next', `${at}: Back goes to the page before, still here`);
     await press(page, '[data-next-place="diary"]'); await page.reload(); await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(700);
     check(await page.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: reloaded, it is where it was`, await page.evaluate(() => location.pathname + location.hash));
 

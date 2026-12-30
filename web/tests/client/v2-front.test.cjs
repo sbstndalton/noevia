@@ -318,7 +318,7 @@ test('the bar turns in its place: Tasks and every button stay, what changes mean
 });
 
 test('pressed again, an everyday place leads to its own beginning and opens no menu', async () => {
-  await app({ hash: '#/code/new' }, async (d) => { await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.equal(d.w.location.hash, '#/code'); await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.deepEqual([d.w.location.hash, d.qa('[data-next-menu][data-open="true"]').length], ['#/code', 0]); });
+  await app({ hash: '#/code/new' }, async (d) => { await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.equal(d.w.location.hash, '#/agents/more/code'); await d.click(d.q('[data-next-place="code"]')); await d.settle(100); assert.deepEqual([d.w.location.hash, d.qa('[data-next-menu][data-open="true"]').length], ['#/agents/more/code', 0]); });
 });
 
 test('how high the bar is said to be is always a number, also when the one that kept its place is gone', async () => {
