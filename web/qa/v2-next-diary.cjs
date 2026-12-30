@@ -58,6 +58,9 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     };
     await moon('today');
     const front = await p.evaluate(() => { const b = document.querySelector('.nd-box').getBoundingClientRect(), n = document.querySelector('.top .nx-word'), says = document.querySelector('.top .nx-name p'); return { high: Math.round(b.height), left: Math.round(b.left), right: Math.round(innerWidth - b.right), name: n?.textContent, says: says?.textContent, apart: n && says ? Math.abs(n.getBoundingClientRect().left - says.getBoundingClientRect().left) : 0, days: document.querySelectorAll('.dt-day').length, calendars: document.querySelectorAll('[data-diary-calendar]').length }; });
+    // On a phone's first screen: the words begin under the whole moon, all ways on in one row, the box just above the bar.
+    const first = await p.evaluate(() => { const r = (s) => document.querySelector(s)?.getBoundingClientRect(), rows = new Set([...document.querySelectorAll('[data-diary-top] nav button')].map((e) => Math.round(e.getBoundingClientRect().top))); return { title: Math.round(r('.nd-title').top), rows: rows.size, gap: Math.round(r('[data-next-bar]')?.top - r('.nd-box').bottom) }; });
+    if (w === 390) check(Math.abs(first.title - 300) <= 6 && first.rows === 1 && Math.abs(first.gap - 7) <= 2, `${at}: the first screen as in the concept (${JSON.stringify(first)})`);
     check(front.high <= 66 && front.left >= 0 && front.right >= 0, `${at}: an empty box is one row (${front.high} px, ${front.left}, ${front.right})`);
     check(!!front.name && front.apart <= 2 && front.days === 0 && front.calendars === 1, `${at}: name and line together, one calendar button (${JSON.stringify(front)})`);
     check(await p.locator('[data-diary-top] [data-diary-calendar]').isVisible(), `${at}: an empty day opens with its top in view`);
