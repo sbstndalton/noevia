@@ -98,12 +98,12 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
       <div ref={scroll} data-sky-scroll={at || beside ? undefined : ''} className="nxt-scroll run-scroll">
         <div className="nxt-board-page">
           {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
-          {/* Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
+          {/* The page's h1 is its name, and the frame gives it (SurfaceLayout). Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
           {beside ? <h2 className="nxt-beside-name">{t('nextTasks.title')}</h2> : (
             <header className="nxt-head">
-              <h1 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
+              <h2 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
                 {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
-              </h1>
+              </h2>
               {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
             </header>
           )}
