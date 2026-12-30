@@ -34,7 +34,7 @@ export function ChatTools({ state, tab, when, choose, long }: { state: NovieStat
 }
 
 /** What a Stop does and whether it can: that of the talk, or a task's own. */
-export interface Stops { off: boolean; under: boolean; go: () => void }
+export interface Stops { off: boolean; under: boolean; go: () => void; /** Why the last press came to nothing, where only the question has room to say it. */ why?: string | null }
 export const stopOf = ({ live }: NovieState, tab: NovieTab): Stops | null => (live && !live.lost ? { off: !live.run || !!live.stopping, under: !!live.stopping, go: () => void tab.stop() } : null);
 /** Stop as a sign, in the row with the answers: in the talk while the box waits (`alone`, `low`), in a task always. It is never out of reach, and it answers nothing. */
 export function StopSign({ stop }: { stop: Stops | null }) {
