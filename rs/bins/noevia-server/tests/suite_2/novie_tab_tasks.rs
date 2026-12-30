@@ -402,7 +402,12 @@ async fn a_write_whose_answer_cant_be_read_is_not_called_failed() {
     let list = him.get("/tasks").await.json();
     let there = |r: &&Value| r["title"] == "Water the basil";
     assert_eq!(
-        list["tasks"].as_array().unwrap().iter().filter(there).count(),
+        list["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(there)
+            .count(),
         1
     );
 }
@@ -675,7 +680,9 @@ async fn c4_files_of_a_task_come_only_through_the_same_door_as_all_of_hers() {
     let mut more = made.clone();
     more["data"] = json!(DOORS_MARKER);
     more["path"] = json!("/somewhere");
-    door.set(json!({"falsely": {"whole": {"files": [more, {"name": "no id"}, made], "picture": more}}}));
+    door.set(
+        json!({"falsely": {"whole": {"files": [more, {"name": "no id"}, made], "picture": more}}}),
+    );
     let told = him.task(id).await;
     assert_eq!(
         (&told["picture"], told.to_string().contains(DOORS_MARKER)),
@@ -696,7 +703,11 @@ async fn c4_files_of_a_task_come_only_through_the_same_door_as_all_of_hers() {
     door.set(json!({"falsely": null, "hers": {"do": "result", "task": id, "files": [{"name": "lemon.svg", "data": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"}, {"name": "lemon.gif", "data": "GIF89a made up"}]}}));
     let row = him.get("/tasks").await.json()["tasks"][0].clone();
     let files = him.task(id).await["files"].clone();
-    let gif = files.as_array().unwrap().iter().find(|f| f["name"] == "lemon.gif");
+    let gif = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "lemon.gif");
     assert_eq!(Some(&row["picture"]), gif);
     assert_eq!(row["picture"]["type"], "image/gif");
     // There is no other address for them.
@@ -812,7 +823,10 @@ async fn her_real_door_and_this_server_understand_each_other() {
     let (data, door, _) = tab().await;
     write(
         &door.dir.path().join("bin/ssh"),
-        &format!("#!/bin/sh\nPYTHONPATH='{}' PATH=/usr/bin:/bin:/usr/local/bin exec {command}\n", std::env::var("PYTHONPATH").unwrap_or_default()),
+        &format!(
+            "#!/bin/sh\nPYTHONPATH='{}' PATH=/usr/bin:/bin:/usr/local/bin exec {command}\n",
+            std::env::var("PYTHONPATH").unwrap_or_default()
+        ),
         0o700,
     );
     let at = front(data.path(), Some(&door)).await;
@@ -863,20 +877,43 @@ async fn her_real_door_and_this_server_understand_each_other() {
     // Her files: every one an entry, and the picture is the newest that is made of points.
     let named = |title: &str| whole.iter().find(|t| t["title"] == title).unwrap();
     let frost = named("Frost list");
-    assert_eq!((&frost["made"], &frost["picture"]["made"]), (&json!(2), &json!("a_lemonpng01")));
-    assert_eq!((&frost["picture"]["name"], &frost["picture"]["type"]), (&json!("lemon.png"), &json!("image/png")));
-    assert!(frost["files"].as_array().unwrap().contains(&frost["picture"]));
+    assert_eq!(
+        (&frost["made"], &frost["picture"]["made"]),
+        (&json!(2), &json!("a_lemonpng01"))
+    );
+    assert_eq!(
+        (&frost["picture"]["name"], &frost["picture"]["type"]),
+        (&json!("lemon.png"), &json!("image/png"))
+    );
+    assert!(frost["files"]
+        .as_array()
+        .unwrap()
+        .contains(&frost["picture"]));
     assert_eq!(frost["files"].as_array().unwrap().len(), 2);
     let under = |e: &&Value| e["files"][0]["made"] == "a_lemonsvg01";
-    assert!(frost["record"].as_array().unwrap().iter().any(|e| under(&e)));
+    assert!(frost["record"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| under(&e)));
     let row = rows.iter().find(|r| r["title"] == "Frost list").unwrap();
     assert_eq!(row["picture"], frost["picture"]);
     // A record of more than one page.
     let roof = named("Shed roof");
-    let path = |before: &Value| format!("/task?task={}&before={}", roof["task"].as_str().unwrap(), before.as_str().unwrap());
+    let path = |before: &Value| {
+        format!(
+            "/task?task={}&before={}",
+            roof["task"].as_str().unwrap(),
+            before.as_str().unwrap()
+        )
+    };
     let earlier = him.get(&path(&roof["older"])).await;
     assert_eq!(earlier.status, 200, "{}", earlier.text);
-    assert!(earlier.json()["record"].as_array().unwrap().iter().any(|e| e["event"] == "stopped"));
+    assert!(earlier.json()["record"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["event"] == "stopped"));
 
     // The question: his answer settles it, and the same write again changes nothing.
     let asks = whole.iter().find(|t| t["state"] == "needs_you").unwrap();
@@ -953,7 +990,11 @@ async fn her_real_door_and_this_server_understand_each_other() {
     let reply = rest.iter().find(|e| e["event"] == "reply").unwrap();
     assert_eq!(reply["tasks"], name);
     let kept = him.get("/history").await.json();
-    assert!(kept["messages"].as_array().unwrap().iter().any(|m| m["tasks"] == name));
+    assert!(kept["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["tasks"] == name));
 
     // What has come back into the talk.
     let history = him.get("/history").await.json();

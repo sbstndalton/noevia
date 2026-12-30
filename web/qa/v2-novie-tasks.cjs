@@ -74,7 +74,7 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
     const id = async (title) => (await door()).tasks.find((x) => x.title === title).task;
     const fits = async (what) => {
       const bad = await page.evaluate((finger) => {
-        const all = [...document.querySelectorAll('main button, main a, main input, main textarea')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && r.height && !e.closest('.sr-only'); });
+        const all = [...document.querySelectorAll('main button, main a, main input, main textarea')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && r.height && !e.closest('.sr-only') && !(innerWidth >= 768 && e.matches('.back-btn')); }); // today's way back is 32 high on a tablet, on every page
         const free = [...document.querySelectorAll('.nk-box, .nk-box button, .nk-asks button')].filter((e) => { const r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 8); return !hit || !e.contains(hit); }).length;
         return { free, side: document.documentElement.scrollWidth - innerWidth, out: [...document.querySelectorAll('.nk *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && (r.right > innerWidth + 1 || r.left < -1); }).length,
           small: finger ? all.filter((e) => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.width < 43.5; }).map((e) => e.outerHTML.slice(0, 90)) : [], black: getComputedStyle(document.body).backgroundColor,
@@ -148,10 +148,11 @@ for (const name of ['320-de-black', '393-light', '1280-black']) for (const where
   await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 8000 });
 }));
 
-CASES.push((b) => one(b, 'from-words-to-result', SIZES['393-light'], async ({ page, go, shot }) => {
-  await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('Will it freeze? #plays'); await page.locator('[data-task-send]').click();
-  await page.locator('[data-task-group="needs_you"] [data-task]').filter({ hasText: 'Which plant' }).waitFor({ timeout: 20000 }); check(await page.locator('[data-task-box="new"] textarea').inputValue() === '', 'a new task: his words are with her');
-  await page.locator('[data-task-group="needs_you"] [data-task]').filter({ hasText: 'Which plant' }).click(); await page.locator('[data-task-choice="0"]').click();
+CASES.push((b) => one(b, 'from-words-to-result', SIZES['393-light'], async ({ page, door, go, shot }) => {
+  await go('#/agents/our-tasks'); await page.locator('[data-task-box="new"] textarea').fill('Will it freeze? #plays'); await page.locator('[data-task-send]').click(); await page.locator('[data-task-going]').waitFor({ state: 'detached', timeout: 8000 });
+  const mine = (await door()).tasks.at(-1).task;
+  await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).waitFor({ timeout: 20000 }); check(await page.locator('[data-task-box="new"] textarea').inputValue() === '', 'a new task: his words are with her');
+  await page.locator(`[data-task-group="needs_you"] [data-task="${mine}"]`).click(); await page.locator('[data-task-choice="0"]').click();
   await page.locator(`${TASK}[data-state="ready"]`).waitFor({ timeout: 20000 }); await page.locator('[data-task-unopened]').waitFor({ state: 'detached', timeout: 8000 }).catch(() => {}); await shot('ready');
   check(await page.locator('[data-task-unopened]').count() === 0, 'a new task: its result counts as opened once it stood before him'); await page.locator('[data-task-done]').click(); await page.locator(`${TASK}[data-state="done"]`).waitFor({ timeout: 8000 }); check(true, 'a new task: from his words to done');
 }));

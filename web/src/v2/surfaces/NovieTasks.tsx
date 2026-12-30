@@ -214,7 +214,9 @@ function Said({ task, store, tab, older }: { task: Task; store: NovieTasksStore;
   const failed = task.state === 'failed' && task.opened < task.outcome;
   // Every file stands once, under "What she made"; in the record it is only named.
   const above = new Set(task.files.map((f) => f.made));
-  const open = task.record.filter((e) => !(e.kind === 'question' && e.answer === null && task.state === 'needs_you') && !(e.kind === 'line' && e.text === task.line && e === task.record.at(-1)));
+  const answered = new Set(task.record.map((e) => (e.kind === 'question' ? e.answer : null)));
+  // His answer stands with her question, once.
+  const open = task.record.filter((e) => !(e.kind === 'answer' && answered.has(e.text)) && !(e.kind === 'question' && e.answer === null && task.state === 'needs_you') && !(e.kind === 'line' && e.text === task.line && e === task.record.at(-1)));
   return (
     <section aria-label={t('novie.task.said')} className="nk-record">
       {task.older && <HerButton kind="text" data-task-lines="" disabled={older} onClick={() => void store.readOlder(task.task)}>{t('novie.task.olderLines')}</HerButton>}
