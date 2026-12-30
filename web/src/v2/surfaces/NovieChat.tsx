@@ -51,7 +51,7 @@ import '../i18n/novie';
 import '../i18n/password';
 import './novie-chat.css';
 
-const WHY = {
+export const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', need_passkey: 'password.need.this', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
@@ -184,7 +184,7 @@ function Middle({ title, children }: { title?: string; children: ReactNode }) {
 
 /** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */
 /** Whether this browser can take the passkey from a phone beside it. One that doesn't say is asked all the same; one without passkeys can't. */
-function usePhoneKey(): boolean {
+export function usePhoneKey(): boolean {
   const [can, setCan] = useState(() => typeof window.PublicKeyCredential === 'function');
   useEffect(() => {
     const ask = (window.PublicKeyCredential as unknown as { getClientCapabilities?: () => Promise<Record<string, boolean>> } | undefined)?.getClientCapabilities;
@@ -491,7 +491,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     <>
       <JustBefore look={stands} what={[lines, live, card, waiting]} />
       <NovieMadeOpen store={tab.made} />
-      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={byHim} onTouchMove={byHim} onScroll={(e) => scrolled(e.currentTarget)}>
+      <div ref={scroll} className="nt-scroll run-scroll" data-sky-scroll={next ? '' : undefined} tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={byHim} onTouchMove={byHim} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
@@ -942,7 +942,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const none = useRef<HTMLFormElement>(null); // today's box keeps its height
   useTallBox(next ? form : none, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
-    <div className="nt-box" data-novie-hears={at}>
+    <div className="nt-box" data-sky-floor={next ? '' : undefined} data-novie-hears={at}>
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       {mayHear && (

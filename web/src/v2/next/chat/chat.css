@@ -23,3 +23,5 @@ html[data-front="next"] .nxc-went { display: flex; flex-wrap: wrap; justify-cont
 html[data-front="next"] .nxc-went img { max-height: 96px; border-radius: var(--radius-md) }
 /* While he writes and there is hardly any room for her question (lib/question-room.ts), the row under the box waits. */
 html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .nxc-tools { display: none }
+/* The dots lie behind everything on this ground (lib/dots). */
+html[data-front="next"] .nt { position: relative; isolation: isolate; background: none }
