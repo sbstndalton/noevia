@@ -2005,6 +2005,7 @@ async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
     assert_eq!(put_off["can"]["retry"], true);
     assert_eq!(put_off["can"]["stop"], false);
     assert_eq!(him.get("/tasks").await.json()["needs_you"], 0);
+    assert_eq!(him.get("/status").await.json()["tasks_need_him"], 0, "nor in the menu");
     // Her words never touch the disk.
     assert!(!on_disk(data.path()).contains(reason));
     // Does not block another task.
@@ -2049,6 +2050,11 @@ async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
     let plain = him.until(&first, "ready").await;
     assert_eq!(plain["question"], Value::Null);
     assert_eq!(plain["put_off"], Value::Null);
-    assert_eq!(him.just("done", &plain).await["state"], "done");
+    // Done is done, also with one she has put off: her words don't stand beside it any more.
+    door.set(json!({"says": [{"text": format!("Not today.\n\nTASK-NOT-NOW: {reason}")}]}));
+    him.does("reply", json!({"task": first["task"], "text": "And now?"})).await;
+    assert_eq!(him.until(&first, "put_off").await["put_off"], reason);
+    let done = him.just("done", &first).await;
+    assert_eq!((&done["state"], &done["put_off"]), (&json!("done"), &Value::Null));
     drop(app);
 }
