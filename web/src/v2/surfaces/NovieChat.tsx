@@ -27,7 +27,7 @@ import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Message, OwnRow, QuoteButton, quoteIntoBox } from './NovieWords';
 import { front } from '../front';
-import { ChatBoxEnd, ChatTools, StopSign, notNow, type When } from '../next/chat/ChatTools';
+import { ChatBoxEnd, ChatTools, StopSign, notNow, stopOf, type Stops, type When } from '../next/chat/ChatTools';
 import { ChatWaiting } from '../next/chat/ChatWaiting';
 import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
@@ -796,14 +796,14 @@ const may = (card: Card): boolean => card.choices.includes('once');
  */
 /** Her question, one surface with the message box below it. It shares nothing with that: it stands beside the form, not in it, and the box knows neither `allow` nor `deny`. One at a time; and one that ends without him
  *  (its time, another device) stays where it is, with both answers dead, until he does something. That something answers nothing. */
-function AskAboveBox({ state, tab }: { state: NovieState; tab: NovieTab }) {
+export function AskAboveBox({ state, tab, stop }: { state: NovieState; tab: NovieTab; /** In a task: its own Stop. In the talk it isn't said, and Stop is the talk's. */ stop?: Stops | null }) {
   const card = useOneAtATime(state.card, questionOf), [ended, setEnded] = useState<Card | null>(null), was = useRef<{ card: Card; his: boolean } | null>(null);
   useLayoutEffect(() => {
     const before = was.current;
-    if (state.card) { was.current = { card: state.card, his: state.cardBusy || !!state.live?.stopping }; setEnded(null); return; }
+    if (state.card) { was.current = { card: state.card, his: state.cardBusy || !!(stop ? stop.under : state.live?.stopping) }; setEnded(null); return; }
     was.current = null;
     if (before && !before.his) setEnded(before.card);
-  }, [state.card, state.cardBusy, state.live?.stopping]);
+  }, [state.card, state.cardBusy, state.live?.stopping, stop?.under]);
   useEffect(() => {
     if (!ended) return undefined;
     // Once that is done, so that nothing moves away under his finger.
@@ -812,10 +812,10 @@ function AskAboveBox({ state, tab }: { state: NovieState; tab: NovieTab }) {
     return () => { document.removeEventListener('click', gone, true); document.removeEventListener('keyup', gone, true); };
   }, [ended]);
   const shown = card ?? ended;
-  return shown ? <Ask key={shown.request} card={shown} state={state} tab={tab} docked ended={!card} /> : null;
+  return shown ? <Ask key={shown.request} card={shown} state={state} tab={tab} docked ended={!card} stop={stop} /> : null;
 }
 
-export function Ask({ card, state, tab, locked = false, docked = false, ended = false }: { card: Card; state: NovieState; tab: NovieTab; locked?: boolean; /** Above the message box. */ docked?: boolean; /** It is over, and not by him. */ ended?: boolean }) {
+export function Ask({ card, state, tab, locked = false, docked = false, ended = false, stop }: { /** In a task: its own Stop (AskAboveBox). */ stop?: Stops | null; card: Card; state: NovieState; tab: NovieTab; locked?: boolean; /** Above the message box. */ docked?: boolean; /** It is over, and not by him. */ ended?: boolean }) {
   const t = useT();
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   // One rule for every question (use-seen.ts): its beginning and its end were before him, as they stand there now. That a press does nothing for the first half second
@@ -856,10 +856,11 @@ export function Ask({ card, state, tab, locked = false, docked = false, ended = 
       <div className="nt-acts">
         {may(card) && !locked && !byPassword && !(docked && room === 'compact') && <ApproveButton data-novie-allow="" disabled={over || stopped || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
         <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
-        {docked && (room === 'alone' || room === 'low') && <StopSign state={state} tab={tab} />}
+        {docked && (stop !== undefined || room === 'alone' || room === 'low') && <StopSign stop={stop === undefined ? stopOf(state, tab) : stop} />}
         <span className="nt-left" role="timer" aria-live="off">{ended && left > 0 ? t('novie.ask.ended') : over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
       </div>
       {docked && <p role="status" className="nt-reason empty:sr-only" data-novie-ask-shut={shut ?? undefined}>{over || !may(card) || byPassword ? '' : shut === 'zoom' ? t('novie.ask.zoomOut') : shut === 'covered' ? t('novie.ask.covered') : shut === 'room' && room !== 'compact' ? t('novie.ask.room') : ''}</p>}
+      {docked && stop && <p role="alert" className="nt-reason empty:sr-only" data-novie-stop-why="">{stop.why ?? ''}</p>}
       <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
       <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
       {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over && !stopped} />}

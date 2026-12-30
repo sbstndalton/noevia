@@ -11,7 +11,7 @@ import { SurfaceLayout } from '../../shell/SurfaceLayout';
 import { TASKS_SUB } from '../../shell/nav-tasks';
 import { activeLocale, useT, type Translate } from '../../i18n';
 import { NovieMadeOpen } from '../../surfaces/NovieMade';
-import { Ask } from '../../surfaces/NovieChat';
+import { AskAboveBox } from '../../surfaces/NovieChat';
 import { Along, Known, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
 import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
@@ -43,7 +43,7 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (
     <SurfaceLayout bare runs calm title={t('nextTasks.title')}>
-      <div className="nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined}>
+      <div className="nt nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined} data-asks={shown && id && her.card?.task === id ? '' : undefined}>
         <Sky picture="planet" works={sky.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
         {shown
           ? <>
@@ -52,7 +52,9 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
               {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}
             </div>
             {/* One box for the whole page: for a new task, or for the one that is open. What scrolls runs on under it. */}
-            {(!id || it) && <div ref={foot} className="run-foot">{it && id
+            {(!id || it) && <div ref={foot} className="run-foot nt-foot-run" data-sky-floor={id && her.card?.task === id ? '' : undefined}>{/* Her command to allow: the card, the room and the guard of the talk (AskAboveBox), and only for the command of this very task. Nothing else stands below then. */}
+              {it && id && <AskAboveBox key={id} state={her.card && her.card.task !== id ? { ...her, card: null } : her} tab={tab} stop={it.can.stop ? { off: store.busy('stop', id) || it.stopping, under: store.busy('stop', id) || it.stopping, go: () => store.stop(id), why: state.why[id] ? t(`novie.task.why.${state.why[id]}`) : null } : null} />}
+              {it && id
               ? <Foot it={it} id={id} store={store} state={state} t={t} />
               : <>{state.why[''] === 'one_at_a_time' && <p className="nxt-later nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}<TaskBox floor store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} /></>}</div>}
           </>
@@ -204,11 +206,12 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = isOn(it);
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = isOn(it), /* While she asks to run something, Stop stands beside her question. */ stops = it.can.stop && her.card?.task !== id;
   return (
     <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />
-      <div data-sky-scroll="" className="nxt-scroll run-scroll">
+      {/* `nt-scroll`: what her question measures its room by (lib/question-room.ts). */}
+      <div data-sky-scroll="" className={`nxt-scroll run-scroll${her.card?.task === id ? ' nt-scroll' : ''}`}>
         <div className="nxt-tv">
           <div data-sky-stage="" aria-hidden="true" />
           {top}
@@ -218,15 +221,13 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
           <Known state={state} />
           {!state.lost && one!.how === 'lost' && <p role="status" data-task-stale="">{t('novie.task.stale')}</p>}
           {says && <p className="nxt-line" data-task-line="">{says}</p>}
-          {/* The same card with the same guard as in Chat, and only for the command of this very task. */}
-          {her.card?.task === id && <Ask key={her.card.request} card={her.card} state={her} tab={tab} />}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
           {it.state === 'ready' && !it.result && it.why !== 'no_words' && <p>{t('nextTasks.belowInTalk')}</p>}
-          {(it.can.stop || it.can.retry || it.can.done) && (
+          {(stops || it.can.retry || it.can.done) && (
             <div className="nx-actions nxt-acts">
               {it.can.done && <Chip kind="main" data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</Chip>}
               {it.can.retry && <Chip data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</Chip>}
-              {it.can.stop && <Chip data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</Chip>}
+              {stops && <Chip data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</Chip>}
             </div>
           )}
           {works && it.can.stop && <p className="nxt-later" data-task-later="">{t('nextTasks.later')}</p>}
