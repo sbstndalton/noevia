@@ -606,6 +606,15 @@
   "next/diary/index.tsx": {
    "place": "Diary"
   },
+  "next/HisAnswer.tsx": {
+   "place": "On her question, under her choices"
+  },
+  "next/chat/TaskAsk.tsx": {
+   "place": "Chat, on her question about a task, above the box"
+  },
+  "shell/TryNext.tsx": {
+   "place": "Menu (today's app: the way to the new one)"
+  },
   "next/WaitingChip.tsx": {
    "place": "Header, at its end"
   }
