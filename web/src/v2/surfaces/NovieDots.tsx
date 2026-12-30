@@ -47,7 +47,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     g.el.style.setProperty('--dots-above', `${sky?.width ? Math.max(0, STEP - Math.round(sky.height)) : 0}px`);
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
-    owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current;
+    owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current + STEP;
     if (had.current === null || (want < had.current && !owed.current)) put(want);
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
     it.current?.place({ top, height: pictureHeight(width, height, free), floor, edge });
