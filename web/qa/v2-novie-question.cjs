@@ -87,7 +87,7 @@ async function one(browser, name, how, run) {
     const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
     await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
     } else await byHand({ page, ctx, door, base });
-    await page.goto(`${base}/ui-next.html#/agents`);
+    await page.goto(`${base}/${how.today ? '' : 'ui-next.html'}#/agents`);
     await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
     if (await page.locator('[data-novie-unlock]').count()) await page.locator('[data-novie-unlock]').click({ timeout: 3000 }).catch(() => {});
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 });
@@ -156,6 +156,13 @@ CASES.push((b) => one(b, 'from-the-box', { w: 393, h: 852, locale: EN, ...PH }, 
   await say('#command'); await page.locator(ASK).waitFor({ timeout: 15000 }); await page.waitForTimeout(900); const box = page.locator('[data-novie-box]'), posts = []; page.on('request', (r) => { if (/novie-tab\/approval/.test(r.url())) posts.push(r.url()); });
   for (const words of ['Allow once', 'yes', 'ok']) { await box.click(); await page.keyboard.insertText(words); await page.keyboard.press('Enter'); await page.waitForTimeout(150); if (await box.inputValue()) await page.locator('.nt-box [type=submit]').first().click(); await page.waitForTimeout(200); }
   check(posts.length === 0 && await page.locator(ASK).count() === 1, 'three messages from the box: she still asks, and nothing was answered', posts.join()); await shot('1-still-asks');
+}));
+// Read and ready to allow: a press on Stop, and "Allow" is off in the same moment, before any answer has come; in both front ends.
+for (const [name, how] of [['390-en', SIZES['390-en']], ['1280', SIZES[1280]], ['today 1280', { ...SIZES[1280], today: true }]]) CASES.push((b) => one(b, `${name} stop-first`, how, async ({ page, say, shot }) => {
+  await say('#command'); await page.locator(ASK).waitFor({ timeout: 15000 }); await page.waitForTimeout(900); if (how.today) await page.locator(`${ALLOW}:enabled`).waitFor({ timeout: 8000 }); else check(await reads(page), `${name}: read, it can be allowed`); await page.waitForTimeout(800);
+  const posts = []; page.on('request', (r) => { if (r.method() === 'POST' && /novie-tab\//.test(r.url())) posts.push(r.url().split('/novie-tab/')[1]); }); let go; const hold = new Promise((r) => { go = r; }); await page.route(/novie-tab\/stop$/, async (r) => { await hold; await r.continue(); });
+  const off = await page.evaluate(async () => { const s = [...document.querySelectorAll('[data-novie-stop]')].find((e) => e.getClientRects().length), a = () => document.querySelector('[data-novie-allow]'); s.click(); await new Promise(requestAnimationFrame); const is = !a() || a().disabled; a()?.click(); return is; });
+  await page.waitForTimeout(900); check(off && posts.includes('stop') && !posts.some((x) => /approval/.test(x)) && await page.locator(`${ALLOW}:enabled`).count() === 0 && await page.locator(`${DENY}:enabled`).count() === 1, `${name}: Stop pressed: "Allow" is off at once, "Deny" isn't, and nothing is allowed`, JSON.stringify([off, posts])); await shot('1-off'); go();
 }));
 // Stop beside her question, large, in the smallest rooms and as words: it stops, and it answers nothing.
 for (const name of ['390-en', '320-de', '320-de-200', 'sideways-de']) CASES.push((b) => one(b, `${name} stop`, SIZES[name], async ({ page, say, shot }) => {

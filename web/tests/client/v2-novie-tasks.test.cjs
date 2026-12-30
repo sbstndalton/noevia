@@ -460,3 +460,12 @@ test('nine languages have all the words, and the sentence with a time keeps its 
   assert.ok(Object.keys(base).length > 60);
   for (const l of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) { const its = read(l); assert.deepEqual(Object.keys(its).sort(), Object.keys(base).sort(), l); for (const k of Object.keys(base)) { assert.equal(holes(its[k]), holes(base[k]), `${l} ${k}`); assert.doesNotMatch(its[k], /—/); } }
 });
+
+test('Stop at a task and her command in it: from the press on nothing is allowed here; refused or unknown, he is not stuck', async () => {
+  await withDom(server, {}, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), start = async () => { const m = madeUp(), one = m.its.add(TITLE); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task }); const tab = new NovieTab('u1', m.deps); await tab.open(); await tick(30); assert.equal(tab.snapshot().card.task, one.task); return { m, tab, id: one.task, said: () => m.posts.filter((x) => x.p === '/approval').map((x) => [x.b.step, x.b.choice].join(' ')) }; };
+    { const { m, tab, id, said } = await start(); m.line.hangs = true; tab.tasks.stop(id); assert.equal(tab.halts(tab.snapshot().card), true, 'at once'); await tab.allow(); await tick(20); assert.deepEqual(said(), []); await tab.deny(); assert.deepEqual(said(), ['answer deny']); tab.close(); }
+    { const { m, tab, id, said } = await start(); m.line.refuse = { code: 'moved_on' }; tab.tasks.stop(id); await tick(30); assert.equal(tab.halts(tab.snapshot().card), false); await tab.allow(); assert.deepEqual(said(), ['begin once', 'answer once']); tab.close(); }
+    { const { m, tab, id, said } = await start(); m.line.cut = 'before'; tab.tasks.stop(id); await tick(30); assert.equal(tab.halts(tab.snapshot().card), true); await tab.allow(); assert.deepEqual(said(), []); m.line.cut = null; await tab.status(); assert.equal(tab.halts(tab.snapshot().card), false); tab.close(); }
+  });
+});
