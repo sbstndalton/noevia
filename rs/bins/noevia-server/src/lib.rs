@@ -1371,7 +1371,7 @@ fn uses_model(method: &axum::http::Method, path: &str) -> bool {
     }
     if matches!(
         path,
-        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest" | "/api/draw/blocks"
+        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest"
     ) {
         return true;
     }

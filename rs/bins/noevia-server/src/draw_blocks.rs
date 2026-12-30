@@ -15,8 +15,9 @@
 //!   (`no_redirects`, `no_proxy`, engine key/gate credentials) to
 //!   `/v1/chat/completions?autoload=false` using the gate's `Lane::Background` headers when
 //!   configured. Reports and caches the actual `model` returned by the engine.
-//! - Runs at most 1 drawing at a time, steps aside when a user chat is active or arrives, and
-//!   coalesces concurrent duplicate words via `tokio::sync::watch` under one total deadline.
+//! - Runs at most 1 drawing at a time, steps aside when a user chat is active or arrives (when
+//!   `app.agents` is active), and coalesces concurrent duplicate words via `tokio::sync::watch`
+//!   under one total deadline.
 //! - Strict validation rejects partial, malformed, non-finite, or out-of-range answers (never
 //!   returns a half drawing, never caches bad/late/Diary results).
 //! - `mode: "novie"` enforces pure open-stroke outlines (`close: false`, `fill: 0`, `solid: false`,
@@ -151,6 +152,7 @@ impl DrawMode {
 pub enum FailReason {
     Diary,
     NoModel,
+    Busy,
     Timeout,
     BadAnswer,
     Empty,
@@ -162,6 +164,7 @@ impl FailReason {
         match self {
             FailReason::Diary => "diary",
             FailReason::NoModel => "no-model",
+            FailReason::Busy => "busy",
             FailReason::Timeout => "timeout",
             FailReason::BadAnswer => "bad-answer",
             FailReason::Empty => "empty",
@@ -199,7 +202,9 @@ pub fn is_diary_project_id(raw: &str) -> bool {
 
 /// Extracts the chat id from a `cowork-chat-context-<chatId>` attachments project id.
 fn context_project_chat_id(raw: &str) -> Option<&str> {
-    raw.trim().strip_prefix("cowork-chat-context-").filter(|s| !s.is_empty())
+    raw.trim()
+        .strip_prefix("cowork-chat-context-")
+        .filter(|s| !s.is_empty())
 }
 
 /// Returns true if a `Referer` header points at a Diary route (`#/diary` or `/diary`).
@@ -522,10 +527,7 @@ pub fn outline_schema() -> Value {
         "prefixItems": [
             { "type": "integer", "minimum": -150, "maximum": 150 },
             { "type": "integer", "minimum": -90, "maximum": 90 }
-        ],
-        "items": false,
-        "minItems": 2,
-        "maxItems": 2
+        ]
     });
     json!({
         "type": "object",
@@ -1418,15 +1420,20 @@ pub struct GeneratedDrawing {
     pub drawing: Value,
 }
 
+/// Engine dependencies bundled for [`generate_drawing`].
+pub struct DrawEngine<'a> {
+    pub router: &'a Router,
+    pub library: &'a model_library::Handle,
+    pub preferred_novie_model: Option<&'a str>,
+    pub lane_headers: &'a [(HeaderName, HeaderValue)],
+    pub agents: Option<&'a Arc<agents_runner::Service>>,
+}
+
 /// Runs model discovery, non-evicting completion (`?autoload=false`, gate `Lane::Background`
-/// headers), and strict validation inside one shared `deadline`, stepping aside immediately if
-/// another user chat becomes active.
+/// headers), and strict validation inside one shared `deadline`, stepping aside immediately with
+/// [`FailReason::Busy`] if another user chat becomes active.
 pub async fn generate_drawing(
-    router: &Router,
-    library: &model_library::Handle,
-    preferred_novie_model: Option<&str>,
-    lane_headers: &[(HeaderName, HeaderValue)],
-    agents: Option<&Arc<agents_runner::Service>>,
+    engine: &DrawEngine<'_>,
     mode: DrawMode,
     words: &str,
     deadline: tokio::time::Instant,
@@ -1438,15 +1445,16 @@ pub async fn generate_drawing(
     }
 
     let work = async {
-        if agents.is_some_and(|svc| svc.other_interactive_active()) {
-            return Err(FailReason::Error);
+        if engine.agents.is_some_and(|svc| svc.other_interactive_active()) {
+            return Err(FailReason::Busy);
         }
-        let roles = model_kind::roles_beside(library.src.presets.as_deref());
+        let roles = model_kind::roles_beside(engine.library.src.presets.as_deref());
         let models_timeout = remaining();
         if models_timeout.is_zero() {
             return Err(FailReason::Timeout);
         }
-        let reply = router
+        let reply = engine
+            .router
             .get("/models", None, models_timeout)
             .await
             .map_err(|_| FailReason::NoModel)?;
@@ -1459,17 +1467,20 @@ pub async fn generate_drawing(
 
         let model = match mode {
             DrawMode::Tiny => {
-                let lib_models = if library.src.local.is_some() || library.src.archive.is_some() {
-                    let h = library.clone();
-                    tokio::task::spawn_blocking(move || h.lib.get(&h.src).0.models.clone())
-                        .await
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                let lib_models =
+                    if engine.library.src.local.is_some() || engine.library.src.archive.is_some() {
+                        let h = engine.library.clone();
+                        tokio::task::spawn_blocking(move || h.lib.get(&h.src).0.models.clone())
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                 select_tiny_loaded_model(&lib_models, &roles, rows)
             }
-            DrawMode::Novie => select_novie_loaded_model(&roles, rows, preferred_novie_model),
+            DrawMode::Novie => {
+                select_novie_loaded_model(&roles, rows, engine.preferred_novie_model)
+            }
         }
         .ok_or(FailReason::NoModel)?;
 
@@ -1478,13 +1489,14 @@ pub async fn generate_drawing(
             return Err(FailReason::Timeout);
         }
         let payload = build_completion_body(mode, &model, words);
-        let raw_reply = router
+        let raw_reply = engine
+            .router
             .send_raw(
                 reqwest::Method::POST,
                 COMPLETION_PATH,
                 Some(&payload),
                 None,
-                lane_headers,
+                engine.lane_headers,
                 call_timeout,
             )
             .await
@@ -1528,7 +1540,7 @@ pub async fn generate_drawing(
     };
 
     let chat_arrives = async {
-        match agents {
+        match engine.agents {
             Some(svc) => {
                 while !svc.other_interactive_active() {
                     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1540,7 +1552,7 @@ pub async fn generate_drawing(
 
     tokio::select! {
         res = tokio::time::timeout(total, work) => res.unwrap_or(Err(FailReason::Timeout)),
-        () = chat_arrives => Err(FailReason::Error),
+        () = chat_arrives => Err(FailReason::Busy),
     }
 }
 
@@ -1724,7 +1736,9 @@ mod tests {
         assert_eq!(pt_schema["prefixItems"][0]["maximum"], json!(150));
         assert_eq!(pt_schema["prefixItems"][1]["minimum"], json!(-90));
         assert_eq!(pt_schema["prefixItems"][1]["maximum"], json!(90));
-        assert_eq!(pt_schema["items"], json!(false));
+        assert!(pt_schema.get("items").is_none());
+        assert!(pt_schema.get("minItems").is_none());
+        assert!(pt_schema.get("maxItems").is_none());
 
         assert!(validate_outline_drawing(r#"{"name":"One","parts":[{"o":[0,0,5,5]}]}"#).is_err());
         assert!(validate_outline_drawing(

@@ -366,19 +366,20 @@ pub async fn serve_with_timeout(
         }
     }
 
+    // Hold the interactive guard ONLY while holding the drawing permit so waiting, duplicate,
+    // or refused requests never bump `inflight` or disturb a running drawing.
+    let _interactive_guard = app.agents.as_ref().map(|svc| svc.interactive_guard());
     let preferred = app.config.maint.last_loaded();
     let lane_headers = background_lane_headers(app);
-    let outcome = draw_blocks::generate_drawing(
+    let engine = draw_blocks::DrawEngine {
         router,
-        &app.config.model_library,
-        preferred.as_deref(),
-        &lane_headers,
-        app.agents.as_ref(),
-        parsed.mode,
-        trimmed_words,
-        deadline,
-    )
-    .await;
+        library: &app.config.model_library,
+        preferred_novie_model: preferred.as_deref(),
+        lane_headers: &lane_headers,
+        agents: app.agents.as_ref(),
+    };
+    let outcome =
+        draw_blocks::generate_drawing(&engine, parsed.mode, trimmed_words, deadline).await;
 
     match outcome {
         Ok(gen) => {

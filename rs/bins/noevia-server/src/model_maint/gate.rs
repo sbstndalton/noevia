@@ -237,10 +237,7 @@ impl Gate {
 
     /// Background-lane headers (`x-noevia-class: background`, `x-noevia-class-token` when
     /// configured, `x-noevia-ticket`) for non-interactive callers such as `/api/draw/blocks`.
-    pub(crate) fn background_lane_headers(
-        &self,
-        ticket: &str,
-    ) -> Vec<(&'static str, HeaderValue)> {
+    pub(crate) fn background_lane_headers(&self, ticket: &str) -> Vec<(&'static str, HeaderValue)> {
         self.lane_headers(crate::inference_queue::Lane::Background, ticket)
     }
 

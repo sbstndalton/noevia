@@ -168,7 +168,7 @@ async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
                     if cur == MockMode::SlowOk {
                         tokio::time::sleep(Duration::from_millis(120)).await;
                     } else if cur == MockMode::SlowTimeout {
-                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
                         sd.notify_waiters();
                     }
                     let content = match cur {
@@ -241,6 +241,15 @@ struct Front {
 }
 
 async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) -> Front {
+    boot_opts(draw_switch, enroll_owner, use_library, false).await
+}
+
+async fn boot_opts(
+    draw_switch: Option<&str>,
+    enroll_owner: bool,
+    use_library: bool,
+    agents_on: bool,
+) -> Front {
     let engine = spawn_mock_engine(vec!["big-test-8b", "tiny-test-1b"]).await;
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
@@ -270,6 +279,9 @@ async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) 
     }
     if let Some(sw) = draw_switch {
         env.insert(draw_blocks::SWITCH, sw.into());
+    }
+    if agents_on {
+        env.insert("NOEVIA_AGENTS_FEED", "1".into());
     }
 
     let setup_app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
@@ -929,7 +941,7 @@ async fn route_level_late_answer_leaves_cache_empty_and_preserves_existing_entry
         &f.app,
         req,
         PATH.to_owned(),
-        Some(Duration::from_millis(120)),
+        Some(Duration::from_millis(400)),
     )
     .await;
     assert_eq!(resp.status(), 200);
@@ -938,7 +950,7 @@ async fn route_level_late_answer_leaves_cache_empty_and_preserves_existing_entry
     assert_eq!(v, json!({"ok": false, "reason": "timeout", "drawing": null}));
 
     // Wait past the mock upstream's delayed reply before asserting cache stayed unchanged.
-    tokio::time::timeout(Duration::from_secs(2), f.engine.slow_done.notified())
+    tokio::time::timeout(Duration::from_secs(4), f.engine.slow_done.notified())
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -958,4 +970,76 @@ async fn route_level_late_answer_leaves_cache_empty_and_preserves_existing_entry
     )
     .unwrap();
     assert_eq!(before.drawing, after.drawing);
+}
+
+#[tokio::test]
+async fn with_agents_on_concurrent_drawings_and_diary_refusal_never_disturb_running_drawing() {
+    let f = boot_opts(Some("1"), true, true, true).await;
+    assert!(f.app.agents.is_some(), "expected app.agents to be active");
+    *f.engine.mode.lock().unwrap() = MockMode::SlowOk;
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+
+    // (a) Duplicate concurrent words + (b) different concurrent words + (c) Diary refusal mid-flight.
+    let (dup1, dup2, other, diary) = tokio::join!(
+        send(
+            f.addr,
+            "POST",
+            PATH,
+            &hdrs,
+            r#"{"words":"a red apple","spaceId":"free"}"#,
+        ),
+        send(
+            f.addr,
+            "POST",
+            PATH,
+            &hdrs,
+            r#"{"words":"a red apple","spaceId":"free"}"#,
+        ),
+        send(
+            f.addr,
+            "POST",
+            PATH,
+            &hdrs,
+            r#"{"words":"a blue pear","spaceId":"free"}"#,
+        ),
+        send(
+            f.addr,
+            "POST",
+            PATH,
+            &hdrs,
+            r#"{"words":"secret note","spaceId":"diary"}"#,
+        ),
+    );
+    for (label, res) in [("dup1", dup1), ("dup2", dup2), ("other", other)] {
+        assert_eq!(res.0, 200, "{label}: {}", res.1);
+        let v: Value = serde_json::from_str(&res.1).unwrap();
+        assert_eq!(v["ok"], json!(true), "{label}: {}", res.1);
+    }
+    assert_eq!(diary.0, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&diary.1).unwrap(),
+        json!({"ok": false, "reason": "diary", "drawing": null})
+    );
+    // Only 2 model calls total (1 for coalesced apple, 1 for pear; 0 for diary).
+    assert_eq!(f.engine.completions.lock().unwrap().len(), 2);
+
+    // An active user chat causes draw_blocks to step aside with reason: "busy".
+    let _chat_guard = f.app.agents.as_ref().unwrap().interactive_guard();
+    let (st_busy, text_busy) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"a green leaf","spaceId":"free"}"#,
+    )
+    .await;
+    assert_eq!(st_busy, 200, "{text_busy}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text_busy).unwrap(),
+        json!({"ok": false, "reason": "busy", "drawing": null})
+    );
 }
