@@ -976,7 +976,6 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.phoneNotice.denied": "Varsler er blokkert for dette nettstedet. Tillat dem i nettleser- eller systeminnstillingene, og last inn på nytt.",
   "settings.phoneNotice.stateOff": "Av på denne enheten.",
   "settings.phoneNotice.stateOn": "På for denne enheten.",
-  "settings.phoneNotice.stateHeld": "Slått på, men Noevia sender ingen varsler akkurat nå.",
   "settings.phoneNotice.stateSwitchingOn": "Slår på…",
   "settings.phoneNotice.stateSwitchingOff": "Slår av…",
   "settings.phoneNotice.stateFailing": "Levering har feilet siden {since}.",

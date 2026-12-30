@@ -308,9 +308,6 @@ test('what stands on the card: "on" needs the server’s entry with the kind and
   const kind = (more) => ex.derivePhoneNoticeState({ ...base, ...more }).kind;
   assert.equal(kind({}), 'on');
   assert.equal(kind({ alive: false }), 'off');
-  assert.equal(kind({ data: { ...VALID_PAYLOAD, held: true } }), 'held');
-  assert.equal(kind({ alive: false, data: { ...VALID_PAYLOAD, held: true } }), 'off');
-  assert.equal(ex.parseNoticesPayload({ ...VALID_PAYLOAD, held: 'yes' }).held, undefined);
   assert.equal(kind({ data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, kinds: [] }] } }), 'off');
   assert.equal(kind({ data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, this: false }] } }), 'off');
   assert.equal(kind({ stuck: true }), 'pending-clear');

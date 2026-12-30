@@ -375,15 +375,3 @@ test('a server without notices: nothing about them is asked, in Settings and on 
     });
   }
 });
-
-test('the server sends none at the moment: it is said, never "on", and there is no test to press', async () => {
-  const device = { id: 'nd_1', name: 'Device', added: '2026-12-20T12:00:00.000Z', this: true, kinds: ['novie-wrote'], state: 'ok' };
-  for (const held of [true, undefined]) {
-    await withDom(server, { handler: (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [device], held } : undefined) }, async (d) => {
-      setupBrowser(d, { subKeyBytes: KEY_BYTES, permission: 'granted' }); await mountSection(d, { owner: 'qa-user' });
-      const card = d.q('[data-phone-notice-section]'); assert.equal(card.dataset.phoneNoticeState, held ? 'held' : 'on');
-      assert.equal(/On for this device/.test(card.textContent), !held); assert.equal(/isn’t sending any notices at the moment/.test(card.textContent), !!held);
-      assert.equal(!!d.q('[data-phone-notice-test]'), !held); assert.equal(d.q('[data-phone-notice-switch]').getAttribute('aria-checked'), 'true');
-    });
-  }
-});

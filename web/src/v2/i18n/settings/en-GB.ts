@@ -975,7 +975,6 @@ export const EN_GB_SETTINGS = {
   "settings.phoneNotice.denied": "Notifications are blocked for this site. Allow them in your browser or system settings, then reload.",
   "settings.phoneNotice.stateOff": "Off on this device.",
   "settings.phoneNotice.stateOn": "On for this device.",
-  "settings.phoneNotice.stateHeld": "Switched on, but Noevia isn’t sending any notices at the moment.",
   "settings.phoneNotice.stateSwitchingOn": "Turning on…",
   "settings.phoneNotice.stateSwitchingOff": "Turning off…",
   "settings.phoneNotice.stateFailing": "Delivery has been failing since {since}.",

@@ -53,8 +53,6 @@ export interface NoticesPayload {
   key: string;
   kinds: string[];
   devices: NoticeDevice[];
-  /** The server sends none at the moment. */
-  held?: boolean;
 }
 
 export type PushEnv = 'ready' | 'ios-tab' | 'unsupported' | 'denied';
@@ -178,7 +176,7 @@ export function parseNoticesPayload(value: unknown): NoticesPayload | null {
     if (!d) return null;
     devices.push(d);
   }
-  return { key: v.key, kinds: v.kinds as string[], devices, ...(v.held === true ? { held: true } : {}) };
+  return { key: v.key, kinds: v.kinds as string[], devices };
 }
 
 export type NoticeViewState =
@@ -192,8 +190,6 @@ export type NoticeViewState =
   | { kind: 'switching'; target: boolean }
   | { kind: 'failing'; device: NoticeDevice; since: string | null }
   | { kind: 'on'; device: NoticeDevice }
-  /** Switched on, but nothing would arrive: the server sends none at the moment. */
-  | { kind: 'held'; device: NoticeDevice }
   | { kind: 'off' };
 
 export function subscriptionMatchesKey(subscription: PushSubscription | null, serverKey: string): boolean {
@@ -229,7 +225,6 @@ export function derivePhoneNoticeState(args: {
   if (typeof args.switchingTo === 'boolean') return { kind: 'switching', target: args.switchingTo };
   const mine = thisWithAll(args.data);
   if (mine && args.alive) {
-    if (args.data.held) return { kind: 'held', device: mine };
     if (mine.state === 'failing') return { kind: 'failing', device: mine, since: mine.since ?? null };
     return { kind: 'on', device: mine };
   }

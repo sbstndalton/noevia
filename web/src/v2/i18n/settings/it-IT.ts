@@ -976,7 +976,6 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.phoneNotice.denied": "Le notifiche sono bloccate per questo sito. Consentile nelle impostazioni del browser o di sistema, poi ricarica.",
   "settings.phoneNotice.stateOff": "Disattivato su questo dispositivo.",
   "settings.phoneNotice.stateOn": "Attivo su questo dispositivo.",
-  "settings.phoneNotice.stateHeld": "Attivo, ma al momento Noevia non invia avvisi.",
   "settings.phoneNotice.stateSwitchingOn": "Attivazione…",
   "settings.phoneNotice.stateSwitchingOff": "Disattivazione…",
   "settings.phoneNotice.stateFailing": "L’invio fallisce da {since}.",

@@ -93,7 +93,7 @@ export function PhoneNoticeSection() {
   if (!on || view.kind === 'loading' || view.kind === 'hidden') return null;
 
   const isSwitching = view.kind === 'switching';
-  const checked = view.kind === 'on' || view.kind === 'held' || view.kind === 'failing' || (view.kind === 'switching' && view.target);
+  const checked = view.kind === 'on' || view.kind === 'failing' || (view.kind === 'switching' && view.target);
   const canShowDevices = data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
 
   const onToggle = (next: boolean) => {
@@ -108,7 +108,6 @@ export function PhoneNoticeSection() {
       const since = formatSince(view.since, t.locale);
       return since ? t('settings.phoneNotice.stateFailing', { since }) : t('settings.phoneNotice.stateFailingNoDate');
     }
-    if (view.kind === 'held') return t('settings.phoneNotice.stateHeld');
     if (view.kind === 'on') return t('settings.phoneNotice.stateOn');
     return t('settings.phoneNotice.stateOff');
   })();
@@ -123,7 +122,7 @@ export function PhoneNoticeSection() {
 
   return (
     <div data-phone-notice-section="" data-phone-notice-state={view.kind} className="flex flex-col gap-3">
-      <Section title={t('settings.phoneNotice.title')} hint={view.kind === 'off' || view.kind === 'on' || view.kind === 'held' || view.kind === 'failing' || view.kind === 'switching' ? t('settings.phoneNotice.privacy') : undefined}>
+      <Section title={t('settings.phoneNotice.title')} hint={view.kind === 'off' || view.kind === 'on' || view.kind === 'failing' || view.kind === 'switching' ? t('settings.phoneNotice.privacy') : undefined}>
         {view.kind === 'pending-clear' ? (
           <Row label={t('settings.phoneNotice.pendingClearFailed')}>
             <Button variant="outline" size="sm" className="pointer-coarse:min-h-touch" data-phone-notice-retry="" onClick={() => void phoneNoticeController.look()}>

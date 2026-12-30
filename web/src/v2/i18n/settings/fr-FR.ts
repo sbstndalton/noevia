@@ -976,7 +976,6 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.phoneNotice.denied": "Les notifications sont bloquées pour ce site. Autorisez-les dans les réglages du navigateur ou du système, puis rechargez la page.",
   "settings.phoneNotice.stateOff": "Désactivé sur cet appareil.",
   "settings.phoneNotice.stateOn": "Activé sur cet appareil.",
-  "settings.phoneNotice.stateHeld": "Activé, mais Noevia n’envoie aucune notification pour le moment.",
   "settings.phoneNotice.stateSwitchingOn": "Activation…",
   "settings.phoneNotice.stateSwitchingOff": "Désactivation…",
   "settings.phoneNotice.stateFailing": "L’envoi échoue depuis le {since}.",

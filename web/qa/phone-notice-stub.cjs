@@ -102,7 +102,7 @@ module.exports = (initialMode) => {
       if (p === '/api/notices' && req.method === 'GET') {
         if (mode === 'error') { sendJson(res, 500, { error: 'Unavailable' }); return true; }
         const kinds = mode === 'nokind' ? [] : [...KINDS];
-        sendJson(res, 200, { key, kinds, devices, ...(mode === 'held' ? { held: true } : {}) });
+        sendJson(res, 200, { key, kinds, devices });
         return true;
       }
       if (p === '/api/notices/devices' && req.method === 'POST') {

@@ -976,7 +976,6 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.phoneNotice.denied": "Notiser är blockerade för den här webbplatsen. Tillåt dem i webbläsarens eller systemets inställningar och ladda om.",
   "settings.phoneNotice.stateOff": "Av på den här enheten.",
   "settings.phoneNotice.stateOn": "På för den här enheten.",
-  "settings.phoneNotice.stateHeld": "Påslaget, men Noevia skickar inga notiser just nu.",
   "settings.phoneNotice.stateSwitchingOn": "Slår på…",
   "settings.phoneNotice.stateSwitchingOff": "Slår av…",
   "settings.phoneNotice.stateFailing": "Leveransen har misslyckats sedan {since}.",

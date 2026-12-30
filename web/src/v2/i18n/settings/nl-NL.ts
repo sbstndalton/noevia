@@ -976,7 +976,6 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.phoneNotice.denied": "Meldingen zijn geblokkeerd voor deze site. Sta ze toe in je browser- of systeeminstellingen en laad opnieuw.",
   "settings.phoneNotice.stateOff": "Uit op dit apparaat.",
   "settings.phoneNotice.stateOn": "Aan voor dit apparaat.",
-  "settings.phoneNotice.stateHeld": "Ingeschakeld, maar Noevia verstuurt op dit moment geen meldingen.",
   "settings.phoneNotice.stateSwitchingOn": "Inschakelen…",
   "settings.phoneNotice.stateSwitchingOff": "Uitschakelen…",
   "settings.phoneNotice.stateFailing": "Bezorgen mislukt sinds {since}.",

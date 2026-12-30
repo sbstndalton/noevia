@@ -1,14 +1,11 @@
 //! Phone push endpoint allowlist and public-address check.
 //!
-//! Security approved EXACTLY two hosts (Dec 25, 2026); nothing else may be saved or called:
-//! - `web.push.apple.com` — Apple Web Push (Safari on macOS and Home Screen web apps on iOS 16.4+).
+//! Two rules, approved by Security (Dec 25 and Dec 30, 2026); nothing else may be saved or called:
+//! - `*.push.apple.com`, one or more plain labels before it, never the bare domain: Apple Web Push (Safari on macOS and Home
+//!   Screen web apps on iOS 16.4+). Apple names no single host and asks for the whole pattern.
 //!   Sources:
 //!   - https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers
 //!   - https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/
-//!
-//!   NOTE for Security review: Apple/WebKit's "Meet Web Push" post also says servers that tightly
-//!   manage endpoints should allow any subdomain of `push.apple.com` (`*.push.apple.com`). This list
-//!   intentionally keeps `web.push.apple.com` alone until Security says otherwise.
 //! - `fcm.googleapis.com` — Google Chrome / FCM Web Push. Never `*.googleapis.com`.
 //!   Sources:
 //!   - https://firebase.google.com/docs/cloud-messaging/firewalls
@@ -34,15 +31,12 @@ pub enum HostRule {
     Exact(&'static str),
     /// Matches one or more lowercase ASCII DNS labels directly before `suffix` (e.g.
     /// `.push.apple.com`), never the bare domain itself.
-    #[allow(dead_code)]
     SubdomainOf(&'static str),
 }
 
 /// Fixed push host allowlist, in one place.
-/// To widen Apple to `*.push.apple.com` if Security approves it, change the Apple entry below
-/// to `HostRule::SubdomainOf(".push.apple.com")` and update the allowlist test.
 pub const ALLOWED_HOST_RULES: &[HostRule] = &[
-    HostRule::Exact("web.push.apple.com"),
+    HostRule::SubdomainOf(".push.apple.com"),
     HostRule::Exact("fcm.googleapis.com"),
 ];
 
@@ -72,7 +66,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    /// Production policy: HTTPS port 443, exact host in [`ALLOWED_HOST_RULES`], public DNS only.
+    /// Production policy: HTTPS port 443, a host in [`ALLOWED_HOST_RULES`], public DNS only.
     pub fn standard() -> Self {
         Policy {
             allow_loopback_http: false,
@@ -96,6 +90,15 @@ impl Policy {
         }
     }
 
+    /// An allowed name that leads to this machine, over plain http.
+    #[cfg(test)]
+    pub fn for_test_named(resolver: Arc<dyn reqwest::dns::Resolve>) -> Self {
+        Policy {
+            allow_loopback_http: true,
+            resolver: Some(resolver),
+        }
+    }
+
     /// Parse and validate an endpoint URL without performing DNS or network I/O.
     pub fn parse(&self, raw: &str) -> Result<Url, Refused> {
         if raw.is_empty() || raw.len() > MAX_ENDPOINT_BYTES {
@@ -115,6 +118,9 @@ impl Policy {
             }
             _ => return Err(Refused),
         };
+        if self.allow_loopback_http && self.resolver.is_some() && is_allowed_host(host) {
+            return Ok(url);
+        }
         if url.scheme() != "https" {
             return Err(Refused);
         }
@@ -127,13 +133,28 @@ impl Policy {
         Ok(url)
     }
 
-    /// Resolve `url`'s host ONCE and check that every resolved address is public (using the
-    /// workspace's existing `ssrf_policy::addresses_public` and `egress::lookup_host`).
+    /// The addresses of `url` when a device is saved: the lookup goes the way of everything else that leaves this server
+    /// ([`crate::egress::lookup_host`]), so while that is refused no device is saved either.
+    pub async fn resolve_checked(&self, url: &Url) -> Result<Vec<SocketAddr>, ResolveErr> {
+        self.addresses(url, |host, port| async move {
+            crate::egress::lookup_host(&host, port).await
+        })
+        .await
+    }
+
+    /// Looks the host of `url` up ONCE with `lookup` and checks that every address is public
+    /// (`ssrf_policy::addresses_public`).
     ///
     /// Returns the exact checked `SocketAddr`s (with port 443, or the test loopback port).
-    /// Distinguishes [`ResolveErr::Tainted`] (our own Diary taint refusal) from
-    /// [`ResolveErr::Refused`] (bad host / private IP / DNS failure).
-    pub async fn resolve_checked(&self, url: &Url) -> Result<Vec<SocketAddr>, ResolveErr> {
+    pub(crate) async fn addresses<F, Fut>(
+        &self,
+        url: &Url,
+        lookup: F,
+    ) -> Result<Vec<SocketAddr>, ResolveErr>
+    where
+        F: FnOnce(String, u16) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+    {
         let port = url.port_or_known_default().ok_or(ResolveErr::Refused)?;
         match url.host() {
             Some(Host::Ipv4(ip)) if self.allow_loopback_http && ip.is_loopback() => {
@@ -155,7 +176,7 @@ impl Policy {
                     }
                     None => tokio::time::timeout(
                         LOOKUP_DEADLINE,
-                        crate::egress::lookup_host(host, port),
+                        lookup(host.to_owned(), port),
                     )
                     .await
                     .map_err(|_| ResolveErr::Refused)?
@@ -171,7 +192,9 @@ impl Policy {
                     return Err(ResolveErr::Refused);
                 }
                 let ips: Vec<String> = raw_addrs.iter().map(|a| a.ip().to_string()).collect();
-                if !ssrf_policy::addresses_public(&ips) {
+                let here =
+                    self.allow_loopback_http && raw_addrs.iter().all(|a| a.ip().is_loopback());
+                if !here && !ssrf_policy::addresses_public(&ips) {
                     return Err(ResolveErr::Refused);
                 }
                 Ok(raw_addrs
@@ -181,38 +204,6 @@ impl Policy {
             }
             _ => Err(ResolveErr::Refused),
         }
-    }
-
-    /// Build a one-shot HTTP client pinned to the ALREADY-CHECKED addresses from
-    /// [`Self::resolve_checked`].
-    ///
-    /// No second DNS lookup happens when connecting (preventing DNS rebinding), proxy settings
-    /// are ignored, and redirects are disabled.
-    pub fn client_pinned(
-        &self,
-        host: &str,
-        checked_addrs: &[SocketAddr],
-    ) -> Result<crate::egress::Client, Refused> {
-        let addrs: Vec<SocketAddr> = checked_addrs.to_vec();
-        let host_owned = host.to_ascii_lowercase();
-        let mut builder = crate::egress::Client::builder()
-            .no_proxy()
-            .no_redirects()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .user_agent("noevia-notices/1");
-        if self.allow_loopback_http {
-            // Test-only loopback path: still pinned to checked_addrs, still zero redirects.
-            builder = builder.resolve_to_addrs(&host_owned, &addrs);
-        } else {
-            // Pin strictly via a resolver that yields ONLY the already-checked addresses and
-            // refuses any other hostname — zero possibility of a second lookup or rebinding.
-            builder = builder.dns_resolver(Arc::new(PinnedResolver {
-                host: host_owned,
-                addrs,
-            }));
-        }
-        builder.build().map_err(|_| Refused)
     }
 
     /// Validate `raw` and verify that it resolves only to public addresses (used at save time).
@@ -290,9 +281,9 @@ pub enum ResolveErr {
 /// A resolver bound to ONE host and its already-verified public addresses. Any lookup for a
 /// different host fails closed; the bound host returns the exact checked addresses without
 /// touching OS DNS a second time.
-struct PinnedResolver {
-    host: String,
-    addrs: Vec<SocketAddr>,
+pub(crate) struct PinnedResolver {
+    pub(crate) host: String,
+    pub(crate) addrs: Vec<SocketAddr>,
 }
 
 impl reqwest::dns::Resolve for PinnedResolver {

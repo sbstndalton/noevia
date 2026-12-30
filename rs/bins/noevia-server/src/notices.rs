@@ -9,6 +9,7 @@
 
 pub mod crypto;
 pub mod endpoint;
+pub mod sealed;
 pub mod store;
 
 use crate::{identity, reply, App};
@@ -18,6 +19,7 @@ use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
 use crypto::VapidKey;
 use endpoint::Policy;
+use sealed::SealedNotice;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
@@ -27,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 use store::{Device, DeviceState, Owed, Store, StoreErr};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, Notify};
 
 /// `1` turns notices on; unset, empty or `0` is off.
 pub const ENABLE_ENV: &str = "NOEVIA_FEATURE_NOTICES";
@@ -51,8 +53,6 @@ pub const COOLDOWN_MS: i64 = 10 * 60_000;
 /// The first pause before an alarm that didn't arrive is tried again, in steps of the pause between two tries of one sending; it doubles.
 const OWED_FIRST: u32 = 30;
 const OWED_MOST: u32 = 30 * 64;
-/// How long a page waits to hear whether notices leave this server at all.
-const ASKED: Duration = Duration::from_secs(5);
 /// Bounded in-memory queue for `notices::tell`.
 pub const QUEUE_CAPACITY: usize = 64;
 /// Maximum HTTP attempts per device per notice (initial try + 1 retry).
@@ -235,13 +235,6 @@ struct Presence {
     device_backoff: HashMap<String, (u32, i64)>,
 }
 
-/// What a page asks of the one that sends. It is done there and nowhere else, so a test goes exactly the way every other notice goes.
-enum Errand {
-    Test(Device),
-    /// Whether notices can leave at all.
-    Sends(oneshot::Sender<bool>),
-}
-
 /// When what is owed is tried again: how often it has failed, and not before.
 type Pauses = HashMap<(String, Kind, u32), (u32, Instant)>;
 
@@ -251,7 +244,6 @@ pub enum SendOutcome {
     Ok,
     Gone,
     BadEndpoint,
-    Tainted,
     Failed,
 }
 
@@ -261,7 +253,6 @@ impl SendOutcome {
             SendOutcome::Ok => "ok",
             SendOutcome::Gone => "gone",
             SendOutcome::BadEndpoint => "bad_endpoint",
-            SendOutcome::Tainted => "tainted",
             SendOutcome::Failed => "failing",
         }
     }
@@ -299,16 +290,12 @@ pub struct Service {
     presence: Mutex<Presence>,
     queue_tx: mpsc::Sender<Job>,
     queue_rx: Mutex<Option<mpsc::Receiver<Job>>>,
-    errands_tx: mpsc::Sender<Errand>,
-    errands_rx: Mutex<Option<mpsc::Receiver<Errand>>>,
     /// Something is owed to a device.
     owed: Notify,
     wake_door: Arc<Notify>,
     retry_delay: Duration,
     #[cfg(test)]
     test_logs: Mutex<Vec<String>>,
-    #[cfg(test)]
-    test_held: std::sync::atomic::AtomicBool,
 }
 
 static GLOBAL_SERVICE: OnceLock<RwLock<Option<Weak<Service>>>> = OnceLock::new();
@@ -354,7 +341,6 @@ impl Service {
         let store = Store::new(data_dir, settings.key.fingerprint().to_owned());
         store.ensure()?;
         let (queue_tx, queue_rx) = mpsc::channel(QUEUE_CAPACITY);
-        let (errands_tx, errands_rx) = mpsc::channel(QUEUE_CAPACITY);
         let svc = Arc::new(Service {
             settings,
             store,
@@ -362,15 +348,11 @@ impl Service {
             presence: Mutex::new(Presence::default()),
             queue_tx,
             queue_rx: Mutex::new(Some(queue_rx)),
-            errands_tx,
-            errands_rx: Mutex::new(Some(errands_rx)),
             owed: Notify::new(),
             wake_door: Arc::new(Notify::new()),
             retry_delay,
             #[cfg(test)]
             test_logs: Mutex::new(Vec::new()),
-            #[cfg(test)]
-            test_held: std::sync::atomic::AtomicBool::new(false),
         });
         Ok(svc)
     }
@@ -381,53 +363,18 @@ impl Service {
         let rx = self.queue_rx.lock().ok().and_then(|mut s| s.take());
         if let Some(rx) = rx {
             crate::egress::spawn_in_context(Arc::clone(self).run_worker(rx));
-        }
-        let rx = self.errands_rx.lock().ok().and_then(|mut s| s.take());
-        if let Some(rx) = rx {
-            crate::egress::spawn_in_context(Arc::clone(self).run_errands(rx));
             crate::egress::spawn_in_context(Arc::clone(self).run_owed());
         }
     }
 
-    /// Whether notices leave this server, as the ones that send see it. No answer is a no.
-    pub async fn sends(&self) -> bool {
-        let (tell, told) = oneshot::channel();
-        if self.errands_tx.try_send(Errand::Sends(tell)).is_err() {
-            return false;
+    async fn send_test(&self, device: &Device) {
+        let outcome = self
+            .send_to_device(device, Kind::Test, identity::now_ms())
+            .await;
+        if matches!(outcome, SendOutcome::Ok | SendOutcome::Gone) {
+            self.clear_device_backoff(&device.id);
         }
-        matches!(tokio::time::timeout(ASKED, told).await, Ok(Ok(true)))
-    }
-
-    #[cfg(not(test))]
-    async fn held(&self) -> bool {
-        crate::egress::is_current_context_tainted_async().await
-    }
-    /// The other tests in this process must not decide it.
-    #[cfg(test)]
-    async fn held(&self) -> bool {
-        self.test_held.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    async fn run_errands(self: Arc<Self>, mut rx: mpsc::Receiver<Errand>) {
-        while let Some(errand) = rx.recv().await {
-            let svc = Arc::clone(&self);
-            // One slow device keeps nobody waiting.
-            crate::egress::spawn_in_context(async move {
-                match errand {
-                    Errand::Sends(tell) => {
-                        let _ = tell.send(!svc.held().await);
-                    }
-                    Errand::Test(device) => {
-                        let now = identity::now_ms();
-                        let outcome = svc.send_to_device(&device, Kind::Test, now).await;
-                        if matches!(outcome, SendOutcome::Ok | SendOutcome::Gone) {
-                            svc.clear_device_backoff(&device.id);
-                        }
-                        svc.emit_log(Kind::Test, outcome.word(), 1);
-                    }
-                }
-            });
-        }
+        self.emit_log(Kind::Test, outcome.word(), 1);
     }
 
     /// Alarms are owed to each device until its push service has taken them (store.rs, `notice_owed`): over a network that is gone, a
@@ -676,8 +623,7 @@ impl Service {
             .map(|d| self.send_to_device(d, job.kind, now_ms))
             .collect();
         let sent = futures_util::future::join_all(sending).await;
-        let (mut ok, mut gone, mut failing, mut bad_ep, mut tainted) =
-            (0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut ok, mut gone, mut failing, mut bad_ep) = (0usize, 0usize, 0usize, 0usize);
         for (device, outcome) in due.iter().zip(sent) {
             match outcome {
                 SendOutcome::Ok => {
@@ -692,10 +638,6 @@ impl Service {
                     self.record_device_failure(&device.id, now_ms);
                     bad_ep += 1;
                 }
-                SendOutcome::Tainted => {
-                    // Not the device's fault: never mark it failing or advance its backoff.
-                    tainted += 1;
-                }
                 SendOutcome::Failed => {
                     self.record_device_failure(&device.id, now_ms);
                     failing += 1;
@@ -707,8 +649,6 @@ impl Service {
         }
         let outcome = if attempted == 0 && backed_off > 0 {
             "backoff"
-        } else if tainted == attempted && attempted > 0 {
-            "tainted"
         } else if bad_ep == attempted && attempted > 0 {
             "bad_endpoint"
         } else if ok == attempted && backed_off == 0 {
@@ -738,87 +678,33 @@ impl Service {
         let _ = self.store_op(move |s| s.delete_by_id(&id)).await;
     }
 
-    /// Deliver one notice to one device: validate endpoint, resolve ONCE and pin checked address,
-    /// encrypt with fixed-length `aes128gcm`, sign VAPID ES256, at most [`MAX_ATTEMPTS`] tries,
-    /// zero redirects.
+    /// Deliver one notice to one device, over the notices' own way out ([`crate::egress::NoticePush`]): at most [`MAX_ATTEMPTS`]
+    /// tries, zero redirects.
     pub async fn send_to_device(&self, device: &Device, kind: Kind, now_ms: i64) -> SendOutcome {
-        let Ok(url) = self.policy.parse(&device.endpoint) else {
+        let Ok(way) = crate::egress::NoticePush::open(&self.policy, &device.endpoint).await else {
             self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::BadEndpoint;
         };
-        let host = match url.host_str() {
-            Some(h) => h.trim_start_matches('[').trim_end_matches(']').to_owned(),
-            None => {
-                self.mark_failing_async(&device.id, now_ms).await;
-                return SendOutcome::BadEndpoint;
-            }
-        };
-        let addrs = match self.policy.resolve_checked(&url).await {
-            Ok(a) => a,
-            Err(endpoint::ResolveErr::Tainted) => return SendOutcome::Tainted,
-            Err(endpoint::ResolveErr::Refused) => {
-                self.mark_failing_async(&device.id, now_ms).await;
-                return SendOutcome::BadEndpoint;
-            }
-        };
-        let Ok(client) = self.policy.client_pinned(&host, &addrs) else {
+        let Some(notice) = SealedNotice::new(kind, device, &self.settings, way.url(), now_ms)
+        else {
             self.mark_failing_async(&device.id, now_ms).await;
             return SendOutcome::Failed;
         };
-        let (Ok(ua_pub), Ok(auth)) = (
-            crypto::decode_p256dh(&device.p256dh),
-            crypto::decode_auth(&device.auth),
-        ) else {
-            self.mark_failing_async(&device.id, now_ms).await;
-            return SendOutcome::Failed;
-        };
-        let payload = kind.payload_json();
-        let Ok(body) = crypto::encrypt_aes128gcm(&ua_pub, &auth, payload.as_bytes()) else {
-            self.mark_failing_async(&device.id, now_ms).await;
-            return SendOutcome::Failed;
-        };
-        let audience = endpoint::audience_of(&url);
-        let now_unix = (now_ms.max(0) / 1000) as u64;
-        let auth_header =
-            self.settings
-                .key
-                .authorization_header(&audience, &self.settings.subject, now_unix);
-        let ttl = kind.ttl_secs().to_string();
-        let topic = kind.topic();
-
         for attempt in 0..MAX_ATTEMPTS {
-            let req = client
-                .post(url.as_str())
-                .header(header::AUTHORIZATION, &auth_header)
-                .header(header::CONTENT_ENCODING, "aes128gcm")
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .header("ttl", &ttl)
-                .header("topic", topic)
-                // The same for every kind, so it tells the push service nothing: a phone that sleeps is woken.
-                .header("urgency", "high")
-                .body(body.clone());
-            match req.send().await {
-                Ok(res) => {
-                    let status = res.status().as_u16();
-                    if (200..300).contains(&status) {
-                        self.mark_ok_async(&device.id).await;
-                        return SendOutcome::Ok;
-                    }
-                    if status == 404 || status == 410 {
-                        self.delete_by_id_async(&device.id).await;
-                        self.wake_door();
-                        return SendOutcome::Gone;
-                    }
-                    // Redirects are never followed; 3xx and non-429 4xx are not retried.
-                    if (300..500).contains(&status) && status != 429 {
-                        self.mark_failing_async(&device.id, now_ms).await;
-                        return SendOutcome::Failed;
-                    }
+            if let Some(status) = way.send(&notice).await {
+                if (200..300).contains(&status) {
+                    self.mark_ok_async(&device.id).await;
+                    return SendOutcome::Ok;
                 }
-                Err(err) => {
-                    if crate::egress::is_diary_tainted_error(&err) {
-                        return SendOutcome::Tainted;
-                    }
+                if status == 404 || status == 410 {
+                    self.delete_by_id_async(&device.id).await;
+                    self.wake_door();
+                    return SendOutcome::Gone;
+                }
+                // Redirects are never followed; 3xx and non-429 4xx are not retried.
+                if (300..500).contains(&status) && status != 429 {
+                    self.mark_failing_async(&device.id, now_ms).await;
+                    return SendOutcome::Failed;
                 }
             }
             if attempt + 1 < MAX_ATTEMPTS {
@@ -1172,17 +1058,11 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
                     obj
                 })
                 .collect();
-            let mut said = json!({
+            let said = json!({
                 "key": svc.settings.key.public_key_b64(),
                 "kinds": offered,
                 "devices": list,
             });
-            // Then the page doesn't say that notices are on.
-            if !offered.is_empty() && !svc.sends().await {
-                if let Some(said) = said.as_object_mut() {
-                    said.insert("held".into(), Value::Bool(true));
-                }
-            }
             reply::json(StatusCode::OK, &said, true)
         }
         ("POST", "/devices") => {
@@ -1295,9 +1175,6 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             if !is_valid_device_id(id) {
                 return reply::error(StatusCode::NOT_FOUND, "not_found", true);
             }
-            if !svc.sends().await {
-                return reply::error(StatusCode::SERVICE_UNAVAILABLE, "held", true);
-            }
             let uid = user_id.clone();
             let id_owned = id.to_owned();
             match svc
@@ -1305,9 +1182,7 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
                 .await
             {
                 Ok(device) => {
-                    if svc.errands_tx.try_send(Errand::Test(device)).is_err() {
-                        return reply::error(StatusCode::SERVICE_UNAVAILABLE, "held", true);
-                    }
+                    crate::egress::spawn_in_context(async move { svc.send_test(&device).await });
                     empty(StatusCode::ACCEPTED)
                 }
                 Err(StoreErr::NotFound) => reply::error(StatusCode::NOT_FOUND, "not_found", true),

@@ -22,7 +22,7 @@ kind, one outcome word, and the number of devices (or door state changes).
 
 Checked in one place (`rs/bins/noevia-server/src/notices/endpoint.rs`), at save time and at send time:
 
-- `web.push.apple.com` (Safari on macOS, and Home Screen web apps on iOS 16.4+)
+- `*.push.apple.com`, any host under it but not the bare domain (Safari on macOS, and Home Screen web apps on iOS 16.4+)
 - `fcm.googleapis.com` (Chrome)
 
 Every endpoint must be `https` on port `443`, without userinfo, fragment, trailing dot, or IDN
@@ -31,8 +31,10 @@ connection pins to those exact checked addresses with no proxy and zero redirect
 (including Mozilla and Microsoft push services, and any other `googleapis.com` host) are refused
 with `400 {"error":"not_a_push_service"}`.
 
-> Note for operators: Apple's WebKit guidance mentions `*.push.apple.com`. This build intentionally
-> allows only `web.push.apple.com` until Security approves any wider pattern.
+The notices have a way out of their own (`egress::NoticePush`). It takes only a sealed notice, which is made
+of one of the fixed kinds and the device's keys, throws the answer away but for its status, and does not ask
+the Diary lock. Nothing else in the server may use it (`tests/egress_chokepoint.rs`). Saving a device goes
+the way of everything else.
 
 ## Routes (`/api/notices`)
 
@@ -44,7 +46,7 @@ Browser session only (no device tokens, service tokens, or legacy bearer). Reads
 | `GET /api/notices` | | `{"key":"<base64url>","kinds":["novie-wrote","new-device","password-changed","wrong-tries"],"devices":[...]}` |
 | `POST /api/notices/devices` | `{"endpoint","p256dh","auth","name","kinds"}` | `201 {"id":"nd_…"}` (same endpoint renews), `400 not_a_push_service`, `409 too_many` (10 per account) |
 | `DELETE /api/notices/devices/<id>` | | `204` (own device only, else `404`) |
-| `POST /api/notices/devices/<id>/test` | | `202` (once per 30 s per device; else `429`; `503` while none leave) |
+| `POST /api/notices/devices/<id>/test` | | `202` (once per 30 s per device; else `429`) |
 | `POST /api/notices/here` | `{"kind":"novie-wrote"}` | `204` (quiet for 60 s and resets the 10-minute cooldown) |
 
 All kinds are offered only to the configured administrator account of the Novie tab.
@@ -103,8 +105,3 @@ the wait of an open `news` line, so an alarm can be up to about a minute late, a
 
 An alarm ignores `here`, the 10 minutes and a device's failure pause: whoever has the page open may not be
 him. It is a second way beside the operator's own monitoring, never the only one.
-
-## When none leave
-
-`GET /api/notices` has `"held": true` while notices can't leave this server. The page then says so instead of
-"On", and a test answers `503 held`. A test goes the same way as every other notice.

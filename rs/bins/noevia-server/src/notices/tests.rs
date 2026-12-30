@@ -15,6 +15,7 @@ use super::endpoint::{
 };
 use super::store::{DeviceState, Store, StoreErr, MAX_DEVICES_PER_ACCOUNT};
 use super::*;
+use crate::egress::NoticePush;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use p256::ecdsa::signature::Verifier;
@@ -300,7 +301,7 @@ fn endpoint_allowlist_accepts_only_apple_and_fcm() {
     assert_eq!(
         ALLOWED_HOST_RULES,
         [
-            HostRule::Exact("web.push.apple.com"),
+            HostRule::SubdomainOf(".push.apple.com"),
             HostRule::Exact("fcm.googleapis.com"),
         ]
     );
@@ -308,6 +309,8 @@ fn endpoint_allowlist_accepts_only_apple_and_fcm() {
     for good in [
         "https://web.push.apple.com/QHb3m...",
         "https://web.push.apple.com:443/abc",
+        "https://api.push.apple.com/abc",
+        "https://a1.region-2.push.apple.com/abc",
         "https://fcm.googleapis.com/fcm/send/abc",
     ] {
         assert!(policy.parse(good).is_ok(), "should accept {good}");
@@ -315,8 +318,13 @@ fn endpoint_allowlist_accepts_only_apple_and_fcm() {
     for bad in [
         "http://web.push.apple.com/abc",
         "https://web.push.apple.com:8443/abc",
-        "https://sub.web.push.apple.com/abc",
-        "https://api.push.apple.com/abc",
+        "https://api.push.apple.com:8443/abc",
+        "http://api.push.apple.com/abc",
+        "https://push.apple.com/abc",
+        "https://evilpush.apple.com/abc",
+        "https://api.push.apple.com.evil.example/abc",
+        "https://xn--abc.push.apple.com/abc",
+        "https://a_b.push.apple.com/abc",
         "https://web.push.apple.com./abc",
         "https://other.googleapis.com/fcm/send/abc",
         "https://fcm.googleapis.com./abc",
@@ -336,8 +344,7 @@ fn endpoint_allowlist_accepts_only_apple_and_fcm() {
         assert!(policy.parse(bad).is_err(), "should refuse {bad}");
     }
 
-    // Verify HostRule::SubdomainOf matches strict lowercase DNS labels (ready for one-line switch
-    // if Security approves *.push.apple.com).
+    // HostRule::SubdomainOf matches strict lowercase DNS labels.
     let apple_wild = [HostRule::SubdomainOf(".push.apple.com")];
     for good in [
         "web.push.apple.com",
@@ -404,6 +411,7 @@ async fn dns_resolution_refuses_private_or_mixed_and_pins_checked_address() {
     let url = mixed
         .parse("https://fcm.googleapis.com/fcm/send/x")
         .unwrap();
+    assert!(NoticePush::open(&mixed, url.as_str()).await.is_err());
     assert!(mixed.resolve_checked(&url).await.is_err());
 
     // Private-only must be refused (IPv4, IPv6, and IPv4-mapped IPv6).
@@ -424,7 +432,7 @@ async fn dns_resolution_refuses_private_or_mixed_and_pins_checked_address() {
             second: vec![bad_sock],
         }));
         assert!(
-            priv_policy.resolve_checked(&url).await.is_err(),
+            NoticePush::open(&priv_policy, url.as_str()).await.is_err(),
             "should refuse non-public DNS answer {bad_ip_str}"
         );
     }
@@ -437,18 +445,20 @@ async fn dns_resolution_refuses_private_or_mixed_and_pins_checked_address() {
         first: vec![public_ip],
         second: vec![private_ip],
     }));
-    let checked = rebind.resolve_checked(&url).await.unwrap();
-    assert_eq!(checked, vec![public_ip]);
+    // Sending uses the pinned address, NEVER FlipResolver again.
+    let way = NoticePush::open(&rebind, url.as_str()).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // Build pinned client; sending triggers the pinned resolver, NEVER FlipResolver again.
-    let client = rebind
-        .client_pinned("fcm.googleapis.com", &checked)
-        .unwrap();
+    let (_, _, _, p256dh, auth) = make_ua();
+    let device = Device {
+        p256dh,
+        auth,
+        ..made_up_device()
+    };
+    let settings = Settings::for_test(VapidKey::generate(), "https://app.example");
+    let notice = SealedNotice::new(Kind::Test, &device, &settings, way.url(), 0).unwrap();
     // Connection to 93.184.216.34:443 fails or times out, or is refused in sandbox; either way,
     // FlipResolver must STILL have been called only ONCE!
-    let _ =
-        tokio::time::timeout(Duration::from_millis(150), client.post(url.as_str()).send()).await;
+    let _ = tokio::time::timeout(Duration::from_millis(150), way.send(&notice)).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -1372,26 +1382,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         );
         assert_eq!(j["devices"][0]["id"], dev_id);
         assert_eq!(j["devices"][0]["this"], expect_this);
-        assert!(j.get("held").is_none());
     }
-    // Notices don't leave this server at the moment: the page is told, so that it doesn't say "on".
-    let held = &app_on.notices.as_ref().unwrap().test_held;
-    held.store(true, Ordering::SeqCst);
-    let req = Request::get("/api/notices")
-        .header("origin", "https://noevia.example.test")
-        .header(
-            "cookie",
-            "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1",
-        )
-        .body(Body::empty())
-        .unwrap();
-    let c = knock(&app_on, &req).unwrap();
-    let res = serve(&app_on, c, req).await;
-    let j: serde_json::Value =
-        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(j["held"], true);
-    held.store(false, Ordering::SeqCst);
-
     // u2 cannot delete u1's device.
     let del_u2 = Request::delete(format!("/api/notices/devices/{dev_id}"))
         .header("origin", "https://noevia.example.test")
@@ -1932,43 +1923,70 @@ async fn fresh_dir_does_not_create_cowork_db_and_features_uses_app_notices() {
     );
 }
 
+fn made_up_device() -> Device {
+    Device {
+        id: "nd_1".into(),
+        user_id: "u1".into(),
+        session_hash: String::new(),
+        endpoint: String::new(),
+        p256dh: String::new(),
+        auth: String::new(),
+        name: "Phone".into(),
+        kinds: Vec::new(),
+        created_at: 0,
+        state: DeviceState::Ok,
+    }
+}
+
+/// Every word a notice can say. One more is a change that Security looks at.
+#[test]
+fn a_notice_says_one_of_five_fixed_words() {
+    let source = include_str!("../notices.rs");
+    let (_, rest) = source.split_once("pub enum Kind {").unwrap();
+    let (list, _) = rest.split_once('}').unwrap();
+    let words: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .collect();
+    let want = [
+        "NovieWrote,",
+        "NewDevice,",
+        "PasswordChanged,",
+        "WrongTries,",
+        "Test,",
+    ];
+    assert_eq!(words, want);
+}
+
+/// The notices have a way out of their own: whatever else is refused, they go, and they say the same to the byte.
 #[tokio::test]
-async fn diary_taint_blocks_without_marking_device_failing() {
+async fn the_notices_go_their_own_way_and_say_the_same_on_it() {
     let dir = tempfile::tempdir().unwrap();
-    let now = 1_700_000_000_000i64;
+    let now = identity::now_ms();
     let _db = fixture_db(dir.path(), now);
-    let s1 = server_auth::js::digest("s1");
-    let (_, _, _, p256dh_b64, auth_b64) = make_ua();
+    let (addr, seen) = spawn_fake_push(vec![(201, None)]).await;
+    let named = Policy::for_test_named(Arc::new(FlipResolver {
+        calls: Arc::new(AtomicUsize::new(0)),
+        first: vec![addr],
+        second: vec![addr],
+    }));
     let svc = Service::new_with_policy(
         Settings::for_test(VapidKey::generate(), "https://app.example"),
         dir.path(),
-        Policy::standard(),
+        named,
         Duration::from_millis(5),
     )
     .unwrap();
-    let ep = "https://fcm.googleapis.com/fcm/send/tainted-check";
-    let dev_id = svc
-        .store
-        .upsert_device(
-            "u1",
-            &s1,
-            ep,
-            &p256dh_b64,
-            &auth_b64,
-            "Phone",
-            &["novie-wrote".into()],
-            now,
-        )
+    let (secret, ua_pub, ua_auth, p256dh, auth) = make_ua();
+    let s1 = server_auth::js::digest("s1");
+    let ep = format!("http://fcm.googleapis.com:{}/fcm/send/x", addr.port());
+    let kinds = SUBSCRIBABLE.map(|k| k.as_str().to_owned());
+    svc.store
+        .upsert_device("u1", &s1, &ep, &p256dh, &auth, "Phone", &kinds, now)
         .unwrap();
-    let dev = svc
-        .store
-        .list_devices("u1", now)
-        .unwrap()
-        .into_iter()
-        .find(|d| d.id == dev_id)
-        .unwrap();
+    let device = svc.store.list_devices("u1", now).unwrap().remove(0);
 
-    // Mark u1 tainted in a BridgeState + EgressContext.
     let bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
     bridge.test_set_tenant_taint_times_for_verification(
         dir.path(),
@@ -1976,32 +1994,107 @@ async fn diary_taint_blocks_without_marking_device_failing() {
         now,
         now + crate::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
     );
-    let src = crate::egress::TaintSource::from_bridge(
-        Arc::clone(&bridge),
+    let source = crate::egress::TaintSource::from_bridge(
+        bridge,
         Some(dir.path().to_path_buf()),
         "default".into(),
         None,
         Vec::new(),
     );
-    let ctx = crate::egress::EgressContext::for_source(src, Some("u1".into()));
-    let (res_err, outcome) = crate::egress::scope_context(ctx, async {
-        let u = svc.policy.parse(ep).unwrap();
-        let re = svc.policy.resolve_checked(&u).await.unwrap_err();
-        let oc = svc.send_to_device(&dev, Kind::NovieWrote, now).await;
-        (re, oc)
+    let locked = crate::egress::EgressContext::for_source(source, Some("u1".into()));
+    let all = [
+        (Kind::NovieWrote, r#"{"kind":"novie-wrote","v":1}"#),
+        (Kind::NewDevice, r#"{"kind":"new-device","v":1}"#),
+        (
+            Kind::PasswordChanged,
+            r#"{"kind":"password-changed","v":1}"#,
+        ),
+        (Kind::WrongTries, r#"{"kind":"wrong-tries","v":1}"#),
+        (Kind::Test, r#"{"kind":"test","v":1}"#),
+    ];
+    let send_all = || async {
+        for (kind, _) in all {
+            let outcome = svc.send_to_device(&device, kind, now).await;
+            assert_eq!(outcome, SendOutcome::Ok, "{}", kind.as_str());
+        }
+    };
+    send_all().await;
+    crate::egress::scope_context(locked.clone(), send_all()).await;
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2 * all.len());
+        let (open, shut) = seen.split_at(all.len());
+        for ((a, b), (kind, words)) in open.iter().zip(shut).zip(all) {
+            assert_eq!(
+                (&a.path, &a.headers),
+                (&b.path, &b.headers),
+                "{}",
+                kind.as_str()
+            );
+            let mut names: Vec<&str> = b.headers.keys().map(String::as_str).collect();
+            names.sort_unstable();
+            let want = [
+                "accept",
+                "authorization",
+                "content-encoding",
+                "content-length",
+                "content-type",
+                "host",
+                "topic",
+                "ttl",
+                "urgency",
+                "user-agent",
+            ];
+            assert_eq!(names, want);
+            for one in [a, b] {
+                assert_eq!(one.body.len(), ENCRYPTED_BODY_BYTES);
+                let said = decrypt_aes128gcm(&secret, &ua_pub, &ua_auth, &one.body).unwrap();
+                assert_eq!(String::from_utf8(said).unwrap(), words);
+            }
+            // The salt and the key of the one message.
+            assert_ne!(a.body, b.body);
+        }
+    }
+
+    // Also from the door to the device, by itself.
+    seen.lock().unwrap().clear();
+    crate::egress::scope_context(locked.clone(), async {
+        listen(&svc, vec![said(0, 0, 0), said(1, 1, 1)]).await;
+        let job = Job {
+            account: "u1".into(),
+            kind: Kind::NovieWrote,
+            at_ms: now,
+        };
+        svc.process_job(job, now).await;
     })
     .await;
-    assert_eq!(res_err, ResolveErr::Tainted);
-    assert_eq!(outcome, SendOutcome::Tainted);
+    let mut went = topics(&seen);
+    went.sort();
+    assert_eq!(went, ["novie", "novie-2", "novie-3", "novie-4"]);
 
-    // Device MUST remain state=ok in SQLite (own taint refusal is not a push failure).
-    let after = svc
-        .store
-        .list_devices("u1", now)
-        .unwrap()
-        .into_iter()
-        .find(|d| d.id == dev_id)
-        .unwrap();
+    // It is the notices' way and nobody else's: the same address is refused to every other client, and so is saving a device.
+    let count = seen.lock().unwrap().len();
+    crate::egress::scope_context(locked, async {
+        let other = crate::egress::Client::builder()
+            .dns_resolver(Arc::new(FlipResolver {
+                calls: Arc::new(AtomicUsize::new(0)),
+                first: vec![addr],
+                second: vec![addr],
+            }))
+            .build()
+            .unwrap();
+        let refused = other.post(&ep).body("x").send().await.unwrap_err();
+        assert!(crate::egress::is_diary_tainted_error(&refused));
+        let ep = "https://fcm.googleapis.com/fcm/send/x";
+        let saved = Policy::standard().check_for_save(ep).await;
+        assert_eq!(saved.unwrap_err(), ResolveErr::Tainted);
+        // With or without a network: never refused for that reason.
+        let own = NoticePush::open(&Policy::standard(), ep).await;
+        assert_ne!(own.err(), Some(ResolveErr::Tainted));
+    })
+    .await;
+    assert_eq!(seen.lock().unwrap().len(), count);
+    let after = svc.store.list_devices("u1", now).unwrap().remove(0);
     assert_eq!(after.state, DeviceState::Ok);
 }
 
@@ -2199,19 +2292,6 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     let r3 = test_req("s3", "csrf3");
     let c = knock(&app, &r3).unwrap();
     assert_eq!(serve(&app, c, r3).await.status(), StatusCode::NOT_FOUND);
-    // Notices don't leave this server at the moment: then no test does either, and it is said at once.
-    let held = &app.notices.as_ref().unwrap().test_held;
-    held.store(true, Ordering::SeqCst);
-    let r4 = test_req("s1", "csrf1");
-    let c = knock(&app, &r4).unwrap();
-    assert_eq!(
-        serve(&app, c, r4).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(fake_seen.lock().unwrap().len(), 1);
-    held.store(false, Ordering::SeqCst);
-
     // 5. Own DELETE -> 204.
     let del_own = Request::delete(format!("/api/notices/devices/{dev_id}"))
         .header("origin", "https://noevia.example.test")
