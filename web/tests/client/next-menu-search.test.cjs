@@ -32,6 +32,7 @@ test('search page: Diary-only word finds nothing and asks no diary URL; Diary as
     seenUrls.push(rel);
     if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Garden', files: [{ name: 'notes.md' }], chats: [] }], freeChats: [{ id: 'c1', title: 'Lemon tree', updatedAt: 5, createdAt: 1 }] };
     if (rel === '/api/features') return { flags: { diary: true, chatFraming: true }, features: [] };
+    if (rel.startsWith('/api/diary')) return { entries: [{ id: 'd1', title: 'secret-diary-only-token', body: 'secret-diary-only-token' }] };
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
     if (rel.startsWith('/api/projects/search-files')) return { files: [], truncated: false };
     return undefined;
@@ -56,7 +57,7 @@ test('search page: Diary-only word finds nothing and asks no diary URL; Diary as
     await d.waitFor(() => d.q('[data-next-search-hit="place:diary"]'), { what: 'Diary place hit' });
     assert.equal(d.q('[data-next-search-hit="place:diary"]').textContent.includes('Place'), true);
     assert.equal(d.q('[data-next-search-hit="place:diary"] .nx-mark').getAttribute('data-state'), null);
-    assert.equal(seenUrls.some((u) => /diary/i.test(u)), false, `unexpected diary request: ${seenUrls.join(', ')}`);
+    assert.equal(seenUrls.some((u) => u.startsWith('/api/diary')), false, `unexpected diary request: ${seenUrls.join(', ')}`);
   });
 });
 
