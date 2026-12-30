@@ -15,10 +15,9 @@ const RETRIES = 10;
 // A read that failed is asked again, less and less often.
 const AGAIN_MAX_MS = 60_000;
 // #4585: for about 20 seconds after a start the server doesn't know its switches yet and says so with this code. That is not "off", so
-// what this page knows stays until the fifth try, about 45 seconds after the first (0, 3, 9, 21, 45); from then on it counts as a read that
-// got no answer.
+// what this page knows stays while it asks again (2, 5, 10, 20, 30 s) and then stops until the tab becomes visible again.
 const NOT_KNOWN_YET = 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE';
-const NOT_KNOWN_TRIES = 4;
+const NOT_KNOWN_DELAYS = [2000, 5000, 10_000, 20_000, 30_000] as const;
 
 /** No answer at all, or one that says nothing about the flags (a 5xx, too many, a time-out). A 4xx is an answer: this account has none. */
 const noAnswer = (error: unknown): boolean => { const status = (error as { status?: unknown } | null)?.status; return typeof status !== 'number' || status >= 500 || status === 429 || status === 408; };
@@ -32,11 +31,20 @@ function cached(): FeatureFlags {
 
 /** Reads the flags now, again whenever `FEATURES_CHANGED` fires, and after a failure; `failed` says that `{}` is not the server's word. Returns the cleanup. Exported for tests. */
 export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags: FeatureFlags, failed?: boolean) => void): () => void {
+  const doc = typeof document !== 'undefined' ? document : undefined;
+  const isHidden = () => doc?.visibilityState === 'hidden';
   let live = true;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
   let failures = 0;
-  const load = () => read().then((next) => { failures = 0; if (live) { clearTimeout(retry); apply(next); } }).catch((error: unknown) => {
+  let unknownTries = 0;
+  let unknownPending = false;
+  const load = () => read().then((next) => {
+    failures = 0;
+    unknownTries = 0;
+    unknownPending = false;
+    if (live) { clearTimeout(retry); apply(next); }
+  }).catch((error: unknown) => {
     if (!live) return;
     // #1643: another tab is signing in and nothing was sent. That says nothing about the flags, so the
     // last ones stay (switching everything off until a remount is wrong if that sign-in is refused), and
@@ -47,15 +55,39 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
       return;
     }
     // An answer, good or not, ends the wait: a try still planned from before it would only ask again.
-    if (!noAnswer(error)) { clearTimeout(retry); apply({}); return; }
-    if (refused?.code !== NOT_KNOWN_YET || failures >= NOT_KNOWN_TRIES) apply({}, true);
+    if (!noAnswer(error)) { unknownPending = false; unknownTries = 0; clearTimeout(retry); apply({}); return; }
+    if (refused?.code === NOT_KNOWN_YET) {
+      unknownPending = true;
+      clearTimeout(retry);
+      const delay = NOT_KNOWN_DELAYS[unknownTries];
+      if (delay === undefined) { apply({}, true); return; }
+      unknownTries += 1;
+      if (isHidden()) return;
+      retry = setTimeout(() => { if (live && !isHidden()) load(); }, delay);
+      (retry as { unref?: () => void }).unref?.();
+      return;
+    }
+    unknownPending = false;
+    apply({}, true);
     clearTimeout(retry);
     retry = setTimeout(load, Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
     (retry as { unref?: () => void }).unref?.();
   });
+  const onChanged = () => { unknownTries = 0; load(); };
+  const onVisible = () => {
+    if (!live || !unknownPending || isHidden()) return;
+    clearTimeout(retry);
+    load();
+  };
   load();
-  window.addEventListener(FEATURES_CHANGED, load);
-  return () => { live = false; clearTimeout(retry); window.removeEventListener(FEATURES_CHANGED, load); };
+  window.addEventListener(FEATURES_CHANGED, onChanged);
+  doc?.addEventListener('visibilitychange', onVisible);
+  return () => {
+    live = false;
+    clearTimeout(retry);
+    window.removeEventListener(FEATURES_CHANGED, onChanged);
+    doc?.removeEventListener('visibilitychange', onVisible);
+  };
 }
 
 /** The flags plus whether the server has answered yet (#1839): until then `flags` is only the cached paint. `failed`: the last read got no answer, so everything is
