@@ -320,3 +320,92 @@ test('replacing [data-sky-scroll] while Sky stays ignores the old scroller, foll
     global.cancelAnimationFrame = prevCAF;
   }
 });
+
+test('concept geometry uses stage*0.4 radius, 42 % middle, and 6 px horizon drop', () => {
+  const { e } = start();
+  e.concept = true;
+  e.place(390, 844, { x: 0, y: 0, w: 390, h: 329 }, 844);
+  assert.ok(Math.abs(e.R - Math.min(329 * 0.4, 390 / 3.7)) < 0.01, `R=${e.R}`);
+  assert.ok(Math.abs(e.cy - 329 * 0.42) < 0.01, `cy=${e.cy}`);
+  const mid = 150 + 1600;
+  const line = e.picture.line;
+  assert.ok(Math.abs(e.ty[mid] - (329 - 6 - line[0])) < 1, `horizon=${e.ty[mid]}`);
+  const plain = start().e;
+  plain.place(390, 844, { x: 0, y: 0, w: 390, h: 329 }, 844);
+  assert.ok(plain.R < e.R, 'today geometry stays smaller');
+});
+
+test('through() draws soft frost stamps behind glass and halo rounds merged heads while keeping 2,400 dots', () => {
+  const softCanvas = () => {
+    const c = { style: {}, paint: '' };
+    const grad = { addColorStop() {} };
+    const p = {
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      arc() {},
+      createRadialGradient: () => grad,
+      fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); },
+      rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); },
+      fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); },
+      drawImage(stamp, x, y, s) { made.drawn.push({ stamp, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); },
+      globalAlpha: 1,
+      fillStyle: '',
+    };
+    c.getContext = () => p;
+    return c;
+  };
+  const prevCreate = global.document.createElement;
+  global.document.createElement = softCanvas;
+  try {
+    const e = new engine.NoeviaDots({ back: softCanvas() });
+    e.words = new words.Words(() => 0);
+    e.concept = true;
+    e.glow = 0.8;
+    e.paint({
+      ink: '#f0efec',
+      accent: '#df7b90',
+      dust: '#c3c2b7',
+      yellow: '#e0b25c',
+      green: '#6cc08b',
+      flow: Array.from({ length: 12 }, () => '#e0b25c'),
+      greenFlow: Array.from({ length: 12 }, () => '#6cc08b'),
+    });
+    e.place(390, 844, { x: 0, y: 0, w: 390, h: 329 }, 844);
+    e.tasks([{ id: 'n1', state: 'needs' }]);
+    e.through([{ x: 0, y: 100, w: 390, h: 80, thick: false }, { x: 0, y: 200, w: 390, h: 60, thick: true }]);
+    let now = 2000;
+    let last = [];
+    for (let i = 0; i < 60; i++) {
+      now += 16.7;
+      const f = made.raf;
+      made.raf = null;
+      if (!f) break;
+      made.drawn = [];
+      f(now);
+      if (made.drawn.length) last = made.drawn;
+    }
+    const frost9 = last.filter((d) => d.s === 9);
+    const frost20 = last.filter((d) => d.s === 20);
+    const halos = last.filter((d) => Math.abs(d.s - (46 + 22 * 0.8)) < 0.01);
+    assert.ok(frost9.length > 0, 'card glass draws 9 px soft dots');
+    assert.ok(frost20.length > 0, 'thick glass draws 20 px soft dots');
+    assert.ok(halos.length >= 1, 'merged yellow head gets halo');
+    assert.equal(e.check().min, engine.COUNT, 'halo is not counted as an extra dot');
+    assert.equal(e.check().max, engine.COUNT, 'still exactly 2,400 dots');
+  } finally {
+    global.document.createElement = prevCreate;
+  }
+});
+
+test('concept sky draws at 30 fps and drops to 15 fps when the device stays below 24 fps for 4 seconds', () => {
+  const { e, run } = start();
+  e.concept = true;
+  e.tasks([{ id: 'w1', state: 'working' }]);
+  run(1000, 60);
+  const fast = run(2000, 60);
+  assert.ok(fast >= 50 && fast <= 66, `concept sky runs near 30 fps: ${fast} in 2 s`);
+  run(5000, 18);
+  const slowed = run(2000, 60);
+  assert.ok(slowed >= 24 && slowed <= 34, `slow device drops sky to 15 fps: ${slowed} in 2 s`);
+});
