@@ -181,87 +181,83 @@ const WORDS_FOR = {
 const ALL_WORDS = [...new Set(Object.values(WORDS_FOR).flatMap((s) => [...s]))];
 const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().toLowerCase();
 
+const checkSunStill = async (page, waitMs = 1_200) => {
+  const ok = await page.evaluate(() => {
+    const c = document.querySelector('[data-dots="back"]');
+    if (!c || !c.width || !c.height) return false;
+    const W = c.width;
+    const H = c.height;
+    const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const at = c.getBoundingClientRect();
+    const dpr = at.width ? W / at.width : 1;
+    let yn = 0; let yx = 0; let yy = 0;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        if (d[i + 3] > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) {
+          yn += 1; yx += x; yy += y;
+        }
+      }
+    }
+    const yellow = yn ? [yx / yn, yy / yn] : null;
+    const pixels = new Uint8Array(W * H);
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        // High-alpha non-yellow pixels isolate the picture's own dots from drifting dust (a <= 0.46).
+        const isYellow = d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30;
+        pixels[y * W + x] = isYellow ? 0 : d[i + 3];
+      }
+    }
+    window.__sunSnap = { W, H, r: 50 * dpr, yellow, pixels };
+    return true;
+  });
+  if (!ok) return { ok: false, reason: 'no canvas' };
+  await wait(waitMs);
+  return page.evaluate(() => {
+    const a = window.__sunSnap;
+    delete window.__sunSnap;
+    const c = document.querySelector('[data-dots="back"]');
+    if (!a || !c || c.width !== a.W || c.height !== a.H) return { ok: false, reason: 'no canvas' };
+    const { W, H, r } = a;
+    const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    let yn = 0; let yx = 0; let yy = 0;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        if (d[i + 3] > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) {
+          yn += 1; yx += x; yy += y;
+        }
+      }
+    }
+    const yellowB = yn ? [yx / yn, yy / yn] : null;
+    let total = 0;
+    let changed = 0;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        if (a.yellow && Math.hypot(x - a.yellow[0], y - a.yellow[1]) < r) continue;
+        if (yellowB && Math.hypot(x - yellowB[0], y - yellowB[1]) < r) continue;
+        const i = (y * W + x) * 4;
+        const isYellowB = d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30;
+        const av = a.pixels[y * W + x];
+        const bv = isYellowB ? 0 : d[i + 3];
+        if (av > 130 || bv > 130) {
+          total += 1;
+          if (Math.abs(av - bv) > 12) changed += 1;
+        }
+      }
+    }
+    return { ok: total > 100 && changed / total < 0.02, total, changed, pct: total ? Math.round((changed / total) * 1000) / 10 : 0 };
+  });
+};
+
 (async () => {
   const tempPlace = !process.env.QA_PLACE;
-  const place = tempPlace
-    ? fs.mkdtempSync(path.join(os.tmpdir(), 'dots-real-'))
-    : path.resolve(process.env.QA_PLACE);
-  if (!tempPlace) fs.rmSync(place, { recursive: true, force: true });
-  fs.mkdirSync(SHOTS, { recursive: true });
-  const data = path.join(place, 'data');
-  const side = path.join(place, 'side');
-  const bin = path.join(place, 'bin');
-  const sock = path.join(place, 'door.sock');
-  for (const d of [data, side, bin]) fs.mkdirSync(d, { recursive: true });
-
-  let tlsKey = process.env.TLS_KEY;
-  let tlsCert = process.env.TLS_CERT;
-  if (!tlsKey || !tlsCert) {
-    tlsKey = path.join(place, 'k.pem');
-    tlsCert = path.join(place, 'c.pem');
-    const r = spawnSync('openssl', [
-      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-      '-keyout', tlsKey, '-out', tlsCert, '-days', '2',
-      '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
-    ], { stdio: 'ignore' });
-    if (r.status) throw new Error('openssl failed to generate a local TLS certificate');
-  }
-
-  const uiPort = await free();
-  const port = await free();
-  const ORIGIN = `https://localhost:${port}`;
+  let place = null;
+  let data = null;
+  let br = null;
+  let front = null;
   const kids = [];
-  fs.writeFileSync(
-    path.join(bin, 'ssh'),
-    `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(DOOR)} --ask ${shQuote(sock)}\n`,
-    { mode: 0o755 },
-  );
-  fs.writeFileSync(
-    path.join(side, 'door_key'),
-    '-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n-----END OPENSSH PRIVATE KEY-----\n',
-    { mode: 0o600 },
-  );
-  fs.writeFileSync(
-    path.join(side, 'door_host'),
-    `novie-door ssh-ed25519 ${'A'.repeat(68)}\n`,
-    { mode: 0o644 },
-  );
-
-  const env = {
-    PATH: `${bin}:${process.env.PATH}`,
-    HOME: side,
-    UI_HOST: '127.0.0.1',
-    UI_PORT: String(uiPort),
-    UI_DATA_DIR: data,
-    NOEVIA_LEGACY_UPSTREAM: 'http://127.0.0.1:9',
-    NOEVIA_FRONT_ONLY: '1',
-    NOEVIA_START_ID: '0123456789abcdef0123456789abcdef',
-    NOEVIA_WEB_DIST: DIST,
-    PUBLIC_ORIGIN: ORIGIN,
-  };
-  for (const flag of ['--ensure-schema', '--ensure-secrets-key']) {
-    const r = spawnSync(BIN, [flag], { env, encoding: 'utf8' });
-    if (r.status) throw new Error(`${flag}: ${r.stderr}`);
-  }
-
-  const log = fs.openSync(path.join(place, 'server.log'), 'a');
-  const start = async (more = {}) => {
-    const c = spawn(BIN, [], { env: { ...env, ...more }, stdio: ['ignore', log, log] });
-    kids.push(c);
-    for (let i = 0; i < 100; i += 1) {
-      if (c.exitCode !== null) {
-        throw new Error(`the server ended: ${fs.readFileSync(path.join(place, 'server.log'), 'utf8').slice(-900)}`);
-      }
-      try {
-        if ((await fetch(`http://127.0.0.1:${uiPort}/api/setup/status`)).ok) return c;
-      } catch { /* not yet */ }
-      await wait(150);
-    }
-    throw new Error('the server did not answer');
-  };
-
-  let lines = [];
-  let cutProxy = false;
   const frontSockets = new Set();
   const upSockets = new Set();
   const dropTraffic = () => {
@@ -270,53 +266,131 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
     upSockets.clear();
     frontSockets.clear();
   };
-  const front = https.createServer(
-    { key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) },
-    (q, r) => {
-      if (cutProxy) {
-        q.socket?.destroy();
-        return;
-      }
-      if (q.url === '/made-up-sign-in') {
-        r.writeHead(200, { 'content-type': 'text/html', 'set-cookie': lines });
-        r.end('<p>in</p>');
-        return;
-      }
-      const up = http.request({
-        host: '127.0.0.1',
-        port: uiPort,
-        method: q.method,
-        path: q.url,
-        headers: { ...q.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': q.headers.host },
-      }, (a) => {
-        if (cutProxy || r.destroyed) { a.destroy(); return; }
-        r.writeHead(a.statusCode, a.headers);
-        a.pipe(r);
-      });
-      up.on('socket', (s) => {
-        upSockets.add(s);
-        s.once('close', () => upSockets.delete(s));
-      });
-      up.on('error', () => {
-        if (!r.destroyed && !r.headersSent) r.writeHead(502);
-        if (!r.destroyed) r.end();
-      });
-      q.pipe(up);
-    },
-  );
-  front.on('connection', (s) => {
-    frontSockets.add(s);
-    s.once('close', () => frontSockets.delete(s));
-  });
-  await new Promise((r) => front.listen(port, '127.0.0.1', r));
+  let cutProxy = false;
 
-  let br;
   try {
+    place = tempPlace
+      ? fs.mkdtempSync(path.join(os.tmpdir(), 'dots-real-'))
+      : path.resolve(process.env.QA_PLACE);
+    if (!tempPlace) fs.rmSync(place, { recursive: true, force: true });
+    fs.mkdirSync(SHOTS, { recursive: true });
+    data = path.join(place, 'data');
+    const side = path.join(place, 'side');
+    const bin = path.join(place, 'bin');
+    const sock = path.join(place, 'door.sock');
+    for (const d of [data, side, bin]) fs.mkdirSync(d, { recursive: true });
+
+    let tlsKey = process.env.TLS_KEY;
+    let tlsCert = process.env.TLS_CERT;
+    if (!tlsKey || !tlsCert) {
+      tlsKey = path.join(place, 'k.pem');
+      tlsCert = path.join(place, 'c.pem');
+      const r = spawnSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', tlsKey, '-out', tlsCert, '-days', '2',
+        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+      ], { stdio: 'ignore' });
+      if (r.status) throw new Error('openssl failed to generate a local TLS certificate');
+    }
+
+    const uiPort = await free();
+    const port = await free();
+    const ORIGIN = `https://localhost:${port}`;
+    fs.writeFileSync(
+      path.join(bin, 'ssh'),
+      `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(DOOR)} --ask ${shQuote(sock)}\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(side, 'door_key'),
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n-----END OPENSSH PRIVATE KEY-----\n',
+      { mode: 0o600 },
+    );
+    fs.writeFileSync(
+      path.join(side, 'door_host'),
+      `novie-door ssh-ed25519 ${'A'.repeat(68)}\n`,
+      { mode: 0o644 },
+    );
+
+    const env = {
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: side,
+      UI_HOST: '127.0.0.1',
+      UI_PORT: String(uiPort),
+      UI_DATA_DIR: data,
+      NOEVIA_LEGACY_UPSTREAM: 'http://127.0.0.1:9',
+      NOEVIA_FRONT_ONLY: '1',
+      NOEVIA_START_ID: '0123456789abcdef0123456789abcdef',
+      NOEVIA_WEB_DIST: DIST,
+      PUBLIC_ORIGIN: ORIGIN,
+    };
+    for (const flag of ['--ensure-schema', '--ensure-secrets-key']) {
+      const r = spawnSync(BIN, [flag], { env, encoding: 'utf8' });
+      if (r.status) throw new Error(`${flag}: ${r.stderr}`);
+    }
+
+    const log = fs.openSync(path.join(place, 'server.log'), 'a');
+    const start = async (more = {}) => {
+      const c = spawn(BIN, [], { env: { ...env, ...more }, stdio: ['ignore', log, log] });
+      kids.push(c);
+      for (let i = 0; i < 100; i += 1) {
+        if (c.exitCode !== null) {
+          throw new Error(`the server ended: ${fs.readFileSync(path.join(place, 'server.log'), 'utf8').slice(-900)}`);
+        }
+        try {
+          if ((await fetch(`http://127.0.0.1:${uiPort}/api/setup/status`)).ok) return c;
+        } catch { /* not yet */ }
+        await wait(150);
+      }
+      throw new Error('the server did not answer');
+    };
+
+    let lines = [];
+    front = https.createServer(
+      { key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) },
+      (q, r) => {
+        if (cutProxy) {
+          q.socket?.destroy();
+          return;
+        }
+        if (q.url === '/made-up-sign-in') {
+          r.writeHead(200, { 'content-type': 'text/html', 'set-cookie': lines });
+          r.end('<p>in</p>');
+          return;
+        }
+        const up = http.request({
+          host: '127.0.0.1',
+          port: uiPort,
+          method: q.method,
+          path: q.url,
+          headers: { ...q.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': q.headers.host },
+        }, (a) => {
+          if (cutProxy || r.destroyed) { a.destroy(); return; }
+          r.writeHead(a.statusCode, a.headers);
+          a.pipe(r);
+        });
+        up.on('socket', (s) => {
+          upSockets.add(s);
+          s.once('close', () => upSockets.delete(s));
+        });
+        up.on('error', () => {
+          if (!r.destroyed && !r.headersSent) r.writeHead(502);
+          if (!r.destroyed) r.end();
+        });
+        q.pipe(up);
+      },
+    );
+    front.on('connection', (s) => {
+      frontSockets.add(s);
+      s.once('close', () => frontSockets.delete(s));
+    });
+    await new Promise((r) => front.listen(port, '127.0.0.1', r));
+
     let srv = await start();
     sql(data, "INSERT OR REPLACE INTO settings(key,value) VALUES('setup_code_hash',?)", [sha('made-up-code')]);
-    const call = async (p, body, jar = '', csrf = '') => {
+    const call = async (p, body, jar = '', csrf = '', method = 'POST') => {
       const res = await fetch(`http://127.0.0.1:${uiPort}${p}`, {
-        method: 'POST',
+        method,
         headers: {
           'content-type': 'application/json',
           origin: ORIGIN,
@@ -421,10 +495,13 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
           l = await look();
         }
         const tOut = Date.now();
-        return { yellow: l?.yellow ?? -1, detachMs: tOut - tDetach, clickMs: tOut - tClick };
+        return { yellow: l?.yellow ?? -1, clickToDetachMs: tDetach - tClick, detachMs: tOut - tDetach, clickMs: tOut - tClick };
       };
 
       try {
+        // Fresh door state and empty talk per viewport size.
+        await ask({ test: 'set', history: [], novie: 'awake', wakes: null, doing: null, byTap: true });
+
         // Sign in via the server's own Set-Cookie lines, open #/agents, then turn "Moving background" on in Settings > Appearance.
         await page.goto(`${ORIGIN}/made-up-sign-in`);
         await page.goto(`${ORIGIN}/ui-v2.html#/agents`);
@@ -451,13 +528,28 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
         check(s1?.lines > 0 && !s1.strong.length, `${at}: state 1: behind ${s1?.lines} line(s) dots stay faint`, s1?.strong);
         await shot('1-sun');
 
-        // State 2: he sends, she starts with a step -> picture of that step within 2 s of the words.
+        // State 2: he sends, she starts with a step -> picture of that step within 2 s of the words, not before them.
+        await page.evaluate(() => {
+          window.s2 = { sendAt: performance.now(), wordsAt: null, codeAt: null };
+          const obs = new MutationObserver(() => {
+            if (window.s2.wordsAt === null && /running a command/i.test(document.querySelector('[data-novie-now]')?.innerText || '')) {
+              window.s2.wordsAt = performance.now();
+            }
+            const el = document.querySelector('[data-moving-background="code"][data-works]');
+            if (el && window.s2.codeAt === null) window.s2.codeAt = performance.now();
+          });
+          obs.observe(document.querySelector('.nt'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-moving-background', 'data-works'] });
+          window.s2Obs = obs;
+        });
         await say('#tillstop please');
         await page.locator('[data-novie-now]').filter({ hasText: /running a command/i }).waitFor({ timeout: 20_000 });
-        const wordsAt = Date.now();
         const sawCode = await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
-        const took = Date.now() - wordsAt;
-        check(sawCode && took < 2_000, `${at}: state 2: terminal step picture within 2 s of words (${took} ms)`, { sawCode, took });
+        const s2Time = await page.evaluate(() => { window.s2Obs?.disconnect(); return window.s2; });
+        const sentToWords = s2Time.wordsAt !== null ? Math.round(s2Time.wordsAt - s2Time.sendAt) : -1;
+        const sentToCode = s2Time.codeAt !== null ? Math.round(s2Time.codeAt - s2Time.sendAt) : -1;
+        const wordsToCode = s2Time.wordsAt !== null && s2Time.codeAt !== null ? Math.round(s2Time.codeAt - s2Time.wordsAt) : -1;
+        console.log(`  ${at}: state 2 timing: sent->words ${sentToWords} ms, sent->code ${sentToCode} ms, words->code ${wordsToCode} ms`);
+        check(sawCode && wordsToCode >= 0 && wordsToCode < 2_000, `${at}: state 2: terminal step picture appears after words and within 2 s (${wordsToCode} ms)`, { sawCode, sentToWords, sentToCode, wordsToCode });
         await wait(1_200);
         const s2 = await look();
         check(s2?.picture === 'code' && s2.works && s2.drawn && s2.bright > 100, `${at}: state 2: terminal step shows moving "code"`, s2);
@@ -543,39 +635,31 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
         check(await settled(page), `${at}: state 4: after Stop returns to still sun`);
 
-        // State 5: she asks to run something -> one yellow light, picture still, 2,400 dots.
+        // State 5: she asks to run something -> one yellow light, picture's own dots stand still (checked on this same page before Deny).
         await say('#command please');
         await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 });
         await wait(2_200);
         const s5 = await look();
         check(s5?.drawn && s5.bright > 100 && s5.yellow > 30 && s5.yellow < 1_200, `${at}: state 5: one yellow light`, s5);
-        check(s5?.picture === 'rest' && !s5.works, `${at}: state 5: picture stands still while asking`, s5);
+        check(s5?.picture === 'rest' && !s5.works, `${at}: state 5: data-moving-background is "rest" without data-works while asking`, s5);
+        const s5Still = await checkSunStill(page, 1_200);
+        check(s5Still.ok, `${at}: state 5: picture's own dots stand still over 1.2 s (${s5Still.changed}/${s5Still.total} = ${s5Still.pct}% changed)`, s5Still);
         check(s5?.lines > 0 && !s5.strong.length, `${at}: state 5: behind ${s5?.lines} line(s) dots stay faint`, s5?.strong);
         const cardBg = await page.locator('[data-novie-ask]').evaluate((e) => getComputedStyle(e).backgroundColor);
         check(/^rgb\(/.test(cardBg), `${at}: state 5: question card has a solid ground`, cardBg);
         await shot('5-ask');
 
-        await page.evaluate(() => { window.location.hash = '#/settings/appearance'; });
-        const row = page.locator('[data-ap-dots]');
-        await row.waitFor({ timeout: 15_000 });
-        if (!(await row.locator('[data-dots-counted]').count())) await row.locator('[data-count-dots]').click();
-        const countedText = await row.locator('[data-dots-counted]').innerText();
-        check(/2,400.*2,400/.test(countedText) && !/yellow/i.test(countedText), `${at}: state 5: dot count reports 2,400 (${countedText})`, countedText);
-
-        await page.evaluate(() => { window.location.hash = '#/agents'; });
-        await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 });
-        await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 15_000 });
-        await wait(1_200);
-        const s5Back = await look();
-        check(s5Back?.yellow > 30 && s5Back.yellow < 1_200, `${at}: state 5: yellow light present after returning from Settings`, s5Back);
-
-        // State 6a: he denies -> light out within a second, then next real state (still sun after reply ends).
+        // State 6a: he denies on the SAME page where the question arrived -> light out <= 1 s after card closed and <= 2 s from press.
         const denyBtn = page.locator('[data-novie-deny]');
         await denyBtn.scrollIntoViewIfNeeded();
         const tDenyClick = Date.now();
         await denyBtn.click();
         const denyOut = await waitLightOut(tDenyClick);
-        check(denyOut.yellow === 0 && denyOut.detachMs <= 1_000 && denyOut.clickMs <= 3_000, `${at}: state 6 (deny): light out in ${denyOut.detachMs} ms after card closed (${denyOut.clickMs} ms from click)`, denyOut);
+        check(
+          denyOut.yellow === 0 && denyOut.detachMs <= 1_000 && denyOut.clickMs <= 2_000,
+          `${at}: state 6 (deny): card closed in ${denyOut.clickToDetachMs} ms, light out ${denyOut.detachMs} ms after card closed (${denyOut.clickMs} ms from click)`,
+          denyOut,
+        );
         await page.locator('[data-novie-answered="deny"]').last().waitFor({ timeout: 10_000 });
         await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
@@ -584,7 +668,19 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
         check(s6Deny?.picture === 'rest' && !s6Deny.works && s6Deny.yellow === 0 && s6Deny.drawn, `${at}: state 6 (deny): next real state is still sun`, s6Deny);
         await shot('6-denied');
 
-        // State 6b: he allows once -> light out within a second, then next real state.
+        // State 5 (dot count): check accumulated Settings > Appearance count AFTER Deny so Deny ran without remounting.
+        await page.evaluate(() => { window.location.hash = '#/settings/appearance'; });
+        const row = page.locator('[data-ap-dots]');
+        await row.waitFor({ timeout: 15_000 });
+        if (!(await row.locator('[data-dots-counted]').count())) await row.locator('[data-count-dots]').click();
+        const countedText = await row.locator('[data-dots-counted]').innerText();
+        check(/2,400.*2,400/.test(countedText) && !/yellow/i.test(countedText), `${at}: state 5: dot count reports 2,400 (${countedText})`, countedText);
+        await page.evaluate(() => { window.location.hash = '#/agents'; });
+        await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 15_000 });
+        await settled(page);
+
+        // State 6b: he allows once -> light out <= 1 s after card closed and <= 2 s from press.
+        // Note: made-up-door.cjs runs no step after Allow on #command, so the next real state is the still sun (rest).
         await say('#command allow please');
         await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 });
         await wait(2_200);
@@ -595,7 +691,11 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
         const tAllowClick = Date.now();
         await allowBtn.click();
         const allowOut = await waitLightOut(tAllowClick);
-        check(allowOut.yellow === 0 && allowOut.detachMs <= 1_000 && allowOut.clickMs <= 3_000, `${at}: state 6 (allow): light out in ${allowOut.detachMs} ms after card closed (${allowOut.clickMs} ms from click)`, allowOut);
+        check(
+          allowOut.yellow === 0 && allowOut.detachMs <= 1_000 && allowOut.clickMs <= 2_000,
+          `${at}: state 6 (allow): card closed in ${allowOut.clickToDetachMs} ms, light out ${allowOut.detachMs} ms after card closed (${allowOut.clickMs} ms from click)`,
+          allowOut,
+        );
         await page.locator('[data-novie-answered="once"]').last().waitFor({ timeout: 10_000 });
         await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
         await shot('6-allowed');
@@ -747,13 +847,90 @@ const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().
     for (const size of SIZES) {
       await runViewport(size);
     }
+
+    // Short pass in German at 320x640 for state 5 (longest words, narrowest page).
+    const runGermanSmallState5 = async () => {
+      const at = `320x640-de, ${ENG}`;
+      await ask({ test: 'set', history: [], novie: 'awake', wakes: null, doing: null, byTap: true });
+      await call('/api/account/preferences', { locale: 'de-DE' }, jar, csrf, 'PUT').catch(() => {});
+      const ctx = await br.newContext({
+        ignoreHTTPSErrors: true,
+        viewport: { width: 320, height: 640 },
+        deviceScaleFactor: 2,
+        colorScheme: 'dark',
+        isMobile: true,
+        hasTouch: true,
+        locale: 'de-DE',
+      });
+      await ctx.addInitScript(COUNT);
+      const page = await ctx.newPage();
+      const wrong = [];
+      page.on('pageerror', (e) => wrong.push(String(e)));
+      const look = () => page.evaluate(LOOK);
+      const shot = (n) => page.screenshot({ path: path.join(SHOTS, `320x640-de-${n}.png`) });
+      try {
+        await page.goto(`${ORIGIN}/made-up-sign-in`);
+        await page.goto(`${ORIGIN}/ui-v2.html#/agents`);
+        await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20_000 });
+        await page.evaluate(() => { window.location.hash = '#/settings/appearance'; });
+        const sw = page.locator('[data-testid="settings-moving-background"]');
+        await sw.waitFor({ timeout: 15_000 });
+        await sw.scrollIntoViewIfNeeded();
+        await sw.click();
+        await page.evaluate(() => { window.location.hash = '#/agents'; });
+        await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 15_000 });
+        await settled(page);
+
+        await page.locator('[data-novie-box]').fill('#command please');
+        await page.locator('[data-novie-send]').click();
+        await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 });
+        await wait(2_200);
+        const s5 = await look();
+        check(s5?.drawn && s5.bright > 100 && s5.yellow > 30 && s5.yellow < 1_200, `${at}: state 5: one yellow light`, s5);
+        check(s5?.picture === 'rest' && !s5.works && s5.over <= 0 && s5.room === 0, `${at}: state 5: no overflow and data-works absent`, s5);
+        const still = await checkSunStill(page, 1_200);
+        check(still.ok, `${at}: state 5: picture's own dots stand still over 1.2 s (${still.changed}/${still.total} = ${still.pct}% changed)`, still);
+        check(s5?.lines > 0 && !s5.strong.length, `${at}: state 5: behind ${s5?.lines} line(s) dots stay faint`, s5?.strong);
+        await shot('5-ask');
+
+        const denyBtn = page.locator('[data-novie-deny]');
+        await denyBtn.scrollIntoViewIfNeeded();
+        const tClick = Date.now();
+        await denyBtn.click();
+        await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 });
+        const tDetach = Date.now();
+        let l = await look();
+        while (l && l.yellow > 0 && Date.now() - tDetach < 3_000) {
+          await wait(50);
+          l = await look();
+        }
+        const tOut = Date.now();
+        const out = { yellow: l?.yellow ?? -1, clickToDetachMs: tDetach - tClick, detachMs: tOut - tDetach, clickMs: tOut - tClick };
+        check(
+          out.yellow === 0 && out.detachMs <= 1_000 && out.clickMs <= 2_000,
+          `${at}: state 6 (deny): card closed in ${out.clickToDetachMs} ms, light out ${out.detachMs} ms after card closed (${out.clickMs} ms from click)`,
+          out,
+        );
+        check(!wrong.length, `${at}: no page errors`, wrong);
+      } catch (e) {
+        check(false, `${at}: stopped: ${String(e?.message || e).slice(0, 600)}`);
+        await shot('error').catch(() => {});
+      } finally {
+        await ctx.close();
+      }
+    };
+    await runGermanSmallState5();
+  } catch (e) {
+    check(false, `stopped before completion: ${String(e?.message || e).slice(0, 600)}`);
   } finally {
     await Promise.race([br?.close().catch(() => {}), wait(4_000)]);
     for (const k of kids) k.kill();
     dropTraffic();
-    front.close();
-    if (tempPlace) fs.rmSync(place, { recursive: true, force: true });
-    else fs.rmSync(data, { recursive: true, force: true });
+    front?.close();
+    if (place) {
+      if (tempPlace) fs.rmSync(place, { recursive: true, force: true });
+      else if (data) fs.rmSync(data, { recursive: true, force: true });
+    }
   }
 
   console.log(`${passed} passed, ${failed} failed`);
