@@ -375,35 +375,6 @@ async function runPhone(browser) {
     const lockedCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
     check(lockedCount === 0, 'locked phone sheet shows ZERO channels, talks, diary dates, task counts, or mood footer', lockedCount);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-locked-dark.png') });
-    for (const [lname, lhash] of [['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
-      await page.evaluate((h) => { location.hash = h; }, lhash);
-      await page.waitForTimeout(250);
-      const leakCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
-      check(leakCount === 0, `phone locked ${lname} sheet renders ZERO private rows/dates/counts/state`, leakCount);
-    }
-    check(lockedHits.length === 0, 'phone locked sheets make ZERO requests to Diary, channels, or her tasks', lockedHits);
-    page.off('request', onReq);
-    await page.evaluate(() => { location.hash = '#/agents'; });
-    await page.waitForTimeout(250);
-
-    // Row height >= 48px on phone
-    const smallRows = await lockedPanel.locator('.nx-side-line, .nx-side-foot .nx-line').evaluateAll((els) =>
-      els.filter((e) => e.getClientRects().length > 0 && e.getBoundingClientRect().height < 47.5).map((e) => `${e.dataset.nextLine}:${Math.round(e.getBoundingClientRect().height)}`),
-    );
-    check(smallRows.length === 0, 'phone sheet rows are at least 48 px high', smallRows);
-
-    // Logo closes phone sheet
-    await page.locator('[data-side-logo]').click();
-    await page.waitForTimeout(300);
-    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'tapping logo closes phone sheet');
-
-    // Escape closes phone sheet
-    await page.locator('[data-menu-button]').click();
-    await page.waitForTimeout(300);
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(300);
-    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'Escape closes phone sheet');
-
     const openPhoneMenu = async () => {
       for (let i = 0; i < 20; i += 1) {
         const opened = await page.evaluate(() => {
@@ -417,6 +388,44 @@ async function runPhone(browser) {
       }
       throw new Error('no visible menu button');
     };
+
+    // Navigation closes phone sheet automatically; re-open on each locked place so each sheet is really checked open.
+    for (const [lname, lhash] of [['diary', '#/diary'], ['chat', '#/chat'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings']]) {
+      await page.evaluate((h) => { location.hash = h; }, lhash);
+      await page.waitForTimeout(250);
+      if (await page.locator('[data-next-menu][data-open="true"]').count() === 0) {
+        await openPhoneMenu();
+        await page.waitForTimeout(200);
+      }
+      const leakCount = await lockedPanel.locator('[data-next-line^="channel:"], [data-next-line^="talk:"], [data-diary-date], [data-next-menu-foot], [data-task-count-for]').count();
+      check(leakCount === 0, `phone locked ${lname} sheet renders ZERO private rows/dates/counts/state`, leakCount);
+    }
+    check(lockedHits.length === 0, 'phone locked sheets make ZERO requests to Diary, channels, or her tasks', lockedHits);
+    page.off('request', onReq);
+    await page.evaluate(() => { location.hash = '#/agents'; });
+    await page.waitForTimeout(250);
+    if (await page.locator('[data-next-menu][data-open="true"]').count() === 0) {
+      await openPhoneMenu();
+      await page.waitForTimeout(250);
+    }
+
+    // Row height >= 48px on phone
+    const smallRows = await lockedPanel.locator('.nx-side-line, .nx-side-foot .nx-line').evaluateAll((els) =>
+      els.filter((e) => e.getClientRects().length > 0 && e.getBoundingClientRect().height < 47.5).map((e) => `${e.dataset.nextLine}:${Math.round(e.getBoundingClientRect().height)}`),
+    );
+    check(smallRows.length === 0, 'phone sheet rows are at least 48 px high', smallRows);
+
+    // Logo closes phone sheet
+    await page.locator('[data-side-logo]').click();
+    await page.waitForTimeout(300);
+    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'tapping logo closes phone sheet');
+
+    // Escape closes phone sheet
+    await openPhoneMenu();
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, 'Escape closes phone sheet');
 
     // Unlock and screenshot every place sheet (close sheet first if it was left open on Settings while locked!)
     if (await page.locator('[data-next-menu][data-open="true"]').count()) {
