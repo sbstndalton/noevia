@@ -2807,6 +2807,7 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
 html[data-front="next"] {
   --nx-dur-page: 200ms;
   --nx-dur-slide: 380ms;
+  --nx-dur-veil: 260ms;
   --nx-dur-turn: 300ms;
   --nx-dur-turned: 180ms;
   --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);

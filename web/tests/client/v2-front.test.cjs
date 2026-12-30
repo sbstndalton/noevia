@@ -225,7 +225,7 @@ test('the cover: while she is locked nothing of the page is there; not known yet
   const src = read('src', 'v2', 'next', 'Cover.tsx');
   assert.match(src, /useNovieHome\(\)\.on \? <Covered/, 'without her nothing is asked');
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
-  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', '<NovieComputer /></Cover>']) assert.ok(shell.includes(what), what);
+  for (const what of ['<NextTasks id={parts[1]} /></Cover>', "if (page === 'made') return <Cover", '<Cover diary title', "<Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer />"]) assert.ok(shell.includes(what), what);
   assert.equal(shell.match(/<Cover /g).length, 4);
 });
 
@@ -288,7 +288,7 @@ test('Back leads to the everyday page he came from, and so does the phone\'s own
   });
   // Straight to her, by a link or a notice: never to nothing.
   for (const how of ['bar', 'phone']) for (const hash of ['#/agents', '#/agents/our-tasks/t1', '#/workspace/novie-computer']) await app({ hash }, async (d) => {
-    assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); }
+    assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); } await d.waitFor(() => at(d) !== hash, { timeout: 3000, what: `${how} out of ${hash}` });
     assert.deepEqual([at(d), has(d)], ['#/diary', false], `${how}: ${hash}: ${JSON.stringify(d.w.history.state)} of ${d.w.history.length}`);
   });
   // The mark stands in the step itself, so a reload (the watching begins anew) changes nothing.
@@ -308,7 +308,7 @@ test('the bar turns in its place: Tasks and every button stay, what changes mean
     // Drawn again in the middle of it, it goes on; and a press half way does what is shown.
     const turning = d.qa('[data-turns]'); d.w.dispatchEvent(new d.w.Event('resize')); d.w.dispatchEvent(new d.w.Event('focus')); await d.settle(40); assert.ok(d.qa('[data-turns]').every((x, i) => x === turning[i]), 'the same signs');
     await d.click(d.q('[data-next-place="made"]')); await d.settle(20); assert.equal(d.w.location.hash, '#/agents/more/made'); await d.click(d.q('[data-next-place="agent"]'));
-    await d.settle(400); assert.equal(out(), 0, `${d.w.location.hash} ${JSON.stringify(d.w.history.state)} ${bar().outerHTML.replace(/<svg.*?<\/svg>/g, '')}`); assert.ok(bar() === same && slots().every((b, i) => b === all[i]), 'the same buttons'); assert.deepEqual([bar().getAttribute('aria-label'), focus(), bar().style.getPropertyValue('--at')], ['Novie', 'agent', '2'], 'her Chat stands where her sign was');
+    await d.waitFor(() => out() === 0, { timeout: 3000, what: 'the old signs to go' }); assert.ok(bar() === same && slots().every((b, i) => b === all[i]), 'the same buttons'); assert.deepEqual([bar().getAttribute('aria-label'), focus(), bar().style.getPropertyValue('--at')], ['Novie', 'agent', '2'], 'her Chat stands where her sign was');
     await go('made'); assert.deepEqual([out(), focus(), bar().style.getPropertyValue('--at')], [0, 'made', '1']);
     await go('back'); assert.deepEqual([d.w.location.hash, bar().getAttribute('aria-label'), focus()], ['#/code', 'Noevia', 'code'], 'not on the Diary, which stands where Back was');
     await go('tasks'); assert.deepEqual([d.w.location.hash, focus(), bar().style.getPropertyValue('--at')], ['#/agents/our-tasks', 'tasks', '3'], 'Tasks stays under the finger');

@@ -66,6 +66,7 @@ const look = (page) => page.evaluate(() => {
     places: [...document.querySelectorAll('[data-next-place]')].filter(seen).map((e) => e.dataset.nextPlace), lit: [...document.querySelectorAll('[data-next-place][aria-current]')].map((e) => e.dataset.nextPlace),
     // The one light at the place he is at: there, on it, and on none of the buttons.
     mark: (() => { const b = document.querySelector('[data-next-bar=""]'); if (!b) return null; const c = getComputedStyle(b, '::before'), at = b.querySelector('[aria-current]'), x = at && new DOMMatrixReadOnly(c.transform).m41 + parseFloat(c.left) + rect(b).left; return { shown: c.display !== 'none' && c.opacity !== '0', wants: !!at, off: at ? Math.round(x - rect(at).left) : 0, own: at ? getComputedStyle(at).backgroundColor : '' }; })(),
+    turns: document.querySelector('[data-next-bar]') ? document.querySelectorAll('[data-turns]').length : null,
     slots: [...document.querySelectorAll('[data-next-bar] > button')].map((e) => Math.round(rect(e).left)), bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
     // Every button of the side stands on a line of its own, and the page has the rest of the window.
     side: (() => { const s = document.querySelector('[data-next-side]'); if (!s) return null; const all = [...s.querySelectorAll('[data-next-place], [data-next-line]')].map(rect); return { ok: all.every((r, i) => i === 0 || r.top >= all[i - 1].bottom - 1), share: rect(s).width / innerWidth }; })(),
@@ -93,6 +94,7 @@ async function walk(browser, size) {
     if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: the side stands beside the page, line under line`, l.side);
     if (size.phone && l.fades.length) check(l.fades.every((f) => f.on !== f.asks && (!l.bar || /^\d+px$/.test(f.bar))), `${at}: ${what}: it fades out before the bar`, l.fades);
     if (l.mark) check(l.mark.shown === l.mark.wants && Math.abs(l.mark.off) <= 1 && /^$|, 0\)$|transparent/.test(l.mark.own), `${at}: ${what}: one light, at the place he is at`, l.mark);
+    if (l.turns !== null) check(l.turns === 0, `${at}: ${what}: the bar has finished turning`, l.turns);
     check(l.band === '', `${at}: ${what}: the header has no ground of its own`, l.band);
     check(l.old === 0, `${at}: ${what}: nothing of today's navigation`, l.old);
     check(l.stands === '/next', `${at}: ${what}: still at /next`, l.stands);
@@ -174,6 +176,12 @@ async function walk(browser, size) {
     // A link into a page, in a new tab.
     const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/earlier`); await two.locator('main .nx-word').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
     check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/earlier', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
+    // Straight to her screen by a link: the way back is there all the same, the bar's and the phone's.
+    if (size.phone) for (const how of ['bar', 'phone']) {
+      const three = await ctx.newPage(); await three.goto(`${base}/next#/workspace/novie-computer`); await three.locator('[data-next-place="back"]').waitFor({ timeout: 15000 }); await three.waitForTimeout(900);
+      if (how === 'bar') await three.locator('[data-next-place="back"]').tap(); else await three.goBack(); await three.waitForTimeout(900);
+      check(await three.evaluate(() => location.pathname + location.hash) === '/next#/diary', `${at}: straight to her screen, and ${how === 'bar' ? 'Back' : 'the phone\'s back'} leads to the Diary`, await three.evaluate(() => location.pathname + location.hash)); await three.close();
+    }
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
