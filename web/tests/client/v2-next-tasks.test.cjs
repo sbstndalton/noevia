@@ -84,8 +84,9 @@ test('the dots go behind the glass of a card, never behind what she asks; and a 
 test('beside the talk: the same list, without a box, without a second first heading and without anything for the sky; a press opens the task', async () => {
   await withDom(server, answers([...PLANS]), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE); m.hers.asks(TITLE, 'Which one?', ['Lemon']); const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { TasksBeside } = await d.ssr('/src/v2/next/tasks/NextTasks.tsx'), tab = new NovieTab('u1', m.deps); await tab.open(); await tick(20);
-    await d.mount(d.React.createElement(TasksBeside, { tab })); await settle(d); assert.equal(d.q('[data-next-beside] h2').textContent, '1 needs you'); assert.equal(d.qa('h1, textarea, [data-sky-scroll], [data-sky-stage], [data-sky-floor], [data-task-group=schedule]').length, 0);
-    await press(d, d.q(`[data-task="${one.task}"]`)); assert.equal(d.w.location.hash, `#/agents/our-tasks/${one.task}`); m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-beside]'), 'locked: nothing of it'); tab.close();
+    await d.mount(d.React.createElement(TasksBeside, { tab })); await settle(d); assert.equal(d.q('[data-next-beside] h2').textContent, 'Tasks', 'only its name'); assert.equal(d.qa('h1, textarea, input, [data-task-seeks], [data-task-repeats], [data-next-count], .nxt-sub, [data-sky-scroll], [data-sky-stage], [data-sky-floor], [data-task-group=schedule]').length, 0);
+    await press(d, d.q(`[data-task="${one.task}"]`)); assert.equal(d.w.location.hash, `#/agents/our-tasks/${one.task}`);
+    m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('[data-next-beside] [data-task-lost]').textContent, /Can’t reach Novie right now/, 'an old list says that it is one'); m.line.cut = null; await d.act(async () => { await tab.open(); await tick(40); }); m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-beside]'), 'locked: nothing of it'); tab.close();
   });
 });
 

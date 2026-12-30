@@ -92,23 +92,24 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
   // The chip leads into the field it opens.
   useEffect(() => { if (seeks) field.current?.focus(); }, [seeks]);
   const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
-  // Beside the talk the page has its own first heading.
-  const Big = beside ? 'h2' : 'h1';
   return (
     <section className="nxt-list" aria-label={t('nextTasks.title')}>
       {/* Scrollable board: the heading scrolls over the planet sky, matching concept `board()`. */}
       <div ref={scroll} data-sky-scroll={at || beside ? undefined : ''} className="nxt-scroll run-scroll">
         <div className="nxt-board-page">
           {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
-          <header className="nxt-head">
-            <Big className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
-              {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
-            </Big>
-            {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
-          </header>
+          {/* Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
+          {beside ? <h2 className="nxt-beside-name">{t('nextTasks.title')}</h2> : (
+            <header className="nxt-head">
+              <h1 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
+                {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
+              </h1>
+              {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
+            </header>
+          )}
           <Known state={state} />
           {!list && (lost ? <Unreached unloaded={state.unloaded} again={() => tab.open()} /> : <p role="status">{t('common.loading')}</p>)}
-          {(!!list?.rows.length || plans) && (
+          {!beside && (!!list?.rows.length || plans) && (
             <div className="nx-actions nxt-chips">
               {!!list?.rows.length && <Chip data-task-seeks="" aria-expanded={seeks} onClick={() => { setSeeks(!seeks); setWords(''); }}>{t('nextTasks.search')}</Chip>}
               {/* What repeats runs on Noevia's own agent; its group says so. This leads to the line that adds one. */}
