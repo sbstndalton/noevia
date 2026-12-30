@@ -3108,3 +3108,27 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
     box-shadow: none;
   }
 }
+/* Inside /next, point every painted --tint-* token at its --nx-* twin so today's Tinted rules paint the concept look without overriding each component.
+   :root:root raises specificity above :root[data-transparency="tinted"][data-theme="light"][data-custom] and [data-own-glass]; solid guards set background-color and still win. */
+html[data-front="next"][data-transparency="tinted"]:root:root {
+  --tint-base: var(--nx-base);
+  --tint-go: var(--nx-go);
+  --tint-card: var(--nx-card);
+  --tint-pane: var(--nx-pane);
+  --tint-top: var(--nx-top);
+  --tint-me: var(--nx-me);
+  --tint-btn-main: var(--nx-btn-main);
+  --tint-on: var(--nx-on);
+  --tint-on2: var(--nx-on2);
+  --tint-on-pane: var(--nx-on-pane);
+  --tint-on2-pane: var(--nx-on2-pane);
+  --tint-line: var(--nx-line);
+  --tint-edge: var(--nx-edge);
+  --tint-drop: var(--nx-drop);
+  --tint-blur-top: 26px;
+  --tint-filter-pane: var(--nx-filter-pane);
+  --tint-filter-top: var(--nx-filter-top);
+}
+html[data-front="next"][data-transparency="tinted"][data-theme="light"]:root:root {
+  --tint-blur-top: 13px;
+}
