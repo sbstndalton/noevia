@@ -193,7 +193,9 @@ export class NovieTasksStore {
     const { drafts, tries, left } = mine ?? { drafts: {}, tries: [], left: this.kept() };
     this.born = deps.now();
     // Whoever had it before is gone, and with them what became of it: nobody here knows.
-    this.state = { ...START, drafts, tries: tries.map((x) => ({ ...x, unsure: true })), left };
+    // A Stop never goes out again by itself: of that it is only asked whether it arrived.
+    const stops = tries.filter((x) => x.act === 'stop').map(({ write, act }): Left => ({ write, act, how: 'asking' }));
+    this.state = { ...START, drafts, tries: tries.filter((x) => x.act !== 'stop').map((x) => ({ ...x, unsure: true })), left: [...left, ...stops] };
     if (mine) this.keep();
   }
 
@@ -274,7 +276,7 @@ export class NovieTasksStore {
     if (!this.had) { this.told = null; if (this.state.none) this.tellShell(); else { this.turn += 1; this.set({ on: false, none: true, list: null, lost: false, tasks: {} }); } return; }
     const first = !this.state.on;
     this.told = number as number;
-    if (first) { this.set({ on: true, none: false }); for (const { write } of this.state.tries) void this.go(write); }
+    if (first) { this.set({ on: true, none: false }); for (const { write, act } of this.state.tries) if (act !== 'stop') void this.go(write); }
     void this.askLeft();
     // One that didn't come is asked for again with every look.
     for (const id of this.open.keys()) if (this.state.tasks[id]?.how === 'lost') void this.read(id);
@@ -289,7 +291,7 @@ export class NovieTasksStore {
     try {
       const { tasks: rows, attention, number, older } = await this.deps.ask<{ tasks: TaskRow[]; attention: Attention; number: number; older: string | null }>('GET', '/tasks');
       if (this.closed || mine !== this.turn) return;
-      this.set({ list: { rows, attention, number, older, at: this.deps.clock() }, lost: false });
+      this.set({ list: { rows, attention, number, older, at: this.deps.clock() }, lost: false, why: rows.reduce((why, r) => this.stopped(r, why), this.state.why) });
       for (const id of this.open.keys()) if (!this.isFresh(id)) void this.read(id);
     } catch (e) { if (!this.closed && mine === this.turn) this.failed(codeOf(e)); } finally { if (mine === this.turn) this.loading = null; }
   }
@@ -328,13 +330,15 @@ export class NovieTasksStore {
       this.set({ tasks: { ...this.state.tasks, [id]: { it: code === 'not_found' ? null : this.state.tasks[id]?.it ?? null, how: code === 'not_found' ? 'gone' : 'lost', loadingOlder: false } } });
     }
   }
+  /** "She may still be working on this" goes as soon as her door says otherwise: a Stop that seemed lost has got through, or the task has ended. */
+  private stopped(r: TaskRow, why: TasksState['why']): TasksState['why'] { return why[r.task] === 'stop' && (r.stopping || !['working', 'waiting', 'needs_you'].includes(r.state)) ? without(why, r.task) : why; }
   /** The door's word on one task. Earlier lines that he has fetched stay in front of it while they join. */
   private put(it: Task): void {
     const was = this.state.tasks[it.task]?.it, first = it.record[0]?.entry, joins = was && first ? was.record.findIndex((e) => e.entry === first) : -1;
     const whole = was && joins > 0 ? { ...it, record: [...was.record.slice(0, joins), ...it.record], older: was.older } : it;
     const { list } = this.state;
     this.set({
-      tasks: { ...this.state.tasks, [it.task]: { it: whole, how: 'here', loadingOlder: false } },
+      tasks: { ...this.state.tasks, [it.task]: { it: whole, how: 'here', loadingOlder: false } }, why: this.stopped(it, this.state.why),
       ...(list ? { list: { ...list, rows: list.rows.map((r) => (r.task === it.task ? rowOf(it) : r)) } } : {}),
     });
   }

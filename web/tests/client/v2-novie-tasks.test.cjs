@@ -448,6 +448,21 @@ test('Stop out of reach: it can be pressed, says that it didn\'t get through, ne
   });
 });
 
+test('a Stop that got through after all takes its sentence away, and one that a lock or the end of a session has caught is only asked about', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'runs', task: TITLE }); m.door.set({ slowStop: true }); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTask', { id });
+    m.line.cut = 'after'; await press(d, d.q('[data-task-stop]')); await settle(d); assert.match(d.q('[data-task-why]').textContent, /may still be working/);
+    m.line.cut = null; await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('[data-task-stands]').textContent, /Stopping/); assert.equal(d.q('[data-task-why]:not(:empty)'), null, 'both at once would be a contradiction'); tab.close();
+  });
+  for (const how of ['locked', 'ran out']) await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'runs', task: TITLE }); m.door.set({ slowStop: true }); const id = m.tasks()[0].task, { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = await hersTab(d, m); await tab.tasks.read(id);
+    m.line.hangs = true; tab.tasks.stop(id); await tick(20); assert.equal(m.writes('stop').length, 1); let now = tab;
+    if (how === 'locked') { m.forget(); await tab.open(); await tick(20); await m.open(); await tab.open(); } else { const kept = tab.unsent(); tab.close(); m.deps.shell = undefined; now = new NovieTab('u1', m.deps, kept); await now.open(); }
+    await tick(60); assert.equal(m.writes('stop').length, 1, `${how}: never by itself`); if (how === 'ran out') assert.deepEqual(now.tasks.snapshot().left.map((x) => x.how), ['arrived']);
+    await m.later(); await m.later(); assert.equal(m.writes('stop').length, 1); assert.equal(now.tasks.snapshot().tries.length, 0); now.close();
+  });
+});
+
 test('four sentences, each true, and the way from one to the other: out of reach, locked, a side without tasks, really none', async () => {
   await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
     const m = madeUp(); await m.open(); m.line.cut = 'before'; const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx');
