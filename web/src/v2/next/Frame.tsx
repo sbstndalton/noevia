@@ -149,5 +149,6 @@ export function NextName({ title, heading = true }: { title: ReactNode; heading?
   const parts = useHashParts(), hers = useSurface() === 'agents' && parts[0] === TASKS_SUB;
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
-  return <div className="nx-name">{hers && <h1 className="sr-only">{title}</h1>}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+  return <div className="nx-name">{/* Inside a task the task's own name is the heading. */}
+    {hers && !parts[1] && <h1 className="sr-only">{title}</h1>}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
 }
