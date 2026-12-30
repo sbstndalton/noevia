@@ -32,6 +32,8 @@ use tokio::net::{TcpListener, TcpStream};
 mod key;
 #[path = "novie_tab_password.rs"]
 mod password;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
@@ -492,6 +494,12 @@ fn code(said: &Said) -> (u16, String) {
     )
 }
 
+/// He has answered it. On a slow machine her whole answer is over by then, and its run is gone too.
+fn is_over(said: &Said) -> bool {
+    let (status, why) = code(said);
+    status == 409 && ["approval_over", "not_found"].contains(&why.as_str())
+}
+
 async fn tab() -> (tempfile::TempDir, Door, Him) {
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
@@ -709,6 +717,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
+            ("GET", "/tasks"),
+            ("GET", "/task?task=k_q7m2x9k4ta"),
+            ("POST", "/task"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
@@ -1113,10 +1124,8 @@ async fn once_by_a_tap_only_while_her_door_says_so() {
     }
     assert!(sent[0].get("challenge_id").is_none() && sent[0].get("credential").is_none());
     // Not a second time.
-    assert_eq!(
-        code(&him.post("/approval", once.clone()).await),
-        (409, "approval_over".into())
-    );
+    let late = him.post("/approval", once.clone()).await;
+    assert!(is_over(&late), "{} {}", late.status, late.text);
 
     // The door takes it back: from then on a touch, as ever.
     let (next, _rest) = him.say_until("#command", "approval").await;
@@ -1227,14 +1236,8 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
     let mut both = [one.status, two.status];
     both.sort_unstable();
     assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
-    // On a slow machine her whole answer is over by then, and its run is gone too.
-    let late = code(&him.post("/approval", once).await);
-    assert_eq!(late.0, 409);
-    assert!(
-        ["approval_over", "not_found"].contains(&late.1.as_str()),
-        "{}",
-        late.1
-    );
+    let late = him.post("/approval", once).await;
+    assert!(is_over(&late), "{} {}", late.status, late.text);
     // And his yes was for that question alone.
     let (next, _rest) = him.say_until("#command", "approval").await;
     let mut replay = question(&card, "once");

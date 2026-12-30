@@ -345,7 +345,10 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "E-Mail",
   "rail.hers.keys": "Was sie öffnet",
   "rail.hers.newKey": "Neuer Schlüssel",
+  "shell.one.tasks": "Aufgaben",
+  "shell.one.screen": "Bildschirm",
   "rail.hers.tasks": "Unsere Aufgaben",
   "shell.waiting.hers": "Novie fragt dich etwas",
   "rail.hers.asks": "fragt dich etwas",
+  "shell.nav.tryNext": "Das neue Noevia ausprobieren",
 };

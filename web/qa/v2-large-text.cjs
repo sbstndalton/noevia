@@ -14,7 +14,7 @@ const VIEWS = [{ w: 320, h: 640, lang: 'de-DE', phone: true }, { w: 393, h: 852,
 const ALSO = [{ w: 640, h: 320, lang: 'de-DE', phone: true }, { w: 375, h: 667, lang: 'de-DE', phone: true }];
 const PAGES = [['chat', '#/chat/qa-c1'], ['start', '#/chat'], ['novie', '#/agents'], ['diary', '#/diary'], ['models', '#/engine'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['code', '#/code'], ['picker', '#/chat'], ['files', '#/agents'], ['card', '#/agents'], ['list', '#/agents'], ['add', '#/engine/get']];
 /** What asks him something on top of an open list: each with a Novie of its own, or it would stand on the other pages too. */
-const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents'], ['long', '#/agents'], ['waits', '#/agents'], ['pass', '#/agents'], ['opens', '#/agents'], ['question', '#/code/recipes/r1']], READ = ['long', 'waits', 'question'], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file', 'long', 'waits', 'opens'];
+const OVER = [['ask', '#/agents'], ['key', '#/agents'], ['whose', '#/agents'], ['view', '#/agents'], ['made', '#/agents'], ['file', '#/agents'], ['long', '#/agents'], ['waits', '#/agents'], ['pass', '#/agents'], ['opens', '#/agents'], ['question', '#/code/recipes/r1'], ['both', '#/code/recipes/r1']], READ = ['long', 'waits', 'question', 'both'], ASKED = ['question', 'both'], HERS = ['novie', 'files', 'card', 'list', 'ask', 'key', 'whose', 'view', 'made', 'file', 'long', 'waits', 'opens'];
 const { LEMON } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
 const SIZES = ['Q2_K', 'Q4_K_M', 'Q5_K_M', 'Q8_0'].map((quant, i) => ({ quant, path: `Made-Up-Model-24B-${quant}.gguf`, bytes: (i * 5 + 9) * 1e9, fitVerdict: ['beside', 'instead', 'instead', 'does_not_fit'][i] }));
 const option = (o) => ({ path: o.path, bytes: o.bytes, shards: 1, gb: o.bytes / 1e9, quant: o.quant, fits: false, fitVerdict: o.fitVerdict, reasons: [] });
@@ -96,13 +96,18 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
         if (name === 'add') { await p.route('**/api/model-manager/search?*', (route) => route.fulfill({ json: FOUND })); await p.route('**/api/model-manager/search/repo?*', (route) => route.fulfill({ json: { repo: FOUND.results[0].id, groups: GROUPS, gated: '' } })); }
         // A task in Code that asks: project, task and answer are made up here.
         let asks = true; const sent = [];
-        if (name === 'question') {
+        if (ASKED.includes(name)) {
           // What scrolls the command: the talk, or on a wide screen the code beside it.
           await p.addInitScript(() => { window.qaScroller = () => { let q = document.querySelector('[data-action-end]').parentElement; while (q && !/auto|scroll/.test(getComputedStyle(q).overflowY)) q = q.parentElement; return q; }; });
           const task = () => ({ id: 'r1', status: asks ? 'waiting_approval' : 'running', task: 'Die alten Rezepte nach Jahreszeiten sortieren', createdAt: +NOW - 120000, updatedAt: +NOW - 60000, steps: [], stage: null, error: null, branch: 'task/recipes', capabilities: ['read_repository', 'edit_file'], plan: null, meta: null, result: null, assistantOutput: { text: 'I move them into folders by season.', truncated: false }, approval: asks ? { id: 'ap-r1', action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n'), paths: [], reason: 'They are hard to find where they are now.', arguments: null, diff: null } : null });
-          const rows = () => ({ total: 1, tasks: [{ id: 'r1', projectId: 'recipes', projectName: 'Recipe box', title: task().task, status: task().status, stage: null, updatedAt: +NOW - 60000, approvalAction: asks ? 'execute_command' : null }] });
+          const more = name === 'both' ? [{ id: 'r2', projectId: 'recipes', projectName: 'Recipe box', title: 'Made up: another one', status: 'waiting_approval', stage: null, updatedAt: +NOW - 50000, approvalAction: 'edit_file' }] : [];
+          const rows = () => ({ total: 1 + more.length, tasks: [...more, { id: 'r1', projectId: 'recipes', projectName: 'Recipe box', title: task().task, status: task().status, stage: null, updatedAt: +NOW - 60000, approvalAction: asks ? 'execute_command' : null }] });
           await p.route(/\/api\/workspace$/, async (route) => { const r = await route.fetch(), v = await r.json(); v.projects = [{ ...v.projects[0], id: 'recipes', name: 'Recipe box', chats: [], files: [], memories: [], updatedAt: +NOW }]; await route.fulfill({ response: r, json: v }); });
           await p.route(/\/api\/code\/(tasks|active)$/, (route) => route.fulfill({ json: rows() }));
+          if (name === 'both') { // Novie asks, too: of her status the page takes only that, and until when. Nothing of the older agents' waits.
+            await p.route(/\/api\/novie-tab\/status$/, (route) => route.fulfill({ json: { unlocked: true, approval: { expires: new Date(+NOW + 3600000).toISOString() } } }));
+            await p.route(/\/api\/agents\/runs\?.*needs-input/, async (route) => { const r = await route.fetch(), v = await r.json(); await route.fulfill({ response: r, json: { ...v, runs: [] } }); });
+          }
           await p.route(/\/api\/projects\/recipes\/code$/, (route) => route.fulfill({ json: { repositories: [{ id: 'recipes-app' }], capabilities: ['read_repository', 'edit_file', 'execute_command'], defaultCapabilities: ['read_repository'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }], promptPreparation: [], sandboxed: true, network: false, networkState: 'off', tasks: [task()] } }));
           await p.route(/\/api\/projects\/recipes\/code\/r1$/, (route) => route.fulfill({ json: task() }));
           await p.route(/\/api\/projects\/recipes\/code\/r1\/changes$/, (route) => route.fulfill({ json: { available: false, code: 'no_change' } }));
@@ -271,10 +276,19 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             check(row[0] && row[1] === 0, `${at} novie: the time and "Copy" of a message are to be seen and lie on nobody's words (${row})`);
           }
         }
-        if (name === 'question') {
+        if (ASKED.includes(name)) {
           // A task in Code asks about 160 lines. The question stands where the message box was and never scrolls: what is asked about needs room above it.
           const stands = async () => { for (let i = 0; i < 6; i += 1) { await p.clock.runFor(200); await wait(60); } }, allow = p.locator('[data-question] [data-answer="approve"]'), off = () => allow.isDisabled();
           await p.locator('[data-question]').waitFor({ timeout: 10000 }); await stands();
+          if (name === 'both') {
+            // Her line above it, with two other things that wait. It is there before he reads, and it may not take the room that the command needs.
+            const hers = p.locator('main [data-waiting-line="hers"]'); for (let i = 0; i < 30 && !await hers.count(); i += 1) { await p.clock.runFor(300); await wait(60); }
+            const l = await hers.evaluate((e) => ({ high: Math.round(e.getBoundingClientRect().height), all: e.textContent, short: e.dataset.short, width: innerWidth / parseFloat(getComputedStyle(document.documentElement).fontSize), low: innerHeight <= 480 }));
+            console.log(`SEEN ${SCALE} ${at} both: her line is ${l.high} px high, "${l.all}", the short one "${l.short}"`);
+            // On a computer Code's own list stands beside it and names the other two: then the line speaks of her alone.
+            check(phone ? /^Novie .*2 /.test(l.all) && l.short === '3' : /^Novie [^·]*$/.test(l.all) && l.short === '1', `${at} both: it says that she asks, and on a phone that two more things wait, also to a screen reader (${l.all})`);
+            if (l.width <= 18 && !l.low) check(l.high <= 45, `${at} both: with very large letters her line keeps to one row (${l.high} px)`);
+          }
           const line = await p.locator('[data-line]').last().evaluate((e) => parseFloat(getComputedStyle(e).lineHeight));
           const begin = () => p.evaluate(() => { const o = window.qaScroller(); o.scrollTop += document.querySelector('[data-request-start]').getBoundingClientRect().top - o.getBoundingClientRect().top - 12; });
           /** To where the end of the command stands `under` px below the lower edge of what he sees of it. */
@@ -287,19 +301,20 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             return { room: Math.round(low - Math.max(0, o.top)), asks: Math.round(document.querySelector('[data-question]').getBoundingClientRect().height), gone, kept, whole: r.top >= o.top && r.bottom <= low + 0.5 && free(last, r), says: `last line ${Math.round(r.top)} to ${Math.round(r.bottom)}, free down to ${Math.round(low)}` };
           });
           await begin(); await stands(); const met = await looks();
-          check(met.room >= line * 1.5 && met.kept, `${at} question: the command has room above it, a line and a half or more (${met.room} px, a line is ${line}, the question ${met.asks}), and its own words can all be read`);
-          check(met.gone.length === 0 && await off(), `${at} question: at the beginning every answer is before him ${met.gone.join(' | ')}, and "Allow" is off`);
+          console.log(`SEEN ${SCALE} ${at} ${name}: ${met.room} px for the command, a line is ${line}, the question ${met.asks}, out of reach: ${met.gone.join(' | ') || 'nothing'}`);
+          check(met.room >= line * 1.5 && met.kept, `${at} ${name}: the command has room above it, a line and a half or more (${met.room} px, a line is ${line}, the question ${met.asks}), and its own words can all be read`);
+          check(met.gone.length === 0 && await off(), `${at} ${name}: at the beginning every answer is before him ${met.gone.join(' | ')}, and "Allow" is off`);
           // He presses it too early: it says so, which takes room, and he can still read to the end.
           await allow.evaluate((b) => { const o = b.getBoundingClientRect(); document.elementFromPoint((o.left + o.right) / 2, (o.top + o.bottom) / 2)?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); }); await stands(); const early = await looks();
-          check(await p.locator('[data-question-said="unread"]').count() === 1 || !await off(), `${at} question: pressed too early it says why nothing happened, or has led him to the end`); check(early.gone.length === 0, `${at} question: and every answer is still before him ${early.gone.join(' | ')}`);
+          check(await p.locator('[data-question-said="unread"]').count() === 1 || !await off(), `${at} ${name}: pressed too early it says why nothing happened, or has led him to the end`); check(early.gone.length === 0, `${at} ${name}: and every answer is still before him ${early.gone.join(' | ')}`);
           await p.reload(); await p.clock.runFor(3000); await p.locator('[data-question]').waitFor({ timeout: 10000 }); await stands(); await begin(); await stands();
           const tall = await p.evaluate(() => document.querySelector('[data-action-end]').getBoundingClientRect().top - document.querySelector('[data-request-start]').getBoundingClientRect().top);
           let places = 0, soon = ''; for (let part = 0.92; part > 0.02 && !soon; part -= 0.1) { await to(tall * part); await stands(); places += 1; const now = await looks(); if (!await off()) soon = `ON WITH ${Math.round(tall * part)} px TO COME`; else if (now.gone.length) soon = `OUT OF REACH: ${now.gone.join(' | ')}`; }
-          check(!soon, `${at} question: "Allow" is off and "Deny" in reach at ${places} places on the way to the end ${soon}`);
+          check(!soon, `${at} ${name}: "Allow" is off and "Deny" in reach at ${places} places on the way to the end ${soon}`);
           let covered = 0, wrong = '', first = null; for (let n = Math.round(line * 1.5); n > -line * 2 && !first && !wrong; n -= 5) { await to(n); await stands(); const now = await looks(), isOn = !await off(); if (isOn && !now.whole) wrong = now.says; else if (isOn) first = now.says; else if (!now.whole) covered += 1; }
-          check(covered > 0 && !wrong, `${at} question: off at ${covered} places where a part of the last line was still out of sight ${wrong && `BUT ON WITH THE ${wrong}`}`);
-          const end = await looks(); check(!!first && end.gone.length === 0, `${at} question: read to its end "Allow" comes on, and the whole last line and every answer are in sight then (${first ?? `STILL OFF, ${end.says}`}) ${end.gone.join(' | ')}`);
-          if (SCALE !== 100) { await stands(); await allow.click({ timeout: 5000 }).catch(() => {}); for (let i = 0; i < 20 && !sent.length; i += 1) { await p.clock.runFor(200); await wait(50); } check(sent.length === 1 && /"approve"/.test(sent[0]), `${at} question: a press on "Allow" counts, once (${sent.join(' | ')})`); asks = true; await p.reload(); await p.clock.runFor(3000); await p.locator('[data-question]').waitFor({ timeout: 10000 }); await stands(); }
+          check(covered > 0 && !wrong, `${at} ${name}: off at ${covered} places where a part of the last line was still out of sight ${wrong && `BUT ON WITH THE ${wrong}`}`);
+          const end = await looks(); check(!!first && end.gone.length === 0, `${at} ${name}: read to its end "Allow" comes on, and the whole last line and every answer are in sight then (${first ?? `STILL OFF, ${end.says}`}) ${end.gone.join(' | ')}`);
+          if (SCALE !== 100) { await stands(); await allow.click({ timeout: 5000 }).catch(() => {}); for (let i = 0; i < 20 && !sent.length; i += 1) { await p.clock.runFor(200); await wait(50); } check(sent.length === 1 && /"approve"/.test(sent[0]), `${at} ${name}: a press on "Allow" counts, once (${sent.join(' | ')})`); asks = true; await p.reload(); await p.clock.runFor(3000); await p.locator('[data-question]').waitFor({ timeout: 10000 }); await stands(); }
         }
         if (name === 'pass') {
           // A device without a passkey: the password, and that it was the wrong one.
@@ -343,6 +358,6 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
   const browser = await chromium.launch({ ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}), // Playwright says by the same switch that there is a mouse, and only one of them counts.
     args: SCALE === 100 ? [] : [`--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4,defaultFontSize=${16 * SCALE / 100}`] });
   try { const only = (process.env.ONLY || '').split(',').filter(Boolean), of = (pages) => pages.filter(([n]) => !only.length || only.includes(n));
-    await Promise.all(VIEWS.map((v) => view(browser, v, of(PAGES)))); await Promise.all(VIEWS.flatMap((v) => of(OVER).map((o) => view(browser, v, [o])))); await Promise.all(ALSO.flatMap((v) => of(OVER).filter(([n]) => n === 'long' || n === 'question').map((o) => view(browser, v, [o])))); } finally { await browser.close(); }
+    await Promise.all(VIEWS.map((v) => view(browser, v, of(PAGES)))); await Promise.all(VIEWS.flatMap((v) => of(OVER).map((o) => view(browser, v, [o])))); await Promise.all(ALSO.flatMap((v) => of(OVER).filter(([n]) => n === 'long' || ASKED.includes(n)).map((o) => view(browser, v, [o])))); } finally { await browser.close(); }
   console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);
 })();
