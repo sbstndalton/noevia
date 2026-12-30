@@ -63,5 +63,7 @@ export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood'>): V2
 
 export function NextName({ title }: { title: ReactNode }) {
   const t = useT(), says = herState(useHer()), hers = useNovieHome().on;
+  // Inside a task or a thread the way back says where he is.
+  if (title === '') return <div className="nx-name" />;
   return <div className="nx-name"><div className="nx-name-page">{title}</div>{hers && says && <p data-next-her={says}>{t(says)}</p>}</div>;
 }

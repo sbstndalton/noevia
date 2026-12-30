@@ -4,6 +4,10 @@
 .nx-mark-button { display: grid; flex: none; place-items: center; min-width: var(--tap); min-height: var(--tap); border-radius: var(--radius-full) }
 .nx-name { flex: 1 1 auto; min-width: 0; padding-inline: var(--sp-2) }
 .nx-name-page { display: -webkit-box; overflow: hidden; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+/* One rule for every page: the name right after the logo or the way back, and under it what she is doing. Today's talk brings both together, for the middle: here only its name counts. */
+.nx-name .nt-bar { display: contents }
+.nx-name .nt-bar b { font: inherit }
+.nx-name .nt-bar small { display: none }
 .nx-name p { margin: 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap }
 /* No ground of its own: what moves behind the page is seen through it. So no page runs on beneath the header here, and it is no glass bar as today's: this comes after every rule of
    the glass, also the solid ones (tokens.css). */
