@@ -574,6 +574,16 @@ test('Stop and her question: from the press on nothing is allowed here, "No" goe
     { // nobody knows whether it arrived: off until her door says that she still asks
       const { m, tab, halts } = await start(); m.she.down = true; assert.equal(await tab.stop(), false); await tick(); assert.equal(halts(), true); await tab.allow(); assert.deepEqual(said(m), []); m.she.down = false; await tab.status(); assert.equal(halts(), false); await tab.allow(); assert.deepEqual(said(m), ['begin once', 'answer once']);
     }
+    // A yes from before a Stop never goes out after it, whatever became of that Stop: refused here, so that he can allow again at once.
+    for (const at of ['begin', 'passkey', 'tap']) {
+      const { m, tab, halts } = await start(at === 'tap' ? { once_touch: false } : {}), slow = held(at === 'begin' ? () => new Response(JSON.stringify({ challenge_id: 'c_2', options: { for: 'once' } }), { status: 200 }) : at === 'tap' ? () => refuse('need_passkey', 401) : () => ({ id: 'k' }));
+      if (at === 'begin') m.she.answer['/approval begin'] = slow.answer; else if (at === 'tap') m.she.answer['/approval answer'] = slow.answer; else m.deps.touch = slow.answer;
+      const yes = tab.allow(); await tick(); const before = said(m); m.she.answer['/stop'] = () => refuse('busy', 503); await tab.stop(); assert.equal(halts(), false); slow.go(); await yes; await tick(); assert.deepEqual(said(m), before, `${at}: nothing more goes out`); assert.deepEqual(before, [at === 'tap' ? 'answer once' : 'begin once']);
+      if (at === 'begin') assert.equal(m.touches.length, 0, 'and no passkey is asked for'); assert.deepEqual([tab.snapshot().cardBusy, tab.snapshot().cardWhy], [false, null]); m.she.answer = {}; m.deps.touch = async () => ({ id: 'k' }); await tab.allow(); assert.equal(said(m).at(-1), 'answer once', `${at}: a new press counts`);
+    }
+    { // what her door was asked before the Stop came to nothing says nothing about it
+      const { m, tab, halts } = await start(), old = held(() => status({ runs: ['r_1'], novie: 'answering', approval: card0(tab) })); m.she.answer['/status'] = old.answer; const asked = tab.status(); await tick(); m.she.answer = {}; m.she.down = true; await tab.stop(); await tick(); old.go(); await asked; assert.equal(halts(), true); m.she.down = false; await tab.status(); assert.equal(halts(), false);
+    }
     { // the next question is a new one
       const { m, tab, halts } = await start(); m.she.down = true; await tab.stop(); m.she.down = false; m.she.approval = card({ request: 'a_2' }); await tab.open(); await tick(); assert.equal(card0(tab).request, 'a_2'); assert.equal(halts(), false);
     }

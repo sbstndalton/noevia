@@ -539,8 +539,8 @@ export class NovieTab {
     for (const t of this.talks) t.fresh = false;
     this.onlyLocked = false;
     try {
-      const status = await this.ask<Status>('GET', '/status');
-      this.stillAsks(status);
+      const was = this.halted, status = await this.ask<Status>('GET', '/status');
+      this.stillAsks(status, was);
       // What it says is as old as this answer, however long her history takes after it.
       const answered = this.deps.now();
       if (late()) return;
@@ -953,8 +953,8 @@ export class NovieTab {
   }
   /** One look beside the ordinary ones, also while she answers: who may do what, and whether somebody new has opened her. */
   private async status(): Promise<Status> {
-    const s = await this.ask<Status>('GET', '/status');
-    this.stillAsks(s);
+    const was = this.halted, s = await this.ask<Status>('GET', '/status');
+    this.stillAsks(s, was);
     if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); if (this.state.at === 'open') { this.tasks.tell(s.tasks); this.asksInTask(s.approval ?? null); } } else if (this.state.at === 'open' && !this.now?.stream) this.lock();
     return s;
   }
@@ -1439,7 +1439,7 @@ export class NovieTab {
     if (!live?.run) return !live;
     if (this.stopping) return this.stopping;
     if (live.stopping) return true;
-    if (this.state.card && !this.state.card.task) this.halted = { question: questionOf(this.state.card), task: null, asked: false };
+    if (this.state.card && !this.state.card.task) this.halt(this.state.card);
     this.stopping = this.askStop(live, live.run).finally(() => { this.stopping = null; });
     return this.stopping;
   }
@@ -1456,7 +1456,10 @@ export class NovieTab {
   }
   /** The question he has pressed Stop at: from that press on "Allow" is dead here, before any answer has come. `asked`: nobody could say what became of the Stop; once her door says that she still
    *  asks, he can allow again. "Deny" and Stop work all the time. */
-  private halted: { question: string; task: string | null; asked: boolean } | null = null;
+  private halted: Halted | null = null;
+  /** How often he has pressed Stop at a question. A yes from before the last of these presses is an older word than that, whatever became of the Stop: it never goes out any more. */
+  private stops = 0;
+  private halt(card: Card): void { this.stops += 1; this.halted = { question: questionOf(card), task: card.task ?? null, asked: false }; }
   /** Whether he has stopped what asks this. Then it can't be allowed here any more. */
   halts(card: Card): boolean {
     return this.halted?.question === questionOf(card) || (card.task ? this.tasks.stopping(card.task) : !!this.state.live?.stopping);
@@ -1468,16 +1471,17 @@ export class NovieTab {
     this.set({});
     if (unknown) void this.status().catch(() => {});
   }
-  /** Her door says that she still asks, after a Stop of which nobody knew what became: he can allow again. */
-  private stillAsks({ approval }: Status): void {
-    if (this.halted?.asked && approval && questionOf(approval) === this.halted.question) { this.halted = null; this.set({}); }
+  /** Her door says that she still asks, after a Stop of which nobody knew what became: he can allow again. `was`: how it stood when her door was asked. An answer to a question from before that
+   *  Stop had failed says nothing about it. */
+  private stillAsks({ approval }: Status, was: Halted | null): void {
+    if (was?.asked && was === this.halted && approval && questionOf(approval) === was.question) { this.halted = null; this.set({}); }
   }
   /** Stop at a task, as its store says it. */
   private stopsTask(task: string, how: 'pressed' | 'refused' | 'unknown'): void {
     const { card } = this.state;
     if (how !== 'pressed') { this.stopFailed(task, how === 'unknown'); return; }
     if (card?.task !== task) return;
-    this.halted = { question: questionOf(card), task, asked: false };
+    this.halt(card);
     this.set({});
   }
 
@@ -1534,10 +1538,12 @@ export class NovieTab {
     this.set({ cardBusy: true, cardTouch: choice === 'once' && !byTap, cardWhy: null });
     /** His answer is on its way: from here on no word from her doesn't mean that she didn't get it. */
     let sent = false;
+    /** He has pressed Stop since this yes: it goes nowhere, also when that Stop came to nothing. He can press again. */
+    const stops = this.stops, older = () => choice === 'once' && (this.stops !== stops || this.halts(card));
     try {
-      const touch = choice === 'once' && !byTap ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which }), phone) : {};
-      // He has pressed Stop while his passkey was asked for: this yes goes nowhere.
-      if (choice === 'once' && this.halts(card)) return;
+      const begin = async () => { const asked = await this.ask<{ challenge_id: string; options: unknown }>('POST', '/approval', { step: 'begin', ...which }); if (older()) throw new Refused('cancelled'); return asked; };
+      const touch = choice === 'once' && !byTap ? await this.touch(begin, phone) : {};
+      if (older()) return;
       // She asks something else by now: his yes was for the words he had read.
       if (this.state.card && !this.shows(card)) { this.set({ cardWhy: 'changed' }); return; }
       if (this.shows(card)) this.set({ cardTouch: false });
@@ -1547,16 +1553,19 @@ export class NovieTab {
       if (!this.state.card || this.shows(card)) this.decided(card, choice);
     } catch (e) {
       const { code } = codeOf(e);
+      if (!sent && older() && code !== 'locked') return;
       if (!this.shows(card)) { if (this.state.card) this.set({ cardWhy: sent && UNKNOWN.has(code) ? 'lost' : 'changed' }); return; }
       if (code === 'approval_over' || code === 'not_found') { this.answered.set(card.request, questionOf(card)); this.set({ card: null, ...(card.task ? {} : { note: { code: 'approval_over' as const, cameBack: false, retryAfter: null } }) }); if (card.task) void this.tasks.load(); return; }
       // Not by a tap after all (switched off, or a talk of his Diary): the same press goes on to his passkey.
-      if (byTap && code === 'need_passkey') { this.set({ byTap: false, cardBusy: false }); await this.answer('once', phone); return; }
+      if (byTap && code === 'need_passkey') { this.set({ byTap: false, cardBusy: false }); if (!older()) await this.answer('once', phone); return; }
       this.set({ cardWhy: code });
       if (code === 'locked') this.lock();
     } finally { if (this.shows(card)) this.set({ cardBusy: false, cardTouch: false }); }
   }
 }
 
+/** The question he has pressed Stop at. */
+interface Halted { question: string; task: string | null; asked: boolean }
 interface Status { /** The number of his tasks here. Not there without them. */ tasks?: unknown; /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; files?: boolean; doing?: Doing | null; /** Not with an older door. */ keys?: unknown; /** Nor these. */ password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
