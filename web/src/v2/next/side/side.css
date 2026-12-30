@@ -106,7 +106,7 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   min-height: 44px;
 }
 
-.nx-side-brand {
+.nx-side-brand-row > .nx-side-brand {
   display: flex;
   flex: 1 1 auto;
   min-width: 0;

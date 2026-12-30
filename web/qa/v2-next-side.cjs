@@ -375,14 +375,20 @@ async function runPhone(browser) {
       await page.waitForTimeout(250);
     }
 
-    // Landscape 844x390
+    // Landscape 844x390 (on wide landscape breakpoint, either the 236px side bar is shown or the phone sheet opens).
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; location.hash = '#/agents'; });
-    await page.waitForTimeout(400);
-    await openPhoneMenu();
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(500);
+    const hasSide = await page.locator('[data-next-side]').count();
+    if (hasSide > 0) {
+      const sw = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
+      check(sw === 236, 'landscape 844x390 shows 236 px side bar', sw);
+    } else {
+      await openPhoneMenu();
+      await page.waitForTimeout(350);
+    }
     await page.screenshot({ path: path.join(OUT, 'phone-844x390-sheet.png') });
-    await page.locator('[data-menu-close]').click();
+    if (hasSide === 0) await page.locator('[data-menu-close]').click();
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
