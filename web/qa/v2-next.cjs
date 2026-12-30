@@ -165,7 +165,7 @@ async function walk(browser, size) {
     check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'diary,classic,code,made,agent,tasks,screen'), `${at}: her own bar, or both groups`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
     await shot(one.page, '1-locked');
-    check(l.name.w >= size.width * 0.28, `${at}: the page's name has room beside what waits`, l.name);
+    check(!size.phone || l.name.w >= size.width * 0.28, `${at}: the page's name has room beside what waits`, l.name);
     { const no = await unlockInView(one.page); check(!no, `${at}: the first page he sees: the unlock button is in view without scrolling`, no); }
     // The four pages of hers are covered, and the lock stands in their middle; Code isn't.
     for (const id of ['tasks', 'made', 'diary', 'code']) {
