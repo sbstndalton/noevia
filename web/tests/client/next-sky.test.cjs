@@ -390,12 +390,12 @@ test('collectGlass reads [data-sky-glass] and thick flag, clips to viewport, and
 
 test('task-lights store defaults empty/unknown and updates subscribers', () => {
   return server.ssrLoadModule('/src/v2/lib/dots/task-lights.ts').then(({ getTaskLights, setTaskLights }) => {
-    assert.deepEqual(getTaskLights(), { tasks: [], known: false });
+    assert.deepEqual(getTaskLights(), { tasks: [], known: false, done: [] });
     const list = [{ id: 'a', state: 'working' }];
     setTaskLights(list, true);
-    assert.deepEqual(getTaskLights(), { tasks: list, known: true });
+    assert.deepEqual(getTaskLights(), { tasks: list, known: true, done: [] });
     setTaskLights([], false);
-    assert.deepEqual(getTaskLights(), { tasks: [], known: false });
+    assert.deepEqual(getTaskLights(), { tasks: [], known: false, done: [] });
   });
 });
 
@@ -648,7 +648,7 @@ test('behind the other pages of her menu stands what she is doing, as the header
   assert.deepEqual(is({}), REST);
   for (const [step, picture] of [['reading', 'read'], ['searching', 'look'], ['drawing', 'write'], ['planning', 'weigh'], ['terminal', 'code'], ['listening', 'voice']]) { assert.deepEqual(is({ step }), { picture, works: true }, step); }
   for (const step of [null, 'diary', '__proto__']) { assert.deepEqual(is({ step }), REST, 'a step without a word is none'); assert.deepEqual(is({ step, working: true }), { picture: 'weigh', works: true, between: true }); }
-  assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: false }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: false });
+  assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: true, between: true }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: true, between: true });
   assert.deepEqual(is({}, busy(true)), { picture: 'planet', works: true }); assert.equal(is({}, busy(false)), null); assert.deepEqual(is({}, busy(true, 'ready')), REST);
   for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');

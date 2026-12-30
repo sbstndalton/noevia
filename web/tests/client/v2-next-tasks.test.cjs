@@ -146,10 +146,10 @@ test('the lights on the other pages: the same as on this one, no word of a task 
     const m = madeUp(), { useFillTaskLights, skyOf } = await d.ssr('/src/v2/next/tasks/lights.ts'), { getTaskLights } = await d.ssr('/src/v2/lib/dots/task-lights.ts'), { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = new NovieTab('u1', m.deps);
     const a = m.its.add(TITLE).task, b = m.its.add('Water plan').task; m.hers.ends('Water plan', 'On Mondays.'); m.hers.is(TITLE, 'waiting'); await tab.open(); await tick(20); let there = true;
     const Fills = () => { useFillTaskLights(tab.tasks); return null; }, draw = () => d.mount(there ? d.React.createElement(Fills) : null), look = async () => { await d.act(async () => { await tab.open(); await tick(40); }); };
-    await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [{ id: b, state: 'ready' }], known: true }, 'not begun yet: no light');
-    m.hers.is(TITLE, 'working'); await look(); const both = getTaskLights(), s = tab.tasks.snapshot(), page = skyOf(true, s); assert.deepEqual(both, { tasks: page.tasks, known: page.known }); assert.deepEqual(both.tasks.map((x) => x.id).sort(), [a, b].sort()); assert.doesNotMatch(JSON.stringify(both), /Frost|Water|Mondays/);
-    m.hers.is(TITLE, 'checking'); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false }, 'being checked: as it was, and still'); m.hers.is(TITLE, 'working'); await look(); assert.equal(getTaskLights().known, true);
-    m.lock(); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false }); there = false; await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [], known: false }); tab.close();
+    await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [{ id: b, state: 'ready' }], known: true, done: [] }, 'not begun yet: no light');
+    m.hers.is(TITLE, 'working'); await look(); const both = getTaskLights(), s = tab.tasks.snapshot(), page = skyOf(true, s); assert.deepEqual(both, { tasks: page.tasks, known: page.known, done: [] }); assert.deepEqual(both.tasks.map((x) => x.id).sort(), [a, b].sort()); assert.doesNotMatch(JSON.stringify(both), /Frost|Water|Mondays/);
+    m.hers.is(TITLE, 'checking'); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false, done: [] }, 'being checked: as it was, and still'); m.hers.is(TITLE, 'working'); await look(); assert.equal(getTaskLights().known, true);
+    m.lock(); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false, done: [] }); there = false; await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [], known: false, done: [] }); tab.close();
   });
 });
 

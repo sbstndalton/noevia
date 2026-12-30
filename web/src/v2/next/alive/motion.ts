@@ -1,6 +1,7 @@
 // Prototype motion constants and pure safety/privacy helpers for /next liveliness.
 // All durations, curves, and distances match the prototype (version 62, data-g=d).
-import type { TaskItem } from '../../lib/dots/engine';
+// Structural match for dots/engine TaskItem so motion.ts never imports the dots engine graph.
+type TaskItem = { id: string; state: 'working' | 'needs' | 'ready' };
 
 export const ALIVE = {
   // Primary spring curve: fast departure, soft settle, zero overshoot.

@@ -174,7 +174,8 @@ export class NoeviaDots {
     this.started = true; this.away = false;
     this.aim();
     if (jumped || returning) this.stir();
-    if (jumped) { this.known = false; this.tasksKnown = false; this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); this.cover = null; this.jump(); }
+    if (this.away && !returning) { this.known = false; this.tasksKnown = false; this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); }
+    if (jumped) { this.cover = null; this.jump(); }
     else if (returning) { if (this.reduced) { this.fade = 0.25; this.jump(); } else this.leave(MOTION.sweep); }
     else this.leave(0);
     this.wake();
@@ -434,7 +435,7 @@ export class NoeviaDots {
     if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
-    if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - dt); else if (live) this.drift -= dt;
+    if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
     if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(); }
     // They stand, and something else is drawn (he scrolls): out of the way of words they go as ever, not at once.
     else if (lights && stopped && !this.reduced && !this.still) this.aim();
