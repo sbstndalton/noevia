@@ -50,7 +50,7 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     const moon = async (what) => {
       await p.waitForTimeout(400);
       const m = await p.evaluate(() => {
-        const c = document.querySelector('[data-sky-canvas] canvas'), stage = document.querySelector('[data-diary-ground] [data-sky-stage]'); let lit = 0;
+        const c = document.querySelector('[data-sky-canvas] canvas[data-dots="back"]'), stage = document.querySelector('[data-diary-ground] [data-sky-stage]'); let lit = 0;
         if (c && c.width) { const d = c.getContext('2d').getImageData(0, 0, c.width, Math.min(c.height, 900)).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 40) lit += 1; }
         return { canvases: document.querySelectorAll('[data-sky-canvas]').length, lit, room: Math.round(stage?.getBoundingClientRect().height ?? -1), grounds: getComputedStyle(document.querySelector('[data-diary-ground]')).backgroundColor };
       });
