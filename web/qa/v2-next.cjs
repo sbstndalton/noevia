@@ -80,6 +80,12 @@ async function sheAsks(page, base, at, size, shot) {
   check(over && (await page.locator('[data-next-task="here"]').getAttribute('data-state')) === 'working', `${at}: he answers it, and she works on it`); check((await frame()).bar, `${at}: answered: the page stays`); await shot(page, '9-asks-answered');
 }
 
+/** The number on Tasks lies on no word, at any size of letters. */
+const covered = (page) => page.evaluate(() => [...document.querySelectorAll('.nx-place em')].filter((e) => e.getClientRects().length).flatMap((em) => {
+  const a = em.getBoundingClientRect(), w = [...em.closest('.nx-place').querySelectorAll('span:not(.sr-only)')].flatMap((e) => { const r = document.createRange(); r.selectNodeContents(e); return e.children.length ? [] : [r.getBoundingClientRect()]; });
+  return w.filter((b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 3).map((b) => [a, b].map((x) => [x.left, x.top, x.right, x.bottom].map(Math.round)));
+}));
+
 /** What anybody can see of the frame as it stands. */
 const look = (page) => page.evaluate(() => {
   const seen = (e) => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]');
@@ -221,6 +227,7 @@ async function walk(browser, size) {
     await page.goto('about:blank'); await page.goto(`${base}/next#/agents`); await page.locator('[data-novie-said]').first().waitFor({ timeout: 20000 });
     for (const [id, hash, n] of [['Chat', '#/agents', 2], ['What she made', '#/agents/more/made', 2], ['the Diary', '#/diary', 0], ['Chat again', '#/agents', 2]]) {
       await page.evaluate((h) => { location.hash = h; }, hash); await page.waitForTimeout(2600); const seen = await yellows(page);
+      const on = await covered(page); check(on.length === 0, `${at}: the number on Tasks covers no word: ${id}`, on);
       check(seen?.length === n, `${at}: two tasks need him, ${n} yellow lights: ${id}`, seen); await shot(page, `9-lights-${id.replaceAll(' ', '-')}`);
     }
     try { await sheAsks(page, base, at, size, shot); } catch (e) { check(false, `${at}: she asks: stopped: ${String(e.message).split('\n')[0]}`); await shot(page, '9-asks-stopped').catch(() => {}); }
