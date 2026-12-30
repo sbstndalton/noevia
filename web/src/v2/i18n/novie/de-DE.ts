@@ -391,4 +391,13 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helperGoesOn": "Ein Helfer, den sie losgeschickt hat, ist noch dran.",
   "novie.task.why.one_at_a_time": "Novie ist an einer anderen Aufgabe. Deine Worte bleiben hier, bis sie fertig ist.",
   "novie.task.why.not_kept": "Es ließ sich nicht speichern und wurde deshalb nicht gesendet.",
+  "novie.card.drawing": "Karte wird gezeichnet…",
+  "novie.card.drawing.checklist": "Checkliste wird gezeichnet…",
+  "novie.card.drawing.chart": "Diagramm wird gezeichnet…",
+  "novie.card.drawing.table": "Tabelle wird gezeichnet…",
+  "novie.card.drawing.progress": "Fortschritt wird gezeichnet…",
+  "novie.card.drawing.keyvalue": "Übersicht wird gezeichnet…",
+  "novie.card.drawing.diagram": "Ablauf wird gezeichnet…",
+  "novie.card.bad": "Diese Karte konnte nicht angezeigt werden.",
+  "novie.card.localOnly": "Haken bleiben nur auf diesem Gerät. Für eine gemeinsame Liste bitte Novie um eine geteilte Liste.",
 };

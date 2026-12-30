@@ -390,5 +390,14 @@ export const EN_GB_NOVIE = {
   "novie.task.r.helperGoesOn": "A helper she sent is still at it.",
   "novie.task.why.one_at_a_time": "Novie is on another task. Your words stay here until she is done.",
   "novie.task.why.not_kept": "It couldn’t be saved, so it wasn’t sent.",
+  "novie.card.drawing": "Drawing a card…",
+  "novie.card.drawing.checklist": "Drawing a checklist…",
+  "novie.card.drawing.chart": "Drawing a chart…",
+  "novie.card.drawing.table": "Drawing a table…",
+  "novie.card.drawing.progress": "Drawing progress…",
+  "novie.card.drawing.keyvalue": "Drawing a summary…",
+  "novie.card.drawing.diagram": "Drawing a diagram…",
+  "novie.card.bad": "This card couldn’t be shown.",
+  "novie.card.localOnly": "Ticks stay on this device only. For a list you both keep, ask Novie for a shared list.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

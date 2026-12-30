@@ -391,4 +391,13 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helperGoesOn": "En hjelper hun har sendt, holder fortsatt på.",
   "novie.task.why.one_at_a_time": "Novie holder på med en annen oppgave. Ordene dine blir her til hun er ferdig.",
   "novie.task.why.not_kept": "Det kunne ikke lagres, så det ble ikke sendt.",
+  "novie.card.drawing": "Tegner et kort…",
+  "novie.card.drawing.checklist": "Tegner en sjekkliste…",
+  "novie.card.drawing.chart": "Tegner et diagram…",
+  "novie.card.drawing.table": "Tegner en tabell…",
+  "novie.card.drawing.progress": "Tegner fremdrift…",
+  "novie.card.drawing.keyvalue": "Tegner et sammendrag…",
+  "novie.card.drawing.diagram": "Tegner en flytskisse…",
+  "novie.card.bad": "Dette kortet kunne ikke vises.",
+  "novie.card.localOnly": "Avkrysninger blir bare på denne enheten. For en delt liste, be Novie om en delt liste.",
 };

@@ -391,4 +391,13 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helperGoesOn": "Een helper die ze heeft gestuurd, is nog bezig.",
   "novie.task.why.one_at_a_time": "Novie is met een andere taak bezig. Je woorden blijven hier tot ze klaar is.",
   "novie.task.why.not_kept": "Het kon niet worden opgeslagen en is daarom niet verstuurd.",
+  "novie.card.drawing": "Kaart wordt getekend…",
+  "novie.card.drawing.checklist": "Checklist wordt getekend…",
+  "novie.card.drawing.chart": "Grafiek wordt getekend…",
+  "novie.card.drawing.table": "Tabel wordt getekend…",
+  "novie.card.drawing.progress": "Voortgang wordt getekend…",
+  "novie.card.drawing.keyvalue": "Overzicht wordt getekend…",
+  "novie.card.drawing.diagram": "Diagram wordt getekend…",
+  "novie.card.bad": "Deze kaart kon niet worden getoond.",
+  "novie.card.localOnly": "Vinkjes blijven alleen op dit apparaat. Vraag Novie om een gedeelde lijst als jullie hem samen willen bijhouden.",
 };

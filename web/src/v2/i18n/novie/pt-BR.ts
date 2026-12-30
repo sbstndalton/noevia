@@ -391,4 +391,13 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helperGoesOn": "Um ajudante que ela enviou ainda trabalha nisso.",
   "novie.task.why.one_at_a_time": "A Novie está em outra tarefa. Suas palavras ficam aqui até ela terminar.",
   "novie.task.why.not_kept": "Não foi possível salvar, por isso não foi enviada.",
+  "novie.card.drawing": "Desenhando um cartão…",
+  "novie.card.drawing.checklist": "Desenhando uma lista…",
+  "novie.card.drawing.chart": "Desenhando um gráfico…",
+  "novie.card.drawing.table": "Desenhando uma tabela…",
+  "novie.card.drawing.progress": "Desenhando o progresso…",
+  "novie.card.drawing.keyvalue": "Desenhando um resumo…",
+  "novie.card.drawing.diagram": "Desenhando um diagrama…",
+  "novie.card.bad": "Não foi possível mostrar este cartão.",
+  "novie.card.localOnly": "As marcações ficam apenas neste dispositivo. Para uma lista compartilhada, peça a Novie.",
 };

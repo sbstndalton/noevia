@@ -16,7 +16,9 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT, type Translate } from '../i18n';
 import { formatLasting, formatMonthDay, formatTime } from '../i18n/format';
 import { Ask } from './NovieChat';
+import { NovieRichText } from './NovieCards';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
+import { novieMessagePlainText } from '../lib/novie-cards';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-tasks.css';
@@ -218,7 +220,7 @@ const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUE
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
 export function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
-  if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(task.result)}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
+  if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(novieMessagePlainText(task.result, t('novie.card.bad')))}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
   // Her question stands below, with its buttons: here only what she said before it. With more choices than buttons it stands here, whole, as she wrote it.
   const last = talk.at(-1), asked = asksNow(task) && task.question && !asText(task) ? last : null;
   // His first words are the name of the task, above.
@@ -235,7 +237,7 @@ function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: Nov
   return (
     <article className="nk-entry" data-entry={l.id} data-who={l.who === 'him' ? 'him' : 'her'} aria-label={`${name}, ${when}`}>
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
-      {words && <p className="nk-words" dir="auto">{plain(words)}</p>}
+      {words && (l.who === 'him' ? <p className="nk-words" dir="auto">{plain(words)}</p> : <div dir="auto" className="nk-words" data-novie-words=""><NovieRichText text={words} messageId={l.id} cut={l.cut} /></div>)}
       {l.cut && <p className="nk-whose">{t('novie.cut')}</p>}
       {l.made.length > 0 && <NovieMadeCards made={l.made} store={tab.made} />}
     </article>

@@ -391,4 +391,13 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helperGoesOn": "Un assistant qu’elle a envoyé y travaille encore.",
   "novie.task.why.one_at_a_time": "Novie est sur une autre tâche. Tes mots restent ici jusqu’à ce qu’elle ait fini.",
   "novie.task.why.not_kept": "Impossible de l’enregistrer, donc rien n’a été envoyé.",
+  "novie.card.drawing": "Création d’une carte…",
+  "novie.card.drawing.checklist": "Création d’une liste…",
+  "novie.card.drawing.chart": "Création d’un graphique…",
+  "novie.card.drawing.table": "Création d’un tableau…",
+  "novie.card.drawing.progress": "Création de la progression…",
+  "novie.card.drawing.keyvalue": "Création d’un résumé…",
+  "novie.card.drawing.diagram": "Création d’un schéma…",
+  "novie.card.bad": "Cette carte n’a pas pu être affichée.",
+  "novie.card.localOnly": "Les coches restent uniquement sur cet appareil. Pour une liste partagée, demande-la à Novie.",
 };

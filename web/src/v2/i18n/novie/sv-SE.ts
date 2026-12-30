@@ -391,4 +391,13 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helperGoesOn": "En hjälpare som hon har skickat håller fortfarande på.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",
+  "novie.card.drawing": "Ritar ett kort…",
+  "novie.card.drawing.checklist": "Ritar en checklista…",
+  "novie.card.drawing.chart": "Ritar ett diagram…",
+  "novie.card.drawing.table": "Ritar en tabell…",
+  "novie.card.drawing.progress": "Ritar framsteg…",
+  "novie.card.drawing.keyvalue": "Ritar en översikt…",
+  "novie.card.drawing.diagram": "Ritar en skiss…",
+  "novie.card.bad": "Det här kortet kunde inte visas.",
+  "novie.card.localOnly": "Markeringar stannar bara på den här enheten. Be Novie om en delad lista om ni ska hålla den tillsammans.",
 };
