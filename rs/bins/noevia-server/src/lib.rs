@@ -207,6 +207,7 @@ pub mod model_state_routes;
 pub mod model_writes_routes;
 pub mod mods_describe_routes;
 pub mod native_retrieval;
+pub mod next_page;
 #[cfg(feature = "rust-storage-reads")]
 pub mod nextcloud_routes;
 pub mod offsite_engine;
@@ -1687,6 +1688,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             }
         }
     }
+    // The new page's address and file name (next_page.rs), before any dispatch: a caller who may not have the page
+    // goes on as one asking for nothing, also past the Diary gate below.
+    next_page::place(&app, &mut req).await;
     // R9 ONE top-level deny-by-default gate (covers ALL Rust and Node routes alike, independent
     // of NOEVIA_RUST_* switches, and refuses any non-canonical raw != norm path): when the caller
     // is Diary-tainted (or unbound/legacy while any tenant is tainted), ONLY strictly canonical

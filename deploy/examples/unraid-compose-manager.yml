@@ -275,6 +275,8 @@ services:
       NOEVIA_DIARY_PERSISTENT_GRANT: ${NOEVIA_DIARY_PERSISTENT_GRANT:-}
       NOEVIA_DIARY_BACKGROUND_JOBS: ${NOEVIA_DIARY_BACKGROUND_JOBS:-}
       NOEVIA_DIARY_TALK: ${NOEVIA_DIARY_TALK:-}
+      # One account is shown the new page, in a browser session (default nobody; next_page.rs):
+      NOEVIA_NEXT_PAGE_ACCOUNT: ${NOEVIA_NEXT_PAGE_ACCOUNT:-}
       # Old cowork_* cookie names: unset = off on https-only installs, on with any http:// address; 1 = both; 0 = off.
       NOEVIA_OLD_COOKIE_NAMES: ${NOEVIA_OLD_COOKIE_NAMES:-}
       # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
