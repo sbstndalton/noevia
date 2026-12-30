@@ -265,6 +265,8 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_TRY_NEW_ACCOUNTS`: who may try what is new (try_new.rs). Default nobody.
+    pub try_new: crate::try_new::Accounts,
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
@@ -1421,6 +1423,8 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let try_new =
+            crate::try_new::Accounts::parse(get(crate::try_new::ACCOUNTS_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
@@ -1486,6 +1490,7 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            try_new,
             novie_door,
             fork_door,
             mail_connect,

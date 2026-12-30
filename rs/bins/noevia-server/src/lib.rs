@@ -304,6 +304,7 @@ pub mod tool_runner;
 pub mod toolbox_picker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod toolbox_routes;
+pub mod try_new;
 pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod turn_log;

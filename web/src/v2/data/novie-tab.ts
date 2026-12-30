@@ -63,8 +63,8 @@ export const tooLongForNow = (text: string): boolean => text.length > HINT_BYTES
 const LOOK_MS = 120_000;
 /** And while he looks at her page: what she does elsewhere is never older than that. So many looks go by when she isn't at anything. */
 const GLANCE_MS = 5_000, AWAKE_MS = 20_000;
-/** And while he looks at another page: the dot at her name says that she has written to him first. */
-const PASSING_MS = 60_000;
+/** And while he looks at another page: a question of hers waits five minutes at most, and the line at the top of every page says that she asks. */
+const PASSING_MS = 20_000;
 /** What she does elsewhere is not shown any more when the last look that got an answer is older than this, and how she is when nothing was heard for that long. */
 const DOING_MS = 9_000, KNOWN_MS = 180_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
@@ -388,7 +388,7 @@ export class NovieTab {
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
     const { keys } = this.keys.snapshot();
-    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ with: at === 'open' ? this.password.snapshot().with : null, keys: at === 'open' && keys ? { count: keys.list.length, news: this.keys.news().length > 0 } : null, showKeys: this.keys.show, wrote: at === 'open' && this.state.unread.length > 0, asksUntil: at === 'open' && card ? this.state.cardEnds : 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
