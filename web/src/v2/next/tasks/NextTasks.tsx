@@ -71,28 +71,36 @@ function Closed({ her, tab, state }: { her: NovieState; tab: NovieTab; state: Ta
   return <p role="status" className="nx-page nx-empty" data-next-tasks="soon">{t('common.loading')}</p>;
 }
 
-function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null }) {
+/** The list alone, beside the talk on a computer: no box and nothing for the sky, both are the talk's there. Nothing while nobody can say, or without tasks. */
+export function TasksBeside({ tab: given }: { tab?: NovieTab }) {
+  const { tab, open: isOpen, store, state } = useHers(given);
+  return isOpen && state.on ? <div className="nxt nxt-beside" data-next-beside=""><Board state={state} store={store} tab={tab} at={null} beside /></div> : null;
+}
+
+function Board({ state, store, tab, at, beside = false }: { state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null; beside?: boolean }) {
   const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null);
   useEffect(() => store.watch(), [store]);
   const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), ready = !!list;
   // Back from a task: the same place, with the focus on its row.
   useLayoutEffect(() => {
-    if (!ready || at || !left || !scroll.current) return;
+    if (!ready || at || beside || !left || !scroll.current) return;
     const { top, task } = left, row = scroll.current.querySelector<HTMLElement>(`[data-task="${task}"]`);
     left = null; scroll.current.scrollTop = top; row?.focus({ preventScroll: true });
-  }, [ready, at]);
+  }, [ready, at, beside]);
   const go = (task: string) => { left = { top: scroll.current?.scrollTop ?? 0, task }; open(task); };
   const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
+  // Beside the talk the page has its own first heading.
+  const Big = beside ? 'h2' : 'h1';
   return (
     <section className="nxt-list" aria-label={t('nextTasks.title')}>
       {/* Scrollable board: the heading scrolls over the planet sky, matching concept `board()`. */}
-      <div ref={scroll} data-sky-scroll={at ? undefined : ''} className="nxt-scroll run-scroll">
+      <div ref={scroll} data-sky-scroll={at || beside ? undefined : ''} className="nxt-scroll run-scroll">
         <div className="nx-page nxt-board-page">
-          {!at && <div data-sky-stage="" aria-hidden="true" />}
+          {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
           <header className="nxt-head">
-            <h1 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
+            <Big className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
               {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
-            </h1>
+            </Big>
             {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
           </header>
           <Known state={state} />
@@ -108,12 +116,12 @@ function Board({ state, store, tab, at }: { state: TasksState; store: NovieTasks
             {GROUPS.filter((g) => g !== 'done').map((g) => (
               <Group key={g} name={g} rows={rows} at={at} now={lost ? null : now} go={go} more={g === 'waiting' && !words ? <NotYet name="line" what={t('nextTasks.not.line')} /> : undefined} />
             ))}
-            {!words && <Schedules />}
+            {!words && !beside && <Schedules />}
             <Group name="done" rows={rows} at={at} now={lost ? null : now} go={go} />
           </div>
         </div>
       </div>
-      <TaskBox floor={!at} store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} />
+      {!beside && <TaskBox floor={!at} store={store} state={state} name="" placeholder={t('nextTasks.add')} busy={store.busy('add')} send={(text) => store.add(text)} />}
     </section>
   );
 }

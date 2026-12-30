@@ -205,6 +205,10 @@
   padding: 8px 16px 16px;
 }
 
+/* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
+.nxt-beside .nxt-cols { display: block; }
+.nxt-beside .nxt-board-page { padding-inline: 16px; }
+
 /* Concept responsive split: phone shows one view; desktop shows multi-column board or list beside task. */
 .nxt[data-inside] .nxt-list { display: none; }
 @media (min-width: 900px) {
