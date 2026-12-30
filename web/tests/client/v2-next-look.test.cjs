@@ -76,7 +76,7 @@ test('"ready" has a light of its own, worked out on the layer, and it lies under
 
 test('the row chosen with the arrow keys has the ground of the active place in the menu, and a ring that is 3 to 1 on every preset, dark and light', () => {
   const { rootVars, resolve, contrastOf, over } = require('./css-color-eval.cjs'), row = 'html[data-front="next"] .nx-row[aria-selected="true"]::before';
-  let menu = null; look.walkRules((r) => { if (r.selector === 'html[data-front="next"] .nx-nav-item[aria-current="page"]') r.walkDecls('background', (d) => { menu = d.value; }); });
+  let menu = null; read('next/frame.css').walkRules((r) => { if (r.selector === '.nx-line[aria-current]') r.walkDecls('background', (d) => { menu = d.value; }); });
   assert.equal(menu, 'var(--nx-on2)'); assert.equal(value(row, 'background'), menu); assert.equal(value(row, 'outline'), null, 'under the mouse the ground only');
   assert.equal(value('html[data-front="next"] .nx-row[aria-selected="true"]:not(:hover)::before', 'outline'), '2px solid var(--accent)');
   let forced = null; tokens.walkAtRules('media', (m) => { if (/forced-colors: active/.test(m.params)) m.walkRules((r) => { if (r.selector === row) r.walkDecls('outline', (d) => { forced = d.value; }); }); }); assert.equal(forced, '2px solid Highlight', 'in high contrast always');
