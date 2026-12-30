@@ -89,10 +89,10 @@ test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, 
   });
 });
 
-test('the chip in the header names what it counts, so its number never seems to be the one on Tasks; nothing waits, no chip', async () => {
+test('the chip in the header shows Earlier only, never Code; nothing waits, no chip', async () => {
   const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
   const runs = [1, 2].map((n) => ({ id: `r${n}`, title: 'x', channel: 'tasks', state: 'needs-input', bucket: 'needs-you', elapsedMs: 5, createdAt: n, trigger: 'manual', kind: 'task', archived: false }));
-  for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, 'Code 1', BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Code 1 · Earlier 2', BOTH], [{ code, total: 9 }, 'Code 1+', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
+  for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, undefined, BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Earlier 2', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
     if (said) await d.waitFor(() => d.q('main .nx-waits a')?.textContent === said, { what: said }); await quiet(d); const chip = d.q('main .nx-waits a'); assert.equal(chip?.textContent, said, JSON.stringify(said));
     if (chip) { assert.equal(chip.getAttribute('href'), '#/waiting'); assert.ok(chip.getAttribute('aria-label').startsWith(`${said}. `), 'its name begins with what is seen'); assert.match(chip.getAttribute('aria-label'), /wait/); }
   });
@@ -115,7 +115,7 @@ test('her place has the header of every page: her name for it, what she is doing
     await d.waitFor(() => d.q('main [data-next-her]'), { what: 'the talk' }); await moves(d, '#/workspace/novies-place', () => { d.w.location.hash = '#/workspace/novies-place'; });
     await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]') && d.q('main .nx-word')?.textContent === 'Her place', { what: 'her page' });
     assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
-    assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a').textContent, 'Code 1'); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
+    assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a'), null); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
   });
 });
 
