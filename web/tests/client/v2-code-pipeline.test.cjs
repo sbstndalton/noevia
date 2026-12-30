@@ -472,7 +472,7 @@ test('B2: a request that says of itself that a part is cut or missing can not be
 test('N1: every field of the request that is not on the short list stands open, known or not', async () => {
   const { besidePlan } = await server.ssrLoadModule('/src/v2/lib/pipeline-model.ts'), names = (a) => besidePlan(a).open.map((x) => x.name), today = PLAN_CARD(TWO);
   // Whatever else the request is given, also what this page never heard of; only what the card shows in a place of its own needs no word.
-  for (const [name, v] of [['title', 'Approve the plan and pay'], ['merge', { into: 'main', from: 'a', to: 'b' }], ['spend_up_to', 900], ['And delete the rest', ''], ['changesTotal', 2]]) assert.deepEqual(names({ ...today, [name]: v }), [name], name);
+  for (const [name, v] of [['title', 'Approve the plan and pay'], ['kind', 'plan, and pay for it'], ['kind', ''], ['merge', { into: 'main', from: 'a', to: 'b' }], ['spend_up_to', 900], ['And delete the rest', ''], ['changesTotal', 2]]) assert.deepEqual(names({ ...today, [name]: v }), [name], name);
   // Known elsewhere or not, and also when it is empty.
   assert.deepEqual(names({ ...today, merge: null, notes: [], changes: [], changesTotal: 0 }), ['merge', 'notes', 'changes', 'changesTotal']);
   // The whole list of what needs no word, and what today's server sends empty.
@@ -482,6 +482,16 @@ test('N1: every field of the request that is not on the short list stands open, 
     assert.ok(it.every((x) => !x.closest('details') && (x.compareDocumentPosition(d.q('[data-action-end]')) & 4)), `${where}: open, and before the end mark`);
     assert.equal(button('Approve the plan').disabled, true, where); await reveal(); assert.equal(button('Approve the plan').disabled, false, where);
   });
+});
+
+test('without a plan nothing speaks of "the plan above"; what the request says beside its call still stands there', async () => {
+  const today = PLAN_CARD(TWO);
+  for (const [where, place] of Object.entries(PLACES)) {
+    for (const none of [null, {}, { context: ['CONTEXT'] }]) await place({ ...today, plan: none, spend_up_to: 900 }, async (d) => {
+      assert.match(d.q('[data-beside="spend_up_to"]').textContent, /900/, where); assert.equal(d.q('[data-beside-says]'), null, `${where}: there is none above`);
+    });
+    await place({ ...today, spend_up_to: 900 }, async (d) => assert.match(d.q('[data-beside-says]').textContent, /the plan above/, where));
+  }
 });
 
 test('N2: the hash of the request is folded only if it is the plan\'s; two that differ both stand open', async () => {

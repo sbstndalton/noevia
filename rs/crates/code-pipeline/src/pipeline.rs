@@ -175,6 +175,10 @@ pub fn next_round(why: &str, loops_before: u32, max_loops: u32) -> Round {
 
 /// The `approve_plan` card's request (`approval.requested`). `Err` where Node throws: `plan`
 /// `null`/`undefined`, `steps` not an array, or a `null` step.
+///
+/// Whoever adds a field here, or another word for `title` or `kind`: the page shows every field it does not know, under
+/// its bare name, as something the plan does not say, and it has to be read before the plan can be allowed. So give the
+/// field a name and a place there first (`besidePlan` in web/src/v2/lib/pipeline-model.ts).
 pub fn plan_card(task_id: &str, plan: &JValue, plan_hash: &str) -> Result<JValue, TypeError> {
     let JValue::Arr(steps) = plan.get("steps") else {
         return Err(TypeError);
