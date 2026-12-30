@@ -1426,7 +1426,11 @@ async fn a_stop_that_the_door_has_not_taken_is_not_answered_as_one() {
     ] {
         door.set(odd.clone());
         let said = him.post("/stop", run.clone()).await;
-        assert_eq!((said.status, &said.json()["code"]), (503, &json!(why)), "{odd}");
+        assert_eq!(
+            (said.status, &said.json()["code"]),
+            (503, &json!(why)),
+            "{odd}"
+        );
         door.set(json!({"falsely": null, "fail": null}));
     }
     assert_eq!(him.post("/stop", run).await.status, 200);

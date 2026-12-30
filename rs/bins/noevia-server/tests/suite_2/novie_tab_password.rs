@@ -614,6 +614,10 @@ async fn changing_it_without_a_passkey_needs_the_old_one() {
     door.set(json!({"does": ["change"]}));
     let without = there.post("/password", set(next)).await;
     assert_eq!(code(&without), (403, "need_passkey".into()));
+    assert!(
+        heard(&door, "set").is_empty(),
+        "her door isn't even asked for what it can't do"
+    );
     let wrong = there.post("/password", with("not the one of now")).await;
     assert_eq!(code(&wrong), (403, "wrong".into()));
     let noevias = json!({"step": "set", "password": NOEVIAS, "old": WORD});
@@ -673,6 +677,12 @@ async fn with_the_recovery_code_he_sets_a_new_one() {
     let new = stranger(him.at);
     assert_eq!(new.post("/password", with(recovery)).await.status, 423);
     let there = opened(him.at).await;
+    // An older door knows no code, so it gets none.
+    door.set(json!({"does": null}));
+    let older = there.post("/password", with(recovery)).await;
+    assert_eq!(code(&older), (403, "need_passkey".into()));
+    assert!(heard(&door, "set").is_empty());
+    door.set(json!({"does": []}));
     let wrong = there.post("/password", with("4K7M-PQ2R-MADE-0001")).await;
     assert_eq!(code(&wrong), (403, "wrong".into()));
     let mut both = with(recovery);
@@ -771,7 +781,7 @@ async fn what_is_typed_comes_from_the_apps_own_page() {
     let mut env = environment(data.path(), Some(&door));
     env.remove("PUBLIC_ORIGIN");
     let at = front_of(env).await;
-    let (here, other) = ("https://front.test", "http://203.0.113.5:8021");
+    let (here, other) = ("https://front.test", "https://203.0.113.5:8021");
     for (origin, good) in [(here, true), (other, false)] {
         let headers = [
             ("cookie", new.cookie.as_str()),
@@ -779,7 +789,12 @@ async fn what_is_typed_comes_from_the_apps_own_page() {
             ("origin", origin),
         ];
         let said = call(at, "POST", "/api/novie-tab/password", &headers, &body).await;
-        assert_eq!(said.status == 200, good, "{origin}: {}", said.text);
+        assert_eq!(
+            said.status,
+            if good { 200 } else { 400 },
+            "{origin}: {}",
+            said.text
+        );
         // For her question the same. This browser hasn't unlocked her, and only a page of the app's own hears that.
         let yes = json!({"step": "answer", "run": "r_1", "request": "a_1", "generation": 1, "choice": "once", "password": WORD});
         let yes = yes.to_string();
