@@ -278,7 +278,7 @@ test('while somebody knows a better place, the page itself never takes the focus
     // The question closes, the button it came from is gone, and what is deleted is still on the page.
     await n.open(); await n.ask(); await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60);
     focusAfterRemoval(card, () => d.q('#box')); await n.shut();
-    assert.deepEqual([page, at(d)], [[], d.w.document.body], 'it waits for the better place');
+    assert.deepEqual(page, [], 'not the heading'); assert.ok(at(d) === d.w.document.body, 'it waits for the better place');
     card.remove(); await n.comes('the better place', () => d.q('#box')); assert.deepEqual(page, []);
   });
 });
