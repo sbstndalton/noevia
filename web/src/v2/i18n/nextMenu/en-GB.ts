@@ -9,7 +9,6 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.code.todayNote": "Projects, tasks and approvals in today’s Code view.",
   "nextMenu.code.waiting.one": "{count} waiting question",
   "nextMenu.code.waiting.other": "{count} waiting questions",
-  "nextMenu.code.lightsNotYet": "Not there yet: the lights of your Code threads.",
   "nextMenu.code.loading": "Checking what’s available…",
   "nextMenu.code.unknown": "Can’t tell right now.",
   "nextMenu.code.retry": "Try again",

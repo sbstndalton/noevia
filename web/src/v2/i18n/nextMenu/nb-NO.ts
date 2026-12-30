@@ -10,7 +10,6 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.todayNote": "Prosjekter, oppgaver og godkjenninger i dagens kodevisning.",
   "nextMenu.code.waiting.one": "{count} ventende spørsmål",
   "nextMenu.code.waiting.other": "{count} ventende spørsmål",
-  "nextMenu.code.lightsNotYet": "Ikke der ennå: lysene til kodetrådene dine.",
   "nextMenu.code.loading": "Sjekker hva som er tilgjengelig…",
   "nextMenu.code.unknown": "Kan ikke si det akkurat nå.",
   "nextMenu.code.retry": "Prøv igjen",

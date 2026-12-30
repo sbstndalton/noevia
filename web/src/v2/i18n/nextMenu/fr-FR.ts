@@ -10,7 +10,6 @@ export const FR_FR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.todayNote": "Projets, tâches et validations dans la vue Code actuelle.",
   "nextMenu.code.waiting.one": "{count} question en attente",
   "nextMenu.code.waiting.other": "{count} questions en attente",
-  "nextMenu.code.lightsNotYet": "Pas encore là : les lumières de vos fils Code.",
   "nextMenu.code.loading": "Vérification de ce qui est disponible…",
   "nextMenu.code.unknown": "Impossible à dire pour le moment.",
   "nextMenu.code.retry": "Réessayer",

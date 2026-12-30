@@ -10,7 +10,6 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.todayNote": "Projekt, uppgifter och godkännanden i dagens kodvy.",
   "nextMenu.code.waiting.one": "{count} väntande fråga",
   "nextMenu.code.waiting.other": "{count} väntande frågor",
-  "nextMenu.code.lightsNotYet": "Inte där än: lamporna för dina kodtrådar.",
   "nextMenu.code.loading": "Kontrollerar vad som är tillgängligt…",
   "nextMenu.code.unknown": "Kan inte säga det just nu.",
   "nextMenu.code.retry": "Försök igen",

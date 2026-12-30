@@ -10,7 +10,6 @@ export const PT_BR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.todayNote": "Projetos, tarefas e aprovações na visão atual de Código.",
   "nextMenu.code.waiting.one": "{count} pergunta aguardando",
   "nextMenu.code.waiting.other": "{count} perguntas aguardando",
-  "nextMenu.code.lightsNotYet": "Ainda não disponível: as luzes das suas threads de Código.",
   "nextMenu.code.loading": "Verificando o que está disponível…",
   "nextMenu.code.unknown": "Não dá para saber agora.",
   "nextMenu.code.retry": "Tentar novamente",

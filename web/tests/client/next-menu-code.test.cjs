@@ -50,7 +50,7 @@ test('code page: door on shows same-tab link without ready mark, the link to tod
     assert.equal(today.tagName, 'A');
     assert.equal(today.getAttribute('href'), '#/code');
     assert.equal(today.querySelector('.nx-mark').getAttribute('data-state'), 'needs');
-    assert.match(d.q('[data-next-code-lights]').textContent, /Not there yet: the lights of your Code threads\./);
+    assert.equal(d.q('[data-next-code-lights]'), null, 'nothing announces what is not there');
   });
 });
 

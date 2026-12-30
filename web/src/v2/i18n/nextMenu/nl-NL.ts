@@ -10,7 +10,6 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.code.todayNote": "Projecten, taken en goedkeuringen in de huidige Code-weergave.",
   "nextMenu.code.waiting.one": "{count} wachtende vraag",
   "nextMenu.code.waiting.other": "{count} wachtende vragen",
-  "nextMenu.code.lightsNotYet": "Nog niet beschikbaar: de lampjes van je Code-threads.",
   "nextMenu.code.loading": "Controleren wat beschikbaar is…",
   "nextMenu.code.unknown": "Kan het nu niet zeggen.",
   "nextMenu.code.retry": "Opnieuw proberen",

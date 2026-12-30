@@ -3026,6 +3026,14 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  /* The chat with a model is today's page, and its words run on beneath its foot: the foot keeps the page's own plain ground, so nothing shows through, and is no second slab round the box. */
+  html[data-front="next"] :is(.run-foot:not([data-diary-talk] > *):has(> .dock), [data-home-docked] .home-box) {
+    border-color: transparent !important;
+    background: var(--bg) !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
   /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
   html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }

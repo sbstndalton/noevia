@@ -1,4 +1,4 @@
-// Code's way in for the next front end: two truthful rows and honest notice about thread lights.
+// Code's way in for the next front end: two truthful rows.
 import { useOptionalActiveTasks } from '../../../data/active-tasks';
 import { useCodeTasks } from '../../../data/code-tasks';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
@@ -75,10 +75,6 @@ export function NextCodePage() {
             </small>
           </a>
         </div>
-
-        <p className="nx-not-yet" data-next-code-lights="">
-          {t('nextMenu.code.lightsNotYet')}
-        </p>
       </div>
     </SurfaceLayout>
   );
