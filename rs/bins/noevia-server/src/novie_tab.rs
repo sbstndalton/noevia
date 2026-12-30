@@ -71,6 +71,8 @@ const PLACE: Duration = Duration::from_secs(5);
 /// asks what became of a write only after more than that (`LEFT_MS` in web/src/v2/data/novie-tasks.ts).
 const GOING: usize = 16;
 const GOES_ON: Duration = Duration::from_secs(50);
+/// How long such a request may take to arrive. It is a few lines of text.
+const ARRIVES: Duration = Duration::from_secs(10);
 /// Pictures have places of their own: a page full of them is in nobody's way, and each waits its turn.
 const PICTURES: usize = 4;
 const PICTURE_PLACE: Duration = Duration::from_secs(30);
@@ -296,26 +298,31 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
 /// The longest a write to one of her tasks can be: 4000 characters, each written as `\uXXXX\uXXXX`, and its ids.
 const WRITE: u64 = 64 * 1024;
 
-/// A write to one of her tasks. Once it is with this server it is done, also when his app is shut in that moment: a
-/// request that is given up would otherwise end while this server is still asking who he is. Whoever sends it, and
-/// whether they may, is found out as ever. One that is too long, or that comes while too many go on already, takes the
-/// ordinary way, which ends with its sender.
-pub fn goes_on(app: &App, req: &Request<Body>) -> Option<OwnedSemaphorePermit> {
+/// A write to one of her tasks, and the places for such. Once it is with this server it is done, also when his app is
+/// shut in that moment: a request that is given up would otherwise end while this server is still asking who he is.
+/// Whoever sends it, and whether they may, is found out as ever. One that says it is too long takes the ordinary way,
+/// which ends with its sender.
+pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
     let settings = app.config.novie_tab.as_ref()?;
-    let long = req.headers().get(header::CONTENT_LENGTH);
-    let long = long.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    let is_write = req.method() == Method::POST
-        && req.uri().path().strip_prefix(PREFIX) == Some("/task")
-        && long.is_some_and(|long| long <= WRITE);
-    is_write
-        .then(|| Arc::clone(&settings.going).try_acquire_owned().ok())
-        .flatten()
+    // Without a length it comes in pieces; how much that is shows when it is read.
+    let short = match req.headers().get(header::CONTENT_LENGTH) {
+        Some(long) => long
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|long| long <= WRITE),
+        None => true,
+    };
+    let is_write =
+        req.method() == Method::POST && req.uri().path().strip_prefix(PREFIX) == Some("/task");
+    (is_write && short).then(|| Arc::clone(&settings.going))
 }
 
-/// Reads the request to its end and answers it in a task of its own, which nobody's leaving ends. It ends with its
-/// answer, for a stranger with the refusal, and after [`GOES_ON`] in any case.
+/// Reads the request to its end, which must come within [`ARRIVES`], and only then takes a place: a sender who dawdles
+/// keeps nobody else's. Then it is answered in a task of its own, which nobody's leaving ends. That ends with its answer,
+/// for a stranger with the refusal, and after [`GOES_ON`] in any case. With no place free it is answered the ordinary way.
 pub async fn on_its_own<F, A>(
-    place: OwnedSemaphorePermit,
+    places: Arc<Semaphore>,
     req: Request<Body>,
     answer: F,
 ) -> Response<Body>
@@ -323,12 +330,13 @@ where
     F: FnOnce(Request<Body>) -> A,
     A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
 {
-    goes_on_for(GOES_ON, place, req, answer).await
+    goes_on_for(ARRIVES, GOES_ON, places, req, answer).await
 }
 
 async fn goes_on_for<F, A>(
+    arrives: Duration,
     most: Duration,
-    place: OwnedSemaphorePermit,
+    places: Arc<Semaphore>,
     req: Request<Body>,
     answer: F,
 ) -> Response<Body>
@@ -337,10 +345,16 @@ where
     A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
 {
     let (parts, body) = req.into_parts();
-    let Ok(read) = crate::account_routes::read_body(body, BODY).await else {
-        return reply::error(StatusCode::BAD_REQUEST, "Bad request", true);
+    let read = crate::account_routes::read_body(body, BODY);
+    let read = match tokio::time::timeout(arrives, read).await {
+        Ok(Ok(read)) if !read.over => read,
+        Ok(Ok(_)) => return reply::error(StatusCode::PAYLOAD_TOO_LARGE, "Too large", true),
+        _ => return reply::error(StatusCode::BAD_REQUEST, "Bad request", true),
     };
     let answer = answer(Request::from_parts(parts, Body::from(read.bytes)));
+    let Ok(place) = places.try_acquire_owned() else {
+        return answer.await;
+    };
     let done = tokio::spawn(async move {
         let _place = place;
         tokio::time::timeout(most, answer).await

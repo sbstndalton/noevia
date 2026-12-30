@@ -1126,29 +1126,40 @@ fn a_file_is_named_once_and_whole() {
 #[tokio::test]
 async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
     let places = Arc::new(Semaphore::new(2));
-    let place = || Arc::clone(&places).try_acquire_owned();
     let ask = || Request::new(Body::from("{}"));
     let quick = |_| async { Response::new(Body::empty()) };
     let hangs = |_| std::future::pending::<Response<Body>>();
-    let most = Duration::from_millis(80);
-    let said = goes_on_for(most, place().unwrap(), ask(), quick).await;
-    assert_eq!(
-        (said.status(), places.available_permits()),
-        (StatusCode::OK, 2)
-    );
+    let (soon, most) = (Duration::from_secs(5), Duration::from_millis(80));
+    let all = || Arc::clone(&places);
+    let said = goes_on_for(soon, most, all(), ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    assert_eq!(places.available_permits(), 2);
     // His app is shut at once, both times: the work goes on, and there is no third place meanwhile.
     for _ in 0..2 {
-        let one = tokio::spawn(goes_on_for(most, place().unwrap(), ask(), hangs));
+        let one = tokio::spawn(goes_on_for(soon, most, all(), ask(), hangs));
         tokio::time::sleep(Duration::from_millis(10)).await;
         one.abort();
     }
-    assert!(place().is_err());
+    assert_eq!(places.available_permits(), 0);
+    // A third is answered all the same, the ordinary way.
+    let said = goes_on_for(soon, most, all(), ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(places.available_permits(), 2, "nothing is left behind");
-    let said = goes_on_for(most, place().unwrap(), ask(), hangs).await;
-    assert_eq!(
-        said.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
-        "nobody knows"
-    );
+    let said = goes_on_for(soon, most, all(), ask(), hangs).await;
+    assert_eq!(said.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Who announces a request and never sends it takes no place, and is let go.
+#[tokio::test]
+async fn a_sender_who_dawdles_takes_nobodys_place() {
+    let places = Arc::new(Semaphore::new(1));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let slow = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
+    let one = tokio::spawn(goes_on_for(soon, most, Arc::clone(&places), slow, quick));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(places.available_permits(), 1);
+    assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);
 }

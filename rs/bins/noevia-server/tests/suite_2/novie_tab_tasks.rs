@@ -513,6 +513,44 @@ async fn many_strangers_who_leave_at_once_leave_nothing_behind() {
     assert!(!door.heard().iter().any(|h| h.to_string().contains(MARKER)));
 }
 
+/// Strangers announce many requests and never finish them. His own still goes on when he shuts the app, also one that comes in pieces.
+#[tokio::test]
+async fn senders_who_dawdle_dont_take_his_place() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, door, him) = with_tasks().await;
+    let mut slow = Vec::new();
+    for _ in 0..40 {
+        let mut line = TcpStream::connect(him.at).await.unwrap();
+        let half = "POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\ncontent-length: 90\r\n\r\n{";
+        line.write_all(half.as_bytes()).await.unwrap();
+        slow.push(line);
+    }
+    for n in 1..=6 {
+        let add = act("add", json!({"text": format!("List {n}")}));
+        let mut raw = as_sent(&him.headers(), &add);
+        if n % 2 == 0 {
+            let body = add.to_string();
+            let (head, _) = raw.split_once("content-length").unwrap();
+            let long = body.len();
+            raw = format!("{head}transfer-encoding: chunked\r\n\r\n{long:x}\r\n{body}\r\n0\r\n\r\n");
+        }
+        let mut line = TcpStream::connect(him.at).await.unwrap();
+        line.write_all(raw.as_bytes()).await.unwrap();
+        drop(line);
+    }
+    let mut there = 0;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let list = him.get("/tasks").await.json();
+        there = list["tasks"].as_array().unwrap().len();
+        if there == 6 {
+            break;
+        }
+    }
+    assert_eq!(there, 6);
+    drop((slow, door));
+}
+
 async fn shut_after(ms: u64) {
     use tokio::io::AsyncWriteExt;
     let (_data, door, him) = with_tasks().await;
@@ -1240,6 +1278,26 @@ async fn her_real_door_and_this_server_understand_each_other() {
         .await;
     let his = replied["record"].as_array().unwrap().last().unwrap();
     assert_eq!(his["files"], json!([{"name": "list one.txt"}]));
+    // With an unlock her door no longer knows: it stops as well, and tells as little.
+    let old = him
+        .does("add", json!({"text": "Another made-up one"}))
+        .await;
+    let last = if pass.ends_with('0') { "1" } else { "0" };
+    let was = Him {
+        at,
+        cookie: format!(
+            "{ADMIN}; noevia_novie_pass={}.{}{last}",
+            &seal[..16],
+            &pass[..pass.len() - 1]
+        ),
+    };
+    assert_eq!(code(&was.get("/tasks").await), (423, "locked".into()));
+    let said = was
+        .post("/task", act("stop", json!({"task": old["task"]})))
+        .await;
+    assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+    let now = him.task(&old["task"]).await;
+    assert!(now["state"] == "stopped" || now["stopping"] == true, "{now}");
     // Without an unlock: it stops, and nothing of it is told.
     let locked = Him::new(at);
     let stop = act("stop", json!({"task": new["task"]}));
