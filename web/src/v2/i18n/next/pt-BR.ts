@@ -8,7 +8,6 @@ export const PT_BR_NEXT: Record<NextKey, string> = {
   "next.menu.search": "Buscar",
   "next.menu.screen": "A tela dela",
   "next.menu.made": "O que ela fez",
-  "next.menu.dreams": "Os sonhos dela",
   "next.menu.place": "O cantinho dela",
   "next.menu.channels": "Canais",
   "next.menu.earlier": "Anteriores",

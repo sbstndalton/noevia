@@ -8,7 +8,6 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.menu.search": "Sök",
   "next.menu.screen": "Hennes skärm",
   "next.menu.made": "Det hon har gjort",
-  "next.menu.dreams": "Hennes drömmar",
   "next.menu.place": "Hennes plats",
   "next.menu.channels": "Kanaler",
   "next.menu.earlier": "Tidigare",

@@ -1,7 +1,7 @@
-// Her menu in the next front end, in the owner's order: Search, Her screen, What she made, Her dreams, Her place; then Channels, Earlier, Workspace, You; Stop everything at the end, only
+// Her menu in the next front end, in the owner's order: Search, Her screen, What she made, Her place; then Channels, Earlier, Workspace, You; Stop everything at the end, only
 // while something runs. A phone has it in a drawer (HerMenu), a wide screen at its side (HerLines, next/Frame.tsx). Every line is an address, so it opens in a tab of its own too.
 import type { ReactNode } from 'react';
-import { AppWindow, Boxes, FolderKanban, Hash, History, KeyRound, LayoutGrid, Library, MessageSquare, Monitor, Moon, Package, Plus, Search, Settings, Undo2, Users, Waves, type LucideIcon } from 'lucide-react';
+import { AppWindow, Boxes, FolderKanban, Hash, History, KeyRound, LayoutGrid, Library, MessageSquare, Monitor, Package, Plus, Search, Settings, Undo2, Users, Waves, type LucideIcon } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { useAgentChannels } from '../data/agents-channels';
 import { useHer } from '../data/novie-mood';
@@ -59,7 +59,6 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, onGo }: H
           <Line id="search" icon={Search} to={more('search')} lit={at === 'search'} onGo={onGo}>{t('next.menu.search')}</Line>
           {places.screen && <Line id="screen" icon={Monitor} to={workspaceHash('novie-computer')} lit={app === 'novie-computer'} onGo={onGo}>{t('next.menu.screen')}</Line>}
           <Line id="made" icon={Package} to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Line>
-          <Line id="dreams" icon={Moon} to={more('dreams')} lit={at === 'dreams'} onGo={onGo}>{t('next.menu.dreams')}</Line>
           {places.place && <Line id="place" icon={Waves} to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Line>}
           <h2 className="nx-menu-cat">{t('next.menu.channels')}</h2>
           {!locked && <Channels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} onGo={onGo} />}

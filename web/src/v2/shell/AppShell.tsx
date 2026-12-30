@@ -116,6 +116,12 @@ function NotLoaded() {
   );
 }
 
+/** An address that is no page there: the talk stands in its place, also in the history. */
+function ToTalk() {
+  useEffect(() => { window.location.replace('#/agents'); }, []);
+  return null;
+}
+
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
   const t = useT();
@@ -128,6 +134,8 @@ function AgentsRoute() {
   const plain = useSubroute() === '';
   if (novie.on && isNext()) {
     const page = menuPageOf(parts);
+    // A page her menu doesn't have (any more): the talk.
+    if (parts[0] === MORE_SUB && !page) return <ToTalk />;
     if (plain) return <NextChat />;
     if (parts[0] === TASKS_SUB) return <Cover title={t('next.bar.tasks')}><NextTasks id={parts[1]} /></Cover>;
     if (page === 'made') return <Cover title={t('next.menu.made')}><NextMenuPage page={page} rest={parts.slice(2)} /></Cover>;

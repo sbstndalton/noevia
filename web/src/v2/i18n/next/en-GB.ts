@@ -7,7 +7,6 @@ export const EN_GB_NEXT = {
   "next.menu.search": "Search",
   "next.menu.screen": "Her screen",
   "next.menu.made": "What she made",
-  "next.menu.dreams": "Her dreams",
   "next.menu.place": "Her place",
   "next.menu.channels": "Channels",
   "next.menu.earlier": "Earlier",

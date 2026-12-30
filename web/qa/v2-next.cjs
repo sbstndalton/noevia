@@ -136,9 +136,9 @@ async function walk(browser, size) {
 
     await menu(page);
     const lines = await page.evaluate(() => [...document.querySelectorAll('[data-next-line]')].map((e) => ({ id: e.dataset.nextLine, to: e.getAttribute('href') })));
-    const order = ['search', 'screen', 'made', 'dreams', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
+    const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
     const ids = lines.map((x) => x.id).filter((x) => !x.startsWith('channel:'));
-    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', 'screen', 'made', 'dreams', 'place', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
+    check(ids.join() === order.filter((x) => ids.includes(x)).join() && ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today'].every((x) => ids.includes(x)), `${at}: her menu, in his order`, ids);
     await fits(page, 'her menu'); await shot(page, '4-menu');
     if (size.phone) {
       await page.keyboard.press('Escape'); await page.waitForTimeout(300); check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, `${at}: Escape closes her menu`);
@@ -159,8 +159,8 @@ async function walk(browser, size) {
     check(await page.locator('[data-try-next]').count() === 0, `${at}: no way to the new page on the new page`);
     if (!size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
     // A link into a page, in a new tab.
-    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/dreams`); await two.locator('main .nx-name-page').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
-    check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/dreams', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
+    const two = await ctx.newPage(); await two.goto(`${base}/next#/agents/more/earlier`); await two.locator('main .nx-name-page').waitFor({ timeout: 15000 }); await two.waitForTimeout(700);
+    check(await two.evaluate(() => location.pathname + location.hash) === '/next#/agents/more/earlier', `${at}: a link into a page opens that page`, await two.evaluate(() => location.pathname + location.hash)); await two.close();
     // Back to today's, and here again.
     await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });

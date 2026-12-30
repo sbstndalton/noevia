@@ -99,9 +99,9 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
       if (phone) await d.click(d.q('[data-menu-button]'));
       const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line');
       assert.deepEqual(lines.slice(0, 1), ['search']);
-      const order = ['search', 'screen', 'made', 'dreams', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
+      const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
       assert.deepEqual(lines, order.filter((x) => lines.includes(x)), 'the owner\'s order');
-      for (const must of ['made', 'dreams', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
+      for (const must of ['made', 'channels', 'earlier', 'model', 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
       assert.equal(d.q('[data-next-line="today"]').getAttribute('href'), '/');
     });
@@ -234,7 +234,7 @@ test('locked, the four pages show the lock and nothing of theirs; Code, Settings
     assert.equal(d.qa('main textarea, main iframe, main canvas').length, 0, `${hash}: nothing of the page`);
     assert.equal(d.qa('[data-next-bar] [data-next-place]').length, 4);
   });
-  for (const hash of ['#/code', '#/settings', '#/agents/more/dreams']) await app({ hash, open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-nx-locked], [data-next-checking]').length, 0, hash); });
+  for (const hash of ['#/code', '#/settings', '#/agents/more/earlier']) await app({ hash, open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-nx-locked], [data-next-checking]').length, 0, hash); });
   await app({ next: false, hash: '#/diary', open: false }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-checking], [data-nx-locked]').length, 0, 'today\'s Diary has no cover'); });
   await app({ hash: '#/diary', flags: { ...BOTH, novieTab: false, agents: false } }, async (d) => { await d.settle(300); assert.equal(d.qa('[data-next-checking], [data-nx-locked]').length, 0, 'without her there is no lock'); });
 });
@@ -256,4 +256,14 @@ test('open again, the page is there again; locked while he is on it, it is gone 
     await to('open'); assert.deepEqual(there(), [1, null]);
     await to('unreachable'); assert.deepEqual(there(), [1, null]);
   });
+});
+
+test('an address her menu has no page for leads to the talk, and leaves no step in the history', async () => {
+  for (const at of ['dreams', 'nothing', '']) await app({ hash: `#/agents/more/${at}` }, async (d) => {
+    const steps = d.w.history.length; await d.settle(200);
+    assert.equal(d.w.location.hash, '#/agents'); assert.equal(d.w.history.length, steps);
+    assert.deepEqual(d.qa('[data-next-place][aria-current]').map((x) => x.dataset.nextPlace), ['agent']);
+  });
+  const files = ['src/v2/next/HerMenu.tsx', 'src/v2/next/menu/index.tsx', 'src/v2/next/menu/pages.ts', 'src/v2/i18n/next/en-GB.ts'];
+  for (const f of files) assert.doesNotMatch(read(...f.split('/')), /dream/i, `${f}: no word of what isn't there`);
 });

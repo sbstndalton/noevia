@@ -5,7 +5,7 @@ import '../../i18n/next';
 import type { MenuPage } from './pages';
 import { OpensHer } from './opens/OpensHer';
 
-export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', dreams: 'next.menu.dreams', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens' };
+export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens' };
 
 /** `rest`: what stands after the page's name in the address. */
 export function NextMenuPage({ page }: { page: MenuPage; rest: readonly string[] }) {
