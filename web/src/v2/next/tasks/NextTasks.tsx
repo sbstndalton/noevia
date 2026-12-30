@@ -15,7 +15,7 @@ import { Ask } from '../../surfaces/NovieChat';
 import { Along, Known, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
 import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
-import { taskLights } from './lights';
+import { skyOf } from './lights';
 import { Schedules } from './Schedules';
 import '../../i18n/common';
 import '../../i18n/novie';
@@ -44,7 +44,7 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on;
   useEffect(() => store.looks(), [store]);
   // The planet behind both: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
-  const rows = state.lost ? null : state.list?.rows, lights = useMemo(() => taskLights(rows), [rows]), known = shown && !!lights && !rows!.some((r) => r.state === 'checking');
+  const sky = useMemo(() => skyOf(shown, state), [shown, state]);
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (
@@ -52,7 +52,7 @@ export function NextTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
       {shown
         ? (
           <div className="nxt" data-next-tasks="" data-inside={id ? '' : undefined}>
-            <Sky picture="planet" works={!!rows?.some((r) => r.state === 'working' && r.why !== 'helpers')} tasks={lights?.tasks ?? []} done={lights?.completed ?? []} known={known} />
+            <Sky picture="planet" works={sky.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
             <div className={`nxt-ws${id ? ' is-open' : ''}`}>
               <Board state={state} store={store} tab={tab} at={id ?? null} />
               {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} />}
@@ -92,23 +92,24 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
   // The chip leads into the field it opens.
   useEffect(() => { if (seeks) field.current?.focus(); }, [seeks]);
   const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
-  // Beside the talk the page has its own first heading.
-  const Big = beside ? 'h2' : 'h1';
   return (
     <section className="nxt-list" aria-label={t('nextTasks.title')}>
       {/* Scrollable board: the heading scrolls over the planet sky, matching concept `board()`. */}
       <div ref={scroll} data-sky-scroll={at || beside ? undefined : ''} className="nxt-scroll run-scroll">
         <div className="nxt-board-page">
           {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
-          <header className="nxt-head">
-            <Big className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
-              {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
-            </Big>
-            {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
-          </header>
+          {/* Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
+          {beside ? <h2 className="nxt-beside-name">{t('nextTasks.title')}</h2> : (
+            <header className="nxt-head">
+              <h1 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
+                {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
+              </h1>
+              {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
+            </header>
+          )}
           <Known state={state} />
           {!list && (lost ? <Unreached unloaded={state.unloaded} again={() => tab.open()} /> : <p role="status">{t('common.loading')}</p>)}
-          {(!!list?.rows.length || plans) && (
+          {!beside && (!!list?.rows.length || plans) && (
             <div className="nx-actions nxt-chips">
               {!!list?.rows.length && <Chip data-task-seeks="" aria-expanded={seeks} onClick={() => { setSeeks(!seeks); setWords(''); }}>{t('nextTasks.search')}</Chip>}
               {/* What repeats runs on Noevia's own agent; its group says so. This leads to the line that adds one. */}
@@ -189,6 +190,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       <section className="nxt-one" data-next-task={how}>
         <div data-sky-scroll="" className="nxt-scroll run-scroll">
           <div className="nxt-tv">
+            <div data-sky-stage="" aria-hidden="true" />
             {top}
             {how === 'lost' ? <Unreached unloaded={state.unloaded || !state.lost} again={async () => { await tab.open(); await store.read(id); }} /> : <p role={how === 'loading' ? 'status' : 'alert'}>{t(how === 'gone' ? 'novie.task.why.gone' : 'common.loading')}</p>}
           </div>
@@ -202,6 +204,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       <NovieMadeOpen store={tab.made} />
       <div data-sky-scroll="" className="nxt-scroll run-scroll">
         <div className="nxt-tv">
+          <div data-sky-stage="" aria-hidden="true" />
           {top}
           <h1 ref={title} tabIndex={-1} className="nxt-name" dir="auto">{plain(it.title)}</h1>
           <p className="nxt-state" data-task-stands=""><em className="nxt-em" data-state={it.state}>{standing(it, at, t)}</em></p>

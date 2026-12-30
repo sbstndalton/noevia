@@ -53,7 +53,7 @@ test('all tasks: how many need him first and large, the groups in his order, upr
 test('one task: which of how many and Next, its question first, "You find out" sends just that, and what the server can\'t do says so', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'On Mondays.'); m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil', 'Mint'], 'I looked.');
-    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); for (const x of ['scroll', 'floor']) { const its = d.qa(`[data-sky-${x}]`); assert.equal(its.length, 1, `one sky ${x}`); assert.ok(d.q('[data-next-task]').contains(its[0]), 'the sky goes by the open task, not by the list behind it'); } assert.ok(!d.q('[data-sky-stage]')); await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('[data-next-all]')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
+    const tab = await show(d, m, one.task); assert.match(d.q('.nxt-top').textContent, /1 of 2/); for (const x of ['scroll', 'floor', 'stage']) { const its = d.qa(`[data-sky-${x}]`); assert.equal(its.length, 1, `one sky ${x}`); assert.ok(d.q('[data-next-task]').contains(its[0]), 'the sky goes by the open task, not by the list behind it'); } await press(d, d.q('[data-next-next]')); assert.equal(d.w.location.hash, `#/agents/our-tasks/${two.task}`); await press(d, d.q('[data-next-all]')); assert.equal(d.w.location.hash, '#/agents/our-tasks');
     const ask = d.q('[data-task-question]'); assert.equal(ask.querySelector('h2').textContent, 'Which one first?'); assert.equal(d.qa('[data-task-choice]').length, 3); assert.equal(ask.querySelector('.nx-his').querySelectorAll('[data-task-choice]').length, 0, 'his two stand apart from hers');
     assert.ok(ask.compareDocumentPosition(d.q('.nk-record')) & 4, 'the question before what was said'); await press(d, d.q('[data-next-his=findOut]')); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice, b.question]), [['You find out', undefined, 1]]); assert.equal(m.posts.some((x) => x.p === '/approval'), false);
     assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.deepEqual(d.qa('[data-next-task] [data-not-yet]').map((x) => x.dataset.notYet), ['steps', 'crew', 'reply']); assert.ok(!d.q('[data-next-task] textarea'), 'no box that would do nothing'); assert.doesNotMatch(d.q('[data-next-task]').textContent, /\d of \d steps|step \d/i);
@@ -84,8 +84,9 @@ test('the dots go behind the glass of a card, never behind what she asks; and a 
 test('beside the talk: the same list, without a box, without a second first heading and without anything for the sky; a press opens the task', async () => {
   await withDom(server, answers([...PLANS]), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE); m.hers.asks(TITLE, 'Which one?', ['Lemon']); const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), { TasksBeside } = await d.ssr('/src/v2/next/tasks/NextTasks.tsx'), tab = new NovieTab('u1', m.deps); await tab.open(); await tick(20);
-    await d.mount(d.React.createElement(TasksBeside, { tab })); await settle(d); assert.equal(d.q('[data-next-beside] h2').textContent, '1 needs you'); assert.equal(d.qa('h1, textarea, [data-sky-scroll], [data-sky-stage], [data-sky-floor], [data-task-group=schedule]').length, 0);
-    await press(d, d.q(`[data-task="${one.task}"]`)); assert.equal(d.w.location.hash, `#/agents/our-tasks/${one.task}`); m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-beside]'), 'locked: nothing of it'); tab.close();
+    await d.mount(d.React.createElement(TasksBeside, { tab })); await settle(d); assert.equal(d.q('[data-next-beside] h2').textContent, 'Tasks', 'only its name'); assert.equal(d.qa('h1, textarea, input, [data-task-seeks], [data-task-repeats], [data-next-count], .nxt-sub, [data-sky-scroll], [data-sky-stage], [data-sky-floor], [data-task-group=schedule]').length, 0);
+    await press(d, d.q(`[data-task="${one.task}"]`)); assert.equal(d.w.location.hash, `#/agents/our-tasks/${one.task}`);
+    m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('[data-next-beside] [data-task-lost]').textContent, /Can’t reach Novie right now/, 'an old list says that it is one'); m.line.cut = null; await d.act(async () => { await tab.open(); await tick(40); }); m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-beside]'), 'locked: nothing of it'); tab.close();
   });
 });
 
@@ -119,6 +120,18 @@ test('on a schedule: said whose they are; pause, resume, remove only after a sec
     await press(d, at('s1').querySelector('[data-schedule-now]')); assert.match(group().textContent, /It has started/); await d.setValue(group().querySelector('input'), 'tidy up on fridays'); await press(d, d.q('[data-schedule-ask]')); assert.match(d.q('[data-schedule-offer]').textContent, /Every Friday at 9: Tidy up/); assert.ok(!at('s9')); await press(d, d.q('[data-schedule-make]')); await d.waitFor(() => at('s9'), { what: `the new one: ${group().textContent}` }); tab.close();
   });
   await withDom(server, answers('broken'), async (d) => { const m = madeUp(), tab = await show(d, m); assert.match(d.q('[data-schedules-lost]').textContent, /can’t be loaded/); tab.close(); });
+});
+
+test('the lights on the other pages: the same as on this one, no word of a task in them, the last ones stay still while nobody can say, and none for somebody else', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(), { useFillTaskLights, skyOf } = await d.ssr('/src/v2/next/tasks/lights.ts'), { getTaskLights } = await d.ssr('/src/v2/lib/dots/task-lights.ts'), { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = new NovieTab('u1', m.deps);
+    const a = m.its.add(TITLE).task, b = m.its.add('Water plan').task; m.hers.ends('Water plan', 'On Mondays.'); m.hers.is(TITLE, 'waiting'); await tab.open(); await tick(20); let there = true;
+    const Fills = () => { useFillTaskLights(tab.tasks); return null; }, draw = () => d.mount(there ? d.React.createElement(Fills) : null), look = async () => { await d.act(async () => { await tab.open(); await tick(40); }); };
+    await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [{ id: b, state: 'ready' }], known: true }, 'not begun yet: no light');
+    m.hers.is(TITLE, 'working'); await look(); const both = getTaskLights(), s = tab.tasks.snapshot(), page = skyOf(true, s); assert.deepEqual(both, { tasks: page.tasks, known: page.known }); assert.deepEqual(both.tasks.map((x) => x.id).sort(), [a, b].sort()); assert.doesNotMatch(JSON.stringify(both), /Frost|Water|Mondays/);
+    m.hers.is(TITLE, 'checking'); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false }, 'being checked: as it was, and still'); m.hers.is(TITLE, 'working'); await look(); assert.equal(getTaskLights().known, true);
+    m.lock(); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false }); there = false; await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [], known: false }); tab.close();
+  });
 });
 
 test('the lights: white only for one she has begun, none for one that is checked or that only a helper is at, "completed" only by his press, and nobody knows is no empty list', async () => {

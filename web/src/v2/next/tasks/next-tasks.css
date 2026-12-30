@@ -149,6 +149,8 @@
 }
 
 /* Concept one task (.tv, .tk, .ask, .acts) */
+/* Inside a task the words begin higher (.intask). */
+html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px); }
 .nxt-tv { width: 100%; max-width: 760px; margin-inline: auto; padding: 14px max(16px, calc((100% - 680px) / 2)) 18px; }
 .nxt-top {
   display: flex;
@@ -213,6 +215,7 @@ html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, cal
 html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }
 
 /* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
+.nxt-beside-name { margin: 4px 0; font-family: var(--display-font); font-size: 1.375rem; font-weight: 600; line-height: 1.1; }
 .nxt-beside .nxt-cols { display: block; }
 .nxt-beside .nxt-board-page { padding-inline: 16px; }
 

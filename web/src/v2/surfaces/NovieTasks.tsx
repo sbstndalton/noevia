@@ -13,7 +13,7 @@ import { TASKS_SUB } from '../shell/nav-tasks';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT, type Translate } from '../i18n';
-import { formatLasting, formatTime } from '../i18n/format';
+import { formatLasting, formatMonthDay, formatTime } from '../i18n/format';
 import { Ask } from './NovieChat';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import '../i18n/common';
@@ -56,6 +56,11 @@ const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', help
 /** Why it stands so, where there is more to say than the state. */
 export function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
+  // A Stop takes nothing back that had already run, and nobody here knows whether it had.
+  if (r.state === 'stopped' && r.allowed) {
+    const at = new Date(r.allowed), time = formatTime(at);
+    return at.toDateString() === new Date().toDateString() ? t('novie.task.r.allowed', { time }) : t('novie.task.r.allowedOn', { day: formatMonthDay(at), time });
+  }
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
 /** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */
