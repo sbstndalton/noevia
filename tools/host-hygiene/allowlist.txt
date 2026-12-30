@@ -42,3 +42,4 @@ web/tests/client/v2-s3a-ai-providers.test.cjs private-ipv4 synthetic fixture val
 web/tests/client/v2-s3b-providers-manage.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
 web/tests/client/v2-s3c-providers-277.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
 web/tests/client/v2-small-fixes-g14.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+web/qa/ui-map/ui-today.json private-ipv4 the example address that stands in the address field of Settings, Machines; this file lists every label as it is in the code
