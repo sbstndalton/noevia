@@ -483,4 +483,7 @@ export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noe
       /* storage can be unavailable (private mode) */
     }
   }
+  if (keys.includes('movingBackgroundNext') && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('storage'));
+  }
 }

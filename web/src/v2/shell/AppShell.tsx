@@ -32,7 +32,6 @@ import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, RESET_NEXT_PREF_KEYS, clearUiPrefs, useLayout } from './layout';
-import { resetMovingBackground } from '../lib/moving-background';
 import { HiddenByColors } from './SafeColors';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
@@ -493,7 +492,6 @@ function Shell() {
       themeState.setTheme(DEFAULT_THEME);
       themeState.setAppearance(DEFAULT_APPEARANCE);
       clearUiPrefs(safeLocal, 'noevia.v2.', RESET_NEXT_PREF_KEYS);
-      resetMovingBackground();
       return;
     }
     themeState.setTheme(DEFAULT_THEME);
