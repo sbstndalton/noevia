@@ -758,3 +758,58 @@ test('every light has a place of its own, whatever the words leave: yellow first
 test('light round a light only in the dark: on paper there is none', () => {
   const src = read('components/ui/moving-background.tsx'); assert.match(src, /haloOf = \(glow: number\): number => \(document\.documentElement\.getAttribute\('data-theme'\) === 'light' \? 0 : glow\)/); assert.equal(src.match(/haloOf\(glow\)/g).length, 3); assert.doesNotMatch(src, /glow = glow;/);
 });
+
+// What only waits may wait for days: its lights drift for a minute, then they stand and nothing is drawn (MOTION.drifts).
+const HIS = [{ id: 'n', state: 'needs' }, { id: 'r', state: 'ready' }];
+function sky(tasks, more = {}) {
+  const it = start(more); it.e.concept = true; it.e.glow = 1; it.e.show(parts.PICTURES.rest); it.e.place(390, 720, STAGE, 504); it.e.tasks(tasks);
+  it.asleep = () => made.raf === null;
+  it.lights = () => it.e.taskList.map((k) => k.crew.map((i) => [it.e.x[i], it.e.y[i], it.e.a[i], it.e.s[i], it.e.dotColour[i]]));
+  return it;
+}
+test('lights that only wait drift for a minute, then stand: an hour costs no more drawings than that minute, and nothing of them is missing', () => {
+  for (const [name, tasks, asks] of [['needs him', [HIS[0]], null], ['she answered', [HIS[1]], null], ['both', HIS, null], ['her question', [], 'q']]) {
+    const it = sky(tasks); if (asks) it.e.asks(asks);
+    it.run(50_000); assert.ok(!it.asleep(), `${name}: it drifts for most of a minute`);
+    const before = it.e.sky; it.run(3000); assert.ok(it.e.sky > before, `${name}: and really moves`);
+    let last = null, was = null, step = 0;
+    it.run(3_547_000, 60, (d) => { const at = it.lights().map((c) => c[0]); if (was) for (let i = 0; i < at.length; i++) step = Math.hypot(at[i][0] - was[i][0], at[i][1] - was[i][1]); was = at; last = d; });
+    assert.ok(it.asleep(), `${name}: then nothing is asked for any more`);
+    assert.ok(it.e.stats.frames < 2400, `${name}: ${it.e.stats.frames} drawings in an hour`);
+    assert.ok(step < 0.05, `${name}: it comes to rest, it doesn't stop dead: ${step} px in the last drawing`);
+    assert.equal(last.length - last.filter((d) => d.s > 60).length, engine.COUNT, `${name}: all dots are in the last drawing`);
+    for (const k of it.e.taskList) { assert.equal(k.crew.length, k.state === 'needs' ? 9 : 14, `${name}: with its tail`); assert.ok(it.e.s[k.crew[0]] > 3.85, `${name}: as large as a light with a glow`); assert.ok(!k.hidden); }
+    for (const [state, paint] of [['needs', 'yellow'], ['ready', 'green']]) if (tasks.some((k) => k.state === state)) assert.ok(last.filter((d) => d.paint === paint).length >= 9, `${name}: ${paint}, tail and all`);
+    if (asks) assert.ok(last.filter((d) => d.paint === 'yellow').length >= 9, `${name}: yellow`);
+  }
+});
+test('a finger, another page, another picture or another state wakes them for a minute; the same list again, a word that moves and a scroll don\'t', () => {
+  const it = sky(HIS), { e } = it, sleeps = () => { it.run(70_000); assert.ok(it.asleep(), 'they sleep'); };
+  const wakes = (name, does) => { sleeps(); const from = e.sky; does(); assert.ok(!it.asleep(), name); it.run(40_000); assert.ok(!it.asleep() && e.sky > from + 5, `${name}: they drift again`); };
+  wakes('a finger', () => { e.touch(200, 400); e.lift(); });
+  wakes('a tap', () => e.touch(200, 400, true));
+  wakes('another page', () => { e.leaveOff(); e.place(390, 720, { ...STAGE, h: 190 }, 504); e.tasks(HIS); });
+  wakes('another picture', () => e.show(parts.PICTURES.look));
+  wakes('one is ready now', () => e.tasks([{ id: 'n', state: 'ready' }, HIS[1]]));
+  wakes('one more', () => e.tasks([...HIS, { id: 'm', state: 'needs' }]));
+  wakes('one less', () => e.tasks([HIS[1]], ['n']));
+  wakes('her question', () => e.asks('q'));
+  wakes('it is answered', () => e.asks(null));
+  for (const [name, does] of [['the same list', () => e.tasks([{ id: 'r', state: 'ready' }])], ['no question, as before', () => e.asks(null)], ['a scroll', () => e.over()], ['the page is drawn anew', () => { e.show(e.picture); e.go(); }]]) {
+    sleeps(); const from = e.sky, n = e.stats.frames; does(); it.run(5000); assert.ok(it.asleep(), `${name}: they sleep on`); assert.equal(e.sky, from, name); assert.ok(e.stats.frames - n < 60, `${name}: ${e.stats.frames - n} drawings`);
+  }
+});
+test('what is worked at goes on, and when that ends the others have their minute', () => {
+  const it = sky([...HIS, { id: 'w', state: 'working' }]), { e } = it; it.run(300_000, 30); assert.ok(!it.asleep(), 'a task that works never sleeps');
+  e.tasks(HIS); it.run(40_000); assert.ok(!it.asleep()); it.run(30_000); assert.ok(it.asleep());
+  e.show(parts.PICTURES.planet); e.working = true; e.go(); it.run(300_000, 30); assert.ok(!it.asleep(), 'nor the planet while she works');
+  e.working = false; e.go(); it.run(40_000); assert.ok(!it.asleep()); it.run(30_000); assert.ok(it.asleep());
+});
+test('asleep they still get out of the way of words, on their way and not at once; a hidden page doesn\'t use up their minute', () => {
+  const it = sky([HIS[0]]), { e } = it; it.run(70_000); assert.ok(it.asleep()); const b = e.taskList[0].crew[0], x = e.x[b], y = e.y[b];
+  e.words.set([[x - 40, y - 30, x + 40, y + 20]], [], { top: 54, bottom: 500 }); e.over(); let far = 0, was = [x, y];
+  it.run(6000, 60, () => { far = Math.max(far, Math.hypot(e.x[b] - was[0], e.y[b] - was[1])); was = [e.x[b], e.y[b]]; });
+  assert.ok(it.asleep()); assert.ok(!e.words.behind(e.x[b], e.y[b]), 'no word stands over it'); assert.ok(Math.hypot(was[0] - x, was[1] - y) > 10 && far < 25, `at most ${far} px at a time`);
+  const two = sky([HIS[1]]); two.run(20_000); const left = two.e.drift; made.hidden = true; two.run(1000); assert.ok(two.asleep()); made.hidden = false; made.turned(); two.run(100); assert.ok(left - two.e.drift < 0.5); assert.ok(!two.asleep());
+});
+test('today\'s page keeps its lights as they were', () => { const it = sky(HIS); it.e.concept = false; it.run(200_000, 30); assert.ok(!it.asleep()); });
