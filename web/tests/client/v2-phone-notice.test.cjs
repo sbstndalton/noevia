@@ -252,10 +252,33 @@ test('a tap leads the signed-in app to Novie; a signed-out tab at the same addre
   assert.deepEqual([foreign.got, device.got, foreign.focused, device.focused, out.focused], [[], [], 0, 0, 0]);
   assert.deepEqual(out.got, ['noevia:can-open'], 'asked, but it is nobody’s app');
   assert.deepEqual(await tap(win('https://app.example/')), ['https://app.example/#/agents'], 'only a signed-out tab: a new one opens');
-  for (const path of ['/next', '/next/', '/ui-next.html']) { const next = win(`https://app.example${path}#/agents/tasks`, { app: true }); assert.deepEqual(await tap(next), [], path); assert.equal(next.focused, 1); }
   const stuck = win('https://app.example/ui-v2.html#/chat', { app: true, focus: async () => { throw new Error('denied'); } });
   assert.deepEqual(await tap(stuck), ['https://app.example/#/agents']); assert.deepEqual(stuck.got, ['noevia:can-open']);
   assert.deepEqual(await tap(), ['https://app.example/#/agents']);
+});
+
+test('a press opens the page it was switched on from, with a window of it and without one; a window of the other page is left alone', async () => {
+  const TODAY = ['/', '/ui-v2.html', '/index.html'], NEXT = ['/next', '/next/', '/ui-next.html'];
+  for (const [query, own, other, opens] of [['', TODAY, NEXT, 'https://app.example/#/agents'], ['&page=next', NEXT, TODAY, 'https://app.example/next#/agents'], ['&page=https://evil.example', TODAY, NEXT, 'https://app.example/#/agents']]) {
+    const tap = async (...clients) => { const sw = loadSw({ href: `https://app.example/sw.js?lang=en-GB${query}`, clients }); await sw.fire('notificationclick', { notification: { close() {} } }); return plain(sw.opened); };
+    assert.deepEqual(await tap(), [opens], `${query}: no window`);
+    for (const path of own) { const w = win(`https://app.example${path}#/chat`, { app: true }); assert.deepEqual(await tap(w), [], path); assert.equal(w.focused, 1); assert.deepEqual(w.got, ['noevia:can-open', 'noevia:open-novie']); }
+    for (const path of other) { const w = win(`https://app.example${path}#/chat`, { app: true }); assert.deepEqual(await tap(w), [opens], path); assert.deepEqual([w.focused, w.got], [0, []]); }
+  }
+});
+
+test('the page he switches it on from stands in the worker’s address, and stays when only the language changes', async () => {
+  for (const next of [true, false]) {
+    const w = world(), t = w.tab('a'); t.ex.setPhoneNoticePage(next); await t.c.look(); await t.c.turnOn(); assert.equal(t.view, 'on');
+    const page = () => new URL(w.reg.active.scriptURL).searchParams.get('page');
+    assert.equal(page(), next ? 'next' : null);
+    // The other page looks at it, in another language.
+    const u = w.tab('a'); u.ex.setPhoneNoticePage(!next); await u.ex.syncNoticeLanguage('de-DE');
+    assert.match(w.reg.active.scriptURL, /lang=de-DE/); assert.equal(page(), next ? 'next' : null);
+    w.calls.length = 0; await u.ex.syncNoticeLanguage('de-DE'); assert.ok(!w.calls.includes('register'));
+    // Switched on again from there.
+    await u.c.look(); await u.c.turnOff(); await u.c.turnOn(); assert.equal(page(), next ? null : 'next');
+  }
 });
 
 test('sw.js pushsubscriptionchange notifies open windows without logging or storing keys', async () => {

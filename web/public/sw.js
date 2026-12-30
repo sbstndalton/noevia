@@ -2,13 +2,15 @@
 // Service worker for phone notices ("Novie wrote", and the alarms about her password).
 // Only install/activate (skipWaiting + clients.claim), push, notificationclick and pushsubscriptionchange.
 // No fetch handler, no cache, no storage.
-// Words come strictly from the closed kind list and the ?lang= parameter in this worker's URL.
+// Words come strictly from the closed kind list and the ?lang= parameter in this worker's URL; the page to open from its ?page=.
 
 // An alarm has a tag of its own: what she wrote never takes its place.
 const NOTICE_TAG = 'noevia-notice';
 const NOTICE_ICON = '/icon-192.png';
-const NOVIE_HASH = '/#/agents';
-const APP_PATHS = new Set(['/', '/ui-v2.html', '/index.html', '/next', '/next/', '/ui-next.html']);
+// The page he switched it on from is the one a press opens (?page= in this worker's URL); a window of the other one is left alone.
+const NEXT = new URL(self.location.href).searchParams.get('page') === 'next';
+const NOVIE = NEXT ? '/next#/agents' : '/#/agents';
+const APP_PATHS = new Set(NEXT ? ['/next', '/next/', '/ui-next.html'] : ['/', '/ui-v2.html', '/index.html']);
 
 const COPY = {
   'en-GB': { title: 'Noevia', 'novie-wrote': 'Novie wrote to you.', 'new-device': 'A new device opened Novie.', 'password-changed': 'The password for Novie was changed or removed.', 'wrong-tries': 'Too many wrong passwords for Novie.', test: 'Test notice from Noevia.', unknown: 'Noevia: something new' },
@@ -97,7 +99,7 @@ self.addEventListener('notificationclick', (event) => {
   if (event && event.notification && typeof event.notification.close === 'function') {
     event.notification.close();
   }
-  const target = new URL(NOVIE_HASH, self.location.origin).href;
+  const target = new URL(NOVIE, self.location.origin).href;
   event.waitUntil((async () => {
     const list = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter((c) => canShowNovie(c.url));
     const able = await Promise.all(list.map(isSignedIn));

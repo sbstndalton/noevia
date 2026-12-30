@@ -71,11 +71,17 @@ older server stays safe. No notice history is stored. Subscriptions are removed 
 session is ended elsewhere or expires, when an account is disabled or deleted, when the VAPID key
 changes, and on `404`/`410` from the push service.
 
+## Which page a press opens
+
+The one the device was switched on from: `/next` for the new page, `/` for today's. It stands in the address of
+the service worker in that browser (`/sw.js?lang=…&page=next`), and the language can change without changing it.
+An open window of the same page is used, else a new one opens. The server and the notice know nothing of it.
+
 ## Delivery and door listener
 
 `notices::tell(account, Kind, at_ms)` returns immediately using a bounded queue. It suppresses
 notices for 60 s after `POST /api/notices/here` and sends no second notice until the page reports
-`here` or 10 minutes pass. Every notice but the test has `TTL: 604800` (a phone that is off for longer than a week misses it) and a topic of its own, so a later
+`here` or 10 minutes pass. Every notice but the test has `TTL: 86400` (known: a phone that is off for longer than a day misses it) and a topic of its own, so a later
 one never replaces an undelivered one of another kind, and `Urgency: high`, the same for all. There are at
 most two tries per device before it is marked `failing`.
 

@@ -35,8 +35,9 @@ export function normalizeNoticeLocale(locale: string | undefined | null): Notice
   return match ?? 'en-GB';
 }
 
-export function swUrl(locale: string | undefined | null): string {
-  return `${SW_PATH}?lang=${encodeURIComponent(normalizeNoticeLocale(locale))}`;
+/** `next`: a pressed notice opens the new page, not today's. */
+export function swUrl(locale: string | undefined | null, next = false): string {
+  return `${SW_PATH}?lang=${encodeURIComponent(normalizeNoticeLocale(locale))}${next ? '&page=next' : ''}`;
 }
 
 export interface NoticeDevice {
@@ -347,8 +348,9 @@ export async function syncNoticeLanguage(locale: string | undefined | null): Pro
   try {
     const reg = await findOurRegistration();
     if (!reg || noticeMarkOwner() !== mine) return;
-    const next = swUrl(locale);
     const u = new URL(reg.waiting?.scriptURL || reg.installing?.scriptURL || reg.active?.scriptURL || '', window.location.origin);
+    // The page stays the one he switched it on from, whichever he looks at now.
+    const next = swUrl(locale, u.searchParams.get('page') === 'next');
     if (`${u.pathname}${u.search}` === next) return;
     await navigator.serviceWorker.register(next, { scope: '/' });
     // Signed out or switched off meanwhile: the worker must not come back by this.
@@ -540,7 +542,7 @@ export function createPhoneNoticeController(deps: NoticeControllerDeps) {
       if (!deps.mark(userId)) { say('alert', 'settings.phoneNotice.turnOnFailed'); return; }
       let saved: RegisterNoticeResult = { ok: false, code: 'error' };
       try {
-        const reg = await deps.registerWorker(swUrl(deps.getLocale()));
+        const reg = await deps.registerWorker(swUrl(deps.getLocale(), onNextPage));
         const existing = mine() ? await deps.getSubscription(reg).catch(() => null) : null;
         let sub = subscriptionMatchesKey(existing, key) ? existing : null;
         if (!sub && mine()) {
@@ -613,6 +615,10 @@ export function createPhoneNoticeController(deps: NoticeControllerDeps) {
     look, turnOn, turnOff, remove, sendTest, reset,
   };
 }
+
+/** Whether this is the new page. */
+let onNextPage = false;
+export function setPhoneNoticePage(next: boolean): void { onNextPage = next; }
 
 let currentLocale = 'en-GB';
 export function setPhoneNoticeLocale(locale: string): void { if (locale) currentLocale = locale; }

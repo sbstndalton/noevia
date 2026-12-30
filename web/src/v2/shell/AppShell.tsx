@@ -16,7 +16,7 @@ import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
 import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
-import { isOurWorkerMessage, setPhoneNoticeLocale, syncNoticeLanguage } from '../../shared/phone-notice';
+import { isOurWorkerMessage, setPhoneNoticeLocale, setPhoneNoticePage, syncNoticeLanguage } from '../../shared/phone-notice';
 import { SurfaceOccludedContext } from './surface-occluded';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
@@ -217,6 +217,7 @@ function Shell() {
   const noticeUserId = sessionUser?.id ?? '';
   useEffect(() => {
     setPhoneNoticeLocale(localeNow);
+    setPhoneNoticePage(isNext());
     void syncNoticeLanguage(localeNow);
   }, [localeNow, noticeUserId]);
   useEffect(() => {
