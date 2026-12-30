@@ -890,6 +890,7 @@ async fn status(
         session,
         signins,
         own,
+        own_has: _,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
