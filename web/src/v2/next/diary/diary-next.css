@@ -1,0 +1,9 @@
+/* The Diary's top and foot in the new front. The bubble, the answer, the column and the box are Chat's; the colours, the glass and the glow come from the tokens. */
+.nd-top > p { margin-block: var(--sp-1) var(--sp-3); color: var(--text-muted); text-wrap: pretty }
+.nd-big { font-size: 2rem; line-height: 1.1; text-wrap: balance; overflow-wrap: anywhere }
+.nd-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2) }
+.nd-acts + .nd-acts { margin-top: var(--sp-2) }
+.nd-acts [aria-current] { background: var(--selected); color: var(--text) }
+.nd-under { display: flex; flex-direction: column; gap: var(--sp-4) }
+.nd-turn[data-open] { transform: rotate(90deg) }
+@media (max-height: 620px) { .nd-big { font-size: 1.625rem } }

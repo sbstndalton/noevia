@@ -1,0 +1,12 @@
+// The new front's Diary strings, en-GB: only what today's Diary (../diary) doesn't say already.
+export const EN_GB_NEXTDIARY = {
+  "nextDiary.access": "Apps with access",
+  "nextDiary.files": "Diary files",
+  "nextDiary.parts": "Parts of the Diary",
+  "nextDiary.private": "Nothing you write here becomes a task.",
+  "nextDiary.search": "Search",
+  "nextDiary.today": "Back to today",
+  "nextDiary.under": "More about this day",
+  "nextDiary.where": "Where it’s kept",
+};
+export type NextDiaryKey = keyof typeof EN_GB_NEXTDIARY;
