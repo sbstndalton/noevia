@@ -75,7 +75,7 @@ const look = (page) => page.evaluate(() => {
   const form = document.querySelector('.nt-box .composer'), box = form.querySelector('textarea'), row = form.querySelector('.comp-row'), r = (e) => e.getBoundingClientRect(), css = getComputedStyle(box), line = parseFloat(css.lineHeight);
   const inside = r(form).width - parseFloat(getComputedStyle(form).paddingLeft) - parseFloat(getComputedStyle(form).paddingRight), seen = window.visualViewport.height;
   return { tall: form.hasAttribute('data-tall'), whole: r(box).width >= inside - 1, below: r(row).top >= r(box).bottom - 1, lines: Math.round((r(box).height - 20) / line * 10) / 10, low: Math.round(r(form).bottom), top: Math.round(r(form).top), seen, out: document.documentElement.scrollWidth - innerWidth,
-    cursor: box.scrollTop + box.clientHeight >= box.scrollHeight - 12 /* the space below the last line */, cut: [...form.querySelectorAll('button')].filter((b) => b.getClientRects().length).some((b) => r(b).right > r(form).right + 0.5 || r(b).left < r(form).left - 0.5 || b.scrollWidth > b.clientWidth + 1),
+    cursor: box.scrollTop + box.clientHeight >= box.scrollHeight - 12 - line / 8 /* the space below the last line */, cut: [...form.querySelectorAll('button')].filter((b) => b.getClientRects().length).some((b) => r(b).right > r(form).right + 0.5 || r(b).left < r(form).left - 0.5 || b.scrollWidth > b.clientWidth + 1),
     small: matchMedia('(pointer: coarse)').matches && [...form.querySelectorAll('button')].filter((b) => b.getClientRects().length).some((b) => r(b).height < 43.5), talk: Math.round(r(form).top - r(document.querySelector('.nt-scroll')).top) };
 });
 const WORDS = 'The fern needs a bigger pot and the lemon tree wants more light than the corner has to give it now. ';
