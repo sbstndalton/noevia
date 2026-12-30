@@ -166,6 +166,8 @@ pub enum Native {
     ChatFramingSuggest,
     /// POST exactly /api/chat (chat port S5): chat_turn.rs, the relay to Core's turn.
     ChatTurn,
+    /// Every method of exactly /api/chat/task-offer (Part 8, gated): task_offer_routes.rs.
+    TaskOffer,
 }
 
 /// The routes [`Native::McpDirectory`] implements (every method; routes.toml).
@@ -638,6 +640,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         }
         "/api/toolboxes" if auth => return Some(Native::ToolboxPicker),
         crate::chat_framing_suggest::PATH if auth => return Some(Native::ChatFramingSuggest),
+        crate::task_offer_routes::PATH if auth => return Some(Native::TaskOffer),
         crate::chat_turn::PATH if auth => return Some(Native::ChatTurn),
         TOOLBOXES_PERMITTED if auth => return Some(Native::ToolboxesPermitted),
         "/api/instance"
@@ -785,6 +788,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
     if (route.path == "/api/chat-framing/preferences"
         || route.path == server_account::memory_settings::PATH
         || route.path == crate::chat_framing_suggest::PATH
+        || route.path == crate::task_offer_routes::PATH
         || route.path == crate::chat_turn::PATH
         || route.path == server_account::vault_mirror::PATH
         || route.path == crate::model_manager_scan::PATH
@@ -906,6 +910,24 @@ mod tests {
 
     /// Chat port S4: the suggestion is the front's for every method of exactly its path (Node
     /// answered every method there: 405 for all but POST); siblings and other spellings stay Node's.
+    #[test]
+    fn task_offer_is_native_for_all_methods_of_exactly_its_path() {
+        for method in ["GET", "PUT", "POST", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
+            assert_eq!(
+                dispatch(method, "/api/chat/task-offer"),
+                Some(Native::TaskOffer),
+                "{method}"
+            );
+            for path in [
+                "/api/chat/task-offer/",
+                "/api/chat/task-offer/x",
+                "/api/chat/task-offerx",
+            ] {
+                assert_eq!(dispatch(method, path), None, "{method} {path}");
+            }
+        }
+    }
+
     #[test]
     fn framing_suggest_is_native_for_all_methods_of_exactly_its_path() {
         assert!(!is_account_path("/api/chat-framing/suggest"));

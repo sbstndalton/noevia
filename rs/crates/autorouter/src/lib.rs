@@ -26,6 +26,7 @@ pub mod mode_switch;
 pub mod npu_tool_gate;
 pub mod route_table;
 pub mod shadow;
+pub mod task_offer;
 pub mod telemetry;
 pub mod tick;
 pub mod types;
@@ -340,6 +341,16 @@ impl Autorouter {
             swap_avoided: placement.swap_avoided,
         });
 
+        let task_offer = crate::task_offer::evaluate_task_offer(&crate::task_offer::TaskOfferInput {
+            message: "",
+            is_diary: req.project.is_diary
+                || req.project.is_diary_tainted
+                || final_category == Category::DiaryPrivate,
+            category: final_category,
+            features: &req.features,
+            override_mode: crate::task_offer::TaskOfferOverride::Auto,
+        });
+
         TurnPlan {
             category: final_category,
             role: final_role,
@@ -358,6 +369,7 @@ impl Autorouter {
             specialist_action: placement.specialist_action,
             est_ttft_s: placement.est_ttft_s,
             est_total_s: placement.est_total_s,
+            task_offer,
             audit: RouteAudit {
                 rung,
                 reason_code: final_reason,

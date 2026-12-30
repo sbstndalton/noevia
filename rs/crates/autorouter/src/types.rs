@@ -468,6 +468,8 @@ pub struct TurnPlan {
     pub specialist_action: SpecialistAction,
     pub est_ttft_s: f64,
     pub est_total_s: f64,
+    #[serde(default)]
+    pub task_offer: crate::task_offer::TaskOfferSignal,
     pub audit: RouteAudit,
 }
 
