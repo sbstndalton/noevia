@@ -1770,6 +1770,66 @@
   "surfaces/space-parts.tsx#NameDialog#Input": {
    "place": "Menu > Workspace > Spaces",
    "name": "Name of the Space"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.menu.close": {
+   "place": "Side bar (phone sheet)",
+   "name": "Close menu (logo)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.menu.close~2": {
+   "place": "Side bar (phone sheet)",
+   "name": "Close menu (button)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#input": {
+   "place": "Side bar > Search",
+   "name": "Filter inside the current place (Find a day in Diary)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-next-place": {
+   "place": "Side bar (computer)",
+   "name": "Switch place (Diary, Chat, Novie, Tasks, Code)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#next.side.searchAll": {
+   "place": "Side bar > Foot",
+   "name": "Search everything"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#common.settings": {
+   "place": "Side bar > Foot",
+   "name": "Settings"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-next-line": {
+   "place": "Side bar > Foot",
+   "name": "Account (opens Settings > Account)"
+  },
+  "next/side/SidePlaces.tsx#Row#data-next-line": {
+   "place": "Side bar",
+   "name": "One place link row (Chat, Novie, Tasks, Code)"
+  },
+  "next/side/SidePlaces.tsx#DiaryRecentDays#data-next-line": {
+   "place": "Side bar > Diary",
+   "name": "Open one recent day (ISO date only, unlocked only)"
+  },
+  "next/side/SidePlaces.tsx#DiarySideBody#data-next-line": {
+   "place": "Side bar > Diary",
+   "name": "Today, Calendar, On this day, or Files"
+  },
+  "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask": {
+   "place": "Side bar > Code",
+   "name": "Open one active Code thread"
+  },
+  "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask~2": {
+   "place": "Side bar > Code",
+   "name": "Open one earlier Code thread"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#common.back": {
+   "place": "Side bar > Settings",
+   "name": "Back to the previous place"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#data-next-line": {
+   "place": "Side bar > Settings",
+   "name": "Open one Settings section"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#next.menu.today": {
+   "place": "Side bar > Settings",
+   "name": "Today’s Noevia"
   }
  },
  "removed": {}
