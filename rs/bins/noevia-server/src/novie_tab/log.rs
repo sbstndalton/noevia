@@ -12,9 +12,9 @@
 use super::door::{self, Ask, Event, Id, Pass, Refusal, Time};
 use super::things::PlainLine;
 use super::{bad_request, need, ok, place, Reply, Settings};
-use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
@@ -241,7 +241,10 @@ impl Log {
     /// The same for the same lines, and another one for others.
     fn number(&self) -> Change {
         let whole = Sha256::digest(json!(self).to_string());
-        let first = whole.iter().take(8).fold(0, |n, b| (n << 8) | u64::from(*b));
+        let first = whole
+            .iter()
+            .take(8)
+            .fold(0, |n, b| (n << 8) | u64::from(*b));
         Change(first % EXACT)
     }
 }
@@ -353,7 +356,12 @@ mod tests {
         all.push(end);
         let part = checked(all).ok().unwrap();
         assert!(part.entries.is_empty() && !part.bare);
-        assert!(told(vec![running(), entry(1, json!({"kind": "private"})), last()]).is_none());
+        assert!(told(vec![
+            running(),
+            entry(1, json!({"kind": "private"})),
+            last()
+        ])
+        .is_none());
     }
 
     #[test]

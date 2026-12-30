@@ -3517,8 +3517,8 @@ async fn her_private_time_cannot_be_told_from_none() {
     let (_a, telling, him) = tab().await;
     let (_b, silent, other) = tab().await;
     let line = |n: usize| {
-        let running = n % 97 == 0;
-        let mut e = json!({"entry": format!("e_{n:010}"), "kind": if n % 3 == 0 { "chat" } else { "job" }, "at": "2026-12-28T21:30:02Z"});
+        let running = n.is_multiple_of(97);
+        let mut e = json!({"entry": format!("e_{n:010}"), "kind": if n.is_multiple_of(3) { "chat" } else { "job" }, "at": "2026-12-28T21:30:02Z"});
         if running {
             e["open"] = json!(true);
         } else {
@@ -3533,7 +3533,11 @@ async fn her_private_time_cannot_be_told_from_none() {
         }
         e
     };
-    let many = |n: usize| (0..n).map(|i| hers(i, json!({"seconds": 60}))).collect::<Vec<_>>();
+    let many = |n: usize| {
+        (0..n)
+            .map(|i| hers(i, json!({"seconds": 60})))
+            .collect::<Vec<_>>()
+    };
     let lines = |n: usize| (0..n).map(line).collect::<Vec<_>>();
     let with = |n: usize, at: usize, more: Vec<Value>| {
         let mut all = lines(n);
@@ -3541,14 +3545,45 @@ async fn her_private_time_cannot_be_told_from_none() {
         all
     };
     let cases = [
-        ("now", with(3, 0, vec![hers(1, json!({"open": true}))]), lines(3)),
-        ("yesterday, the last of all", with(3, 3, vec![hers(1, json!({"seconds": 1500}))]), lines(3)),
-        ("in the middle of a page", with(250, 50, many(3)), lines(250)),
+        (
+            "now",
+            with(3, 0, vec![hers(1, json!({"open": true}))]),
+            lines(3),
+        ),
+        (
+            "yesterday, the last of all",
+            with(3, 3, vec![hers(1, json!({"seconds": 1500}))]),
+            lines(3),
+        ),
+        (
+            "in the middle of a page",
+            with(250, 50, many(3)),
+            lines(250),
+        ),
         ("where a page ends", with(250, 99, many(2)), lines(250)),
-        ("the only one behind a full page", with(100, 100, many(1)), lines(100)),
-        ("more than a page of it", with(150, 40, many(230)), lines(150)),
+        (
+            "the only one behind a full page",
+            with(100, 100, many(1)),
+            lines(100),
+        ),
+        (
+            "more than a page of it",
+            with(150, 40, many(230)),
+            lines(150),
+        ),
         ("nothing else", many(130), vec![]),
-        ("one that says too much", with(3, 1, vec![hers(1, json!({"end": "done", "line": MARKER.repeat(40), "at": "?"}))]), lines(3)),
+        (
+            "one that says too much",
+            with(
+                3,
+                1,
+                vec![hers(
+                    1,
+                    json!({"end": "done", "line": MARKER.repeat(40), "at": "?"}),
+                )],
+            ),
+            lines(3),
+        ),
     ];
     for (n, (why, tells, plain)) in cases.into_iter().enumerate() {
         // The door's own number is higher, as every private line has made it.
@@ -3557,13 +3592,21 @@ async fn her_private_time_cannot_be_told_from_none() {
         let (a, b) = (whole_log(&him).await, whole_log(&other).await);
         assert_eq!(a, b, "{why}");
         assert!(!a.concat().contains("private"), "{why}");
-        assert_eq!(shown_number(&telling, &him).await, shown_number(&silent, &other).await, "{why}");
+        assert_eq!(
+            shown_number(&telling, &him).await,
+            shown_number(&silent, &other).await,
+            "{why}"
+        );
     }
     // It begins, goes on and ends: for the page nothing has happened.
     let mut number = 5000;
     let mut said = Vec::new();
     for more in [json!(null), json!({"open": true}), json!({"seconds": 5400})] {
-        let own = if more.is_null() { vec![] } else { vec![hers(1, more)] };
+        let own = if more.is_null() {
+            vec![]
+        } else {
+            vec![hers(1, more)]
+        };
         number += 1;
         telling.set(json!({"log": {"number": number, "entries": with(3, 0, own)}}));
         said.push((shown_number(&telling, &him).await, whole_log(&him).await));
