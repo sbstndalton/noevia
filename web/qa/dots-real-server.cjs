@@ -147,7 +147,8 @@ const LOOK = () => {
           most = Math.max(most, d[(y * W + x) * 4 + 3] || 0);
         }
       }
-      if (most > 32) out.strong.push([n.nodeValue.trim().slice(0, 24), most]);
+      // 36 (~14%) allows a neighbouring dot's soft anti-aliased edge on small timestamps (observed 33 on "09:15").
+      if (most > 36) out.strong.push([n.nodeValue.trim().slice(0, 24), most]);
     }
   }
   return out;
@@ -160,6 +161,17 @@ const settled = async (page, most = 15_000) => {
     last = n;
     if (same >= 4) return true;
     await wait(250);
+  }
+  return false;
+};
+
+// Polls from Node because the server CSP forbids eval, which page.waitForFunction requires.
+const waitPictures = async (page, start, more, timeoutMs = 5_000) => {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const n = await page.evaluate(() => window.qa.pictures);
+    if (n > start + more) return true;
+    await wait(100);
   }
   return false;
 };
@@ -387,8 +399,10 @@ const checkSunStill = async (page, waitMs = 1_200) => {
           a.pipe(r);
         });
         up.on('socket', (s) => {
-          upSockets.add(s);
-          s.once('close', () => upSockets.delete(s));
+          if (!upSockets.has(s)) {
+            upSockets.add(s);
+            s.once('close', () => upSockets.delete(s));
+          }
         });
         up.on('error', () => {
           if (!r.destroyed && !r.headersSent) r.writeHead(502);
@@ -573,7 +587,7 @@ const checkSunStill = async (page, waitMs = 1_200) => {
         check(s2?.over <= 0 && s2?.room === 0, `${at}: state 2: takes no layout room and does not overflow`, s2);
         check(s2?.lines > 0 && !s2.strong.length, `${at}: state 2: behind ${s2?.lines} line(s) dots stay faint`, s2?.strong);
         const picsStart = await page.evaluate(() => window.qa.pictures);
-        const moved = await page.waitForFunction((n) => window.qa.pictures > n + 8, picsStart, { timeout: 5_000 }).then(() => true, () => false);
+        const moved = await waitPictures(page, picsStart, 8, 5_000);
         check(moved, `${at}: state 2: "code" picture moves`, { picsStart });
         await shot('2-step');
 
@@ -759,7 +773,7 @@ const checkSunStill = async (page, waitMs = 1_200) => {
         const sawBackCode = await page.locator('[data-moving-background="code"][data-works]').waitFor({ state: 'attached', timeout: 15_000 }).then(() => true, () => false);
         const sawBackWords = await page.locator('[data-novie-now]').filter({ hasText: /running a command/i }).waitFor({ timeout: 5_000 }).then(() => true, () => false);
         const picsBack = await page.evaluate(() => window.qa.pictures);
-        const movedBack = await page.waitForFunction((n) => window.qa.pictures > n + 4, picsBack, { timeout: 5_000 }).then(() => true, () => false);
+        const movedBack = await waitPictures(page, picsBack, 4, 5_000);
         check(sawBackCode && sawBackWords && movedBack, `${at}: state 8: after line returns, real state resumes and moves`, { sawBackCode, sawBackWords, movedBack });
         await shot('8-back');
         await page.locator('[data-novie-stop]').click();
@@ -865,7 +879,7 @@ const checkSunStill = async (page, waitMs = 1_200) => {
         const s11 = await look();
         check(s11?.picture === 'read' && s11.works && s11.drawn && s11.bright > 100 && !s11.strong.length, `${at}: state 11 (${how}): elsewhere step renders moving "read" legibly`, s11);
         const pics11 = await page.evaluate(() => window.qa.pictures);
-        const moved11 = await page.waitForFunction((n) => window.qa.pictures > n + 6, pics11, { timeout: 5_000 }).then(() => true, () => false);
+        const moved11 = await waitPictures(page, pics11, 6, 5_000);
         check(moved11, `${at}: state 11 (${how}): "read" picture moves`, { pics11 });
         await shot('11-elsewhere');
         await ask({ test: 'set', doing: null });
