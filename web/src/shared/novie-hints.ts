@@ -5,6 +5,9 @@
 // once it is sent, a day after he last wrote, with a sign-out and with another account. A locked page says nothing about it.
 // Third, the files that stand in his box: what they are called, how large they are and the ids her door has given them, so that they are still there after a
 // reload. Never what is in them. They go once they are sent or taken out, after a day, and with a sign-out.
+// Fourth: the random id and the kind of a write to one of her tasks that is under way, so that after a reload, or once a phone has shut the app, her door can be asked whether it arrived.
+// No word of a task, ever: the id, the kind, when it was, and whether he has still to hear that it didn't arrive. Each tab has its own, a handful at most; the next page takes over what a
+// tab left that is gone. They go once he has heard what became of it, after a day, with a sign-out and with another account.
 import { safeLocal, safeSession } from './safe-storage';
 
 const KEY = 'noevia.v2.novieTab.hints';
@@ -49,8 +52,54 @@ export function claimNovieHints(user: string): void {
   for (const key of drafts()) if (readDraft(key)?.user !== user) safeLocal.remove(key);
   for (const key of fileKeys()) if (readFiles(key)?.user !== user) safeLocal.remove(key);
   if (safeLocal.get(LEGACY_FILES) !== null) safeLocal.remove(LEGACY_FILES);
+  dropTasks(user);
+  trimTasks(user, Date.now());
 }
+const TASKS = 'noevia.v2.novieTasks.';
+const taskKeys = (): string[] => safeLocal.keys().filter((k) => k.startsWith(TASKS));
+export interface KeptTask { write: string; act: string; at: number; how?: 'not' }
+const TASKS_MOST = 5;
+/** The newest few of them, and none that is older than a day. */
+const newest = (all: readonly KeptTask[], now: number): KeptTask[] => all.filter((x) => Math.abs(now - x.at) < OLDEST_MS).sort((a, b) => a.at - b.at).slice(-TASKS_MOST);
+function readTasks(value: string | null, now: number): KeptTask[] {
+  try {
+    const kept = JSON.parse(value ?? '[]') as Partial<KeptTask>[];
+    return newest((Array.isArray(kept) ? kept : []).filter((x): x is KeptTask => typeof x?.write === 'string' && typeof x.act === 'string' && typeof x.at === 'number'), now);
+  } catch { return []; }
+}
+export const keptTasks = (user: string, tab: string, now: number): KeptTask[] => readTasks(safeLocal.get(`${TASKS}${user}:${tab}`), now);
+export function keepTasks(user: string, tab: string, all: readonly KeptTask[], now: number): void {
+  const key = `${TASKS}${user}:${tab}`, some = newest(all, now);
+  if (!some.length) safeLocal.remove(key); else if (!blocked()) store(key, JSON.stringify(some));
+}
+/** What has become too old goes, whichever tab it is from. It only takes away: nothing comes back that a sign-out has removed. */
+export function trimTasks(user: string, now: number): void {
+  for (const key of taskKeys()) {
+    if (!key.startsWith(`${TASKS}${user}:`)) continue;
+    const was = safeLocal.get(key), some = readTasks(was, now), value = JSON.stringify(some);
+    if (!some.length) safeLocal.remove(key); else if (value !== was && !blocked()) store(key, value);
+  }
+}
+/** What tabs have left that are gone, a phone's app that was shut among them. A tab that is open keeps its own: which ones are, the browser's locks say. Without them nobody can tell, and
+ *  nothing is taken. One page at a time, so that of two that open together only one takes it. */
+export async function leftTasks(user: string, tab: string, still: () => boolean, now: number): Promise<KeptTask[]> {
+  const mine = `${TASKS}${user}:`, others = () => taskKeys().filter((k) => k.startsWith(mine) && k !== mine + tab), locks = globalThis.navigator.locks;
+  if (!others().length || !locks?.query) return [];
+  try {
+    return await locks.request(`${TASKS}take`, async () => {
+      const open = (await locks.query()).held?.map((l) => l.name) ?? [];
+      if (blocked() || !still()) return [];
+      return others().filter((k) => !open.includes(DRAFT + k.slice(mine.length))).flatMap((k) => { const was = safeLocal.get(k); safeLocal.remove(k); return readTasks(was, now); });
+    });
+  } catch { return []; }
+}
+function dropTasks(but?: string): void {
+  for (const key of taskKeys()) if (but === undefined || !key.startsWith(`${TASKS}${but}:`)) safeLocal.remove(key);
+  for (const key of safeSession.keys()) if (key.startsWith(TASKS)) safeSession.remove(key); // where it stood before
+}
+
 export function clearNovieHints(): void {
+  dropTasks();
   safeLocal.remove(KEY);
   for (const key of drafts()) safeLocal.remove(key);
   for (const key of fileKeys()) safeLocal.remove(key);

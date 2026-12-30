@@ -45,7 +45,7 @@ const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', need_passkey: 'password.need.this', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
-  busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', changed: 'novie.ask.changed',
+  moved_on: 'novie.why.wrong', other_text: 'novie.why.wrong', not_kept: 'novie.why.wrong', one_at_a_time: 'novie.why.tooMany', busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong', changed: 'novie.ask.changed',
   wrong: 'password.wrong', weak: 'password.weak.any', code_needed: 'password.code',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
@@ -82,10 +82,25 @@ function awayInBar(iso: string, nowMs: number): string {
   return at.getTime() - nowMs < 12 * 3600_000 ? formatTime(at) : both === formatTime(at) ? both : formatMonthDay(at);
 }
 
+/** Who asks him something that waits five minutes at most, for a window or a page that lies where the talk would be. */
+export function useWhoAsks(state: NovieState, tab: NovieTab): 'question' | 'device' | null {
+  const asking = useKeys(tab.keys).asking !== null;
+  // Her question waits until its time is over; from then on nothing in a window says that she asks, also before her door has been asked again.
+  const ends = state.card ? state.cardEnds : 0, [ended, setEnded] = useState(0), over = !!state.card && (ended === ends || ends <= Date.now());
+  useEffect(() => {
+    if (!ends) return undefined;
+    const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [ends]);
+  return state.at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null;
+}
+
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const t = useT();
   const user = useContext(SessionContext)?.user;
-  const [state, tab] = useNovieTab(user?.id ?? '', given);
+  const [all, tab] = useNovieTab(user?.id ?? '', given);
+  // What she asks in the talk of a task stands there (NovieTasks.tsx) and nowhere else.
+  const state = useMemo(() => (all.card?.task ? { ...all, card: null } : all), [all]);
   const isMobile = useIsMobile();
   const splitRef = useRef<HTMLDivElement>(null);
   const side = useThingSideLayout(splitRef);
@@ -106,26 +121,19 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // On a phone an open list lies over the whole page. What asks him something waits five minutes only, so it stands on the list then, one at a time and hers first, as on the page.
   const covered = useNovieThings(tab.things).openId !== null && !side;
-  const asking = useKeys(tab.keys).asking !== null;
-  // Her question waits until its time is over; from then on nothing in a window says that she asks, also before her door has been asked again.
-  const ends = state.card ? state.cardEnds : 0, [ended, setEnded] = useState(0), over = !!state.card && (ended === ends || ends <= Date.now());
-  useEffect(() => {
-    if (!ends) return undefined;
-    const timer = window.setTimeout(() => setEnded(ends), Math.max(0, ends - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [ends]);
+  const behind = useWhoAsks(state, tab);
   const moving = useMovingBackground();
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
-      <BehindContext.Provider value={at !== 'open' ? null : state.card ? (over ? null : 'question') : asking ? 'device' : null}>
+      <BehindContext.Provider value={behind}>
       <div ref={splitRef} className="nt-split">
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
           {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
           <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
-          {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={state.card && !over ? state.card.request : null} /></Suspense></OnlyForTheEye>}
+          {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={behind === 'question' ? state.card!.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && <Notices tab={tab} />}
           {at === 'open' && <HerKeys keys={tab.keys}><HerPassword tab={tab} /></HerKeys>}
@@ -731,7 +739,7 @@ const may = (card: Card): boolean => card.choices.includes('once');
  * Her question. The command is plain text and whole, empty lines too; "Allow once" works only after its beginning and its end were in view, and a line says where the rest is. The
  * two buttons stay in sight meanwhile, so "Deny" is always one press away.
  */
-function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieState; tab: NovieTab; locked?: boolean }) {
+export function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieState; tab: NovieTab; locked?: boolean }) {
   const t = useT();
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   // One rule for every question (use-seen.ts): its beginning and its end were before him, as they stand there now. That a press does nothing for the first half second

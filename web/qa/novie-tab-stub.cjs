@@ -77,6 +77,20 @@ module.exports = (on, port, hears = false) => {
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
   let gone = false, ear = 'ok', closed = false, place = 'internet';
   const sounds = [];
+  // His tasks (qa/made-up-tasks.cjs). One whose words hold a `#` goes to the made-up door, in a talk of its own as the front does it; the others wait for what a script says.
+  const { madeUpTasks } = require('./made-up-tasks.cjs'), tasks = madeUpTasks(), cards = new Map();
+  const toHer = (t, pass, text) => {
+    const own = `made-up-key-of-${t.task}`, mine = t.round;
+    ask({ do: 'send', pass, own, message_id: crypto.randomUUID(), text }, (l) => {
+      if (t.round !== mine) return;
+      if (l.event === 'accepted' || l.event === 'queued') t.run = l.run;
+      if (l.event === 'approval') { const { event, ...card } = l; cards.set(t.task, { ...card, task: t.task }); tasks.hers.wantsToRun(t.task); }
+      if (l.event === 'approval_over') { cards.delete(t.task); tasks.hers.is(t.task, 'working'); }
+      if (l.event !== 'reply') return;
+      const [, before, question, rest] = /^([^]*?)(?:^|\n)TASK-QUESTION: (.+)((?:\n- .+)*)$/.exec(l.text) ?? [];
+      if (l.result === 'stopped') tasks.hers.is(t.task, 'stopped'); else if (l.result === 'failed') tasks.hers.is(t.task, 'failed', { why: l.code }); else if (question) tasks.hers.asks(t.task, question, rest.split('\n- ').slice(1), before.trim() || null); else tasks.hers.ends(t.task, l.text);
+    }, () => {});
+  };
   /** The challenges for a passkey of a new device, each good once. */
   const given = new Map();
   /** The door's lines for one request, without what belongs to the line itself. */
@@ -100,7 +114,21 @@ module.exports = (on, port, hears = false) => {
     const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
     // As the front does: his passkey never signs the door's own bytes.
     const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
-    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s.doing ? { ...s, doing: doingTold(s.doing) } : s)); return; }
+    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => {
+      const its = s.unlocked && tasks.on ? { tasks: tasks.number, approval: s.approval ?? [...cards.values()][0] ?? null } : {}, { own, own_busy: _, ...rest } = s;
+      said(200, { ...rest, ...its, ...(s.doing ? { doing: doingTold(s.doing) } : {}) });
+    }); return; }
+    if (['GET /tasks', 'GET /task', 'GET /task-write', 'POST /task'].includes(route)) {
+      if (gone) { refuse({ event: 'error', code: 'lost', retry_after: null }); return; }
+      const [now] = await all({ do: 'status', ...(pass ? { pass } : {}) }), old = tasks.all().find((t) => t.task === b?.task), was = old?.round, [status, v] = tasks.handle(...route.split(' '), Object.fromEntries(query), b, now.unlocked === true);
+      said(status, v);
+      const t = v.task && tasks.all().find((x) => x.task === v.task.task);
+      if (route !== 'POST /task' || !t || status !== 200) return;
+      if (b.act === 'stop' && t.run && t.stopping) { await all({ do: 'stop', own: `made-up-key-of-${t.task}`, run: t.run }); return; }
+      const words = t.talk.findLast((l) => l.who === 'him').text;
+      if (t.round !== was && words.includes('#')) toHer(t, pass, words);
+      return;
+    }
     if (route === 'GET /history') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'history', pass, limit: Number(query.get('limit') || 50), ...(query.get('before') ? { before: query.get('before') } : {}) });
@@ -235,7 +263,8 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }
-      await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
+      const { task, ...rest } = b;
+      await one({ do: 'approval', ...rest, ...(task ? { own: `made-up-key-of-${task}` } : {}), ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
       return;
     }
     if (route !== 'POST /send') { said(404, { error: 'Not found' }); return; }
@@ -246,7 +275,8 @@ module.exports = (on, port, hears = false) => {
   }
 
   return {
-    flag: { novieTab: true, ...(hears ? { novieHears: true } : {}) },
+    // QA_TRY_NEW=1: the server names this account among those who may try what is new.
+    flag: { novieTab: true, ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(hears ? { novieHears: true } : {}) },
     page: () => (hears ? pageHeaders(!closed) : {}),
     /** Before the stub reads a body as text: this one is sound. */
     hear(req, res, p) {
@@ -271,9 +301,12 @@ module.exports = (on, port, hears = false) => {
     },
     serve(req, res, p, b) {
       if (p === '/api/qa-novie-tab') {
+        // `tasks`: what happens to them, one after the other: ["add", title] or what she does, by name (qa/made-up-tasks.cjs). `withTasks`: whether the server has them at all.
+        for (const [what, ...more] of b.set?.tasks ?? []) if (what === 'add') tasks.add(...more); else tasks.hers[what](...more);
+        if ('withTasks' in (b.set ?? {})) tasks.on = b.set.withTasks;
         if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; if ('place' in b.set) place = b.set.place; }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined, ...(h.password ? { password: 'yes', signs: [...h.password].length } : {}) })), touches: door.touches, history: door.history, dropped: door.dropped, things: [...door.things.values()].map((e) => e.versions[e.versions.length - 1]) }));
+        res.end(JSON.stringify({ sounds, tasks: tasks.all(), acts: tasks.acts, asked: tasks.asked, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined, ...(h.password ? { password: 'yes', signs: [...h.password].length } : {}) })), touches: door.touches, history: door.history, dropped: door.dropped, things: [...door.things.values()].map((e) => e.versions[e.versions.length - 1]) }));
         return true;
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;

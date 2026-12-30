@@ -30,6 +30,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[path = "novie_tab_key.rs"]
 mod key;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 #[path = "novie_tab_password.rs"]
 mod password;
 
@@ -708,6 +710,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
+            ("GET", "/tasks"),
+            ("GET", "/task?task=k_q7m2x9k4ta"),
+            ("POST", "/task"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),

@@ -1,0 +1,1202 @@
+//! His tasks for Novie (`src/novie_tab/tasks.rs`) against the made-up door: saved before they are sent, each in a talk of its own, asked about and never
+//! guessed when nobody read along, and nothing else kept. The letters are those of the conditions these tests were agreed by.
+
+use super::*;
+use noevia_server::novie_tab::tasks::FILE;
+
+/// The app in a runtime of its own, so that it can go as in a crash: every task and every `ssh` of it at once.
+struct Running {
+    at: SocketAddr,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+fn with_tasks(data: &Path, door: &Door) -> HashMap<&'static str, String> {
+    let mut env = environment(data, Some(door));
+    env.insert("NOEVIA_NOVIE_TASKS", "1".into());
+    env.insert("NOEVIA_TRY_NEW_ACCOUNTS", A.into());
+    env
+}
+
+impl Running {
+    fn start(data: &Path, door: &Door) -> Running {
+        let env = with_tasks(data, door);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        runtime.spawn(async move { tell.send(front_of(env).await).unwrap() });
+        let at = told.recv().unwrap();
+        Running {
+            at,
+            runtime: Some(runtime),
+        }
+    }
+    /// It is gone, and another one stands in its place. His browser still has the same unlock.
+    fn again(self, data: &Path, door: &Door, him: &mut Him) -> Running {
+        drop(self);
+        let app = Running::start(data, door);
+        him.at = app.at;
+        app
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+async fn begin() -> (tempfile::TempDir, Door, Running, Him) {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let app = Running::start(data.path(), &door);
+    let mut him = Him::new(app.at);
+    him.unlock(&door).await;
+    (data, door, app, him)
+}
+
+fn act(what: &str, more: Value) -> Value {
+    let mut all = json!({"act": what, "write": uuid()});
+    all.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    all
+}
+
+impl Him {
+    async fn does(&self, what: &str, more: Value) -> Value {
+        let said = self.post("/task", act(what, more)).await;
+        assert_eq!(said.status, 200, "{what}: {}", said.text);
+        said.json()["task"].clone()
+    }
+    async fn add(&self, text: &str) -> Value {
+        self.does("add", json!({"text": text})).await
+    }
+    async fn tasks(&self) -> Vec<Value> {
+        let said = self.get("/tasks").await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()["tasks"].as_array().unwrap().clone()
+    }
+    async fn task(&self, task: &Value) -> Value {
+        let id = task["task"].as_str().unwrap();
+        let said = self.get(&format!("/task?task={id}")).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()["task"].clone()
+    }
+    async fn press(&self, what: &str, task: &Value) -> Said {
+        self.post("/task", act(what, json!({"task": task["task"]})))
+            .await
+    }
+    async fn answer(&self, asks: &Value, how: Value) -> Said {
+        let mut more = json!({"task": asks["task"], "question": asks["round"]});
+        more.as_object_mut()
+            .unwrap()
+            .extend(how.as_object().unwrap().clone());
+        self.post("/task", act("answer", more)).await
+    }
+    /// The task, once it stands like that. He looks at her meanwhile, as her page does.
+    async fn until(&self, task: &Value, state: &str) -> Value {
+        for _ in 0..240 {
+            assert_eq!(self.get("/status").await.status, 200);
+            let now = self.task(task).await;
+            if now["state"] == state {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never {state}: {:?}", self.tasks().await);
+    }
+}
+
+fn sent(door: &Door, what: &str) -> Vec<Value> {
+    door.heard()
+        .into_iter()
+        .filter(|h| h["do"] == what)
+        .collect()
+}
+
+/// Everything in the file and beside it, as it lies on the disk.
+fn on_disk(data: &Path) -> String {
+    let mut all = Vec::new();
+    for end in ["", "-wal", "-shm", "-journal"] {
+        all.extend(std::fs::read(data.join(format!("{FILE}{end}"))).unwrap_or_default());
+    }
+    String::from_utf8_lossy(&all).into_owned()
+}
+
+const ASKS: &str =
+    "I can do that two ways.\n\nTASK-QUESTION: Cold or warm weather?\n- Cold\n- Warm";
+
+// ── His own list, as far as the server can show it ──
+
+#[tokio::test]
+async fn a_task_is_asked_about_answered_and_only_he_ends_it() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"says": [{"text": ASKS}, {"text": "A coat and a hat."}]}));
+    let task = him.add("  Make a packing list  ").await;
+    assert_eq!(
+        (&task["state"], &task["title"]),
+        (&json!("working"), &json!("Make a packing list"))
+    );
+    // While she has it there is nothing to end, and no second one beside it.
+    let moved = (409, "moved_on".to_owned());
+    assert_eq!(code(&him.press("done", &task).await), moved);
+    let second = act("add", json!({"text": "Another"}));
+    assert_eq!(
+        code(&him.post("/task", second).await),
+        (409, "one_at_a_time".into())
+    );
+
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(
+        (
+            &asks["why"],
+            &asks["question"],
+            &asks["choices"],
+            &asks["result"]
+        ),
+        (
+            &json!("question"),
+            &json!("Cold or warm weather?"),
+            &json!(["Cold", "Warm"]),
+            &json!("I can do that two ways.")
+        )
+    );
+    assert_eq!(him.get("/tasks").await.json()["needs_you"], 1);
+    assert_eq!(code(&him.press("done", &asks).await), moved);
+    let on = him.answer(&asks, json!({"choice": 0})).await;
+    assert_eq!(on.json()["task"]["state"], "working", "{}", on.text);
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(
+        (&ready["result"], &ready["question"], &ready["can"]["done"]),
+        (&json!("A coat and a hat."), &Value::Null, &json!(true))
+    );
+    // Another browser of his sees the same.
+    let mut other = Him::new(him.at);
+    other.cookie = other.cookie.replace("admin-token", "second-session");
+    assert_eq!(code(&other.get("/tasks").await), (423, "locked".into()));
+    let asked = other.post("/unlock", json!({"step": "begin"})).await.json();
+    let touch = json!({"step": "answer", "challenge_id": asked["challenge_id"], "credential": door.touch(&asked)});
+    let said = other.post("/unlock", touch).await;
+    let pass = said.cookies()[0].split(';').next().unwrap().to_owned();
+    other.cookie = format!("{}; {pass}", other.cookie);
+    assert_eq!(other.task(&task).await, ready);
+
+    // He asks for more: the same task goes on, and fails.
+    let more = json!({"task": task["task"], "text": "#fail-model And the shoes?"});
+    him.does("reply", more).await;
+    let failed = him.until(&task, "failed").await;
+    assert_eq!(
+        (&failed["why"], &failed["result"]),
+        (&json!("model"), &Value::Null)
+    );
+    assert_eq!(him.does("done", failed.clone()).await["state"], "done");
+    let late = json!({"task": task["task"], "text": "more"});
+    assert_eq!(code(&him.post("/task", act("reply", late)).await), moved);
+    assert_eq!(him.tasks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_ordinary_message_makes_no_task_and_is_kept_nowhere() {
+    let (data, _door, _app, him) = begin().await;
+    him.say("#tool ORDINARYword about the shelf").await;
+    assert_eq!(him.tasks().await, Vec::<Value>::new());
+    let task = him.add("Plan the shelf").await;
+    him.until(&task, "ready").await;
+    him.say("ORDINARYword again").await;
+    assert_eq!(him.tasks().await.len(), 1);
+    let disk = on_disk(data.path());
+    assert!(disk.contains("Plan the shelf") && !disk.contains("ORDINARYword"));
+}
+
+/// Each ending of hers, and what the task says then.
+#[tokio::test]
+async fn every_ending_has_its_state() {
+    let (_data, _door, _app, him) = begin().await;
+    for (words, state, why) in [
+        ("#fail-limit", "ready", json!("limit")),
+        ("#fail-model", "failed", json!("model")),
+        ("#fail-too_long", "failed", json!("too_long")),
+        ("#fail-door", "failed", json!("failed")),
+        ("#fail-something_new", "failed", json!("failed")),
+        // She has it, and answers when she is back or when the line is there again.
+        ("#fail-kept", "ready", Value::Null),
+        ("#fail-away", "ready", Value::Null),
+    ] {
+        let task = him.add(&format!("{words} Plan the shelf")).await;
+        let mut seen = BTreeSet::new();
+        let over = loop {
+            him.get("/status").await;
+            let now = him.task(&task).await;
+            seen.insert(now["state"].as_str().unwrap().to_owned());
+            if now["state"] == state {
+                break now;
+            }
+            assert!(seen.len() < 4, "{words}: {seen:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(over["why"], why, "{words}");
+        if words == "#fail-away" {
+            assert!(seen.contains("checking"), "{seen:?}");
+        }
+        assert!(!seen.contains("failed") || state == "failed", "{words}");
+        him.does("done", over).await;
+    }
+}
+
+// ── One talk for each task ──
+
+#[tokio::test]
+async fn each_task_has_a_talk_of_its_own_and_his_open_one_hears_nothing() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"says": [{"text": "One."}, {"text": "Two."}]}));
+    let one = him.add("First").await;
+    him.until(&one, "ready").await;
+    let two = him.add("Second").await;
+    him.until(&two, "ready").await;
+    let state = door.test(json!({"test": "state"}));
+    assert_eq!(state["history"], json!([]), "his open talk");
+    let owns = state["owns"].as_array().unwrap();
+    assert_eq!(owns.len(), 2);
+    for (own, words) in owns.iter().zip(["First", "Second"]) {
+        let (key, all) = (own["own"].as_str().unwrap(), own["history"].to_string());
+        assert!(key.len() == 43 && all.contains(words));
+        // The key is the server's alone.
+        for path in ["/tasks", "/status", "/history"] {
+            assert!(!him.get(path).await.text.contains(key));
+        }
+    }
+    // The page reads the talk of the task it shows, with his words and, beside them, exactly what went along.
+    let whole = him.task(&one).await;
+    let talk = whole["talk"].as_array().unwrap();
+    assert_eq!(talk.len(), 2);
+    assert_eq!(
+        (&talk[0]["text"], &talk[1]["text"]),
+        (&json!("First"), &json!("One."))
+    );
+    let along = talk[0]["along"].as_array().unwrap();
+    let sent = &sent(&door, "send")[0];
+    assert_eq!(
+        json!(format!(
+            "{}First{}",
+            along[0].as_str().unwrap(),
+            along[1].as_str().unwrap()
+        )),
+        sent["text"]
+    );
+    assert!(!whole.to_string().contains(owns[0]["own"].as_str().unwrap()));
+    assert!(him.get("/history").await.json()["messages"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_door_without_talks_for_tasks_is_sent_nothing() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"noOwn": true}));
+    assert_eq!(him.get("/status").await.json().get("tasks"), None);
+    assert_eq!(code(&him.get("/tasks").await), (400, "bad_request".into()));
+    let add = act("add", json!({"text": MARKER}));
+    assert_eq!(
+        code(&him.post("/task", add).await),
+        (400, "bad_request".into())
+    );
+    assert!(sent(&door, "send").is_empty());
+    assert!(!on_disk(data.path()).contains(MARKER));
+    // His talk is what it always was.
+    assert!(names(&him.say("Hello").await).contains(&"reply"));
+}
+
+#[tokio::test]
+async fn both_switches_or_nothing_at_all() {
+    for (saves, may) in [(false, true), (true, false), (false, false)] {
+        let data = tempfile::tempdir().unwrap();
+        accounts(data.path());
+        let door = Door::open();
+        let mut env = with_tasks(data.path(), &door);
+        if !saves {
+            env.remove("NOEVIA_NOVIE_TASKS");
+        }
+        if !may {
+            env.insert("NOEVIA_TRY_NEW_ACCOUNTS", C.into());
+        }
+        let mut him = Him::new(front_of(env).await);
+        him.unlock(&door).await;
+        assert_eq!(him.get("/status").await.json().get("tasks"), None);
+        for path in ["/tasks", "/task?task=x", "/task-write?write=x"] {
+            assert_eq!(him.get(path).await.status, 404, "{saves} {may} {path}");
+        }
+        let add = act("add", json!({"text": "Plan the shelf"}));
+        assert_eq!(him.post("/task", add).await.status, 404);
+        assert!(!data.path().join(FILE).exists() && sent(&door, "send").is_empty());
+    }
+}
+
+// ── Saved, then sent, and once ──
+
+#[tokio::test]
+async fn the_same_press_twice_is_one_task_said_once() {
+    let (_data, door, _app, him) = begin().await;
+    let body = act("add", json!({"text": "Plan the shelf"}));
+    let (one, two) = tokio::join!(
+        him.post("/task", body.clone()),
+        him.post("/task", body.clone())
+    );
+    assert_eq!((one.status, two.status), (200, 200), "{}", two.text);
+    let task = one.json()["task"].clone();
+    assert_eq!(task["task"], two.json()["task"]["task"]);
+    him.until(&task, "ready").await;
+    let again = him.post("/task", body.clone()).await.json();
+    assert_eq!(again["task"]["state"], "ready");
+    assert_eq!(sent(&door, "send").len(), 1);
+    // The number belongs to these words.
+    let mut other = body.clone();
+    other["text"] = json!("Something else");
+    assert_eq!(
+        code(&him.post("/task", other).await),
+        (409, "other_text".into())
+    );
+    // Whether it has arrived can be asked, and asking changes nothing.
+    let there = |write: String| {
+        let him = &him;
+        async move { him.get(&format!("/task-write?write={write}")).await.json()["arrived"].clone() }
+    };
+    let write = body["write"].as_str().unwrap().to_owned();
+    assert_eq!((there(write).await, there(uuid()).await), (json!(true), json!(false)));
+    // "Try again" over a broken line, too.
+    let task = him.add("#fail-model Plan the roof").await;
+    him.until(&task, "failed").await;
+    let retry = act("retry", json!({"task": task["task"]}));
+    for _ in 0..2 {
+        assert_eq!(him.post("/task", retry.clone()).await.status, 200);
+    }
+    assert_eq!(sent(&door, "send").len(), 3);
+}
+
+#[tokio::test]
+async fn what_cant_be_saved_isnt_sent() {
+    let (data, door, _app, him) = begin().await;
+    std::fs::create_dir(data.path().join(FILE)).unwrap();
+    let add = act("add", json!({"text": "Plan the shelf"}));
+    assert_eq!(
+        code(&him.post("/task", add).await),
+        (503, "not_kept".into())
+    );
+    assert!(sent(&door, "send").is_empty());
+    assert!(names(&him.say("Hello").await).contains(&"reply"));
+}
+
+/// The request as it stands on the line.
+fn as_sent(headers: &[(&str, &str)], body: &Value) -> String {
+    let body = body.to_string();
+    let head: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
+    let long = body.len();
+    format!("POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\n{head}content-length: {long}\r\n\r\n{body}")
+}
+
+/// D3. His app is shut at once or a moment later, with strangers who announce requests and never finish them: his words
+/// were with us, so there is one task.
+#[tokio::test]
+async fn d3_an_app_that_is_shut_while_it_sends_leaves_exactly_one_task() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, door, _app, him) = begin().await;
+    let mut slow = Vec::new();
+    for _ in 0..40 {
+        let mut line = TcpStream::connect(him.at).await.unwrap();
+        let half = "POST /api/novie-tab/task HTTP/1.1\r\nhost: front.test\r\ncontent-length: 90\r\n\r\n{";
+        line.write_all(half.as_bytes()).await.unwrap();
+        slow.push(line);
+    }
+    for (n, ms) in [None, None, Some(0), Some(1), Some(2), Some(5), Some(20)]
+        .into_iter()
+        .enumerate()
+    {
+        let add = act("add", json!({"text": format!("List {n}")}));
+        let mut raw = as_sent(&him.headers(), &add);
+        if n == 1 {
+            let body = add.to_string();
+            let (head, _) = raw.split_once("content-length").unwrap();
+            let long = body.len();
+            raw = format!("{head}transfer-encoding: chunked\r\n\r\n{long:x}\r\n{body}\r\n0\r\n\r\n");
+        }
+        let mut line = TcpStream::connect(him.at).await.unwrap();
+        line.write_all(raw.as_bytes()).await.unwrap();
+        if let Some(ms) = ms {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
+        drop(line);
+        let mut mine = Vec::new();
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            mine = him.tasks().await;
+            mine.retain(|t| t["title"] == format!("List {n}"));
+            if !mine.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(mine.len(), 1, "his words were with us: {n}, {ms:?}");
+        // The page that comes back sends the same once more.
+        let same = him.post("/task", add).await.json()["task"].clone();
+        assert_eq!(same["task"], mine[0]["task"]);
+        him.until(&same, "ready").await;
+        him.does("done", same).await;
+    }
+    assert_eq!(him.tasks().await.len(), 7);
+    assert_eq!(sent(&door, "send").len(), 7);
+    drop(slow);
+}
+
+#[tokio::test]
+async fn d3_a_write_that_is_too_long_or_a_strangers_gets_nowhere() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, door, _app, him) = begin().await;
+    let long = act("add", json!({"text": "x".repeat(70 * 1024)}));
+    assert_eq!(him.post("/task", long.clone()).await.status, 413);
+    // Without a length it is read no further than a write can be long.
+    let raw = as_sent(&him.headers(), &json!({}));
+    let (head, _) = raw.split_once("content-length").unwrap();
+    let body = long.to_string();
+    let raw = format!("{head}connection: close\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
+    let mut line = TcpStream::connect(him.at).await.unwrap();
+    let _ = line.write_all(raw.as_bytes()).await;
+    let mut said = Vec::new();
+    let _ = line.read_to_end(&mut said).await;
+    assert!(String::from_utf8_lossy(&said).starts_with("HTTP/1.1 413"));
+    for cookie in ["", "cowork_session=nobody; cowork_csrf=csrf", OTHER_ADMIN] {
+        let stranger = Him {
+            at: him.at,
+            cookie: cookie.into(),
+        };
+        let add = act("add", json!({"text": MARKER}));
+        assert_ne!(stranger.post("/task", add).await.status, 200, "{cookie}");
+        assert_ne!(stranger.get("/tasks").await.status, 200, "{cookie}");
+    }
+    assert!(sent(&door, "send").is_empty());
+    assert!(him.tasks().await.is_empty());
+}
+
+// ── Nobody read along ──
+
+#[tokio::test]
+async fn an_app_that_goes_in_the_middle_finds_the_task_again() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"diary": "missing", "says": [{"steps": [["searching", "Searching", "the shop"]], "ms": 2500, "text": "It is done.\n\nTASK-QUESTION: Order it?\n- Yes\n- No"}, {"text": "Ordered."}]}));
+    let task = him.add("#notes Plan the shelf").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let app = app.again(data.path(), &door, &mut him);
+    // Nobody knows yet how it stands, and that is what it says.
+    assert_eq!(him.tasks().await[0]["state"], "checking");
+    him.until(&task, "working").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(
+        (&asks["question"], &asks["choices"]),
+        (&json!("Order it?"), &json!(["Yes", "No"]))
+    );
+    assert_eq!(asks["result"], "It is done.", "and not her note before it");
+    him.answer(&asks, json!({"choice": 0})).await;
+    assert_eq!(him.until(&task, "ready").await["result"], "Ordered.");
+    assert_eq!(sent(&door, "send").len(), 2, "nothing was sent to find out");
+    drop(app);
+}
+
+/// Whatever her door says of a message, and when it can say nothing.
+#[tokio::test]
+async fn after_a_restart_only_her_doors_word_counts() {
+    for (words, wait, forget, state, why) in [
+        ("#tillstop", false, true, "unclear", Value::Null),
+        ("#fail-model", true, false, "failed", json!("model")),
+        ("#fail-limit", true, false, "ready", json!("limit")),
+        ("Plan it", true, false, "ready", Value::Null),
+    ] {
+        let (data, door, app, mut him) = begin().await;
+        let task = him.add(&format!("{words} the shelf")).await;
+        if wait {
+            // The app goes before it could write down how it ended.
+            him.until(&task, state).await;
+            let c = Connection::open(data.path().join(FILE)).unwrap();
+            c.execute("UPDATE tasks SET state='working',why=NULL", [])
+                .unwrap();
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if forget {
+            door.set(json!({"forgetMessages": true}));
+        }
+        let _app = app.again(data.path(), &door, &mut him);
+        assert_eq!(him.task(&task).await["state"], "checking", "{words}");
+        assert_eq!(him.until(&task, state).await["why"], why, "{words}");
+        assert_eq!(sent(&door, "send").len(), 1, "{words}");
+    }
+}
+
+/// She has answered, and her door doesn't name the message. Her words stand in the task's talk: then they are read there.
+/// When they aren't there either it says so, and no empty result is shown as hers.
+#[tokio::test]
+async fn an_answer_whose_words_cant_be_found_is_said_to_be_that() {
+    for there in [true, false] {
+        let (data, door, app, mut him) = begin().await;
+        door.set(json!({"noMessage": true, "says": [{"text": "A coat."}]}));
+        let task = him.add("Plan the shelf").await;
+        him.until(&task, "ready").await;
+        let c = Connection::open(data.path().join(FILE)).unwrap();
+        c.execute("UPDATE tasks SET state='working',result=NULL", [])
+            .unwrap();
+        if !there {
+            // Her talk has lost it.
+            c.execute("UPDATE tasks SET own=?1", ["k".repeat(43)]).unwrap();
+            door.set(json!({"moved": "k".repeat(43)}));
+        }
+        drop(c);
+        let _app = app.again(data.path(), &door, &mut him);
+        let now = him.until(&task, "ready").await;
+        if there {
+            assert_eq!((&now["why"], &now["result"]), (&Value::Null, &json!("A coat.")));
+        } else {
+            assert_eq!((&now["why"], &now["result"]), (&json!("no_words"), &Value::Null));
+        }
+    }
+}
+
+/// How many wait for him is in every look at her, also for a page that has never asked for the list.
+#[tokio::test]
+async fn how_many_wait_for_him_is_known_without_the_list() {
+    let (data, door, app, mut him) = begin().await;
+    let count = |s: Said| s.json()["tasks_need_him"].clone();
+    assert_eq!(count(him.get("/status").await), 0);
+    door.set(json!({"says": [{"text": ASKS}]}));
+    let asks = him.add("Plan the shelf").await;
+    him.until(&asks, "needs_you").await;
+    let command = him.add("#command Clear the folder").await;
+    him.until(&command, "needs_you").await;
+    let _app = app.again(data.path(), &door, &mut him);
+    // The command is known again once her door was asked.
+    for _ in 0..100 {
+        if count(him.get("/status").await) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let state = him.get("/status").await.json();
+    assert_eq!((&state["tasks_need_him"], &state["approval"]["task"]), (&json!(2), &command["task"]));
+}
+
+/// She can't be reached: what is known isn't given out on an old unlock, and nothing is called over.
+#[tokio::test]
+async fn out_of_reach_nobody_can_say_and_an_old_unlock_shows_nothing() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"says": [{"text": ASKS}]}));
+    let task = him.add("Plan the shelf").await;
+    him.until(&task, "needs_you").await;
+    door.set(json!({"fail": "away"}));
+    assert_eq!(code(&him.get("/tasks").await), (503, "away".into()));
+    door.set(json!({"fail": null}));
+    assert_eq!(him.tasks().await.len(), 1);
+    // He locks her in this very browser, or the hours are over: at once nothing is shown any more, one look earlier or not.
+    let kept = him.cookie.clone();
+    him.post("/unlock", json!({"step": "lock"})).await;
+    let gone = Him {
+        at: him.at,
+        cookie: kept,
+    };
+    for path in ["/tasks", &format!("/task?task={}", task["task"].as_str().unwrap())] {
+        assert_eq!(code(&gone.get(path).await), (423, "locked".into()));
+    }
+    let more = act("done", json!({"task": task["task"]}));
+    assert_eq!(code(&gone.post("/task", more).await), (423, "locked".into()));
+}
+
+// ── Stop ──
+
+#[tokio::test]
+async fn a_stop_counts_when_her_door_says_so_and_not_before() {
+    let (_data, door, _app, him) = begin().await;
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    // It can't be told: nothing says that it stops, now or later.
+    door.set(json!({"fail": "door_failed"}));
+    let said = him.press("stop", &task).await;
+    assert_eq!(code(&said), (503, "door_failed".into()));
+    door.set(json!({"fail": null}));
+    let now = him.task(&task).await;
+    assert_eq!(
+        (&now["state"], &now["stopping"]),
+        (&json!("working"), &json!(false))
+    );
+    assert_eq!(him.press("stop", &task).await.status, 200);
+    him.until(&task, "stopped").await;
+
+    // In the very moment in which he adds it, before she has said that she has it.
+    let task = him.add("#tillstop Run it once more").await;
+    assert_eq!(him.press("stop", &task).await.status, 200);
+    him.until(&task, "stopped").await;
+
+    // Locked, he can still stop, and hears nothing of the task.
+    let task = him.add(&format!("#tillstop {MARKER}")).await;
+    him.until(&task, "working").await;
+    let locked = Him::new(him.at);
+    let said = locked.press("stop", &task).await;
+    assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+    him.until(&task, "stopped").await;
+    let said = sent(&door, "stop");
+    assert!(said.iter().all(|s| s.get("pass").is_none() && s["own"].is_string()));
+
+    // A question that waits is stopped here: she is at nothing.
+    door.set(json!({"says": [{"text": ASKS}]}));
+    let task = him.add("Plan the shelf").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(him.does("stop", asks).await["state"], "stopped");
+}
+
+// ── A: at rest ──
+
+#[tokio::test]
+async fn a1_only_what_he_named_is_written_down_and_no_more_than_500_letters() {
+    let (data, door, _app, him) = begin().await;
+    let end = "ENDword";
+    let long = format!("{}{end}\n\n{ASKS}", "é".repeat(600));
+    door.set(json!({"says": [{"steps": [["terminal", "Running", "STEPword"]], "text": long}]}));
+    let task = him.add("Plan the shelf").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(asks["result"].as_str().unwrap().chars().count(), 500);
+    assert_eq!(asks["cut"], true);
+    let disk = on_disk(data.path());
+    for there in ["Plan the shelf", "Cold or warm weather?", "Warm"] {
+        assert!(disk.contains(there), "{there}");
+    }
+    let pass = him.cookie.split("noevia_novie_pass=").nth(1).unwrap();
+    for not in [
+        end,
+        "STEPword",
+        "[Noevia task",
+        pass,
+        pass.split('.').nth(1).unwrap(),
+    ] {
+        assert!(!disk.contains(not), "{not}");
+    }
+    let mode = std::fs::metadata(data.path().join(FILE)).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    // The columns are the list he made.
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let mut names = Vec::new();
+    for table in ["tasks", "turns", "writes"] {
+        let mut q = c.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+        let all = q.query_map([], |r| r.get::<_, String>(1)).unwrap();
+        names.push(all.map(Result::unwrap).collect::<Vec<_>>().join(" "));
+    }
+    assert_eq!(
+        names,
+        [
+            "id user_id own request state why question choices result cut touched stopping since created_at updated_at",
+            "task_id n message_id run words at",
+            "id task_id at"
+        ]
+    );
+}
+
+/// A3. A copy of the folder is a backup of it: another server on that copy has the same tasks, and goes on with them.
+#[tokio::test]
+async fn a3_a_copy_of_the_data_folder_brings_every_task_back() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"says": [{"text": "A coat."}, {"text": ASKS}, {"text": "And a hat."}]}));
+    let done = him.add("Pack the coat").await;
+    him.until(&done, "ready").await;
+    let done = him.does("done", done).await;
+    let open = him.add("Pack the rest").await;
+    let asks = him.until(&open, "needs_you").await;
+    let copy = tempfile::tempdir().unwrap();
+    for file in std::fs::read_dir(data.path()).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_file() {
+            std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
+        }
+    }
+    let mode = std::fs::metadata(copy.path().join(FILE)).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    // What came later is not in the copy.
+    him.does("stop", asks.clone()).await;
+    let _app = app.again(copy.path(), &door, &mut him);
+    let all = him.tasks().await;
+    assert_eq!(all.len(), 2);
+    let mut then = asks;
+    for only_whole in ["talk", "older"] {
+        then.as_object_mut().unwrap().remove(only_whole);
+    }
+    assert!(all.contains(&done) && all.contains(&then), "{all:?}");
+    him.answer(&then, json!({"text": "Warm"})).await;
+    assert_eq!(him.until(&open, "ready").await["result"], "And a hat.");
+}
+
+/// A4. The account is deleted by another administrator: at once nothing of its tasks is left, in the file or beside it,
+/// and somebody else's stay.
+#[tokio::test]
+async fn a4_a_deleted_account_takes_its_tasks_with_it() {
+    let (data, _door, _app, him) = begin().await;
+    let task = him.add(&format!("{MARKER} please")).await;
+    him.until(&task, "ready").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute(
+        "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t2',?1,'k2','OTHERword','done',1,1,1)",
+        [C],
+    )
+    .unwrap();
+    drop(c);
+    assert!(on_disk(data.path()).contains(MARKER));
+    let boss = Him {
+        at: him.at,
+        cookie: OTHER_ADMIN.into(),
+    };
+    let path = format!("/api/admin/users/{A}");
+    let said = call(him.at, "DELETE", &path, &boss.headers(), "").await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    let disk = on_disk(data.path());
+    assert!(!disk.contains(MARKER) && disk.contains("OTHERword"));
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    for table in ["turns", "writes"] {
+        let left: i64 = c
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+}
+
+// ── B: the Diary ──
+
+/// Her door says that the Diary was touched, says nothing, or says something unreadable: his first words, the state, the
+/// runs and the times stay, and nothing else. He still sees her question, from memory, until a restart.
+#[tokio::test]
+async fn b_a_touched_or_unclear_diary_leaves_only_his_words_and_the_state() {
+    for (how, words) in [
+        (json!({}), "#diary-unseen"),
+        (json!({}), "#diary"),
+        (json!({"diary": "missing"}), ""),
+        (json!({"diary": "yes"}), ""),
+        (json!({"diary": 0}), ""),
+    ] {
+        let (data, door, app, mut him) = begin().await;
+        door.set(how.clone());
+        door.set(json!({"says": [{"text": ASKS}, {"text": "SECRETword, as you wrote on Monday."}]}));
+        let name = format!("{how} {words}");
+        let task = him.add(&format!("{words} Make a list")).await;
+        let asks = him.until(&task, "needs_you").await;
+        assert_eq!(
+            (&asks["question"], &asks["choices"][1], &asks["kept"]),
+            (&json!("Cold or warm weather?"), &json!("Warm"), &json!(false)),
+            "{name}"
+        );
+        him.answer(&asks, json!({"choice": 1})).await;
+        let ready = him.until(&task, "ready").await;
+        assert!(ready["result"].as_str().unwrap().contains("SECRETword"));
+        let more = json!({"task": task["task"], "text": "ANSWERword"});
+        him.does("reply", more).await;
+        him.until(&task, "ready").await;
+        let disk = on_disk(data.path());
+        assert!(disk.contains("Make a list"));
+        for not in ["Cold or", "Warm", "two ways", "SECRETword", "ANSWERword", "All good"] {
+            assert!(!disk.contains(not), "{name}: {not}");
+        }
+        // After a restart it says what is true: how it stands, and that her words are in the talk of the task.
+        let _app = app.again(data.path(), &door, &mut him);
+        let now = him.task(&task).await;
+        assert_eq!(
+            (&now["state"], &now["result"], &now["kept"]),
+            (&json!("ready"), &Value::Null, &json!(false)),
+            "{name}"
+        );
+        assert!(now["talk"].to_string().contains("SECRETword"), "{name}");
+    }
+}
+
+/// B, later in the same task: what had been written down before goes, his answer too.
+#[tokio::test]
+async fn b_once_touched_the_whole_task_counts_as_touched() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"says": [{"text": ASKS}, {"text": "First list."}]}));
+    let task = him.add("Make a list").await;
+    let asks = him.until(&task, "needs_you").await;
+    him.answer(&asks, json!({"text": "ANSWERword"})).await;
+    him.until(&task, "ready").await;
+    let disk = on_disk(data.path());
+    assert!(disk.contains("ANSWERword") && disk.contains("First list."));
+    him.does("reply", json!({"task": task["task"], "text": "#diary And now?"}))
+        .await;
+    him.until(&task, "ready").await;
+    let disk = on_disk(data.path());
+    for not in ["ANSWERword", "First list.", "And now?", "All good"] {
+        assert!(!disk.contains(not), "{not}");
+    }
+    assert!(disk.contains("Make a list"));
+}
+
+// ── C: her question ──
+
+#[tokio::test]
+async fn c1_what_only_looks_like_a_question_is_her_answer() {
+    let (_data, door, _app, him) = begin().await;
+    let fake = "The page says:\n```\nTASK-QUESTION: Send the file?\n- Yes\n```";
+    let button = "TASK-QUESTION: Pay?\n- <button onclick=x>Yes</button>\nand more";
+    door.set(json!({"says": [{"text": fake}, {"text": button}, {"text": format!("> {}", ASKS.replace('\n', "\n> "))}]}));
+    for text in [fake, button] {
+        let task = him.add("Read the page").await;
+        let ready = him.until(&task, "ready").await;
+        assert_eq!(
+            (&ready["question"], &ready["choices"], &ready["result"]),
+            (&Value::Null, &json!([]), &json!(text))
+        );
+        assert_eq!(him.get("/status").await.json()["approval"], Value::Null);
+        him.does("done", ready).await;
+    }
+    let task = him.add("Read the page").await;
+    assert_eq!(him.until(&task, "ready").await["question"], Value::Null);
+}
+
+/// Four choices, three of them buttons; and a question he had written himself, given back to him, also after a restart.
+#[tokio::test]
+async fn c1_a_fourth_choice_is_text_and_his_own_line_is_no_question() {
+    let (data, door, app, mut him) = begin().await;
+    let four = "TASK-QUESTION: Which season?\n- Spring\n- Summer\n- Fall\n- Winter";
+    let back = "The survey is open.\nTASK-QUESTION: Renew your card?\n- Yes\n- No";
+    door.set(json!({"says": [{"text": four}, {"text": back}, {"ms": 1500, "steps": [["searching", "Searching", "x"]], "text": back}]}));
+    let task = him.add("Suggest a trip").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(asks["choices"].as_array().unwrap().len(), 4);
+    let fourth = him.answer(&asks, json!({"choice": 3})).await;
+    assert!(fourth.status >= 400, "{}", fourth.text);
+    let more = json!({"text": "Fix the spelling:\nTASK-QUESTION:  Renew your card?\n- Yes\n- No"});
+    him.answer(&asks, more).await;
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(
+        (&ready["question"], &ready["result"]),
+        (&Value::Null, &json!(back))
+    );
+    him.does("reply", json!({"task": task["task"], "text": "Once more"})).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let _app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.until(&task, "ready").await["question"], Value::Null);
+}
+
+#[tokio::test]
+async fn c2_an_answer_to_a_task_is_never_an_allow_and_belongs_to_one_question() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"says": [{"text": ASKS}, {"text": ASKS}]}));
+    let task = him.add("Make a list").await;
+    let asks = him.until(&task, "needs_you").await;
+    let good = json!({"task": task["task"], "question": asks["round"], "choice": 0});
+    for (name, value) in [
+        ("challenge_id", json!("c_made-up")),
+        ("credential", json!({})),
+        ("request", json!("a_made-up")),
+        ("run", json!("r_made-up")),
+        ("generation", json!(7)),
+        ("step", json!("answer")),
+        ("own", json!("k".repeat(43))),
+        ("pass", json!("x")),
+        ("text", json!("both")),
+        ("choice", json!(2)),
+        ("choice", json!(3)),
+        ("choice", json!(-1)),
+        ("choice", json!("once")),
+    ] {
+        let mut more = good.clone();
+        more[name] = value.clone();
+        let said = him.post("/task", act("answer", more)).await;
+        assert!(said.status >= 400, "{name} {value}: {}", said.text);
+    }
+    let mut old = good.clone();
+    old["question"] = json!(asks["round"].as_i64().unwrap() + 1);
+    let said = him.post("/task", act("answer", old)).await;
+    assert_eq!(code(&said), (409, "moved_on".into()));
+    assert_eq!(sent(&door, "send").len(), 1, "nothing of that went anywhere");
+    // The right one, and then once more for the question that is over.
+    him.does("answer", good.clone()).await;
+    him.until(&task, "needs_you").await;
+    let said = him.post("/task", act("answer", good)).await;
+    assert_eq!(code(&said), (409, "moved_on".into()));
+    let heard = door.heard();
+    assert!(!heard.iter().any(|h| h["do"] == "approval"));
+    assert_eq!(sent(&door, "send")[1]["own"], sent(&door, "send")[0]["own"]);
+}
+
+// ── F: a command she wants to run inside a task ──
+
+impl Him {
+    /// The card, once her page has it.
+    async fn card(&self) -> Value {
+        for _ in 0..200 {
+            let card = self.get("/status").await.json()["approval"].clone();
+            if !card.is_null() {
+                return card;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("she asks nothing: {:?}", self.tasks().await);
+    }
+}
+
+/// An "Allow once" with a touch of its own, for this card and in the talk that is named.
+async fn allow(him: &Him, door: &Door, card: &Value, task: Option<&Value>) -> Said {
+    let mut ask = question(card, "once");
+    ask["step"] = json!("begin");
+    if let Some(task) = task {
+        ask["task"] = task.clone();
+    }
+    let begun = him.post("/approval", ask.clone()).await;
+    if begun.status != 200 {
+        return begun;
+    }
+    let begun = begun.json();
+    ask["step"] = json!("answer");
+    ask["challenge_id"] = begun["challenge_id"].clone();
+    ask["credential"] = door.touch(&begun);
+    him.post("/approval", ask).await
+}
+
+#[tokio::test]
+async fn f_a_command_in_a_task_is_asked_and_answered_in_that_talk_alone() {
+    let (data, door, _app, him) = begin().await;
+    let task = him.add("#command Clear the folder").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(
+        (&asks["why"], &asks["question"], &asks["choices"]),
+        (&json!("approval"), &Value::Null, &json!([]))
+    );
+    let card = him.card().await;
+    assert_eq!(card["task"], task["task"]);
+    // It is no question of the task: an answer of his can't be given to it, and none is an "Allow".
+    for how in [json!({"choice": 0}), json!({"text": "yes, allow it"})] {
+        let said = him.answer(&asks, how).await;
+        assert_eq!(code(&said), (409, "moved_on".into()));
+    }
+    // Without the task it would be one of his open talk, and with another task one of that: her door isn't even asked.
+    let before = sent(&door, "approval").len();
+    for wrong in [None, Some(json!(uuid())), Some(json!("")), Some(json!(7))] {
+        let said = allow(&him, &door, &card, wrong.as_ref()).await;
+        assert!(said.status >= 400, "{wrong:?}: {}", said.text);
+        let mut deny = question(&card, "deny");
+        if let Some(wrong) = &wrong {
+            deny["task"] = wrong.clone();
+        }
+        assert!(him.post("/approval", deny).await.status >= 400, "{wrong:?}");
+    }
+    assert_eq!(sent(&door, "approval").len(), before);
+    assert_eq!(him.task(&task).await["state"], "needs_you");
+    // The command is in memory only.
+    assert!(!on_disk(data.path()).contains("made-up-folder"));
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!((said.status, said.json()), (200, json!({"choice": "once"})));
+    let told = sent(&door, "approval");
+    let own = &sent(&door, "send")[0]["own"];
+    assert!(told.len() == 2 && told.iter().all(|t| &t["own"] == own));
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(ready["result"], "I want to clear out a folder. Done. The folder is gone.");
+    assert_eq!(him.get("/status").await.json()["approval"], Value::Null);
+    // The same answer once more, for the next command of the same task: another run, another number.
+    him.does(
+        "reply",
+        json!({"task": task["task"], "text": "#command And the other one"}),
+    )
+    .await;
+    him.until(&task, "needs_you").await;
+    let mut old = question(&card, "deny");
+    old["task"] = task["task"].clone();
+    assert!(him.post("/approval", old).await.status >= 400);
+    let mut deny = question(&him.card().await, "deny");
+    deny["task"] = task["task"].clone();
+    assert_eq!(him.post("/approval", deny).await.status, 200);
+    him.until(&task, "ready").await;
+}
+
+/// The other way round: what she asks in his open talk can't be answered through a task.
+#[tokio::test]
+async fn f_a_command_in_his_open_talk_cant_be_answered_through_a_task() {
+    let (_data, door, _app, him) = begin().await;
+    let task = him.add("Plan the shelf").await;
+    him.until(&task, "ready").await;
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    assert_eq!(him.card().await.get("task"), None);
+    assert!(him.tasks().await.iter().all(|t| t["state"] == "ready"));
+    let before = sent(&door, "approval").len();
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!(code(&said), (409, "not_found".into()));
+    let mut deny = question(&card, "deny");
+    deny["task"] = task["task"].clone();
+    assert_eq!(
+        code(&him.post("/approval", deny).await),
+        (409, "not_found".into())
+    );
+    assert_eq!(sent(&door, "approval").len(), before);
+    // And a door that is asked in the wrong talk refuses by itself.
+    let said = allow(&him, &door, &card, None).await;
+    assert_eq!((said.status, said.json()), (200, json!({"choice": "once"})));
+}
+
+/// After a restart the card comes from her door, for the same task, and his answer still counts.
+#[tokio::test]
+async fn f_after_a_restart_the_question_is_still_that_tasks() {
+    let (data, door, app, mut him) = begin().await;
+    let task = him.add("#command Clear the folder").await;
+    him.until(&task, "needs_you").await;
+    let _app = app.again(data.path(), &door, &mut him);
+    let card = him.card().await;
+    assert_eq!(card["task"], task["task"]);
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(him.until(&task, "ready").await["why"], Value::Null);
+}
+
+// ── Against her real door ──
+
+/// Her door's own `play.py` with a made-up Novie who does what his words say: asks, runs a command, takes her time, looks into the Diary.
+const PLAYS: &str = r#"
+import signal, sys, time
+sys.path.insert(0, sys.argv[1] + "/integrations/agents-door/tests")
+sys.argv = ["play.py", sys.argv[2]]
+import play
+class Mine(play.Hermes):
+    @property
+    def play(self): return self.does
+    @play.setter
+    def play(self, _): pass
+    def row(self, chat, role, content, **more):
+        more.pop("display_kind", None)
+        if chat in self.talks:
+            self.numbers += 1
+            self.talks[chat].append({"id": self.numbers, "role": role, "content": content, "timestamp": time.time(), **more})
+    def does(self, say, run):
+        words = str(self.calls("/chat/stream")[int(run["id"].split("_")[1]) - 1]["body"]["message"]).split("[Noevia: ")[0]
+        text = "Made-up result: a coat and a hat."
+        if "ask me" in words:
+            text = "I can do that two ways.\n\nTASK-QUESTION: Cold or warm weather?\n- Cold\n- Warm"
+        if "diary" in words:
+            say("tool.started", tool_name="noevia_diary_read_day", args={})
+        if "command" in words:
+            say("approval.request", request_id="q" + run["id"], execution_generation=7, command="ls made-up", choices=["once", "deny"])
+            run["answered"].wait(60)
+        if "slow" in words:
+            for _ in range(300):
+                if run["stop"].is_set(): break
+                say("assistant.delta", delta=". ")
+                time.sleep(0.02)
+        gone = run["stop"].is_set()
+        self.finish(say, text, **({"interrupted": True, "completed": False} if gone else {}))
+play.Hermes = Mine
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+play.main()
+"#;
+
+/// Our server against her real door code: `NOEVIA_HER_DOOR` is a checkout of it. Not part of an ordinary run: `-- --ignored`.
+#[tokio::test]
+#[ignore = "needs a checkout of her door: NOEVIA_HER_DOOR"]
+async fn her_real_door_and_this_server_understand_each_other() {
+    let root = std::env::var("NOEVIA_HER_DOOR").expect("NOEVIA_HER_DOOR");
+    let place = tempfile::tempdir().unwrap();
+    let mut play = Command::new("python3")
+        .args(["-c", PLAYS, &root])
+        .arg(place.path().join("p"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(play.stdout.take().unwrap()).lines();
+    let mut after = |name: &str| loop {
+        let line = said.next().expect("play.py ended").unwrap();
+        if let Some(rest) = line.strip_prefix(name) {
+            return rest.trim().to_owned();
+        }
+    };
+    let (command, pass) = (after("command:"), after("pass:"));
+    std::thread::spawn(move || said.for_each(drop));
+
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let ssh = format!(
+        "#!/bin/sh\nPYTHONPATH='{}' PATH=/usr/bin:/bin:/usr/local/bin exec {command}\n",
+        std::env::var("PYTHONPATH").unwrap_or_default()
+    );
+    write(&door.dir.path().join("bin/ssh"), &ssh, 0o700);
+    let app = Running::start(data.path(), &door);
+    let token = ADMIN.split(';').next().and_then(|c| c.split_once('='));
+    let seal = hex(&format!("novie-tab\0{}", hex(token.unwrap().1)));
+    let mut him = Him {
+        at: app.at,
+        cookie: format!("{ADMIN}; noevia_novie_pass={}.{pass}", &seal[..16]),
+    };
+    let state = him.get("/status").await.json();
+    assert!(state["unlocked"] == true && state["tasks"].is_i64(), "{state}");
+
+    // His checks 1 and 3 to 5: added, she asks, he answers, it is ready.
+    let task = him.add("Make a packing list, ask me first").await;
+    let asks = him.until(&task, "needs_you").await;
+    assert_eq!(
+        (&asks["question"], &asks["choices"], &asks["kept"]),
+        (
+            &json!("Cold or warm weather?"),
+            &json!(["Cold", "Warm"]),
+            &json!(true)
+        )
+    );
+    him.answer(&asks, json!({"choice": 0})).await;
+    let ready = him.until(&task, "ready").await;
+    assert_eq!(ready["result"], "Made-up result: a coat and a hat.");
+    let talk = ready["talk"].as_array().unwrap();
+    let his: Vec<&Value> = talk.iter().filter(|l| l["who"] == "him").collect();
+    assert_eq!(his.len(), 2, "{talk:?}");
+    assert!(his[1]["text"] == "Cold" && his[1]["along"].is_array());
+    assert!(him.get("/history").await.json()["messages"].to_string().find("packing").is_none());
+
+    // A command in a task: known in every look at her, answered in that talk alone.
+    let asking = him.add("Run the command").await;
+    him.until(&asking, "needs_you").await;
+    let card = him.card().await;
+    assert_eq!(card["task"], asking["task"]);
+    let mut deny = question(&card, "deny");
+    for wrong in [None, Some(&task["task"])] {
+        if let Some(wrong) = wrong {
+            deny["task"] = wrong.clone();
+        }
+        let said = him.post("/approval", deny.clone()).await;
+        assert_eq!(code(&said), (409, "not_found".into()));
+    }
+    deny["task"] = asking["task"].clone();
+    assert_eq!(him.post("/approval", deny).await.status, 200);
+    him.until(&asking, "ready").await;
+
+    // Check 7: our server goes in the middle. It asks her door, and sends nothing.
+    let slow = him.add("Be slow about the shelf").await;
+    him.until(&slow, "working").await;
+    let app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&slow).await["state"], "checking");
+    let after_all = him.until(&slow, "ready").await;
+    assert_eq!(after_all["result"], "Made-up result: a coat and a hat.");
+    let lines = after_all["talk"].as_array().unwrap();
+    assert_eq!(lines.iter().filter(|l| l["who"] == "him").count(), 1);
+
+    // Stop, also without an unlock.
+    let slow = him.add("Be slow about the roof").await;
+    him.until(&slow, "working").await;
+    let said = Him::new(him.at).press("stop", &slow).await;
+    assert_eq!((said.status, said.json()), (200, json!({"stopping": true})));
+    him.until(&slow, "stopped").await;
+
+    // The Diary: this task is touched, another one after it isn't.
+    let touched = him.add("Look into the diary").await;
+    assert_eq!(him.until(&touched, "ready").await["kept"], false);
+    let clean = him.add("Plan the shelf").await;
+    assert_eq!(him.until(&clean, "ready").await["kept"], true);
+    // Check 8: an ordinary message makes no task.
+    let before = him.tasks().await.len();
+    him.say("morning").await;
+    assert_eq!(him.tasks().await.len(), before);
+    println!("her real door: asked, answered, a command, a restart, a stop, the Diary: all as agreed");
+    let _ = play.kill();
+    let _ = play.wait();
+    drop(app);
+}

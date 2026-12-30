@@ -19,7 +19,7 @@ import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
-import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
+import { go, hashIsUnknownSurface, useHashParts, useSubroute, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -44,6 +44,8 @@ import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth }
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
 import { watchOpening } from './novie-opening';
+import { TASKS_SUB } from './nav-tasks';
+import { useTrying } from '../data/try-new';
 import { useHer } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
@@ -58,6 +60,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -99,10 +102,14 @@ function AgentsRoute() {
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
+  const tasks = useTrying('tasks'), parts = useHashParts();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
   if (novie.on && plain) return <NovieChat />;
+  if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;
+  // Not said yet: the old page doesn't flash first.
+  if (parts[0] === TASKS_SUB && tasks.wanted && (!novie.known || tasks.offered === null) && !novie.failed && !tasks.failed) return null;
   // The old page is not drawn first and then taken away again.
   if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
