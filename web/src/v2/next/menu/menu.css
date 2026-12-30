@@ -101,7 +101,7 @@ html[data-front="next"] .nxm-tile > b {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-html[data-front="next"] .nxm-tile > small {
+html[data-front="next"] :is(.nxm-tile > small, .nxm-tile-status) {
   display: block;
   color: var(--text-muted);
   font-size: 0.875rem;

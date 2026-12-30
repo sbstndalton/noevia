@@ -240,8 +240,9 @@ test('all she made: a file that turns out gone stays gone after closing, keeps d
     const beforePdf = p.asked.length;
     await d.click(d.qa('.nxm-made > li .nxm-tile')[2]); await d.settle(30);
     const dialog = d.q('[data-novie-made-open="here"]');
-    assert.ok(dialog && /can’t be shown here/.test(dialog.textContent));
-    assert.equal(dialog.querySelector('p').getAttribute('role'), 'status', 'cannot sentence is status, not alert');
+    const cannot = [...dialog.querySelectorAll('p')].find((el) => /can’t be shown here/.test(el.textContent));
+    assert.ok(cannot);
+    assert.equal(cannot.getAttribute('role'), 'status', 'cannot sentence is status, not alert');
     assert.equal(p.asked.length, beforePdf, 'PDF is not fetched before Save');
     await p.press('[data-novie-made-open] [data-novie-made-save]');
     assert.equal(p.asked.length, beforePdf + 1, 'Save fetches the PDF once');
