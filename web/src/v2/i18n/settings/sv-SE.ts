@@ -61,6 +61,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.dots.body": "Prickar bakom samtalet med Novie visar vad hon gör.",
   "settings.dots.count": "Räkna prickarna",
   "settings.dots.counted": "Färst {fewest}, flest {most}, i {frames} bilder sedan sidan öppnades.",
+  "settings.dots.one": "Och en gul prick för hennes fråga.",
   "settings.dots.none": "Inget är ritat än. Titta på Novies sida först och kom sedan tillbaka.",
   "settings.type.soft": "Mjuk rymd",
   "settings.type.calm": "Lugnt",

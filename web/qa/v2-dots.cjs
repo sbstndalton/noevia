@@ -2,7 +2,7 @@
 // Browser check and pictures of the moving background behind Novie's talk (src/v2/surfaces/NovieDots.tsx), on the stub server with the made-up Novie.
 // - each step has its picture, within two seconds of the words, in a box no word ever stands in; the dust behind the words is as faint as it has to be
 // - the picture moves only while she works: a minute without one drawing is counted in every state, and on a hidden page
-// - her question: a small yellow star where there is room, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
+// - her question: a small yellow dot where there is room, and the sky turns slowly: how often it is drawn, and what that costs; Allow and Deny are in reach exactly as without the dots, also with the keyboard open and with large letters
 // - ten quick changes of the page, reduced motion, and "Count the dots": 2,400 and 2,400
 // - switched off, nothing of it is on the page and nothing of it is fetched
 // - switched on or off in Settings it comes and goes without a reload; without a canvas, with an error or without its file her page works as without it
@@ -137,7 +137,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
           if (on) {
             const l = await it.look(), frames = await page.evaluate(() => window.seen), heights = [...new Set(frames.map((x) => x[0]))], tops = [...new Set(frames.slice(3).map((x) => x[1]))];
             check(heights.length === 1, `${at}: the room is decided before the question stands`, heights); check(tops.length <= 1 || Math.max(...tops) - Math.min(...tops) <= 1, `${at}: and it doesn't move under his finger`, tops);
-            check(l.height === 0 ? !l.drawn : l.yellow > 8 && l.yellow < 60, `${at}: ${l.height ? 'a small yellow star' : 'no room, so nothing is drawn'}`, l); check(!l.works, `${at}: she waits, so the picture stands still`); console.log(`     ${at}: the picture has ${l.height} px, the question stands at ${got.top}`);
+            check(l.height === 0 ? !l.drawn : l.yellow > 8 && l.yellow < 60, `${at}: ${l.height ? 'a small yellow dot' : 'no room, so nothing is drawn'}`, l); check(!l.works, `${at}: she waits, so the picture stands still`); console.log(`     ${at}: the picture has ${l.height} px, the question stands at ${got.top}`);
             await it.shot(`question-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`);
           }
           if (size.phone) {
@@ -146,7 +146,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
             await openKeyboard(page, 0); await wait(600);
           }
           await page.locator('[data-novie-deny]').scrollIntoViewIfNeeded(); await wait(700); await page.locator('[data-novie-deny]').click(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 15_000 });
-          if (on) { await wait(500); const l = await it.look(); check(!l.yellow, `${at}: denied: no yellow any more`, l); if (l.height) await it.shot(`answered-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`); await wait(5000); if (size.h > 640 && !big) check((await it.look()).height > 112, `${at}: and its room is back`); }
+          if (on) { await wait(1300); const l = await it.look(); check(!l.yellow, `${at}: denied: no yellow any more`, l); if (l.height) await it.shot(`answered-${big ? 200 : 100}-${words.split(' ')[0].slice(1)}`); await wait(5000); if (size.h > 640 && !big) check((await it.look()).height > 112, `${at}: and its room is back`); }
           check(!it.wrong.length, `${at}: no errors`, it.wrong);
         } finally { await it.end(); }
       }
@@ -207,9 +207,11 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     try {
       for (let i = 0; i < 10; i += 1) { await page.evaluate((h) => { window.location.hash = h; }, i % 2 ? '#/agents' : '#/diary'); await wait(120 + (i % 3) * 130); }
       await page.locator('[data-moving-background]').waitFor({ state: 'attached', timeout: 10_000 }); await it.say('#search the balcony'); await wait(2500); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 20_000 }); await wait(1500);
-      await page.locator('[data-novie-deny]').click(); await wait(2500);
+      const settings = async () => { await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const r = page.locator('[data-ap-dots]'); await r.waitFor({ timeout: 15_000 }); if (!(await r.locator('[data-dots-counted]').count())) await r.locator('[data-count-dots]').click(); return r.locator('[data-dots-counted]').innerText(); };
+      const asked = await settings(); check(/2,400.*2,400.*one yellow dot/s.test(asked), `${at}: while she asks: ${asked}`); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-deny]').waitFor({ timeout: 15_000 }); await wait(900);
+      await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-ask]').waitFor({ state: 'detached', timeout: 15_000 }); await wait(2500);
       await page.evaluate(() => { window.location.hash = '#/settings/appearance'; }); const row = page.locator('[data-ap-dots]'); await row.waitFor({ timeout: 15_000 });
-      await row.locator('[data-count-dots]').click(); const says = await row.locator('[data-dots-counted]').innerText(); check(/2,400.*2,400/.test(says), `${at}: ${says}`); await row.scrollIntoViewIfNeeded(); await it.shot(`count${reduced ? '-reduced' : ''}`);
+      await row.locator('[data-count-dots]').click(); const says = await row.locator('[data-dots-counted]').innerText(); check(/2,400.*2,400/.test(says) && !/yellow/.test(says), `${at}: ${says}`); await row.scrollIntoViewIfNeeded(); await it.shot(`count${reduced ? '-reduced' : ''}`);
       await row.locator('[data-testid="settings-moving-background"]').click(); check(await row.locator('[data-count-dots]').count() === 0, `${at}: switched off, the count goes`); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10_000 }); await wait(500);
       check(await page.locator('[data-moving-background], [data-dots]').count() === 0, `${at}: and her page is without it`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }

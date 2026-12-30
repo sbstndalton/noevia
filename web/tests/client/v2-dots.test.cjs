@@ -1,5 +1,5 @@
 'use strict';
-// The moving background (src/v2/lib/dots): 2,400 dots in every picture that is drawn, at any speed and size, none off the page or fainter than 12 %; a still picture costs nothing;
+// The moving background (src/v2/lib/dots): 2,400 dots in every picture that is drawn, at any speed and size, none off the page or fainter than 12 %, and one more while a question waits; a still picture costs nothing;
 // the dust leaves every word readable in every theme; and which picture stands there comes only from what the page says. How it looks is in web/qa/v2-dots.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,7 +11,7 @@ const { rootVars, resolve } = require('./css-color-eval.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
 let server, engine, parts, steps, room, dust, theme;
-const PAINT = { ink: 'ink', dust: 'dust', yellow: 'yellow', green: 'green' };
+const PAINT = { ink: 'ink', dust: 'dust', yellow: 'yellow' };
 const made = { drawn: [], raf: null, turned: null, hidden: false };
 const canvas = () => { const c = { style: {}, paint: '' }; const p = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() { c.paint = p.fillStyle; }, drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); }, globalAlpha: 1, fillStyle: '' }; c.getContext = () => p; return c; };
 const had = {};
@@ -34,8 +34,8 @@ test.after(async () => { await server.close(); for (const [k, d] of Object.entri
 const STAGE = { x: 0, y: 54, w: 390, h: 194 };
 function start(more = {}, paint = PAINT) {
   made.raf = null; made.drawn = [];
-  const e = new engine.NoeviaDots({ back: canvas(), front: canvas(), ...more }); let now = 1000, h = 720, stage = STAGE;
-  e.paint(paint); e.setTasks([]);
+  const e = new engine.NoeviaDots({ back: canvas(), ...more }); let now = 1000, h = 720, stage = STAGE;
+  e.paint(paint); e.asks(null);
   const it = {
     e, size: (W, H, s) => { h = H; stage = s ?? { x: 0, y: 54, w: W, h: H * 0.27 }; e.place(W, H, stage, H * 0.7); },
     /** Lets the screen offer frames for so long; `each` sees every picture that was drawn. Ends early when nothing is asked for. */
@@ -45,82 +45,90 @@ function start(more = {}, paint = PAINT) {
   return it;
 }
 
-test('there are 2,400 dots, and in every picture of every change all of them are drawn: at three speeds, two sizes, with twelve lights, with and without motion', () => {
-  const { NoeviaDots, SCENES, COUNT } = engine, all = Object.keys(SCENES), states = ['waiting', 'working', 'needs', 'ready'];
-  assert.equal(COUNT, 2400); assert.ok(NoeviaDots); assert.equal(all.length, 8);
-  let frames = 0, lights = 0;
+test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and with a question one more', () => {
+  const { COUNT } = engine, all = Object.values(parts.PICTURES);
+  assert.equal(COUNT, 2400); assert.equal(all.length, 8);
+  let frames = 0, asked = 0;
   for (const reduced of [false, true]) for (const fps of [120, 60, 24]) {
     const { e, run, size } = start({ reduced }); e.working = true;
     const see = (what) => (drawn, stage, h) => {
       frames++;
-      assert.equal(drawn.length, COUNT, what);
-      for (const d of drawn) {
-        if (!(d.x >= 0 && d.y >= 0 && d.x <= 1280 && d.y <= h && d.a >= 0.12 - 1e-6 && d.a <= 1)) assert.fail(`${what}: ${JSON.stringify(d)}`);
-        // Above and below the picture's box are words: there it is dust and nothing else. A light on its way is the only one to pass.
-      }
-      const bright = drawn.filter((d) => (d.y < stage.y || d.y > stage.y + stage.h) && (d.paint !== 'dust' || d.a > 0.12 + 1e-6 || d.s > 1.75));
-      assert.ok(bright.length <= lights, `${what}: too bright behind words: ${JSON.stringify(bright.slice(0, 3))}`);
+      const own = drawn.length - COUNT; assert.ok(own === 0 || own === 1, `${what}: ${drawn.length}`); asked += own; assert.equal(own, e.stats.extra);
+      drawn.forEach((d, i) => {
+        if (!(d.x >= 0 && d.y >= 0 && d.x <= 1280 && d.y <= h && d.a <= 1 && (i === COUNT || d.a >= 0.12 - 1e-6))) assert.fail(`${what}: ${JSON.stringify(d)}`);
+        // Above and below the picture's box are words: there it is dust and nothing else.
+        if ((d.y < stage.y || d.y > stage.y + stage.h) && (d.paint !== 'dust' || d.a > 0.12 + 1e-6 || d.s > 1.75)) assert.fail(`${what}: too bright behind words: ${JSON.stringify(d)}`);
+      });
     };
-    all.forEach((name, i) => {
-      lights = 1 + (i % 4); e.show(name); e.setTasks(states.slice(0, 1 + (i % 4)).map((_s, j) => ({ id: `k${j}`, state: states[(i + j) % 4] }))); run(i % 3 ? 160 : 900, fps, see(name));
-      if (i === 3) size(1280, 800); if (i === 6) size(390, 720);
-    });
-    lights = 8; e.setTasks(Array.from({ length: 12 }, (_, i) => ({ id: `x${i}`, state: states[i % 4] }))); run(900, fps, see('twelve lights')); lights = 0; e.setTasks([]); run(900, fps, see('no lights'));
-    const c = e.check(); assert.ok(c.pass, JSON.stringify(c)); assert.equal(c.made, COUNT); assert.ok([...e.x, ...e.y].every(Number.isFinite), 'every dot has a place');
+    all.forEach((p, i) => { e.show(p); e.asks(i % 3 ? null : `q${i}`); run(i % 3 ? 160 : 900, fps, see(String(i))); if (i === 3) size(1280, 800); if (i === 6) size(390, 720); });
+    e.asks(null); run(1500, fps, see('answered')); assert.equal(e.stats.extra, 0);
+    const c = e.check(); assert.ok(c.pass, JSON.stringify(c)); assert.ok([...e.x, ...e.y].every(Number.isFinite), 'every dot has a place');
   }
-  assert.ok(frames > 500, String(frames));
+  assert.ok(frames > 500 && asked > 100, `${frames} ${asked}`);
+});
+
+test('a picture is a list of 1,600 dots; the engine takes any such list, and shows the sun for one that isn\'t whole', () => {
+  const { PICTURES, PICTURE } = parts, dots = Array.from({ length: PICTURE }, (_, i) => ({ u: (i % 40) / 40 - 0.5, v: Math.floor(i / 40) / 40 - 0.5, s: 2, a: 0.7 })), line = [10, 0.5, 0.7], where = (e) => [...e.tx.slice(0, PICTURE)].sort((a, b) => a - b).join();
+  for (const p of Object.values(PICTURES)) { assert.equal(p.dots.length, PICTURE); assert.ok(parts.sound(p)); }
+  const sun = where(start().e), square = start().e; square.show({ dots, line }); assert.notEqual(where(square), sun, 'a square nobody has written down here');
+  const { e, run } = start(); e.show({ dots, line }); let last; run(4000, 60, (d) => { last = d; }); assert.equal(last.length, 2400); assert.equal(made.raf, null, 'a still one stands still'); e.working = true; e.go(); run(500); assert.equal(made.raf, null);
+  const but = (change) => dots.map((d, i) => (i === 700 ? change : d));
+  for (const [what, bad] of [['nothing', undefined], ['null', null], ['no list', { line }], ['one too few', { dots: dots.slice(1), line }], ['one too many', { dots: [...dots, dots[0]], line }], ['no number', { dots: but({ u: NaN, v: 0, s: 2, a: 1 }), line }], ['no end', { dots: but({ u: 0, v: Infinity, s: 2, a: 1 }), line }], ['a word', { dots: but({ u: 0, v: '1', s: 2, a: 1 }), line }], ['a size is missing', { dots: but({ u: 0, v: 0, a: 1 }), line }], ['a hole', { dots: but(undefined), line }], ['no horizon', { dots }]]) {
+    const { e: x } = start(); x.show(PICTURES.read); x.show(bad); assert.equal(x.picture, PICTURES.rest, what);
+  }
+  const far = start(); far.e.show({ dots: dots.map((d) => ({ ...d, u: d.u * 50, v: d.v * 50, s: 90 })), line }); run(1); far.run(4000, 60, (drawn, stage) => { for (const d of drawn.slice(0, PICTURE)) assert.ok(d.y >= stage.y - 0.01 && d.y <= stage.y + stage.h + 0.01 || d.paint === 'dust', JSON.stringify(d)); }); assert.ok(far.e.check().pass);
 });
 
 test('a still picture stops the loop, whichever it is; only while she works does one move; and nothing is drawn on a hidden page or without room', () => {
-  const { SCENES } = engine;
-  for (const name of Object.keys(SCENES)) {
-    const { e, run } = start(); e.show(name);
+  const { PICTURES } = parts;
+  for (const [name, p] of Object.entries(PICTURES)) {
+    const { e, run } = start(); e.show(p);
     assert.ok(run(5000) < 299, `${name}: it comes to rest`); assert.equal(made.raf, null, `${name}: and asks for nothing more`);
-    e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, SCENES[name].live, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
+    e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
     e.working = false; run(3000); assert.equal(made.raf, null, `${name}: her work is over, and it stands still`);
   }
-  assert.deepEqual(Object.keys(SCENES).filter((n) => !SCENES[n].live).sort(), ['rest', 'sleep']);
-  const { e, run } = start(); e.show('read'); e.working = true; run(1000); assert.ok(made.raf);
+  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['rest', 'sleep']);
+  const { e, run } = start(); e.show(PICTURES.read); e.working = true; run(1000); assert.ok(made.raf);
   made.hidden = true; assert.equal(run(1000), 0); assert.equal(made.raf, null);
   made.hidden = false; made.turned(); assert.ok(run(500) > 5, 'it goes on when he is back');
-  e.leaveOff(); assert.equal(made.raf, null); e.show('look'); e.setTasks([{ id: 'a', state: 'needs' }]); e.go(); assert.equal(made.raf, null, 'without room nothing is drawn');
+  e.leaveOff(); assert.equal(made.raf, null); e.show(PICTURES.look); e.asks('a'); e.go(); assert.equal(made.raf, null, 'without room nothing is drawn');
   e.place(390, 720, STAGE, 500); assert.ok(run(500) > 5);
 });
 
 test('with reduced motion no dot travels: between two pictures none is anywhere but in the one or the other', () => {
   const { e, run } = start({ reduced: true }); let last; e.working = true; run(1000, 60, (d) => { last = d; }); const from = last.map((d) => [d.x, d.y]);
-  const seen = []; e.show('look'); run(1500, 60, (d) => { seen.push(d.map((x) => [x.x, x.y])); last = d; });
+  const seen = []; e.show(parts.PICTURES.look); run(1500, 60, (d) => { seen.push(d.map((x) => [x.x, x.y])); last = d; });
   const to = last.map((d) => [d.x, d.y]);
   assert.ok(seen.length > 3); assert.notDeepEqual(from, to);
   for (const frame of seen) frame.forEach(([x, y], i) => { if (Math.hypot(x - to[i][0], y - to[i][1]) > 0.5) assert.fail(`dot ${i} is on its way`); });
 });
 
-test('her question is one small yellow star, from the dust, and answered it is white and then dust again', () => {
-  const { e, run } = start(); let last; const see = (d) => { last = d; }, yellow = () => last.filter((d) => d.paint === 'yellow');
-  run(3000, 60, see); assert.equal(yellow().length, 0); assert.equal(made.raf, null);
-  e.setTasks([{ id: 'q', state: 'needs' }]); run(6000, 60, see); assert.equal(yellow().length, 1, 'and its neighbours take no colour'); assert.ok(Math.abs(yellow()[0].s - 2.9) < 0.1, `a small one: ${yellow()[0].s}`);
-  e.setTasks([{ id: 'q', state: 'working' }]); run(4000, 60, see); assert.equal(yellow().length, 0);
-  e.setTasks([]); run(4000, 60, see); assert.equal(yellow().length, 0); assert.equal(last.length, 2400); assert.equal(made.raf, null, 'and all is still again');
-});
-test('counting is not enough: over twelve seconds in which nothing happens every light travels, in small steps, and with reduced motion none does', () => {
-  for (const [reduced, scene, state] of [[false, 'rest', 'needs'], [false, 'look', 'working'], [false, 'code', 'ready'], [true, 'rest', 'needs'], [true, 'look', 'working']]) {
-    const { e, run } = start({ reduced }), what = `${scene}, ${state}${reduced ? ', reduced' : ''}`, at = () => e.tasks.map((k) => [e.x[k.light], e.y[k.light]]);
-    e.show(scene); e.setTasks([0, 1, 2, 3].map((j) => ({ id: `k${j}`, state: j ? 'waiting' : state }))); run(3000);
-    const way = [0, 0, 0, 0]; let was = at(), step = 0;
-    for (let i = 0; i < 120; i++) { run(100); const now = at(); now.forEach(([x, y], j) => { const d = Math.hypot(x - was[j][0], y - was[j][1]); way[j] += d; step = Math.max(step, d); }); was = now; }
-    assert.ok(way.every((w) => (reduced ? w < 1 : w > 8)), `${what}: ${way.map(Math.round)} px`); assert.ok(step < 6, `${what}: ${step} px in a tenth of a second`);
+test('her question brings one yellow dot of its own, and it goes out within a second when it is answered; a new one brings the next', () => {
+  for (const reduced of [false, true]) {
+    const { e, run } = start({ reduced }); let last; const see = (d) => { last = d; }, yellow = () => last.filter((d) => d.paint === 'yellow');
+    run(3000, 60, see); assert.equal(last.length, 2400); assert.equal(yellow().length, 0); assert.equal(made.raf, null);
+    e.asks('q'); run(6000, 60, see); assert.equal(last.length, 2401); assert.equal(yellow().length, 1, 'and its neighbours take no colour'); assert.ok(Math.abs(yellow()[0].s - 3) < 0.1, `a small one: ${yellow()[0].s}`); assert.equal(e.check().extra, 1);
+    e.asks('q'); assert.equal(e.stats.extra, 1); e.asks(null); run(1100, 60, see); assert.equal(last.length, 2400, 'gone'); run(3000, 60, see); assert.equal(yellow().length, 0); assert.equal(made.raf, null, 'and all is still again');
+    e.asks('r'); run(200, 60, see); e.asks(null); run(100, 60, see); e.asks('s'); run(3000, 60, see); assert.equal(last.length, 2401, 'the next came while the last one was going'); e.asks(null); run(4000, 60, see); assert.equal(last.length, 2400);
   }
 });
-test('while a light waits the sky turns: over five seconds the light and the dust have other places to go to, the picture has not; without one, or with reduced motion, nothing has, and the loop stops', () => {
-  const { CARRIERS, FIELD, HORIZON, PICTURE } = parts, dustFrom = PICTURE + HORIZON;
-  const moved = (e, from) => { const far = (i) => Math.hypot(e.tx[i] - from.x[i], e.ty[i] - from.y[i]) > 0.2; return { picture: Array.from({ length: PICTURE }, (_, i) => i).filter(far).length, dust: Array.from({ length: FIELD }, (_, i) => dustFrom + i).filter(far).length, light: e.tasks.length ? far(e.tasks[0].light) : null }; };
+test('counting is not enough: over twelve seconds in which nothing happens the dot travels, in small steps, and with reduced motion it doesn\'t', () => {
+  for (const [reduced, scene] of [[false, 'rest'], [false, 'look'], [false, 'code'], [true, 'rest'], [true, 'look']]) {
+    const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}`, at = () => [e.x[2400], e.y[2400]];
+    e.show(parts.PICTURES[scene]); e.asks('q'); run(3000); let way = 0, was = at(), step = 0;
+    for (let i = 0; i < 120; i++) { run(100); const now = at(), d = Math.hypot(now[0] - was[0], now[1] - was[1]); way += d; step = Math.max(step, d); was = now; }
+    assert.ok(reduced ? way < 1 : way > 8, `${what}: ${Math.round(way)} px`); assert.ok(step < 6, `${what}: ${step} px in a tenth of a second`);
+  }
+});
+test('while a question waits the sky turns: over five seconds its dot and the dust have other places to go to, the picture has not; without one, or with reduced motion, nothing has, and the loop stops', () => {
+  const { FIELD, HORIZON, PICTURE } = parts, far = (e, from, i) => Math.hypot(e.tx[i] - from.x[i], e.ty[i] - from.y[i]) > 0.2, many = (e, from, first, n) => Array.from({ length: n }, (_, i) => first + i).filter((i) => far(e, from, i)).length;
   for (const scene of ['rest', 'code', 'sleep']) for (const [reduced, asks] of [[false, true], [false, false], [true, true], [true, false]]) {
-    const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}${asks ? ', a light' : ''}`; e.show(scene); if (asks) e.setTasks([{ id: 'q', state: 'needs' }]);
-    run(4000); const from = { x: e.tx.slice(), y: e.ty.slice() }, drawn = run(5000), now = moved(e, from);
-    if (asks && !reduced) { assert.ok(now.light && now.dust > FIELD / 2, `${what}: ${JSON.stringify(now)}`); assert.equal(now.picture, 0, `${what}: she isn't working, so the picture stands still`); assert.ok(made.raf); assert.ok(drawn > 50 && drawn <= 5 * 16, `${what}: fifteen pictures in a second at most, ${drawn} in five`); }
-    else { assert.deepEqual([now.picture, now.dust, now.light || false], [0, 0, false], what); assert.equal(drawn, 0, what); assert.equal(made.raf, null, `${what}: the loop has stopped`); }
+    const { e, run } = start({ reduced }), what = `${scene}${reduced ? ', reduced' : ''}${asks ? ', a question' : ''}`; e.show(parts.PICTURES[scene]); if (asks) e.asks('q');
+    run(4000); const from = { x: e.tx.slice(), y: e.ty.slice() }, drawn = run(5000), picture = many(e, from, 0, PICTURE), dust = many(e, from, PICTURE + HORIZON, FIELD), star = far(e, from, 2400);
+    assert.equal(picture, 0, `${what}: she isn't working, so the picture stands still`);
+    if (asks && !reduced) { assert.ok(star && dust > FIELD / 2, `${what}: ${star} ${dust}`); assert.ok(made.raf); assert.ok(drawn > 50 && drawn <= 5 * 16, `${what}: fifteen pictures in a second at most, ${drawn} in five`); }
+    else { assert.deepEqual([dust, star, drawn], [0, false, 0], what); assert.equal(made.raf, null, `${what}: the loop has stopped`); }
   }
-  assert.equal(CARRIERS, 16);
 });
 
 const ground = (v) => { const hex = (n) => theme.toHex(resolve(`var(--${n})`, v).rgb.map(Math.round)); return { bg: hex('bg'), text: hex('text'), muted: hex('text-muted'), subtle: hex('text-subtle'), accent: hex('accent'), danger: hex('danger') }; };
@@ -190,7 +198,7 @@ test('the picture gives its room away before the words need it: first a strip, t
 });
 
 test('a picture that can\'t be drawn ends the dots, once, and nothing else', () => {
-  const { e, run } = start(); const told = []; e.broken = (x) => told.push(String(x)); e.working = true; e.show('read'); run(200);
+  const { e, run } = start(); const told = []; e.broken = (x) => told.push(String(x)); e.working = true; e.show(parts.PICTURES.read); run(200);
   e.pen.drawImage = () => { throw new Error('no memory'); }; run(1000);
   assert.deepEqual(told, ['Error: no memory']); assert.equal(made.raf, null); e.go(); assert.equal(made.raf, null);
 });

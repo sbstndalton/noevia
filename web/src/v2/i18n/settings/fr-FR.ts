@@ -61,6 +61,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.dots.body": "Des points derrière la conversation avec Novie montrent ce qu’elle fait.",
   "settings.dots.count": "Compter les points",
   "settings.dots.counted": "Minimum {fewest}, maximum {most}, sur {frames} images depuis l’ouverture de cette page.",
+  "settings.dots.one": "Et un point jaune pour sa question.",
   "settings.dots.none": "Rien n’a encore été dessiné. Regardez d’abord la page de Novie, puis revenez.",
   "settings.type.soft": "Espace doux",
   "settings.type.calm": "Calme",

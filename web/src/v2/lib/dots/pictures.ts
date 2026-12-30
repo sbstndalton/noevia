@@ -1,16 +1,29 @@
 // The pictures behind Novie's talk, made of dots. Each says one thing she is doing, and every picture gives exactly PICTURE places, so that one can become another.
 
 /** How many dots there are, once and for all, and what they are for. The only place with these numbers. */
-export const PICTURE = 1600, HORIZON = 300, FIELD = 484, MAX_TASKS = 8, CARRIERS = MAX_TASKS * 2;
-export const COUNT = PICTURE + HORIZON + FIELD + CARRIERS; // 2400
+export const PICTURE = 1600, HORIZON = 300, FIELD = 500;
+export const COUNT = PICTURE + HORIZON + FIELD; // 2400
 const TAU = Math.PI * 2;
 
 /** rest: a sun, nothing is running. look: a lens. read: a book. write: a pen. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. */
 export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice';
 type Point = [number, number];
 interface Place { u: number; v: number; a: number; tag: number }
-/** Writes where dot k is at time t into `o`. `live`: it moves while she works. */
-export interface Scene { live: boolean; at: (k: number, t: number, o: { u: number; v: number; a: number }) => void }
+/** One dot of a picture: where it is (1 = half the height of the box, from its middle, v downwards), how large in px and how bright (0 to 1). */
+export interface Dot { u: number; v: number; s: number; a: number }
+/** A picture is data: a list of exactly PICTURE dots. The engine takes any such list (`sound`), wherever it comes from. */
+export interface Picture {
+  dots: readonly Dot[];
+  /** The horizon under it: [height of the hill, where its top is (0 to 1), half width]. */
+  line: readonly [number, number, number];
+  /** How it moves while she works: writes where dot k is at time t into `o`. Without it, it is a still one. */
+  move?: (k: number, t: number, o: Dot) => void;
+}
+/** Whether a list can be drawn: every dot is there, and every number is one. */
+export const sound = (p: Picture | undefined): p is Picture => !!p && Array.isArray(p.dots) && p.dots.length === PICTURE && p.dots.every((d) => !!d && [d.u, d.v, d.s, d.a].every(Number.isFinite)) && Array.isArray(p.line) && p.line.length === 3 && p.line.every(Number.isFinite) && p.line[2] > 0;
+
+/** How the pictures below are written down; `picture` makes the list of it. */
+interface Scene { live: boolean; at: (k: number, t: number, o: { u: number; v: number; a: number }) => void }
 type Piece = { share: number; tag: number; a: number } & ({ kind: 'line'; pts: Point[]; w: number } | { kind: 'disc'; cu: number; cv: number; r: number; keep: ((u: number, v: number) => boolean) | null });
 interface Pieces {
   list: Piece[];
@@ -82,7 +95,7 @@ function places(p: Pieces): Place[] {
 }
 const still = (pl: Place[]): Scene['at'] => (k, _t, o) => { const p = pl[k]; o.u = p.u; o.v = p.v; o.a = p.a; };
 
-export const SCENES = {} as Record<SceneName, Scene>;
+const SCENES = {} as Record<SceneName, Scene>;
 
 // Nothing is running: the sun half up, resting on the horizon.
 SCENES.rest = ((): Scene => {
@@ -209,5 +222,10 @@ SCENES.voice = ((): Scene => {
   } };
 })();
 
-// The horizon under each picture: [height of the hill, where its top is (0 to 1), half width].
-export const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1] };
+const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1] };
+const picture = (name: SceneName): Picture => {
+  const { at, live } = SCENES[name];
+  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(live ? { move: at } : {}) };
+};
+/** Every picture there is, by its name. A page only ever says the name. */
+export const PICTURES = Object.fromEntries(Object.keys(SCENES).map((n) => [n, picture(n as SceneName)])) as Record<SceneName, Picture>;

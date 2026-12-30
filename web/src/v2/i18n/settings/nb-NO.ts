@@ -61,6 +61,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.dots.body": "Prikker bak samtalen med Novie viser hva hun gjør.",
   "settings.dots.count": "Tell prikkene",
   "settings.dots.counted": "Færrest {fewest}, flest {most}, i {frames} bilder siden denne siden ble åpnet.",
+  "settings.dots.one": "Og én gul prikk for spørsmålet hennes.",
   "settings.dots.none": "Ingenting er tegnet ennå. Se på siden til Novie først, og kom tilbake.",
   "settings.type.soft": "Mykt verdensrom",
   "settings.type.calm": "Rolig",
