@@ -210,7 +210,7 @@ test('all she made says only what is so: nothing yet, not all of it, not known, 
   await says([jsonRes({ code: 'away' }, 503), page([file(1)])], async (d, p) => { assert.match(d.q('[data-next-made-lost]').textContent, /Can’t tell right now/); assert.ok(!d.q('[data-next-made-nothing]')); await p.press('[data-next-made-again]'); assert.deepEqual(p.names(), ['plan 1.md']); });
   await says([jsonRes({ code: 'bad_request' }, 400)], (d) => { assert.equal(d.q('[data-next-made-hers]').dataset.nextMadeHers, 'none'); assert.match(d.q('[data-next-made-hers]').textContent, /Her files are on her messages/); assert.doesNotMatch(d.w.document.body.textContent, /Not there yet/); });
   await says([jsonRes({ code: 'locked' }, 423)], (d, p) => { assert.equal(p.locks.length, 1); assert.deepEqual(p.names(), []); });
-  await says([page([file(1)], 'a_1'), jsonRes({ code: 'lost' }, 503), jsonRes({ code: 'not_found' }, 409), page([file(5)])], async (d, p) => { await p.press('[data-next-made-more]'); assert.deepEqual(p.names(), ['plan 1.md']); assert.match(d.q('[role=alert]').textContent, /Can’t tell/); await p.press('[data-next-made-more]'); assert.deepEqual(p.names(), ['plan 5.md'], 'it begins again'); });
+  await says([page([file(1)], 'a_1'), jsonRes({ code: 'lost' }, 503), jsonRes({ code: 'not_found' }, 409), page([file(5)])], async (d, p) => { await p.press('[data-next-made-more]'); assert.deepEqual(p.names(), ['plan 1.md']); assert.match(d.q('[role=alert]').textContent, /Can’t tell/); await p.press('[data-next-made-more]'); assert.deepEqual(p.names(), ['plan 5.md'], 'it begins again'); assert.ok(d.w.document.activeElement === d.q('.nxm-made'), 'and the focus with it'); });
 });
 
 test('all she made: back on the page what is new stands above what he has, and a look that fails takes nothing away', async () => {
@@ -218,5 +218,10 @@ test('all she made: back on the page what is new stands above what he has, and a
     const p = await hers(d, [page([file(3), file(4)], 'a_4'), page([file(5)]), page([file(1), file(2), file(3)], 'a_3'), null, page([file(0)], 'a_0')]);
     await p.press('[data-next-made-more]'); await p.back(); assert.deepEqual(p.names(), [1, 2, 3, 4, 5].map((n) => `plan ${n}.md`)); assert.ok(!d.q('[data-next-made-more]'), 'he has the end already');
     await p.back(); assert.equal(p.names().length, 5); await p.back(); assert.deepEqual(p.names(), ['plan 0.md']); assert.ok(d.q('[data-next-made-more]'));
+  });
+  // One that couldn't be read is still missing after he was away.
+  await withDom(server, {}, async (d) => {
+    const p = await hers(d, [page([file(1), file(2)], 'a_2'), page([file(3), { made: 'a_4', name: 'x' }]), page([file(1), file(2)], 'a_2')]);
+    await p.press('[data-next-made-more]'); assert.ok(d.q('[data-next-made-older]')); await p.back(); assert.equal(p.names().length, 3); assert.ok(d.q('[data-next-made-older]'), 'it is still said');
   });
 });

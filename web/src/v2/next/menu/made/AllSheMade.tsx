@@ -16,15 +16,18 @@ import '../../../surfaces/novie-chat.css';
 
 type Seen = { how: 'loading' | 'lost' | 'none' } | { how: 'here'; page: GivenPage; more: 'loading' | 'lost' | null };
 
-/** What is new stands above what he has before him already. When nothing of that is on the new page, the list begins again there. */
+/** What is new stands above what he has before him already. When nothing of that is on the new page, the list begins again there. What stays below isn't asked for again: a file whose turn she has
+ *  marked private since keeps its name there until he opens this page anew. */
 export function joined(old: GivenPage, now: GivenPage): GivenPage {
   const last = now.list.at(-1)?.made, at = old.list.findIndex((x) => x.made === last), rest = at < 0 ? [] : old.list.slice(at + 1);
-  return rest.length ? { ...now, list: [...now.list, ...rest], older: old.older } : now;
+  return rest.length ? { list: [...now.list, ...rest], older: old.older, complete: now.complete && old.complete } : now;
 }
 
 export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gives one. */ tab?: Pick<NovieTab, 'made' | 'tasks'> }) {
-  const t = useT(), { made: store, tasks } = tab ?? novieTabOf(userId), hasTasks = useTasksOf(tasks).on, [seen, setSeen] = useState<Seen>({ how: 'loading' }), list = useRef<HTMLUListElement>(null), going = useRef<AbortController | null>(null), now = useRef(seen);
+  const t = useT(), { made: store, tasks } = tab ?? novieTabOf(userId), hasTasks = useTasksOf(tasks).on, [seen, setSeen] = useState<Seen>({ how: 'loading' }), list = useRef<HTMLUListElement>(null), going = useRef<AbortController | null>(null), now = useRef(seen), goes = useRef(false);
   now.current = seen;
+  // The button he pressed is gone with the list that began again: the focus goes to the new one.
+  useEffect(() => { if (goes.current && list.current) { goes.current = false; list.current.focus({ preventScroll: true }); } }, [seen]);
   const begin = async (quiet: boolean) => {
     going.current?.abort();
     const mine = going.current = new AbortController();
@@ -42,7 +45,7 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
     setSeen({ how: 'here', page, more: 'loading' });
     const got = await store.all(page.older, mine.signal);
     if (mine.signal.aborted) return;
-    if (got === 'gone') { now.current = { how: 'loading' }; void begin(false); return; }
+    if (got === 'gone') { now.current = { how: 'loading' }; goes.current = true; void begin(false); return; }
     if (typeof got !== 'object') { setSeen({ how: 'here', page, more: 'lost' }); return; }
     const there = new Set(page.list.map((x) => x.made));
     setSeen({ how: 'here', page: { list: [...page.list, ...got.list.filter((x) => !there.has(x.made))], older: got.older, complete: page.complete && got.complete }, more: null });
