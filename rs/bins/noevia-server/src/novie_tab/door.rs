@@ -399,6 +399,8 @@ pub enum Does {
     Change,
     Key,
     Sessions,
+    /// A voucher for taking over her computer.
+    Computer,
 }
 
 /// The ones this version knows. The page must offer nothing it has no words for, and one new word must not hide the others.
