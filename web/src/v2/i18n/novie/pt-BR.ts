@@ -411,4 +411,5 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Desenhando um diagrama…",
   "novie.card.bad": "Não foi possível mostrar este cartão.",
   "novie.card.localOnly": "As marcações ficam apenas neste dispositivo. Para uma lista compartilhada, peça a Novie.",
+  "novie.screenCard.label": "Tela de Novie (somente visualização)",
 };

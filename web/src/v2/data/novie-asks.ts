@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
 import { asksOver, herIsHeld, tellQuiet, type Her } from './novie-mood';
+import { memoryPercentOf } from './novie-screen-card';
 import { switchedOn } from './try-new';
 import { tellNavTasks } from '../shell/nav-tasks';
 
@@ -23,13 +24,15 @@ export function asksUntil(status: unknown, serverDate: string | null, now: numbe
 const taskOf = (status: unknown): string | null => { const task = (status as { approval?: { task?: unknown } | null } | null)?.approval?.task; return typeof task === 'string' ? task : null; };
 
 /** Quiet state from `status`, without ever revealing private time or locks. */
-function statusQuiet(said: unknown, asks: boolean): Pick<Her, 'mood' | 'working' | 'step'> {
-  const s = (said ?? {}) as { unlocked?: unknown; novie?: unknown; runs?: unknown; doing?: { step?: unknown } | null };
-  if (s.unlocked !== true || s.novie === 'away') return { mood: null, working: false, step: null };
+function statusQuiet(said: unknown, asks: boolean): Pick<Her, 'mood' | 'working' | 'step' | 'memoryPercent'> {
+  const s = (said ?? {}) as { unlocked?: unknown; novie?: unknown; runs?: unknown; doing?: { step?: unknown } | null; memory_percent?: unknown };
+  if (s.unlocked !== true) return { mood: null, working: false, step: null, memoryPercent: null };
+  const memoryPercent = memoryPercentOf(s.memory_percent);
+  if (s.novie === 'away') return { mood: null, working: false, step: null, memoryPercent };
   const mood = s.novie === 'asleep' ? 'asleep' : s.novie === 'awake' ? 'awake' : null;
   const step = mood === 'awake' && typeof s.doing?.step === 'string' ? s.doing.step : null;
   const working = mood === 'awake' && Array.isArray(s.runs) && s.runs.length > 0 && !asks;
-  return { mood, working, step };
+  return { mood, working, step, memoryPercent };
 }
 
 /** What her door says now; null when it gave no answer in time. One that comes too late counts no more. */
@@ -78,7 +81,7 @@ export function useNovieAsks(on: boolean, userId: string): void {
     return () => {
       live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', back);
       for (const e of ['focus', 'pageshow', 'online']) window.removeEventListener(e, awake);
-      tellQuiet({ mood: null, working: false, step: null }, 0);
+      tellQuiet({ mood: null, working: false, step: null, memoryPercent: null }, 0);
     };
   }, [on, userId]);
 }

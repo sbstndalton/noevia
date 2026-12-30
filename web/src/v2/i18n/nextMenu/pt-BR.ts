@@ -99,4 +99,6 @@ export const PT_BR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.rowPassword": "Uma senha onde nenhuma chave de acesso funciona",
   "nextMenu.opens.rowOpen": "O que está aberto agora e fechar todos os outros",
   "nextMenu.opens.back": "O que a abre",
+  "nextMenu.place.memoryHeading": "Memória",
+  "nextMenu.place.memoryLabel": "Memória {percent}% cheia",
 };

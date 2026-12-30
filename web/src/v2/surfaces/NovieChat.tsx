@@ -25,6 +25,7 @@ import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { NovieRichText } from './NovieCards';
+import { NovieScreenCard } from './NovieScreenCard';
 import { Message, OwnRow, QuoteButton, quoteIntoBox } from './NovieWords';
 import { front } from '../front';
 import { ChatBoxEnd, ChatTools, StopSign, notNow, stopOf, type Stops, type When } from '../next/chat/ChatTools';
@@ -516,6 +517,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
               <Doing state={state} tab={tab} />
             </article>
           )}
+          <NovieScreenCard shown={state.screenShown} />
           {told.map((h) => (
             <Fragment key={h.id}>
               <div dir="auto" data-novie-told={h.how} data-sky-glass={next ? '' : undefined} className="msg-u forced-outline whitespace-pre-wrap break-words">{h.text}</div>

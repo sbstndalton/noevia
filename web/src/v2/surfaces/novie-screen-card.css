@@ -1,0 +1,35 @@
+/* View-only screen card in the talk and in a task. Calm, no outlines, no pointer or touch capture. */
+.nsc-card {
+  width: 100%;
+  max-width: 680px;
+  margin: 4px 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--nx-radius-card, 14px);
+  background: var(--nx-card, rgba(20, 12, 16, 0.45));
+  box-shadow: var(--nx-edge, none), var(--nx-drop, 0 8px 24px rgba(0, 0, 0, 0.22));
+  pointer-events: none;
+  user-select: none;
+}
+
+.nsc-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.nsc-frame canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+@media (max-width: 390px) {
+  .nsc-card {
+    border-radius: var(--radius-md, 10px);
+  }
+}

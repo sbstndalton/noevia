@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import { keepTasks, keptTasks, leftTasks, trimTasks, type KeptTask } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
+import { isScreenCardShown } from './novie-screen-card';
 
 /** `waiting`: she has it and hasn't begun. `put_off`: she put it off with her own reason (in memory only). `checking`: nobody saw how it went on, and her door is being asked. `unclear`: it was asked, and nobody can say. `unknown`: a word of a later server. Then nothing is said of how it
  *  stands, and no button is offered. */
@@ -20,8 +21,8 @@ export interface TaskRow {
 }
 /** One message of the task's own talk. `along`: what was sent before and after his words, letter for letter. */
 export interface TaskLine { id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; along: [string, string] | null; made: Made[] }
-/** `talk` is null when it couldn't be read just now. */
-export interface Task extends TaskRow { talk: TaskLine[] | null; older: string | null }
+/** `talk` is null when it couldn't be read just now. `screenShown` is true only when the server forwarded {"screen":{"shown":true}} for this task. */
+export interface Task extends TaskRow { talk: TaskLine[] | null; older: string | null; screenShown?: boolean }
 
 export type TaskGroup = 'needs_you' | 'ready' | 'working' | 'waiting' | 'put_off' | 'failed' | 'unknown' | 'done';
 const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'working', 'waiting', 'put_off', 'failed', 'unknown', 'done'];
@@ -132,8 +133,8 @@ function lineOf(raw: unknown): TaskLine | null {
   return { id: l.message, who: l.who, at: l.at, text: l.text, cut: l.cut === true, along: Array.isArray(along) && along.length === 2 && along.every((x) => typeof x === 'string') ? along as [string, string] : null, made: l.who === 'novie' ? madeOf(l.made).made ?? [] : [] };
 }
 export function taskOf(raw: unknown): Task | null {
-  const row = rowOf(raw), r = raw as { talk?: unknown; older?: unknown };
-  return row && { ...row, talk: Array.isArray(r.talk) ? r.talk.map(lineOf).filter((l) => l !== null) : null, older: word(r.older) };
+  const row = rowOf(raw), r = raw as { talk?: unknown; older?: unknown; screen?: unknown };
+  return row && { ...row, talk: Array.isArray(r.talk) ? r.talk.map(lineOf).filter((l) => l !== null) : null, older: word(r.older), screenShown: isScreenCardShown(r.screen) };
 }
 
 export class NovieTasksStore {
@@ -291,7 +292,7 @@ export class NovieTasksStore {
   /** What is here of this task is as new as its row. */
   private isFresh(id: string): boolean {
     const row = this.state.list?.rows.find((r) => r.task === id), one = this.state.tasks[id];
-    return one?.how === 'here' && !!row && !!one.it?.talk && one.it.updated === row.updated && one.it.state === row.state && row.state !== 'working' && row.state !== 'waiting';
+    return one?.how === 'here' && !!row && !!one.it?.talk && one.it.updated === row.updated && one.it.state === row.state && row.state !== 'working' && row.state !== 'waiting' && !one.it.screenShown;
   }
 
   /** One task, whole. */
@@ -310,7 +311,8 @@ export class NovieTasksStore {
       if (this.closed || this.turns.get(id) !== mine) return;
       const code = codeOf(e);
       if (code === 'locked') { this.deps.locked(); return; }
-      this.set({ tasks: { ...this.state.tasks, [id]: { it: code === 'not_found' ? null : this.state.tasks[id]?.it ?? null, how: code === 'not_found' ? 'gone' : 'lost', loadingOlder: false } } });
+      const was = this.state.tasks[id]?.it ?? null;
+      this.set({ tasks: { ...this.state.tasks, [id]: { it: code === 'not_found' || !was ? null : { ...was, screenShown: false }, how: code === 'not_found' ? 'gone' : 'lost', loadingOlder: false } } });
     }
   }
   /** "She may still be working on this" goes as soon as her door says otherwise: a Stop that seemed lost has got through, or the task has ended. */
