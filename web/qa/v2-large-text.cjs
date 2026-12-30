@@ -285,7 +285,8 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             const hers = p.locator('main [data-waiting-line="hers"]'); for (let i = 0; i < 30 && !await hers.count(); i += 1) { await p.clock.runFor(300); await wait(60); }
             const l = await hers.evaluate((e) => ({ high: Math.round(e.getBoundingClientRect().height), all: e.textContent, short: e.dataset.short, width: innerWidth / parseFloat(getComputedStyle(document.documentElement).fontSize), low: innerHeight <= 480 }));
             console.log(`SEEN ${SCALE} ${at} both: her line is ${l.high} px high, "${l.all}", the short one "${l.short}"`);
-            check(/^Novie .*2 /.test(l.all) && l.short === '3', `${at} both: it says that she asks, and that two more things wait, also to a screen reader (${l.all})`);
+            // On a computer Code's own list stands beside it and names the other two: then the line speaks of her alone.
+            check(phone ? /^Novie .*2 /.test(l.all) && l.short === '3' : /^Novie [^·]*$/.test(l.all) && l.short === '1', `${at} both: it says that she asks, and on a phone that two more things wait, also to a screen reader (${l.all})`);
             if (l.width <= 18 && !l.low) check(l.high <= 45, `${at} both: with very large letters her line keeps to one row (${l.high} px)`);
           }
           const line = await p.locator('[data-line]').last().evaluate((e) => parseFloat(getComputedStyle(e).lineHeight));
