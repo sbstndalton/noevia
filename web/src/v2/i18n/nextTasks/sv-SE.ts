@@ -18,7 +18,7 @@ export const SV_SE_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.repeat": "Upprepa en uppgift",
   "nextTasks.belowInTalk": "Det hon sa står nedanför.",
   "nextTasks.g.needs_you": "Behöver dig",
-  "nextTasks.g.ready": "Klar att titta på",
+  "nextTasks.g.ready": "Hon har svarat",
   "nextTasks.g.working": "Pågår",
   "nextTasks.g.waiting": "Väntar",
   "nextTasks.g.schedule": "Enligt schema",

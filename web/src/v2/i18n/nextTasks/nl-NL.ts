@@ -18,7 +18,7 @@ export const NL_NL_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.repeat": "Taak herhalen",
   "nextTasks.belowInTalk": "Wat ze zei, staat hieronder.",
   "nextTasks.g.needs_you": "Heeft je nodig",
-  "nextTasks.g.ready": "Klaar om te bekijken",
+  "nextTasks.g.ready": "Ze heeft geantwoord",
   "nextTasks.g.working": "Bezig",
   "nextTasks.g.waiting": "Wacht",
   "nextTasks.g.schedule": "Volgens schema",

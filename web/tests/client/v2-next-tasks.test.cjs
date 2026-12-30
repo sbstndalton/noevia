@@ -37,7 +37,7 @@ const press = async (d, el) => { await d.click(el); await settle(d); };
 test('all tasks: how many need him first and large, the groups in his order, upright bars beside words, and the box adds one and stays', async () => {
   await withDom(server, answers([...PLANS]), async (d) => {
     const m = madeUp(), { hers } = m; for (const x of ['Shelf', 'Old photos', 'Water plan', 'Folders', TITLE]) m.its.add(x); hers.is('Shelf', 'done', { result: 'It stands.' }); hers.ends('Old photos', 'Forty are sorted.'); hers.is('Water plan', 'failed', { why: 'model' }); hers.is('Folders', 'waiting', { why: 'asleep' }); hers.asks(TITLE, 'Which one first?', ['Lemon']);
-    const tab = await show(d, m); assert.equal(d.q('.nxt-list h1').textContent, '1 needs you');
+    const tab = await show(d, m); assert.equal(d.q('.nxt-list .nxt-big').textContent, '1 needs you'); assert.ok(!d.q('.nxt-list h1'), 'the page has one h1, and that is its name');
     const rolls = d.q('[data-sky-scroll]'), room = d.q('[data-sky-stage]'); assert.equal(rolls.firstElementChild.firstElementChild, room, 'the planet has the first row'); assert.equal(room.getAttribute('aria-hidden'), 'true'); assert.equal(room.textContent, '');
     assert.deepEqual(d.qa('[data-sky-floor]').map((x) => x.dataset.taskBox), ['new']);
     assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep.*Not there yet: a waiting line/); assert.match(d.q('.nx-subtitle').textContent, /None is working/);
@@ -47,7 +47,7 @@ test('all tasks: how many need him first and large, the groups in his order, upr
     hers.ends('Folders', 'x'); await d.act(async () => { await tab.open(); await tick(40); });
     const sends = d.q('[data-task-send]'); assert.equal(sends.textContent, 'Send', 'in words, as in Chat'); assert.ok(sends.closest('.nx-box[data-sky-glass=thick]')); await d.setValue(d.q('textarea'), 'A packing list'); await press(d, d.q('[data-task-send]')); assert.equal(m.tasks().at(-1).title, 'A packing list'); assert.ok(d.q('.nxt-list')); assert.ok(d.qa('[data-task]').some((r) => /A packing list/.test(r.textContent))); tab.close();
   });
-  await withDom(server, answers(null), async (d) => { const m = madeUp(); await show(d, m); assert.equal(d.q('.nxt-list h1').textContent, 'Nothing needs you'); assert.ok(d.q('[data-task-none]')); assert.ok(!d.q('[data-task-group=schedule]'), 'no schedules on this server: no such group'); });
+  await withDom(server, answers(null), async (d) => { const m = madeUp(); await show(d, m); assert.equal(d.q('.nxt-list .nxt-big').textContent, 'Nothing needs you'); assert.ok(d.q('[data-task-none]')); assert.ok(!d.q('[data-task-group=schedule]'), 'no schedules on this server: no such group'); });
 });
 
 test('one task: which of how many and Next, its question first, "You find out" sends just that, and what the server can\'t do says so', async () => {
@@ -108,7 +108,7 @@ test('F: a command of this task stands here with the same guarded card, and noth
 
 test('locked, out of reach, not kept here: each its own words, never "nothing needs you"', async () => {
   await withDom(server, answers(null), async (d) => {
-    const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('.nxt-list h1').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
+    const m = madeUp(); m.its.add(TITLE); const tab = await show(d, m); m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.match(d.q('.nxt-list .nxt-big').textContent, /Can’t tell right now/); assert.equal(d.qa('[data-task]').length, 1, 'what was known stays'); m.line.cut = null;
     m.lock(); await d.act(async () => { await tab.open(); await tick(40); }); assert.ok(!d.q('[data-next-tasks]'), 'locked the frame stands in front'); assert.doesNotMatch(d.w.document.body.textContent, /Frost|Nothing needs you/); m.unlock(); m.its.on = false; await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(d.q('[data-next-tasks]').dataset.nextTasks, 'off'); tab.close();
   });
 });

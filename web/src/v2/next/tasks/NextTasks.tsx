@@ -98,12 +98,12 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
       <div ref={scroll} data-sky-scroll={at || beside ? undefined : ''} className="nxt-scroll run-scroll">
         <div className="nxt-board-page">
           {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
-          {/* Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
+          {/* The page's h1 is its name, and the frame gives it (SurfaceLayout). Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
           {beside ? <h2 className="nxt-beside-name">{t('nextTasks.title')}</h2> : (
             <header className="nxt-head">
-              <h1 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
+              <h2 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
                 {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
-              </h1>
+              </h2>
               {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
             </header>
           )}
@@ -160,7 +160,7 @@ function Group({ name, rows, at, now, go, more }: { /** What isn't there yet of 
 }
 
 function Row({ row, here, now, t, go }: { row: TaskRow; here: boolean; now: number | null; t: Translate; go: (task: string) => void }) {
-  const next = nextOf(row, t);
+  const next = nextOf(row, t, now !== null);
   return (
     <button type="button" data-row="" className="nx-row nxt-row" data-task={row.task} data-state={row.state} aria-current={here || undefined} onClick={() => go(row.task)}>
       <Bar state={row.state} />
@@ -198,7 +198,7 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
+  const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = it.state === 'waiting' || it.state === 'working' || it.state === 'checking' || asksToRun(it);
   return (
     <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />
