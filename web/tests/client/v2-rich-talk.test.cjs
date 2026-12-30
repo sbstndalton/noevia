@@ -274,7 +274,7 @@ test('door contract: streaming raw text, aside card, cut:true, and MEDIA:/data: 
   assert.ok(!d.q('[data-novie-live]').textContent.includes('{"v":1'));
   // Final reply with full chart draws the chart card cleanly.
   await d.act(async () => { pushEvent({ event: 'reply', run: 'r_stream', message: 'm_final', at: ago(0), text: `Done:\n\n${fence(CARDS.chart)}`, cut: false }); closeStream(); await sending; await d.settle(30); });
-  assert.ok(d.q('[data-line="m_final"] [data-novie-card="chart"] svg'), 'final reply draws chart card');
+  assert.ok(d.q('[data-line="reply-r_stream"] [data-novie-card="chart"] svg'), 'final reply draws chart card');
 }));
 
 test('chart width: <=8 points fit the card width without wide scroll; >8 points scroll with all bars intact and x-label centered outside', () => withDom(server, {}, async (d) => {

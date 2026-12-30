@@ -274,7 +274,7 @@ function Chart({ n }: { n: ChartNode }) {
   const [fade, setFade] = useState({ left: false, right: false });
   const room = roomState.width / roomState.scale;
   const fit = n.points.length <= 8 && room >= 240;
-  const H = 224, L = 46, B = 32, T = 12, R = 12;
+  const H = 224, L = 58, B = 32, T = 12, R = 12;
   const W = fit ? Math.min(480, room) : Math.max(480, n.points.length * 48);
   const svgW = W * roomState.scale;
   useLayoutEffect(() => {
