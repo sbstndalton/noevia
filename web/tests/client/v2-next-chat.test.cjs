@@ -171,6 +171,13 @@ test('while she asks for a permission the tasks don’t come in beside the talk 
   });
 });
 
+test('the logo stays, and the page with it, when she begins to ask and when that is over', () => withDom(server, {}, async (d) => {
+  const { NextLogo } = await d.ssr('/src/v2/next/NextLogo.tsx'), { SessionContext } = await d.ssr('/src/v2/data/session.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), lit = () => d.q('.nx-logo')?.dataset.lit;
+  const says = (asksUntil) => d.act(async () => { tellHer({ at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, wrote: false, stop: null, asksUntil }); await tick(2); });
+  await says(0); await d.mount(d.React.createElement(SessionContext.Provider, { value: { user: { id: 'u1' }, signOut() {}, setDiaryEnabled() {} } }, d.React.createElement(NextLogo, { size: 34 })));
+  assert.equal(lit(), undefined); await says(Date.now() + 60000); assert.equal(lit(), 'needs'); await says(0); assert.equal(lit(), undefined); assert.ok(d.q('.nx-logo') !== null); await d.act(async () => { tellHer(null); });
+}));
+
 test('every rule of its stylesheet stands under the mark of the new front end', () => {
   const css = [...['chat/chat', 'chat/box', 'chat/question', 'his-answer']].map((f) => fs.readFileSync(path.join(__dirname, `../../src/v2/next/${f}.css`), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
   for (const rule of css.replace(/@(?:media|supports)[^{]*\{/g, '').split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\](\[data-short-viewport\])?(:root)? /, one);
