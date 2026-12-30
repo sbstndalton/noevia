@@ -1275,9 +1275,13 @@ async fn of_a_step_only_its_kind_is_said_and_only_while_she_is_at_it() {
         door.set(json!({"says": [{"steps": [[kind, "TITLEword", "DETAILword"]], "ms": 1200, "text": "Done."}]}));
         let task = him.add("Plan the shelf").await;
         assert_eq!(task["step"], Value::Null, "{kind}: she hasn't begun");
-        let mut seen = Value::Null;
+        // As the page does: it asks for the task only when the number has changed.
+        let (mut seen, mut number, mut now) = (Value::Null, Value::Null, task.clone());
         for _ in 0..200 {
-            let now = him.task(&task).await;
+            let news = him.get("/status").await.json()["tasks"].clone();
+            if news != number {
+                (number, now) = (news, him.task(&task).await);
+            }
             for not in ["TITLEword", "DETAILword"] {
                 assert!(!now.to_string().contains(not), "{kind}: {not}");
             }
