@@ -2805,6 +2805,12 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
    Without data-front="next", nothing here applies. Today's app (:root[data-transparency="tinted"]) keeps its own measured tokens above.
    The backdrop glow behind the picture is drawn by the dots' engine itself (no .nx-glow layer here). */
 html[data-front="next"] {
+  --nx-dur-page: 200ms;
+  --nx-dur-veil: 260ms;
+  --nx-dur-slide: 380ms;
+  --nx-dur-turn: 300ms;
+  --nx-dur-turned: 180ms;
+  --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
   --nx-font-ui: Onest, "Onest Stand-in", system-ui, sans-serif;
   --nx-font-display: Kodchasan, "Kodchasan Stand-in", Onest, system-ui, sans-serif;
   --nx-font-mono: ui-monospace, Menlo, monospace;
@@ -2830,7 +2836,6 @@ html[data-front="next"] {
   --nx-ease-pool: cubic-bezier(0.2, 0, 0.3, 1);
   --nx-dur-menu: 380ms;
   --nx-ease-menu: cubic-bezier(0.16, 1, 0.3, 1);
-  --nx-dur-veil: 260ms;
   --nx-ease-veil: ease-out;
   --nx-dur-fade: 200ms;
   --nx-dur-back: 250ms;
@@ -3038,6 +3043,10 @@ html[data-front="next"] .nx-row[data-restored]::after {
 }
 html[data-front="next"][data-motion="reduce"] .nx-row[data-restored]::after { animation: nx-restored-still 4s step-end !important; }
 @keyframes nx-restored-still { from { opacity: 1; } to { opacity: 0; } }
+html[data-front="next"] .phone-page > .nx-bar { z-index: var(--z-raise); }
+/* A place of the bar turns into the other bar's: the old sign goes, the new one comes, a little soft (next/frame.css says when). */
+@keyframes nx-turn-in { from { opacity: 0; transform: scale(0.86); filter: blur(3px); } }
+@keyframes nx-turn-out { from { opacity: 1; } to { opacity: 0; transform: scale(1.06); filter: blur(3px); } }
 /* Positioning and stacking for menu and tray live here so next/look.css stays clean of fixed and z-index. */
 html[data-front="next"] .nx-menu { position: fixed; z-index: var(--z-overlay); inset: 0; }
 html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); inset: auto 10px max(10px, env(safe-area-inset-bottom, 0px)); }

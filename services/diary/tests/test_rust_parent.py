@@ -729,6 +729,15 @@ def _health(d: Deployment, user=QA):
     return r.status_code, r.content
 
 
+def _settled(d: Deployment, deadline_s=60):
+    """A save does not wait for the search model: what it owes the search is done some seconds later (INDEX_LATER_S).
+    Two deployments are compared when nothing is owed, not at some moment in between."""
+    end = time.monotonic() + deadline_s
+    while _dirty(d) and time.monotonic() < end:
+        time.sleep(0.2)
+    assert not _dirty(d)  # all of them still owing the same would look equal
+
+
 def _embedding_sequence(d: Deployment, stub: StubEmbeddings):
     out = []
 
@@ -749,7 +758,10 @@ def _embedding_sequence(d: Deployment, stub: StubEmbeddings):
     _reads(d)
     _put(d, 'Entries/2030/January/January 6, 2030.md',
          '## Sunday, January 6, 2030\n\n### 09:15 — walk\n\n**Me:** QA synthetic walk by the river.\n\n')
-    # S6b: the save re-indexed before it replied, whichever process served it.
+    # Longer than the parent leaves an account to the child after it could not recover it (READS_RETRY, 5 s): the very first
+    # read comes before the account is in the app's storage. Without it the parent's own recovery is never seen here.
+    time.sleep(6)
+    _settled(d)
     out.append(('dirty after save', 200, _dirty(d)))
     out.append(('active ready', *_masked(200, norm(_until(d, lambda s: (s['coverage']['active'] or {}).get('ready'))))))
     _reads(d)  # the child's recovered stamp (a native write voided it)
@@ -764,6 +776,7 @@ def _embedding_sequence(d: Deployment, stub: StubEmbeddings):
     mark = len(stub.seen)
     _put(d, 'Entries/2030/January/January 7, 2030.md',
          '## Monday, January 7, 2030\n\n### 10:00 — garden\n\n**Me:** QA second note about the garden.\n\n')
+    _settled(d)
     out.append(('dirty after the second save', 200, _dirty(d)))
     # The save after the switch embeds with the new model: the child follows the owner's switch
     # (or, for a writer tenant, the parent re-indexes with the switched configuration).

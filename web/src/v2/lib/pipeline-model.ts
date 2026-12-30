@@ -139,10 +139,10 @@ const HASH = /^[0-9a-f]{64}$/;
 export interface Beside { name: string; text: string; steps: string[] | null }
 /** What else the request for a plan carries. `open`: to be read like the plan itself. `repeats`: what may stay folded. */
 export interface BesidePlan { open: Beside[]; repeats: unknown }
-const PLAN_TITLE = 'Approve the plan'; // the server's (pipeline.rs `plan_card`)
+const PLAN_SAYS: Record<string, unknown> = { title: 'Approve the plan', kind: 'plan' }; // the server's (pipeline.rs `plan_card`); with any other word they stand open
 /** The only fields of the request that may be left out: whose it is, what the card shows in a place of its own, and what only helps to show a path. Everything else stands open, known to this
  *  page or not. */
-const LEFT_OUT = ['id', 'taskId', 'action', 'kind', 'plan', 'arguments', 'reason', 'asleep', 'workspace', 'placed'];
+const LEFT_OUT = ['id', 'taskId', 'action', 'plan', 'arguments', 'reason', 'asleep', 'workspace', 'placed'];
 /** And what the server sends empty with every plan: a plan runs nothing and changes no file. With anything in it, it stands open. */
 const EMPTY_TODAY = ['command', 'paths', 'diff'];
 const beside = (name: string, v: unknown): Beside => ({
@@ -154,7 +154,7 @@ const beside = (name: string, v: unknown): Beside => ({
  *  field with the same value, the titles of the steps as the server lists them (all of them, in their order), and the plan's own hash. In any doubt it stands open: another order, another
  *  shape, a name the plan doesn't have, a field of the request that this page doesn't know. */
 export function besidePlan(a: CodeApproval): BesidePlan {
-  const open = Object.entries(a).filter(([k, v]) => !LEFT_OUT.includes(k) && !(k === 'title' && v === PLAN_TITLE) && !(EMPTY_TODAY.includes(k) && isEmpty(v)))
+  const open = Object.entries(a).filter(([k, v]) => !LEFT_OUT.includes(k) && !(Object.hasOwn(PLAN_SAYS, k) && v === PLAN_SAYS[k]) && !(EMPTY_TODAY.includes(k) && isEmpty(v)))
     .map(([k, v]) => beside(k, v));
   const call = a.arguments;
   // Without a plan the call itself is drawn in its place, and nothing can be allowed.

@@ -100,7 +100,8 @@ fn the_recorded_answers_are_read_as_a_person_reads_them() {
             None => said.text == text.trim(),
             Some((q, choices)) => {
                 let last = choices.iter().map(|c| format!("\n- {c}"));
-                text.trim_end().ends_with(&format!("{MARK} {q}{}", last.collect::<String>()))
+                text.trim_end()
+                    .ends_with(&format!("{MARK} {q}{}", last.collect::<String>()))
             }
         };
         if said.question.is_some() != one["asks"].as_bool().unwrap() || !whole {

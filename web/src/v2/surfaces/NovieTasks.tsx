@@ -6,7 +6,7 @@ import { ArrowUp, Check, ChevronRight, CircleCheck, Square } from 'lucide-react'
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
-import { asksNow, BUTTONS, findTasks, FOLDED, groupOf, groupTasks, useTasksOf, type NovieTasksStore, type Task, type TaskLine, type TaskRow, type TasksState, type TaskState } from '../data/novie-tasks';
+import { asksNow, asText, findTasks, FOLDED, groupOf, groupTasks, useTasksOf, type NovieTasksStore, type Task, type TaskLine, type TaskRow, type TasksState, type TaskState } from '../data/novie-tasks';
 import { useNovieTab, type NovieState, type NovieTab } from '../data/novie-tab';
 import { goPath } from '../shell/routes';
 import { TASKS_SUB } from '../shell/nav-tasks';
@@ -52,7 +52,7 @@ function standing(r: TaskRow, now: number | null, t: Translate): string {
   if (r.state === 'working' && now !== null && aMinute(r.since, now)) return t('novie.task.workingFor', { time: lasts(r.since, now) });
   return t(`novie.task.s.${r.state}`);
 }
-const REASONS = { asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
+const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
 /** Why it stands so, where there is more to say than the state. */
 function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
@@ -170,7 +170,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.state === 'working' || it.state === 'checking';
+  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
   const going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id);
   return (
     <section className="nk" data-novie-task="here" data-state={it.state} aria-label={plain(it.title)}>
@@ -205,18 +205,20 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
   );
 }
 
+/** What she says before her question, whole. The question itself stands below, with its buttons. */
+const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUESTION:'); return (at < 0 ? text : text.slice(0, at)).trim(); };
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
 function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
   if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(task.result)}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
-  // Her question stands below, with its buttons: here only what she said before it.
-  const last = talk.at(-1), asked = asksNow(task) && task.question ? last : null;
+  // Her question stands below, with its buttons: here only what she said before it. With more choices than buttons it stands here, whole, as she wrote it.
+  const last = talk.at(-1), asked = asksNow(task) && task.question && !asText(task) ? last : null;
   // His first words are the name of the task, above.
   const lines = talk.filter((l, i) => !(i === 0 && !task.older && l.who === 'him' && l.text === task.title));
   return (
     <section aria-label={t('novie.task.said')} className="nk-record">
       {task.older && <HerButton kind="text" data-task-lines="" disabled={older} onClick={() => void store.readOlder(task.task)}>{t('novie.task.olderLines')}</HerButton>}
-      {lines.map((l) => (l === asked && !task.result && !l.made.length ? null : <Line key={l.id} line={l} words={l === asked ? task.result ?? '' : l.text} tab={tab} />))}
+      {lines.map((l) => (l === asked && !before(l.text) && !l.made.length ? null : <Line key={l.id} line={l} words={l === asked ? before(l.text) : l.text} tab={tab} />))}
     </section>
   );
 }
@@ -245,13 +247,15 @@ function Along({ lines }: { lines: TaskLine[] }) {
 
 /** Her question about a task, as text and nothing else. A press is an answer, and never an "Allow": that is another card, with its own rules (ApprovalCard), and shares nothing with this one. */
 function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
-  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId();
+  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId(), text = asText(task);
+  // Her last words above are that very question: only then this leads there. Where they aren't, or can't be read just now, the question and all its choices stand here instead.
+  const last = task.talk?.at(-1), above = last?.who === 'novie' && last.text.includes('TASK-QUESTION:');
+  const says = !task.question || (text && above) ? null : text ? [task.question, ...task.choices.map((c) => `- ${c}`)].join('\n') : task.question;
   return (
     <section className="nk-question" data-task-question={task.round} aria-labelledby={head}>
-      <p id={head} className="nk-words" dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</p>
-      {task.choices.length > 0 && <div className="nk-acts">{task.choices.slice(0, BUTTONS).map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
-      {task.choices.length > BUTTONS && <ul data-task-more-choices="">{task.choices.slice(BUTTONS).map((c, i) => <li key={i} className="nk-words" dir="auto">{plain(c)}</li>)}</ul>}
-      <p className="nk-whose">{t('novie.task.own')}</p>
+      <p id={head} className="nk-words" dir="auto">{says ? plain(says) : t('novie.task.asksInTalk')}</p>
+      {!text && task.choices.length > 0 && <div className="nk-acts">{task.choices.map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
+      {!text && <p className="nk-whose">{t('novie.task.own')}</p>}
     </section>
   );
 }
