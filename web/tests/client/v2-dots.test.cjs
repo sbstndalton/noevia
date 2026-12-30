@@ -220,15 +220,27 @@ test('while she waits for him, or her line is gone, the picture stays what it wa
 
 test('the picture lies behind the talk; the talk leaves its own top free for it only where that takes nothing from him', () => {
   const { pictureHeight, freeTop } = room, top = (o) => freeTop({ width: 393, height: 852, free: 680, letter: 16, asks: false, low: false, ...o });
-  assert.equal(pictureHeight(393, 852, 680), 332); assert.equal(pictureHeight(1440, 900, 700), 432); assert.equal(pictureHeight(320, 568, 400), 170); assert.equal(pictureHeight(393, 852, 210), 210, 'never below the message box'); assert.equal(pictureHeight(393, 300, -5), 0);
+  assert.equal(pictureHeight(393, 852, 680), 243); assert.equal(pictureHeight(1440, 900, 700), 315); assert.equal(pictureHeight(320, 568, 400), 170); assert.equal(pictureHeight(393, 852, 210), 210, 'never below the message box'); assert.equal(pictureHeight(393, 300, -5), 0);
   assert.equal(top({}), 243); assert.equal(top({ width: 1440, height: 900 }), 315);
   for (const [what, o] of [['her question stands', { asks: true }], ['the keyboard is open', { low: true }], ['a low screen', { height: 568, free: 400 }], ['large letters', { letter: 32 }], ['a tall message box', { free: 420 }]]) assert.equal(top(o), 0, what);
 });
 test('where words lie over it there are fewer bright dots, by number; above them all of them; it follows without a jump, and only while something changes', () => {
-  LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => { const at = LINES.at; LINES.at = 60; const n = last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 175 && d.y < 245 && !word(d.x, d.y, 3)).length; LINES.at = at; return n; }; // the same places both times
+  LINES.at = -1000; const { e, run } = start(); let last; const see = (d) => { last = d; }, bright = () => { const at = LINES.at; LINES.at = 60; const n = last.filter((d) => d.paint === 'ink' && d.a > 0.3 && d.y > 112 && d.y < 196 && !word(d.x, d.y, 3)).length; LINES.at = at; return n; }; // the same places both times
   run(4000, 60, see); const alone = bright(); assert.ok(alone > 40, String(alone)); assert.equal(made.raf, null);
   LINES.at = 60; e.over(); const n = run(4000, 60, see), under = bright(); assert.ok(n > 1 && n < 60, `${n} drawings for one step of the talk`); assert.equal(made.raf, null); assert.ok(under < alone * 0.75, `${under} of ${alone}`); assert.equal(last.length, 2400);
   let was = e.cover; LINES.at = 0; e.over(); run(1000, 60, () => { assert.ok(Math.abs(e.cover - was) < 40, 'step by step'); was = e.cover; }); LINES.at = 0;
+});
+test('every picture ends above the first words when the talk is at its top, at every moment of its movement, and is as large as that allows', () => {
+  for (const [W, H, h] of [[390, 844, 241], [320, 640, 182], [1440, 900, 315]]) for (const [name, p] of Object.entries(parts.PICTURES)) {
+    LINES.at = -1000; const { e, run } = start(); e.place(W, H, { x: 0, y: 40, w: W, h }, H - 100); e.show(p); e.working = true; e.go(); let low = 0, wide = [W, 0];
+    run(12000, 24, () => { for (let i = 0; i < 1600; i++) { low = Math.max(low, e.ty[i]); wide = [Math.min(wide[0], e.tx[i]), Math.max(wide[1], e.tx[i])]; } });
+    assert.ok(low <= 40 + h - 20, `${name} at ${W}: down to ${Math.round(low)}, the words begin at ${40 + h}`); assert.ok(wide[0] >= 3 && wide[1] <= W - 3, `${name} at ${W}: ${wide.map(Math.round)}`); assert.ok(e.R > h * 0.36, `${name} at ${W}: ${Math.round(e.R)}`);
+  }
+  LINES.at = 0;
+});
+test('the letters of the code picture never stand in one line with a word of the page: there they are dust', () => {
+  LINES.at = 80; const { e, run } = start(); e.show(parts.PICTURES.code); let last; run(4000, 60, (d) => { last = d; }); const rows = [0, 1, 2, 3].map((n) => 170 + n * 24 - 80), beside = last.filter((d) => rows.some((y) => d.y > y && d.y < y + 18) && !word(d.x, d.y, 5) && d.a > 0.5);
+  assert.ok(beside.length < 25, `${beside.length} bright dots beside the words`); assert.equal(last.length, 2400); LINES.at = 0;
 });
 test('under words the horizon falls apart into dust, softly, and never behind the message box', () => {
   LINES.at = 0; const { e, run } = start(); let last; e.place(390, 720, STAGE, 270); run(4000, 60, (d) => { last = d; }); const line = last.slice(0, 2400).filter((d) => d.y > 200 && d.y < 300);

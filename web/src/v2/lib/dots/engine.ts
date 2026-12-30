@@ -36,6 +36,9 @@ export const MOTION = {
   under: 0.36, // and the others lose so much of their brightness
 };
 
+/** What every picture needs above and below its middle, in its own units, and the px below it that belong to the horizon: so it ends above the words that begin there. */
+const FITS = { above: 0.95, below: 1.19, line: 28 };
+
 /** Flat colours of the page. `flow`: twelve steps from the ink to the yellow, so that a wave has no edge. `dust` is for dots right behind words; null: no colour leaves the words readable, and there is none behind them (and the count says so). */
 export interface Colours { ink: string; dust: string | null; yellow: string; flow: readonly string[] }
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -107,7 +110,8 @@ export class NoeviaDots {
   place(w: number, h: number, stage: Rect, floor = h): void {
     const first = !this.started || this.away;
     this.W = w; this.H = h; this.stage = stage; this.floor = floor;
-    this.R = Math.min(stage.h * 0.4, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + stage.h * 0.42;
+    const tall = Math.max(20, stage.h - FITS.line - 6), whole = FITS.above + FITS.below;
+    this.R = Math.min(tall / whole, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + FITS.above * this.R + (tall - whole * this.R) / 2;
     const d = this.dpr = Math.min(this.points, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
     this.started = true; this.away = false;
@@ -121,7 +125,7 @@ export class NoeviaDots {
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
   leaveOff(): void { this.away = true; this.known = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
-  private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w; return s.y + s.h - 6 - l[0] * hill((k - l[1]) / l[2]); }
+  private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w; return s.y + s.h - FITS.line - l[0] * hill((k - l[1]) / l[2]); }
   /** Where dot k of a picture is now. */
   private spot(p: Picture, k: number): Dot { const o = this.o, d = p.dots[k]; o.u = d.u; o.v = d.v; o.s = d.s; o.a = d.a; p.move?.(k, this.clock, o); return o; }
 
@@ -303,7 +307,8 @@ export class NoeviaDots {
       }
       if (y > cover - 26 && i < DUST) {
         const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
-        if (i < PICTURE) a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
+        if (i < PICTURE && this.picture.letters && words.inLine(y)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; } // letters of dots never stand beside real ones: there they fall apart
+        else if (i < PICTURE) a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
         else { y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4)); a *= 1 - 0.55 * smooth(z); } // under words the line falls apart into dust, so none runs through a sentence; never behind the message box
       }
       x = clamp(x, 2, this.W - 2); y = clamp(y, 2, this.H - 2); a = Math.min(1, a) * this.fade;

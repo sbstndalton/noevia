@@ -17,6 +17,8 @@ export interface Picture {
   dots: readonly Dot[];
   /** The horizon under it: [height of the hill, where its top is (0 to 1), half width]. */
   line: readonly [number, number, number];
+  /** It holds letters. They never stand in one line with the page's words. */
+  letters?: boolean;
   /** How it moves while she works: writes where dot k is at time t into `o`. Without it, it is a still one. */
   move?: (k: number, t: number, o: Dot) => void;
 }
@@ -37,7 +39,7 @@ export const hill = (x: number): number => (Math.abs(x) >= 1 ? 0 : 0.5 + 0.5 * M
 
 // ---- Pictures -------------------------------------------------------------------------------
 // The things come as data (pics.ts). What moves in them is worked out here: the page that turns, the glass that makes bigger, the pencil that writes.
-// Units: 1 = 0.4 of the picture's height. v grows downwards. What lies behind something has no light: the engine draws it as faint as a dot may be, and never leaves it out.
+// Units: about half of the picture's height. v grows downwards. What lies behind something has no light: the engine draws it as faint as a dot may be, and never leaves it out.
 
 const TAU = Math.PI * 2;
 /** The dots of a picture from its data; `fill` adds the ones that are worked out. What is still missing stands on dots that are there. */
@@ -193,7 +195,7 @@ SCENES.voice = ((): Scene => {
 const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1] };
 const picture = (name: SceneName): Picture => {
   const { at, live } = SCENES[name];
-  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(live ? { move: at } : {}) };
+  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(name === 'code' ? { letters: true } : {}), ...(live ? { move: at } : {}) };
 };
 /** Every picture there is, by its name. A page only ever says the name. */
 export const PICTURES = Object.fromEntries(Object.keys(SCENES).map((n) => [n, picture(n as SceneName)])) as Record<SceneName, Picture>;
