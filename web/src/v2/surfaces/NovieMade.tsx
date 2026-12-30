@@ -75,8 +75,8 @@ export function NovieMadeTile({ it, gone, store, goneFooter }: { it: Made; gone:
         <MadeArt type={it.type} gone={isGone} />
         <b><bdi>{short(name)}</bdi></b>
         <small>{isGone ? t('novie.made.gone') : kind}</small>
-        {(how === 'fetching' || how === 'lost') && <small role="status">{t(how === 'fetching' ? 'novie.made.fetching' : 'novie.made.lost')}</small>}
       </button>
+      {(how === 'fetching' || how === 'lost') && <small role="status" className="nxm-tile-status">{t(how === 'fetching' ? 'novie.made.fetching' : 'novie.made.lost')}</small>}
       {isGone && goneFooter}
     </li>
   );
@@ -115,6 +115,7 @@ export function NovieMadeOpen({ store, extra }: { store: NovieMadeStore; extra?:
   useEffect(() => () => store.shut(), [store]);
   const more = open ? extra?.(open.it) : undefined;
   const noPreview = open ? LOOKS[open.it.type] === null && !open.got : false;
+  const saveHow = open && noPreview ? cards[open.it.made] : undefined;
   const openHow = open && noPreview && cards[open.it.made] === 'gone' ? 'gone' : open?.how;
   return (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) store.shut(); }}>
@@ -122,10 +123,11 @@ export function NovieMadeOpen({ store, extra }: { store: NovieMadeStore; extra?:
         <NovieView data-novie-made-open={openHow} className="sm:max-w-5xl" title={<bdi className="nt-made-title">{showDirectionControls(open.it.name)}</bdi>} about={<>{t('novie.preview.title')} · {about(open.it)}{more?.about ? <> · {more.about}</> : null}</>} close={() => store.shut()}>
           {open.got ? <Shown key={open.it.made} it={open.it} got={open.got} store={store} acts={more?.acts} /> : (
             <>
-              <p role={openHow === 'fetching' ? 'status' : 'alert'} className="text-sm text-fg-muted">{t(openHow === 'gone' ? 'novie.made.gone' : openHow === 'lost' ? 'novie.made.lost' : noPreview ? 'novie.made.cannot' : 'novie.made.fetching')}</p>
+              <p role={openHow === 'gone' || openHow === 'lost' ? 'alert' : 'status'} className="text-sm text-fg-muted">{t(openHow === 'gone' ? 'novie.made.gone' : openHow === 'lost' ? 'novie.made.lost' : noPreview ? 'novie.made.cannot' : 'novie.made.fetching')}</p>
+              {noPreview && openHow !== 'gone' && <p role="status" className="text-sm text-fg-muted" data-novie-made-save-status="">{saveHow === 'fetching' ? t('novie.made.fetching') : saveHow === 'lost' ? t('novie.made.lost') : ''}</p>}
               <div className="nt-acts">
                 {noPreview && openHow !== 'gone' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-save="" onClick={() => void store.save(open.it)}><Download aria-hidden /> {t('novie.picture.save')}</Button>}
-                {openHow === 'lost' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button>}
+                {openHow === 'lost' && !noPreview && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button>}
                 {more?.acts}
               </div>
             </>

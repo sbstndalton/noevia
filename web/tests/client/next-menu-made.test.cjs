@@ -219,7 +219,7 @@ test('all she made: tiles with drawn sheets, newest first, a page at a time; dat
 
 test('all she made: a file that turns out gone stays gone after closing, keeps date and task link, and a PDF waits for Save', async () => {
   await withDom(server, {}, async (d) => {
-    const p = await hers(d, [page([file(1, { name: 'late.md', task: 't_5' }), file(2, { gone: true, task: 't_7', type: 'application/octet-stream', size: 0 }), file(3, { name: 'doc.pdf', type: 'application/pdf', size: 4 })]), jsonRes({ code: 'not_found' }, 409), new Response('%PDF', { status: 200, headers: { 'content-type': 'application/pdf' } })]);
+    const p = await hers(d, [page([file(1, { name: 'late.md', task: 't_5' }), file(2, { gone: true, task: 't_7', type: 'application/octet-stream', size: 0 }), file(3, { name: 'doc.pdf', type: 'application/pdf', size: 4 })]), jsonRes({ code: 'not_found' }, 409), jsonRes({ code: 'lost' }, 503), new Response('%PDF', { status: 200, headers: { 'content-type': 'application/pdf' } })]);
     // Already-gone file from a task keeps its date and task link outside the button.
     const goneTile = d.qa('.nxm-made > li')[1];
     assert.ok(goneTile.querySelector('time'), 'gone tile keeps date');
@@ -236,14 +236,23 @@ test('all she made: a file that turns out gone stays gone after closing, keeps d
     assert.match(turnedBtn.getAttribute('aria-label'), /This file is gone\./);
     assert.ok(turnedGone.querySelector('time'));
     assert.equal(turnedGone.querySelector('[data-next-made-task]').getAttribute('href'), '#/agents/our-tasks/t_5');
-    // PDF opens without fetching; bytes are fetched only when Save is pressed.
+    // PDF opens without fetching; a failed Save says so in the window and clears when reopened; Save again fetches once more and saves.
     const beforePdf = p.asked.length;
     await d.click(d.qa('.nxm-made > li .nxm-tile')[2]); await d.settle(30);
     const dialog = d.q('[data-novie-made-open="here"]');
     assert.ok(dialog && /can’t be shown here/.test(dialog.textContent));
+    assert.equal(dialog.querySelector('p').getAttribute('role'), 'status', 'cannot sentence is status, not alert');
     assert.equal(p.asked.length, beforePdf, 'PDF is not fetched before Save');
     await p.press('[data-novie-made-open] [data-novie-made-save]');
     assert.equal(p.asked.length, beforePdf + 1, 'Save fetches the PDF once');
+    assert.match(d.q('[data-novie-made-save-status]').textContent, /couldn’t|can’t|Could not|didn’t/i, 'failed Save is reported in the window');
+    assert.equal(d.q('[data-novie-made-again]'), null, 'no Try again for PDF');
+    // Reopening clears the old lost status; status line stays beside the button on the tile too.
+    await d.act(async () => { p.made.shut(); }); await d.settle(20);
+    await d.click(d.qa('.nxm-made > li .nxm-tile')[2]); await d.settle(30);
+    assert.equal(d.q('[data-novie-made-save-status]').textContent, '', 'old failure is cleared when opened anew');
+    await p.press('[data-novie-made-open] [data-novie-made-save]');
+    assert.equal(p.asked.length, beforePdf + 2, 'pressing Save again fetches once more');
     assert.deepEqual(p.saved, [['doc.pdf', '%PDF']]);
   });
 });

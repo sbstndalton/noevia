@@ -98,7 +98,8 @@ export class NovieMadeStore {
     this.looking?.abort();
     if (LOOKS[it.type] === null) {
       this.looking = null;
-      this.set({ ...this.state, open: { it, how: 'here', got: null } });
+      const cards = this.state.cards[it.made] === 'lost' ? (({ [it.made]: _, ...rest }) => rest)(this.state.cards) : this.state.cards;
+      this.set({ ...this.state, cards, open: { it, how: 'here', got: null } });
       return;
     }
     const mine = this.looking = new AbortController();
