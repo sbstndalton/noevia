@@ -7,13 +7,14 @@ import { keepTasks, keptTasks, tabLives } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
 import { goPath } from '../shell/routes';
 
-/** `unknown`: a word of a later door. Then nothing is said of how it stands, and no button is offered. */
-export type TaskState = 'needs_you' | 'working' | 'waiting' | 'done' | 'resting' | 'stopped' | 'declined' | 'failed' | 'ready' | 'offered' | 'unknown';
+/** `checking`: a round was cut off and nobody has seen how it ended, so it is neither working nor done. `unknown`: a word of a later door. Then nothing is said of how it stands, and no button is offered. */
+export type TaskState = 'needs_you' | 'working' | 'checking' | 'waiting' | 'done' | 'resting' | 'stopped' | 'declined' | 'failed' | 'ready' | 'offered' | 'unknown';
 export type TaskWhose = 'him' | 'her' | 'both' | 'unknown';
 export interface TaskRow {
   task: string; title: string; whose: TaskWhose; origin: string; state: TaskState;
   /** When this state began, on the server's clock; for `working` this round. */ since: string; updated: string;
   line: string | null; closing: string | null; question: string | null; reason: string | null;
+  /** The question is the program's own sentence and no words of hers: a step had already done something before it was cut off. */ fixed?: 'repeat';
   /** The next round starts a step over. */ again: boolean; /** Stop is taken, and the round hasn't ended yet. */ stopping: boolean;
   made: number; picture: { made: string; name: string; type: string; size: number } | null;
   /** The newest result or failure, and the newest one he has opened. */ outcome: number; opened: number;
@@ -24,7 +25,7 @@ export interface TaskStep { step: string; words: string; state: 'todo' | 'now' |
 export type TaskEvent = 'started' | 'stopped' | 'done' | 'declined' | 'rested' | 'retried' | 'unknown';
 export interface TaskEntry {
   entry: string; who: 'him' | 'her'; at: string; kind: 'reply' | 'line' | 'question' | 'answer' | 'result' | 'event' | 'unknown'; text: string | null;
-  event?: TaskEvent; choices?: string[]; answer?: string | null; /** His, by name. */ files?: string[]; made?: Made[];
+  event?: TaskEvent; choices?: string[]; answer?: string | null; fixed?: 'repeat'; /** His, by name. */ files?: string[]; made?: Made[];
 }
 export interface Task extends TaskRow { promise: string | null; steps: TaskStep[]; record: TaskEntry[]; files: Made[]; older: string | null; /** Somebody was faster: who, and when. */ settled?: { question: string; by: 'him' | 'her'; at: string } }
 export interface Attention { needs_you: number; ready_unopened: number; failed_unopened: number; questions_outside: number }
@@ -32,11 +33,12 @@ export interface Attention { needs_you: number; ready_unopened: number; failed_u
 /** THE count: badge, head, menu and list all read this one, and nothing is added to it. Null: nobody knows. Then there is no number, and never a 0. */
 export const countOf = (a: Attention | null | undefined): number | null => (a ? a.needs_you + a.ready_unopened + a.failed_unopened + a.questions_outside : null);
 
-export type TaskGroup = 'needs_you' | 'ready' | 'failed' | 'working' | 'waiting' | 'offered' | 'unknown' | 'resting' | 'done';
-const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'failed', 'working', 'waiting', 'offered', 'unknown', 'resting', 'done'];
+export type TaskGroup = 'needs_you' | 'ready' | 'failed' | 'working' | 'checking' | 'waiting' | 'offered' | 'unknown' | 'resting' | 'done';
+const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'failed', 'working', 'checking', 'waiting', 'offered', 'unknown', 'resting', 'done'];
 /** Folded until he opens them. */
 export const FOLDED: ReadonlySet<TaskGroup> = new Set<TaskGroup>(['resting', 'done']);
-export const groupOf = (state: TaskState): TaskGroup => (state === 'stopped' || state === 'declined' ? 'resting' : state);
+/** Also a word that isn't in the list has its place: a task is never left out. */
+export const groupOf = (state: TaskState): TaskGroup => (state === 'stopped' || state === 'declined' ? 'resting' : GROUPS.includes(state) ? state : 'unknown');
 /** The groups that have something in them. Inside a group the order is the door's. */
 export function groupTasks(rows: readonly TaskRow[]): { group: TaskGroup; rows: TaskRow[] }[] {
   return GROUPS.map((group) => ({ group, rows: rows.filter((r) => groupOf(r.state) === group) })).filter((g) => g.rows.length > 0);
@@ -75,7 +77,7 @@ export function findTasks(rows: readonly TaskRow[], words: string, locale?: stri
 /** A task named above an answer of hers. */
 export interface NamedTask { task: string; title: string }
 /** A question or a result of a task, back in the talk it began in. Only the server's own field makes one, never the words of a message. */
-export type TaskBack = { task: string; turn: number; kind: 'question'; question: string; choices: string[]; answer: string | null } | { task: string; turn: number; kind: 'result'; outcome: number };
+export type TaskBack = { task: string; turn: number; kind: 'question'; question: string; choices: string[]; answer: string | null; fixed?: 'repeat' } | { task: string; turn: number; kind: 'result'; outcome: number };
 const ID = /^k_[a-z0-9]{10}$/;
 const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
 export function namedOf(raw: unknown): { tasks?: NamedTask[] } {
@@ -88,7 +90,14 @@ export function backOf(raw: unknown): { back?: TaskBack } {
   const { task } = b, turn = b.turn as number;
   if (b.kind === 'result' && Number.isSafeInteger(b.outcome)) return { back: { task, turn, kind: 'result', outcome: b.outcome as number } };
   if (b.kind !== 'question' || typeof b.question !== 'string' || !Array.isArray(b.choices) || b.choices.length > 4 || !b.choices.every((c) => typeof c === 'string')) return {};
-  return { back: { task, turn, kind: 'question', question: b.question, choices: b.choices as string[], answer: typeof b.answer === 'string' ? b.answer : null } };
+  return { back: { task, turn, kind: 'question', question: b.question, choices: b.choices as string[], answer: typeof b.answer === 'string' ? b.answer : null, ...(b.fixed === 'repeat' ? { fixed: 'repeat' as const } : {}) } };
+}
+/** What the program's fixed question says was done, kind by kind (FORMAT, 27). Only these: anything else is shown as it came. */
+const DID = { 'sent a message': 'message', 'run a command': 'command', 'changed a file': 'file', 'given you a file': 'given', 'changed one of your lists': 'list', 'changed a memory': 'memory', 'changed a schedule': 'schedule', 'asked a helper to do something': 'helper', 'used a web page': 'web', 'used the computer': 'computer', 'used another tool': 'tool' } as const;
+export type Did = (typeof DID)[keyof typeof DID];
+export function didOf(question: string): Did[] | null {
+  const said = /^This step had already (.+) before it stopped\. Do it again\?$/.exec(question)?.[1]?.split(/, | and /).map((x) => DID[x as keyof typeof DID]);
+  return said?.length && said.every(Boolean) ? said : null;
 }
 /** One card for each question and each outcome of a task, however often the page gets it. */
 export const backKey = (b: TaskBack): string => `${b.task} ${b.kind === 'question' ? b.question : b.outcome}`;
@@ -272,8 +281,13 @@ export class NovieTasksStore {
   /** With every look at her: her door's number for all of them. Not there: a door without tasks, and then nothing of them is anywhere. */
   tell(number: unknown): void {
     if (this.closed) return;
-    this.had = Number.isSafeInteger(number);
-    if (!this.had) { this.told = null; if (this.state.none) this.tellShell(); else { this.turn += 1; this.set({ on: false, none: true, list: null, lost: false, tasks: {} }); } return; }
+    if (!Number.isSafeInteger(number)) {
+      this.told = null;
+      // That alone doesn't say that there are none: her store may be unreadable just now. So it is asked, until that is clear.
+      if (this.state.none) this.tellShell(); else void this.askNone();
+      return;
+    }
+    this.had = true;
     const first = !this.state.on;
     this.told = number as number;
     if (first) { this.set({ on: true, none: false }); for (const { write, act } of this.state.tries) if (act !== 'stop') void this.go(write); }
@@ -281,6 +295,18 @@ export class NovieTasksStore {
     // One that didn't come is asked for again with every look.
     for (const id of this.open.keys()) if (this.state.tasks[id]?.how === 'lost') void this.read(id);
     if ((this.state.lost || this.state.list?.number !== this.told) && this.loading !== this.told) void this.load();
+  }
+  private askingNone = false;
+  private async askNone(): Promise<void> {
+    if (this.askingNone) return;
+    this.askingNone = true;
+    try { await this.within(this.deps.ask('GET', '/tasks'), ANSWER_MS); } catch (e) {
+      const code = codeOf(e);
+      if (this.closed || this.told !== null) return;
+      if (code === 'locked') this.deps.locked();
+      // A door that doesn't know the word, or whose program for tasks is switched off. Everything else is no answer about them.
+      else if (code === 'bad_request') { this.had = false; this.turn += 1; this.set({ on: false, none: true, list: null, lost: false, tasks: {} }); } else this.set({ lost: true });
+    } finally { this.askingNone = false; }
   }
   /** Her page or her door can't be reached: what is here is old from now on. */
   unreachable(): void { if (this.state.on && !this.state.lost) this.set({ lost: true }); }
@@ -331,7 +357,7 @@ export class NovieTasksStore {
     }
   }
   /** "She may still be working on this" goes as soon as her door says otherwise: a Stop that seemed lost has got through, or the task has ended. */
-  private stopped(r: TaskRow, why: TasksState['why']): TasksState['why'] { return why[r.task] === 'stop' && (r.stopping || !['working', 'waiting', 'needs_you'].includes(r.state)) ? without(why, r.task) : why; }
+  private stopped(r: TaskRow, why: TasksState['why']): TasksState['why'] { return why[r.task] === 'stop' && (r.stopping || !['working', 'checking', 'waiting', 'needs_you'].includes(r.state)) ? without(why, r.task) : why; }
   /** The door's word on one task. Earlier lines that he has fetched stay in front of it while they join. */
   private put(it: Task): void {
     const was = this.state.tasks[it.task]?.it, first = it.record[0]?.entry, joins = was && first ? was.record.findIndex((e) => e.entry === first) : -1;

@@ -195,6 +195,10 @@ CASES.push((b) => one(b, 'two-devices', SIZES['393-light'], async ({ ctx, page, 
   await go('#/agents/our-tasks'); await both('waiting', 'his answer'); await door({ hers: { do: 'runs', task: mine } }); await both('working', 'she works'); await door({ hers: { do: 'result', task: mine } }); await both('ready', 'ready to look at');
   await other.screenshot({ path: path.join(OUT, 'two-devices-computer.png') }); await page.screenshot({ path: path.join(OUT, 'two-devices-phone.png') });
 }));
+CASES.push((b) => one(b, 'cut-off-de', SIZES['320-de-black'], async ({ page, door, go, shot, id, say, fits }) => {
+  const mine = await id(say.folders); await door({ hers: { do: 'vanishes', task: mine } }); await go('#/agents/our-tasks'); await page.locator('[data-task-group="checking"]').waitFor({ timeout: 8000 }); await fits('cut off'); await page.locator('[data-task-group="checking"]').scrollIntoViewIfNeeded(); await shot('1-checking');
+  await door({ hers: { do: 'settles', task: mine, did: ['sent a message', 'changed one of your lists'] } }); await go(`#/agents/our-tasks/${mine}`); await page.locator('[data-task-fixed]').waitFor({ timeout: 8000 }); check(/eine Nachricht gesendet und eine deiner Listen geändert/.test(await page.locator('[data-task-question]').textContent()), 'cut off: what was already done is said in his language'); await fits('asks before it does it again'); await shot('2-repeat');
+}));
 CASES.push((b) => one(b, 'not-tried', SIZES['393-light'], async ({ page, tell, say }) => {
   await page.locator('[data-menu-button]').first().click(); await wait(500); check(await page.locator('.nav-i').filter({ hasText: say.row }).count() === 0, 'without the switch: no row'); await page.keyboard.press('Escape'); await wait(400);
   await tell('#task hello'); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 }); await wait(500); check(await page.locator('[data-task-link], [data-task-back]').count() === 0, 'without the switch: no name of a task in the talk');
@@ -202,7 +206,7 @@ CASES.push((b) => one(b, 'not-tried', SIZES['393-light'], async ({ page, tell, s
 }, { tries: false }));
 CASES.push((b) => one(b, 'her-side-off', SIZES['393-light'], async ({ page, door, go, shot }) => {
   await go('#/agents/our-tasks'); await page.locator('[data-task-off]').waitFor({ timeout: 8000 }); await shot('says-so');
-  check(!(await door()).heard.some((h) => String(h.do).startsWith('task')), 'S1: her side is off: the page says so, and nothing is asked of tasks');
+  check((await door()).heard.filter((h) => String(h.do).startsWith('task')).every((h) => h.do === 'tasks'), 'S1: her side is off: the page says so, and only whether it knows the word is asked');
 }, { withTasks: false }));
 
 (async () => {

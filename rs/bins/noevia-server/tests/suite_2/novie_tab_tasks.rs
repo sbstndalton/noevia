@@ -521,6 +521,58 @@ async fn a_task_outlives_our_server_and_her_door() {
     assert_eq!(him.does("done", json!({"task": id})).await["state"], "done");
 }
 
+/// Only an answer with its totals and its end is a list. Anything else says nothing about how many there are.
+#[tokio::test]
+async fn half_a_list_is_none_and_a_store_that_cant_be_read_is_not_empty() {
+    let (_data, door, him) = with_tasks().await;
+    him.does("add", json!({"text": "Plant basil"})).await;
+    door.set(json!({"breaksList": true}));
+    assert_eq!(code(&him.get("/tasks").await), (503, "lost".into()));
+    door.set(json!({"breaksList": false, "noStore": true}));
+    assert_eq!(code(&him.get("/tasks").await), (503, "door_failed".into()));
+    assert!(him.get("/status").await.json().get("tasks").is_none());
+    door.set(json!({"noStore": false}));
+    let list = him.get("/tasks").await.json();
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+}
+
+/// A round that was cut off is `checking`, and a step that had already done something is asked about with the program's own sentence.
+#[tokio::test]
+async fn a_round_that_was_cut_off_is_neither_working_nor_done() {
+    let (_data, door, him) = with_tasks().await;
+    let id = him.say("#task").await;
+    let reply = id.iter().find(|e| e["event"] == "reply").unwrap();
+    let id = reply["tasks"][0]["task"].clone();
+    door.set(json!({"hers": [{"do": "runs", "task": id}, {"do": "vanishes", "task": id}]}));
+    let row = him.get("/tasks").await.json()["tasks"][0].clone();
+    assert_eq!(
+        (&row["state"], &row["can"]["stop"], &row["stopping"]),
+        (&json!("checking"), &json!(true), &json!(false))
+    );
+    assert!(row.get("fixed").is_none());
+    door.set(json!({"hers": {"do": "settles", "task": id, "did": ["run a command"]}}));
+    let whole = him.task(&id).await;
+    let words = "This step had already run a command before it stopped. Do it again?";
+    assert_eq!(
+        (&whole["state"], &whole["question"], &whole["fixed"]),
+        (&json!("needs_you"), &json!(words), &json!("repeat"))
+    );
+    let entry = whole["record"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&entry["fixed"], &entry["choices"]),
+        (&json!("repeat"), &json!(["Do it again", "Skip it"]))
+    );
+    let history = him.get("/history").await.json();
+    let all = history["messages"].as_array().unwrap();
+    let back = all.iter().filter_map(|m| m.get("back")).next_back().unwrap();
+    assert_eq!(back["fixed"], "repeat");
+    // With another state, or as another word, the mark is none, and nothing breaks for it.
+    door.set(json!({"falsely": {"task": {"state": "waiting", "fixed": "repeat"}}}));
+    assert!(him.task(&id).await.get("fixed").is_none());
+    door.set(json!({"falsely": {"task": {"fixed": {"a": 1}}}}));
+    assert!(him.task(&id).await.get("fixed").is_none());
+}
+
 #[tokio::test]
 async fn pages_of_the_record_and_of_what_is_over() {
     let (_data, door, him) = with_tasks().await;
@@ -1103,7 +1155,8 @@ async fn her_real_door_and_this_server_understand_each_other() {
     // Its made-up Hermes doesn't write every talk down: where the answer is in the history, the name stands with it.
     let kept = him.get("/history").await.json();
     let all = kept["messages"].as_array().unwrap();
-    let said = |m: &&Value| m["text"].as_str().unwrap().contains("Made-up answer");
+    let answer = reply["text"].as_str().unwrap();
+    let said = |m: &&Value| m["text"].as_str() == Some(answer);
     let written = all.iter().any(|m| said(&m));
     assert!(!written || all.iter().any(|m| m["tasks"] == name));
     println!("her real door: the answer stands in the history: {written}");

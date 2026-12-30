@@ -42,7 +42,7 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
   /** The first that fits, as the format has it. Nothing else says what a task is. */
   const stateOf = (t) => {
     if (open(t).length) return 'needs_you';
-    if (t.running) return 'working';
+    if (t.running) return t.silent ? 'checking' : 'working';
     if (t.queued) return 'waiting';
     return t.ended ?? (t.outcome ? 'ready' : 'offered');
   };
@@ -59,12 +59,12 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
 
   const can = (t) => {
     const state = stateOf(t);
-    return { reply: !t.stopping, stop: ['needs_you', 'working', 'waiting'].includes(state) && !t.stopping, retry: state === 'failed', done: !['done', 'declined'].includes(state) && !t.stopping };
+    return { reply: !t.stopping, stop: ['needs_you', 'working', 'checking', 'waiting'].includes(state) && !t.stopping, retry: state === 'failed', done: !['done', 'declined'].includes(state) && !t.stopping };
   };
   const row = (t) => {
     const state = stateOf(t);
     return {
-      event: 'task', task: t.id, title: t.title, whose: t.whose, origin: t.origin, state, since: stamp(state === 'working' ? t.running : t.since), updated: stamp(t.updated), line: t.line,
+      event: 'task', task: t.id, title: t.title, whose: t.whose, origin: t.origin, state, ...(state === 'needs_you' && open(t)[0].fixed ? { fixed: open(t)[0].fixed } : {}), since: stamp(state === 'working' ? t.running : t.since), updated: stamp(t.updated), line: t.line,
       closing: state === 'done' ? t.closing : null, question: state === 'needs_you' ? open(t)[0].text : null, reason: ['failed', 'declined', 'resting'].includes(state) ? t.reason : null,
       again: t.again, stopping: t.stopping, made: t.files.length, picture: t.files.find((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml') ?? null, outcome: t.outcome, opened: t.opened, can: can(t), from: t.from, ...door.falsely?.task,
     };
@@ -87,7 +87,8 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
   /** As the door has it when it hands out the line. */
   const backNow = (back) => {
     if (back.kind !== 'question') return back;
-    return { ...back, answer: tasks.get(back.task)?.questions.find((q) => q.entry === back.question)?.answer ?? null };
+    const q = tasks.get(back.task)?.questions.find((x) => x.entry === back.question);
+    return { ...back, answer: q?.answer ?? null, ...(q?.fixed ? { fixed: q.fixed } : {}) };
   };
 
   const make = ({ id = newTask(), title, whose = 'him', origin = 'asked', chat = null, message = null, promise = null, steps = [], line = null, first = null }) => {
@@ -102,7 +103,7 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
   };
   /** A new turn: what was decided before counts no longer, and the record keeps it. */
   const next = (t) => { t.ended = null; t.reason = null; t.closing = null; t.queued = true; t.turn += 1; };
-  const endRound = (t) => { t.running = null; t.stopping = false; t.again = false; };
+  const endRound = (t) => { t.running = null; t.silent = false; t.stopping = false; t.again = false; };
 
   /** Each write counts once. The same one again answers the task as it is now, one with other fields is refused. */
   const once = (body, change) => {
@@ -204,6 +205,18 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
       const { entry } = note(t, 'her', 'question', { text: question, choices, answer: null });
       t.questions.push({ entry, text: question, choices, answer: null });
       owe(t, question, { kind: 'question', question: entry, choices, answer: null });
+    },
+    /** Her service goes away in the middle of a round, and nobody sees how it ended. */
+    vanishes(t) { t.silent = true; },
+    /** It is back and has settled the round: the step starts again. When it had done something outside, it asks him first, with the program's own sentence. */
+    settles(t, { did = [] } = {}) {
+      endRound(t); t.queued = true; t.again = true;
+      if (!did.length) return;
+      const text = `This step had already ${did.length > 1 ? `${did.slice(0, -1).join(', ')} and ${did.at(-1)}` : did[0]} before it stopped. Do it again?`, choices = ['Do it again', 'Skip it'];
+      t.queued = false;
+      const { entry } = note(t, 'her', 'question', { text, choices, answer: null, fixed: 'repeat' });
+      t.questions.push({ entry, text, choices, answer: null, fixed: 'repeat' });
+      owe(t, text, { kind: 'question', question: entry, choices, answer: null });
     },
     heard(t, { answer }) { const q = open(t)[0]; if (q) settleQuestion(t, q, answer, 'him'); },
     result(t, { text = 'The plan is ready.', files = [] } = {}) { shut(t); for (const s of t.steps) if (s.state !== 'done') Object.assign(s, { state: 'done', ended: stamp(Date.now()) }); endRound(t); t.queued = false; t.ended = null; t.outcome += 1; const mine = files.map(attach); t.files.unshift(...mine); note(t, 'her', 'result', { text, files: mine }); owe(t, text, { kind: 'result', outcome: t.outcome }); },

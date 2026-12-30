@@ -141,6 +141,8 @@ enum Origin {
 enum State {
     NeedsYou,
     Working,
+    /// Her service went away in the middle of a round, or it fell silent: nobody has seen how it ended.
+    Checking,
     Waiting,
     Done,
     Resting,
@@ -209,6 +211,17 @@ struct Can {
     done: bool,
 }
 
+/// A question that is the program's own sentence and no words of hers. Any other mark of a later door is none.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Fixed {
+    Repeat,
+}
+
+fn fixed<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Fixed>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
+}
+
 /// Where a task began.
 #[derive(Clone, Serialize, Deserialize)]
 struct Began {
@@ -248,6 +261,8 @@ struct Entry {
     choices: Vec<Plain<120, false>>,
     #[serde(default)]
     answer: Option<Plain<WORDS, true>>,
+    #[serde(default, deserialize_with = "fixed")]
+    fixed: Option<Fixed>,
     /// The word of an `event`; a door may also say it as its `text`.
     #[serde(default)]
     event: Option<Happened>,
@@ -270,6 +285,9 @@ impl Entry {
         if self.kind == Kind::Question {
             o.insert("choices".into(), json!(self.choices));
             o.insert("answer".into(), json!(said(self.answer)));
+            if let Some(fixed) = self.fixed {
+                o.insert("fixed".into(), json!(fixed));
+            }
         }
         let files = files_of(self.files);
         if !files.is_empty() {
@@ -316,6 +334,8 @@ pub struct Task {
     line: Option<Plain<200, false>>,
     closing: Option<Plain<300, true>>,
     question: Option<Plain<600, true>>,
+    #[serde(default, deserialize_with = "fixed")]
+    fixed: Option<Fixed>,
     reason: Option<Plain<300, true>>,
     again: bool,
     stopping: bool,
@@ -370,10 +390,13 @@ impl Task {
             "closing": said(self.closing).filter(|_| state == State::Done),
             "question": said(self.question).filter(|_| state == State::NeedsYou),
             "reason": said(self.reason).filter(|_| reasoned),
-            "again": self.again, "stopping": self.stopping && state == State::Working,
+            "again": self.again, "stopping": self.stopping && matches!(state, State::Working | State::Checking),
             "made": count, "picture": self.picture, "outcome": self.outcome, "opened": self.opened,
             "can": can, "from": self.from,
         });
+        if let Some(fixed) = self.fixed.filter(|_| state == State::NeedsYou) {
+            v.as_object_mut()?.insert("fixed".into(), json!(fixed));
+        }
         if !whole {
             return Some(v);
         }
@@ -455,6 +478,12 @@ enum BackWhat {
         #[serde(deserialize_with = "few")]
         choices: Vec<Plain<120, false>>,
         answer: Option<Plain<WORDS, true>>,
+        #[serde(
+            default,
+            deserialize_with = "fixed",
+            skip_serializing_if = "Option::is_none"
+        )]
+        fixed: Option<Fixed>,
     },
     Result {
         outcome: u64,

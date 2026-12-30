@@ -16,9 +16,9 @@ import '../i18n/novie';
 export function OurTasks({ id, tab: given }: { id?: string; tab?: NovieTab }) {
   const t = useT(), { tab, her, open, state } = useHers(given), asks = useWhoAsks(her, tab), back = id ? tab.tasks.wayBack(id) : null;
   // Her door has said it, or it hasn't said anything yet: only the first is a sentence.
-  const none = her.at === 'open' && state.none, soon = her.at === 'open' && !state.on && !none;
+  const none = her.at === 'open' && state.none, soon = her.at === 'open' && !state.on && !none && !state.lost;
   // Never been here, and she can't be reached: said so, and nothing else. An app too old for her door is another thing, and the talk says that.
-  const unreached = her.at === 'unreachable' && !state.on && her.why !== 'update';
+  const unreached = !state.on && !none && ((her.at === 'unreachable' && her.why !== 'update') || (her.at === 'open' && state.lost));
   if (!none && !soon && !unreached && (!open || !state.on)) return <NovieChat tab={given} />;
   return (
     <SurfaceLayout bare runs calm title={id && !none && !unreached ? '' : t('novie.task.list')} back={id && !none && !unreached ? { label: t('novie.task.list'), onClick: openTasks } : { label: 'Novie', onClick: () => goPath('agents') }}

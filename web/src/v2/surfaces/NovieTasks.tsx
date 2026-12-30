@@ -8,7 +8,7 @@ import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { useSeen } from '../components/use-seen';
 import { SessionContext } from '../data/session';
-import { findTasks, FOLDED, groupOf, asksNow, closed, groupTasks, nextOf, useTasksOf, whyWaits, type NamedTask, type NovieTasksStore, type Task, type TaskBack, type TaskEntry, type TaskRow, type TasksState, type TaskState, type TaskStep, type Waits } from '../data/novie-tasks';
+import { findTasks, FOLDED, groupOf, asksNow, closed, didOf, groupTasks, nextOf, useTasksOf, whyWaits, type NamedTask, type NovieTasksStore, type Task, type TaskBack, type TaskEntry, type TaskRow, type TasksState, type TaskState, type TaskStep, type Waits } from '../data/novie-tasks';
 import { useNovieTab, type NovieState, type NovieTab } from '../data/novie-tab';
 import { goPath } from '../shell/routes';
 import { TASKS_SUB } from '../shell/nav-tasks';
@@ -53,6 +53,14 @@ function standing(r: TaskRow, now: number | null, t: Translate, waits?: Waits | 
   return t(`novie.task.s.${r.state}`);
 }
 const plain = (words: string): string => showDirectionControls(words);
+
+/** The program's fixed question in his language, and its two answers. Whatever isn't exactly that sentence is shown as it came. */
+function asked(t: Translate, fixed: 'repeat' | undefined, words: string): string {
+  const did = fixed ? didOf(words) : null;
+  return did ? t('novie.task.repeat', { what: formatList(did.map((x) => t(`novie.task.did.${x}`))) }) : words;
+}
+const CHOICES: Record<string, 'novie.task.repeat.again' | 'novie.task.repeat.skip'> = { 'Do it again': 'novie.task.repeat.again', 'Skip it': 'novie.task.repeat.skip' };
+const choiceOf = (t: Translate, fixed: 'repeat' | undefined, words: string): string => (fixed && Object.hasOwn(CHOICES, words) ? t(CHOICES[words]!) : words);
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
 export function useHers(given?: NovieTab): { tab: NovieTab; her: NovieState; open: boolean; store: NovieTasksStore; state: TasksState } {
@@ -128,7 +136,7 @@ export function Unreached({ again }: { again: () => Promise<unknown> }) {
 }
 
 function Row({ row, now, waits, onOpen }: { row: TaskRow; now: number | null; waits: Waits | null; onOpen: (task: string) => void }) {
-  const t = useT(), next = nextOf(row), whose = row.whose !== 'unknown' && t(`novie.task.w.${row.whose}`), runs = row.state === 'working';
+  const t = useT(), next = row.state === 'needs_you' && row.question ? asked(t, row.fixed, row.question) : nextOf(row), whose = row.whose !== 'unknown' && t(`novie.task.w.${row.whose}`), runs = row.state === 'working';
   // In a group of its own name the state would only be said twice; a screen reader hears it with the row.
   const more = [whose, row.again && t('novie.task.again'), (runs || row.state === 'waiting' || groupOf(row.state) !== row.state) && standing(row, now, t, waits)].filter((x): x is string => !!x);
   return (
@@ -183,7 +191,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           <Steps steps={it.steps} runs={it.state === 'working' && at !== null} />
           {it.files.length > 0 && <section aria-label={t('novie.task.made')}><h2 className="nk-group">{t('novie.task.made')}</h2><NovieMadeCards made={it.files} store={tab.made} /></section>}
           <Said task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} asks={asks} />
-          {asks && <Question key={asks.entry} task={it.task} entry={asks.entry} words={asks.text ?? it.question ?? ''} choices={asks.choices ?? []} store={store} below />}
+          {asks && <Question key={asks.entry} task={it.task} entry={asks.entry} fixed={asks.fixed} words={asks.text ?? it.question ?? ''} choices={asks.choices ?? []} store={store} below />}
           {(it.can.stop || it.can.retry || it.can.done) && (
             <div className="nk-acts">
               {it.can.retry && <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
@@ -252,12 +260,12 @@ function Opened({ id, tell, children }: { id: string; tell: () => void; children
 function Entry({ entry: e, tab, above, over }: { entry: TaskEntry; tab: NovieTab; above: ReadonlySet<string>; /** A question that ended without an answer. */ over: boolean }) {
   const t = useT(), named = [...(e.files ?? []), ...(e.made ?? []).filter((f) => above.has(f.made)).map((f) => f.name)], cards = (e.made ?? []).filter((f) => !above.has(f.made)), when = formatTime(new Date(e.at));
   if (e.kind === 'event') return e.event && e.event !== 'unknown' ? <p className="nk-event" data-entry={e.event}>{t(`novie.task.e.${e.event}`)} · {when}</p> : null;
-  const name = t(e.who === 'him' ? 'novie.task.you' : 'novie.task.her');
+  const name = t(e.who === 'him' ? 'novie.task.you' : e.fixed ? 'novie.task.program' : 'novie.task.her');
   return (
     <article className="nk-entry" data-entry={e.kind} data-who={e.who} aria-label={`${name}, ${when}`}>
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
-      {e.text && <p className="nk-words" dir="auto">{plain(e.text)}</p>}
-      {e.kind === 'question' && e.answer && <p className="nk-whose" dir="auto">{t('novie.task.answered', { answer: plain(e.answer) })}</p>}
+      {e.text && <p className="nk-words" dir="auto">{plain(asked(t, e.fixed, e.text))}</p>}
+      {e.kind === 'question' && e.answer && <p className="nk-whose" dir="auto">{t('novie.task.answered', { answer: plain(choiceOf(t, e.fixed, e.answer)) })}</p>}
       {over && <p className="nk-whose">{t('novie.task.over')}</p>}
       {named.length > 0 && <p className="nk-whose">{formatList(named.map(plain))}</p>}
       {cards.length > 0 && <NovieMadeCards made={cards} store={tab.made} />}
@@ -266,12 +274,13 @@ function Entry({ entry: e, tab, above, over }: { entry: TaskEntry; tab: NovieTab
 }
 
 /** Her question about a task. An answer, and never an "Allow": that is another card, with its own rules (ApprovalCard), and shares nothing with this one. */
-function Question({ task, entry, words, choices, store, below = false }: { task: string; entry: string; words: string; choices: string[]; store: NovieTasksStore; below?: boolean }) {
+function Question({ task, entry, words, fixed, choices, store, below = false }: { task: string; entry: string; words: string; /** The program's own sentence. */ fixed?: 'repeat'; choices: string[]; store: NovieTasksStore; below?: boolean }) {
   const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task), head = useId(), why = state.why[task];
   return (
     <section className="nk-question" data-task-question={entry} aria-labelledby={head}>
-      <p id={head} className="nk-words" dir="auto">{plain(words)}</p>
-      {choices.length > 0 && <div className="nk-acts">{choices.map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task, entry, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
+      <p id={head} className="nk-words" dir="auto">{plain(asked(t, fixed, words))}</p>
+      {fixed && <p className="nk-whose" data-task-fixed="">{t('novie.task.repeat.whose')}</p>}
+      {choices.length > 0 && <div className="nk-acts">{choices.map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task, entry, { choice: i })}><span dir="auto">{plain(choiceOf(t, fixed, c))}</span></HerButton>)}</div>}
       <p className="nk-whose">{t('novie.task.own')}</p>
       {!below && <Way task={task} store={store} why={why} />}
     </section>
@@ -351,8 +360,8 @@ export function TaskCameBack({ back, at, words, store, children }: { back: TaskB
   return (
     <div data-task-back={back.kind}>
       {name && <TaskLinks tasks={[{ task: back.task, title: name }]} />}
-      {back.kind === 'question' && !over && known ? <Question task={back.task} entry={back.question} words={words} choices={back.choices} store={store} /> : children}
-      {over && <p className="nk-whose" data-task-over="" dir="auto">{answer !== null ? t('novie.task.answered', { answer: plain(answer) }) : t('novie.task.over')}</p>}
+      {back.kind === 'question' && !over && known ? <Question task={back.task} entry={back.question} words={words} fixed={back.fixed} choices={back.choices} store={store} /> : back.kind === 'question' && back.fixed ? <p className="nk-words" dir="auto">{plain(asked(t, back.fixed, words))}</p> : children}
+      {over && <p className="nk-whose" data-task-over="" dir="auto">{answer !== null ? t('novie.task.answered', { answer: plain(back.kind === 'question' ? choiceOf(t, back.fixed, answer) : answer) }) : t('novie.task.over')}</p>}
       {back.kind === 'result' && <HerButton kind="go" data-task-look="" onClick={() => openTask(back.task)}>{t('novie.task.look')}</HerButton>}
     </div>
   );

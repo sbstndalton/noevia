@@ -118,7 +118,7 @@ test('lies: nothing "works" that doesn\'t run, out of reach there is no clock an
     tab.close(); assert.equal(m.told.at(-1), null, 'a sign-out leaves nothing');
   });
   await withDom(server, {}, async (d) => { const m = madeUp(), tab = await hersTab(d, m); assert.equal(tab.snapshot().at, 'locked'); assert.deepEqual(m.told, [], 'locked from the start, nobody knows, and nothing is told'); tab.close(); });
-  await withDom(server, {}, async (d) => { const m = madeUp({ withTasks: false }); await m.open(); await show(d, m, 'NovieTasks'); assert.equal(d.q('.nk'), null); assert.equal(m.door.heard.some((h) => h.do.startsWith('task')), false, 'it isn\'t asked for them'); });
+  await withDom(server, {}, async (d) => { const m = madeUp({ withTasks: false }); await m.open(); await show(d, m, 'NovieTasks'); assert.equal(d.q('.nk'), null); assert.deepEqual([...new Set(m.door.heard.map((h) => h.do).filter((x) => x.startsWith('task')))], ['tasks'], 'only whether it knows the word'); });
 });
 
 test('each thing he does counts once: over a broken line, and over a reload, after which it is only asked about', async () => {
@@ -463,6 +463,43 @@ test('a Stop that got through after all takes its sentence away, and one that a 
   });
 });
 
+test('a list that breaks off, a store that can\'t be read, a door that fails: never "no tasks", and never "keeps none"', async () => {
+  for (const [what, ill, well] of [['breaks off', { breaksList: true }, { breaksList: false }], ['store', { noStore: true }, { noStore: false }], ['fails', { fail: 'door_failed' }, { fail: null }]]) for (const before of [false, true]) await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }); const { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx'); if (!before) m.door.set(ill);
+    const tab = await hersTab(d, m), says = () => d.w.document.body.textContent, look = async () => { await d.act(async () => { await tab.open(); await tick(40); }); await settle(d); }; if (before) { m.door.set(ill); if (what === 'breaks off') m.hers({ do: 'line', task: TITLE, line: 'More' }); }
+    await d.mount(d.React.createElement(OurTasks, { tab })); await settle(d); await look();
+    if (!(what === 'fails' && !before && tab.snapshot().at !== 'open')) assert.match(says(), /Can’t reach Novie right now/, `${what} ${before}`); assert.doesNotMatch(says(), /No tasks yet|doesn’t keep tasks yet/, what); assert.equal(!!d.q('[data-task]'), before, 'what was there stays, and half a list is none');
+    m.door.set(well); await look(); await look(); assert.ok(d.q('[data-task]'), `${what}: there again`); assert.doesNotMatch(says(), /Can’t reach/); tab.close();
+  });
+});
+
+test('checking: neither working nor done, in words of its own, and with the buttons her door gives', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both' }, { do: 'runs', task: TITLE }, { do: 'vanishes', task: TITLE }); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTasks'), row = () => d.q('[data-task-group=checking] [data-task]');
+    assert.match(d.q('[data-task-group=checking]').textContent, /Checking what happened/); assert.doesNotMatch(d.q('.nk').textContent, /Working|Done/); assert.equal(row().querySelector('[data-turns]'), null); assert.equal(row().querySelector('[data-sign]'), null); assert.equal(tab.tasks.snapshot().list.attention.needs_you, 0);
+    await show(d, m, 'NovieTask', { id }, tab); assert.match(d.q('[data-task-stands]').textContent, /Checking what happened/); assert.equal(d.q('[data-task-stop]').disabled, false); m.door.set({ slowStop: true }); await press(d, d.q('[data-task-stop]')); assert.match(d.q('[data-task-stands]').textContent, /Stopping/); assert.equal(d.q('[data-task-stop]'), null);
+    tab.close();
+  });
+});
+
+test('a step that had already done something asks him: the program\'s sentence in his language, not as her words, here, in the list and in the talk', async () => {
+  await withDom(server, TRIES, async (d) => {
+    await tryThem(d); const { didOf } = await d.ssr('/src/v2/data/novie-tasks.ts');
+    assert.deepEqual(didOf('This step had already sent a message, run a command and used another tool before it stopped. Do it again?'), ['message', 'command', 'tool']); for (const odd of ['This step had already sang before it stopped. Do it again?', 'Do it again?', 'This step had already sent a message before it stopped. Do it again? Or not?']) assert.equal(didOf(odd), null);
+    const m = madeUp(); await m.open(); m.hers({ do: 'start', title: TITLE, whose: 'both', chat: m.door.chat }, { do: 'runs', task: TITLE }, { do: 'vanishes', task: TITLE }, { do: 'settles', task: TITLE, did: ['sent a message', 'run a command'] }); const id = m.tasks()[0].task, tab = await show(d, m, 'NovieTasks');
+    const says = /This step had already done something before it stopped: a message sent and a command run\. Do it again\?/; assert.match(d.q('[data-task-group=needs_you] [data-task]').textContent, says);
+    await show(d, m, 'NovieTask', { id }, tab); assert.match(d.q('[data-task-question]').textContent, says); assert.match(d.q('[data-task-fixed]').textContent, /aren’t Novie’s words/); assert.deepEqual(d.qa('[data-task-choice]').map((b) => b.textContent), ['Do it again', 'Skip it']); assert.equal(d.q('[data-approve], [data-novie-ask]'), null);
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'); await d.mount(d.React.createElement(NovieChat, { tab })); await settle(d); assert.match(d.q('[data-task-back]').textContent, says); assert.ok(d.q('[data-task-fixed]'));
+    await press(d, d.q('[data-task-choice="1"]')); assert.equal(m.writes('answer')[0].choice, 1); assert.match(d.q('[data-task-over]').textContent, /Answer: Skip it/);
+    await show(d, m, 'NovieTask', { id }, tab); assert.match(d.q('[data-entry=question]').textContent, /Her program/); tab.close();
+  });
+  for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) { const { default: words } = await server.ssrLoadModule(`/src/v2/i18n/novie/${lang}.ts`); assert.match(words['novie.task.repeat'], /\{what\}/, lang); }
+});
+
+test('a word for a state that this page has never heard of keeps its place in the list', async () => {
+  const { groupTasks, groupOf } = await server.ssrLoadModule('/src/v2/data/novie-tasks.ts'); assert.equal(groupOf('dreaming'), 'unknown'); assert.deepEqual(groupTasks([{ task: 'k_a', state: 'dreaming' }, { task: 'k_b', state: 'ready' }]).map((g) => [g.group, g.rows.length]), [['ready', 1], ['unknown', 1]]);
+});
+
 test('four sentences, each true, and the way from one to the other: out of reach, locked, a side without tasks, really none', async () => {
   await withDom(server, { hash: '#/agents/our-tasks' }, async (d) => {
     const m = madeUp(); await m.open(); m.line.cut = 'before'; const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx');
@@ -496,7 +533,7 @@ test('S1: the switch only shows the page: with it on and her side off the page s
   await withDom(server, { ...TRIES, hash: '#/agents/our-tasks' }, async (d) => {
     await tryThem(d); const m = madeUp({ withTasks: false }); await m.open(); const tab = await hersTab(d, m), { OurTasks } = await d.ssr('/src/v2/surfaces/OurTasks.tsx');
     for (const id of [undefined, 'k_q7m2x9k4ta']) { await d.mount(d.React.createElement(OurTasks, { key: id ?? 'all', tab, id })); await settle(d); assert.match(d.q('[data-task-off]').textContent, /doesn’t keep tasks yet/); assert.equal(d.q('.nk, [data-novie-tab], [data-task-from]'), null); }
-    assert.equal(m.door.heard.some((h) => String(h.do).startsWith('task')), false); assert.equal(JSON.stringify([m.posts, m.door.heard]).includes('tryNew'), false); tab.close();
+    assert.deepEqual(m.door.heard.filter((h) => String(h.do).startsWith('task')).map((h) => h.do), ['tasks'], 'once, whether it knows the word'); assert.equal(JSON.stringify([m.posts, m.door.heard]).includes('tryNew'), false); tab.close();
   });
 });
 
