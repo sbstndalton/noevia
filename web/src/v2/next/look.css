@@ -186,7 +186,7 @@ html[data-front="next"] .nx-mark {
   display: block;
   width: 3px;
   height: 15px;
-  border-radius: 2px;
+  border-radius: var(--radius-full);
   align-self: center;
   justify-self: center;
   background: var(--text);
@@ -388,7 +388,7 @@ html[data-front="next"] .nx-bar-badge {
   color: var(--bg);
   font-size: 0.75rem;
   font-weight: 600;
-  line-height: 18px;
+  line-height: 1.125rem;
 }
 @media (min-width: 900px) {
   html[data-front="next"] .nx-bar {

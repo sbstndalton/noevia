@@ -13,6 +13,7 @@ import { AGENTS_MAKE_LABEL, MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailMode } from './rail-mode';
 import { go, type Surface } from './routes';
+import { TryNext } from './TryNext';
 import { useNextAddress } from './use-next-address';
 import '../i18n/common';
 import '../i18n/engine';
@@ -98,6 +99,7 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
           <div className="phone-menu-scroll">
             {!noList && <RailList {...(hers ? { place, computer } : {})} mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />}
             {below}
+            <TryNext />
           </div>
           {mode === 'agents' && !noList && <AgentStopSection collapsed={false} />}
           {line}
@@ -138,6 +140,7 @@ export function PhoneSettingsLinks({ apps, onAccount, onEngine, onApp }: {
             </button>
           );
         })}
+        <TryNext />
       </div>
     </nav>
   );

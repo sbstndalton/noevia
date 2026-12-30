@@ -5,7 +5,8 @@ import type { ModeIntent } from './mode-intent';
 import type { RailMode } from './rail-mode';
 import type { Surface } from './routes';
 
-export type NavLook = 'today' | 'one';
+/** `next`: the next front end's (../front.ts): the one navigation with another bar and her menu. */
+export type NavLook = 'today' | 'one' | 'next';
 export type PlaceId = ModeIntent | 'tasks' | 'screen' | 'make' | 'settings';
 
 /** What this account has. Only what the server said; until then `novieKnown` and `agentsKnown` are false. */
@@ -105,7 +106,7 @@ export function modeOf(who: NavWho, at: Pick<NavAt, 'routed' | 'intent'>): ModeI
 export function navigation(look: NavLook, who: NavWho, at: NavAt): Nav {
   const home = homeOf(who);
   const base = { home, order: home ?? who.last, mode: modeOf(who, at) };
-  return look === 'one' ? one(who, at, base) : today(who, at, base);
+  return look === 'next' ? next(who, at, base) : look === 'one' ? one(who, at, base) : today(who, at, base);
 }
 
 type Base = Pick<Nav, 'home' | 'order' | 'mode'>;
@@ -172,4 +173,19 @@ function one(who: NavWho, at: NavAt, base: Base): Nav {
     menu: { on: true, first: first.map(place), list, diaryOpen: at.page === 'diary', foot: rest.map(place) },
     header: { menu: !at.wide, end: inCode && !at.wide ? 'back' : at.page === 'settings' ? null : 'settings', back },
   };
+}
+
+/** The next front end: Chat, Tasks, Diary and Code in the bar, always in this order, and everything else in her menu (next/HerMenu.tsx). The header's end holds nothing. */
+function next(who: NavWho, at: NavAt, base: Base): Nav {
+  const from = one(who, at, base);
+  const header: Nav['header'] = { menu: !at.wide, end: null, back: from.header.back };
+  const menu: Nav['menu'] = { on: true, first: [], list: who.novie && at.locked ? null : 'hers', diaryOpen: false, foot: [] };
+  // Whose app it is isn't known: the bar's place is kept, and the menu still has the way to Settings.
+  if (!who.novieKnown) return { ...from, bar: at.wide ? null : [], round: null, menu, header };
+  const lit: Partial<Record<PlaceId, boolean>> = {
+    agent: at.page === 'agents' && !at.sub[0], tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, classic: at.page === 'chat', diary: at.page === 'diary', code: at.page === 'code' && who.code,
+  };
+  const ids: PlaceId[] = [...(who.novie ? ['agent' as const, 'tasks' as const] : ['classic' as const]), ...(who.diary ? ['diary' as const] : []), ...(who.code ? ['code' as const] : [])];
+  const places = ids.map((id): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) }));
+  return { ...from, bar: at.wide ? null : places, round: null, menu: { ...menu, first: at.wide ? places : [] }, header };
 }

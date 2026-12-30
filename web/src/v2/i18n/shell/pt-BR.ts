@@ -350,4 +350,5 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.tasks": "Nossas tarefas",
   "shell.waiting.hers": "Novie pergunta algo a você",
   "rail.hers.asks": "pergunta algo a você",
+  "shell.nav.tryNext": "Experimentar o novo Noevia",
 };
