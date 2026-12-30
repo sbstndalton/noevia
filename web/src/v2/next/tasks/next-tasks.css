@@ -235,11 +235,14 @@ html[data-front="next"] .nxt-one .nk-entry[data-who="him"] {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: 82%;
+  justify-self: stretch;
+  max-width: 100%;
 }
+/* No visible "You" label above his bubble; the article's aria-label keeps who spoke and when for screen readers. */
+html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-whose { display: none; }
 html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words {
   width: fit-content;
-  max-width: 100%;
+  max-width: 82%;
   padding: 10px 14px;
   border: 0;
   border-radius: var(--nx-radius-bubble);
@@ -259,15 +262,62 @@ html[data-front="next"] .nxt-one .nk-whose {
   color: var(--text-muted);
   font-size: 0.84375rem;
 }
+/* Files inside a task match the concept's 20 px .shot card with a bottom frosted caption bar (no blur outside tokens.css). */
+html[data-front="next"] .nxt-one .nt-made {
+  max-width: 520px;
+  gap: 12px;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] .nxt-one .nt-made { max-width: 380px; }
+}
 html[data-front="next"] .nxt-one .nt-made > li {
-  border-color: transparent;
-  border-radius: var(--nx-radius-chip);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  min-height: 84px;
+  padding: 8px;
+  gap: 0 8px;
+  border: 0;
+  border-radius: var(--nx-radius-shot);
   background: var(--nx-card);
+  box-shadow: var(--nx-drop);
+}
+html[data-front="next"] .nxt-one .nt-made > li::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   box-shadow: var(--nx-edge);
+  pointer-events: none;
+}
+html[data-front="next"] .nxt-one .nt-made-look {
+  min-height: var(--tap);
+  padding: 8px 14px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-cap-bg);
+  box-shadow: var(--nx-cap-edge);
+  color: var(--nx-cap-fg);
+}
+html[data-front="next"] .nxt-one .nt-made-look > svg { color: var(--nx-cap-fg); }
+html[data-front="next"] .nxt-one .nt-made-what small { color: var(--nx-cap-muted); }
+html[data-front="next"] .nxt-one .nt-made-save {
+  align-self: end;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-cap-bg);
+  box-shadow: var(--nx-cap-edge);
+  color: var(--nx-cap-fg);
+}
+html[data-front="next"] .nxt-one .nt-made-says {
+  padding: 6px 6px 0;
+  color: var(--text-muted);
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words,
-  html[data-front="next"] .nxt-one .nt-made > li { border: 1px solid CanvasText; }
+  html[data-front="next"] .nxt-one .nt-made > li,
+  html[data-front="next"] .nxt-one :is(.nt-made-look, .nt-made-save) { border: 1px solid CanvasText; }
 }
 
 /* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */

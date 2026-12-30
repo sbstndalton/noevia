@@ -70,3 +70,39 @@ test('row 10: desktop open task keeps flat 24px workspace padding without -4px/+
   assert.doesNotMatch(css, /\.nxt\[data-inside\] \.nxt-list\s*\{\s*margin-inline:\s*-4px;/);
   assert.match(css, /\.nxt\[data-inside\] \.nxt-board-page,\s*\.nxt\[data-inside\] \.nxt-tv\s*\{\s*padding-inline:\s*0;\s*\}/);
 });
+
+test('row 11: his bubble inside a task hides visual "You" label while keeping aria-label on the entry', async () => {
+  const css = read('src/v2/next/tasks/next-tasks.css');
+  assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\] > \.nk-whose\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\]\s*\{[^}]*max-width:\s*100%/);
+  assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\] > \.nk-words\s*\{[^}]*max-width:\s*82%/);
+
+  await withDom(server, answers(), async (d) => {
+    const m = madeUp();
+    const one = m.its.add('Draft checklist');
+    m.hers.ends('Draft checklist', 'First draft ready.');
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { NextTasks } = await d.ssr('/src/v2/next/tasks/NextTasks.tsx');
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    await tick(20);
+    await d.mount(d.React.createElement(NextTasks, { tab, id: one.task }));
+    await settle(d);
+    await d.setValue(d.q('textarea'), 'Add a second step');
+    await d.click(d.q('[data-task-send]'));
+    await settle(d);
+    const his = d.q('.nk-entry[data-who="him"]');
+    assert.ok(his, 'his reply entry is rendered');
+    assert.match(his.getAttribute('aria-label') ?? '', /^You, /);
+    tab.close();
+  });
+});
+
+test('row 12: task result file cards use 20px shot radius and frosted caption tokens', () => {
+  const css = read('src/v2/next/tasks/next-tasks.css');
+  assert.match(css, /\.nxt-one \.nt-made > li\s*\{[^}]*border-radius:\s*var\(--nx-radius-shot\);[^}]*box-shadow:\s*var\(--nx-drop\);/s);
+  assert.match(css, /\.nxt-one \.nt-made > li::after\s*\{[^}]*box-shadow:\s*var\(--nx-edge\);/s);
+  assert.match(css, /\.nxt-one \.nt-made-look\s*\{[^}]*background:\s*var\(--nx-cap-bg\);[^}]*box-shadow:\s*var\(--nx-cap-edge\);[^}]*color:\s*var\(--nx-cap-fg\);/s);
+  assert.match(css, /\.nxt-one \.nt-made-save\s*\{[^}]*background:\s*var\(--nx-cap-bg\);[^}]*box-shadow:\s*var\(--nx-cap-edge\);/s);
+  assert.match(css, /\.nxt-one \.nt-made-what small\s*\{\s*color:\s*var\(--nx-cap-muted\);\s*\}/);
+});
