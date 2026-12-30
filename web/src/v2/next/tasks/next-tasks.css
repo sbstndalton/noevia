@@ -153,6 +153,8 @@
 html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px); }
 @media (min-width: 900px) { html[data-front="next"] .nxt[data-inside] { --start: clamp(96px, 17dvh, 190px); } }
 .nxt-tv { width: 100%; max-width: 760px; margin-inline: auto; padding: 14px max(16px, calc((100% - 680px) / 2)) 18px; }
+/* Where the stage has its row, --start stands in the place of the page's own room at the top. */
+.nxt-board-page:has(> [data-sky-stage]), .nxt-tv:has(> [data-sky-stage]) { padding-top: 0; }
 .nxt-top {
   display: flex;
   align-items: center;
