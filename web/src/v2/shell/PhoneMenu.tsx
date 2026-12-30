@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react';
-import { Bot, FolderKanban, LayoutGrid, Monitor, Search, Users, Waves, Workflow } from 'lucide-react';
+import { Bot, FolderKanban, LayoutGrid, Monitor, Search, SquareCode, Users, Waves, Workflow } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
 import { useEngineStats } from '../data/engine-status';
@@ -13,6 +13,7 @@ import { AGENTS_MAKE_LABEL, MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailMode } from './rail-mode';
 import { go, type Surface } from './routes';
+import { useNextAddress } from './use-next-address';
 import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/shell';
@@ -44,6 +45,7 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
 }) {
   const t = useT();
   const agentLabel = useAgentLabel();
+  const next = useNextAddress();
   const title = mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(mode === 'agents' ? agentLabel : MODE_LABEL.classic);
   const to = (s: Surface) => { go(s); onClose(); };
   const make = <RailRow icon={LayoutGrid} label={t(AGENTS_MAKE_LABEL)} collapsed={false} active={surface === 'make'} onClick={() => to('make')} />;
@@ -86,6 +88,8 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
           <div className="phone-menu-top">
             {mode === 'chat' && <RailSearch onOpen={onClose} />}
             <RailPrimary mode={mode} collapsed={false} onNavigate={onClose} />
+            {/* The bar below holds places of this page. The new Chat and Code is another address, so its link is in here. */}
+            {next && mode === 'code' && <a href={next} className="nav-i" data-next-link=""><SquareCode className="i" strokeWidth={1.6} aria-hidden /><span>{t('shell.nav.next')}</span></a>}
           </div>
           <div className="phone-menu-scroll">
             <RailList {...(hers ? { place, computer } : {})} mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} onNavigate={onClose} sheet extra={extra} />

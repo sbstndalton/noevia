@@ -42,7 +42,7 @@ export function withLocalWords(keywords: Record<string, string>, local: Partial<
 }
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
-  Appearance: Object.values(APPEARANCE_WORDS).join(' '),
+  Appearance: `${Object.values(APPEARANCE_WORDS).join(' ')} moving background dots picture`,
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace screen phone desktop tablet',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
