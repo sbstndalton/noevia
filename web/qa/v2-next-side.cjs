@@ -82,7 +82,7 @@ async function waitUp(base) {
   throw new Error('stub did not start');
 }
 
-async function unlockWithPasskey(ctx, page, base) {
+async function unlockWithPasskey(ctx, page, base, expectNovieTab = true) {
   const { key } = await (await fetch(`${base}/api/qa-novie-tab`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -108,7 +108,11 @@ async function unlockWithPasskey(ctx, page, base) {
   if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
     await lock.last().click({ timeout: 5000 });
   }
-  await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
+  if (expectNovieTab) {
+    await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
+  } else {
+    await page.locator('[data-novie-unlock]').waitFor({ state: 'detached', timeout: 15000 });
+  }
   await page.waitForTimeout(500);
 }
 
@@ -507,7 +511,7 @@ async function runPlanetMotion(browser) {
     }));
     await page.goto(`${base}/next#/agents/our-tasks`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
-    await unlockWithPasskey(ctx, page, base);
+    await unlockWithPasskey(ctx, page, base, false);
     await page.waitForTimeout(1000);
     await page.locator('[data-menu-button]').click();
     await page.waitForTimeout(450);

@@ -65,9 +65,10 @@ test('diaryDatesOnly strictly keeps valid ISO dates and SidePlaces never renders
   const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
   const noDiaryText = (code) => {
     const clean = stripComments(code);
+    const loop = clean.match(/for\s*\([^)]*newestMonths\)\s*\{([\s\S]*?)\}/)?.[1] ?? '';
     return !/Object\.values\s*\(/.test(clean) &&
       !/corpus\.todayLog(?!\s*\?\?\s*''\s*\))/.test(clean) &&
-      /if\s*\(!live\)\s*return;[\s\S]*fetchDiaryMonth[\s\S]*if\s*\(!live\)\s*return;/.test(clean);
+      /if\s*\(!live\)\s*return;[\s\S]*fetchDiaryMonth[\s\S]*if\s*\(!live\)\s*return;/.test(loop);
   };
   assert.equal(noDiaryText(diarySlice), true, 'DiaryRecentDays extracts only date keys and checks live inside the loop');
   // Real planted fault against the actual SidePlaces.tsx source: rendering Object.values(splitDays(...)) must fail.
