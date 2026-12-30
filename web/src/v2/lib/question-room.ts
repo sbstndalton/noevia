@@ -49,13 +49,13 @@ export function useQuestionRoom(card: RefObject<HTMLElement | null>, on: boolean
     // Not drawn, so there is nothing to measure.
     if (!el.getClientRects().length) { tell('normal', zoomed() ? 'zoom' : null); return; }
     const answers = el.querySelector<HTMLElement>('.nt-foot'), box = foot.querySelector<HTMLElement>('.nt-box'), field = form?.querySelector('textarea'), look = getComputedStyle(el), px = (v: string) => parseFloat(v) || 0;
-    const sees = window.visualViewport ? window.visualViewport.height * window.visualViewport.scale : window.innerHeight, free = foot.getBoundingClientRect().bottom - talk.getBoundingClientRect().top, line = px(getComputedStyle(text).lineHeight) || 20;
+    const sees = window.visualViewport ? window.visualViewport.height * window.visualViewport.scale : window.innerHeight, free = Math.min(foot.getBoundingClientRect().bottom, foot.parentElement!.getBoundingClientRect().bottom) - talk.getBoundingClientRect().top /* a foot that runs out of the page has no more room for that */, line = px(getComputedStyle(text).lineHeight) || 20;
     // Another width or other letters: measured from the beginning, with everything standing there.
     const how = `${window.innerWidth} ${line} ${document.documentElement.hasAttribute('data-short-viewport')}`, was = kept.current, anew = was.how !== how;
     if (anew) delete el.dataset.room;
     const high = kept.current = { how, answers: Math.max(anew ? 0 : was.answers, answers?.offsetHeight ?? 0), text: Math.max(anew ? 0 : was.text, text.scrollHeight), sees, free };
     // The box as it would be with one line, whatever it holds now; hidden it is as high as it was.
-    if (form && box && form.offsetHeight) el.dataset.box = String(box.offsetHeight - (field ? field.offsetHeight - 44 : 0));
+    if (form && box && form.offsetHeight) el.dataset.box = String(box.offsetHeight - (field ? field.offsetHeight - Math.max(44, 20 + (px(getComputedStyle(field).lineHeight) || 24)) : 0));
     const { room, most } = roomFor({ free, sees, answers: high.answers + el.offsetHeight - el.clientHeight + px(look.paddingTop) + px(look.paddingBottom) + px(look.rowGap), text: high.text, line, box: Number(el.dataset.box ?? 60) }, !!field && document.activeElement === field);
     if (el.dataset.room !== room) el.dataset.room = room;
     const height = `${Math.round(most)}px`;

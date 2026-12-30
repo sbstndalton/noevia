@@ -35,11 +35,13 @@ const inReach = (page, what) => page.evaluate((sel) => {
 }, what);
 
 const openKeyboard = (page, px) => page.evaluate((left) => {
-  const real = window.qaViewport ??= window.visualViewport; window.qaLeft = left;
-  if (!window.qaMark) { const mark = window.qaMark = Element.prototype.toggleAttribute; /* the page's own script holds on to the real viewport */ Element.prototype.toggleAttribute = function (n, on) { return mark.call(this, n, n === 'data-short-viewport' && window.qaLeft ? window.qaLeft <= 550 : on); }; }
+  const real = window.qaViewport ??= window.visualViewport, put = CSSStyleDeclaration.prototype.setProperty;
+  window.qaLeft = left;
+  if (!window.qaPut) { window.qaPut = put; CSSStyleDeclaration.prototype.setProperty = function (n, v, p) { return put.call(this, n, n === '--visible-viewport-height' && window.qaLeft ? `${window.qaLeft}px` : v, p); }; const mark = Element.prototype.toggleAttribute; /* the page's own script holds on to the real viewport, and would take the mark of a low one away again */ Element.prototype.toggleAttribute = function (n, on) { return mark.call(this, n, n === 'data-short-viewport' && window.qaLeft ? window.qaLeft <= 550 : on); }; }
   Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (window.qaLeft ? new Proxy(real, { get: (o, x) => (x === 'height' ? window.qaLeft : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) : real) });
+  document.documentElement.style.setProperty('--visible-viewport-height', `${left || innerHeight}px`);
   document.documentElement.toggleAttribute('data-short-viewport', (left || innerHeight) <= 550);
-  real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
+  real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
 }, px);
 async function one(browser, name, how, run) {
   const port = takePort(), base = `http://localhost:${port}`;
@@ -55,7 +57,7 @@ async function one(browser, name, how, run) {
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
     await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
     if (how.letters) await ctx.addInitScript((n) => { const set = () => { document.documentElement.style.fontSize = `${n}%`; }; if (document.documentElement) set(); else document.addEventListener('DOMContentLoaded', set); }, how.letters);
-    page = await ctx.newPage(); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+    page = await ctx.newPage(); page.setDefaultTimeout(8000); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
     const cdp = await ctx.newCDPSession(page), { key } = await door();
     await cdp.send('WebAuthn.enable');
     const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
@@ -78,7 +80,7 @@ const look = (page) => page.evaluate(() => {
   return { room: ask?.dataset.room, ask: a && [Math.round(a.top), Math.round(a.bottom)], box: b && [Math.round(b.top), Math.round(b.bottom)], text: t && [Math.round(t.top), Math.round(t.bottom)], acts: f && [Math.round(f.top), Math.round(f.bottom)], low, touch: a && b ? Math.round(b.top - a.bottom) : null, over: !!(t && f && t.bottom > f.top + 1), sideways: document.documentElement.scrollWidth - innerWidth, allow: q('[data-novie-allow]') ? !q('[data-novie-allow]').disabled : null, focus: document.activeElement?.matches('[data-novie-box]') ?? false, half: a ? a.height / low : 0 };
 });
 /** He reads the command to its end, by the finger's way: scrolling inside the surface, a little at a time. */
-const reads = async (page) => { for (let i = 0; i < 160; i += 1) { if (await page.locator(`${ALLOW}:enabled`).count()) return true; await page.evaluate(() => { const t = document.querySelector('[data-approval-reads]'); if (t) t.scrollTop = t.scrollTop + t.clientHeight >= t.scrollHeight - 2 ? t.scrollTop : t.scrollTop + Math.max(24, t.clientHeight * 0.6); }); await page.waitForTimeout(260); } return false; };
+const reads = async (page) => { for (let i = 0; i < 160; i += 1) { if (await page.locator(`${ALLOW}:enabled`).count()) return true; await page.evaluate(() => { const a = document.querySelector('[data-novie-ask]'), t = a?.dataset.room === 'low' ? a : document.querySelector('[data-approval-reads]'); if (t) t.scrollTop = t.scrollTop + t.clientHeight >= t.scrollHeight - 2 ? t.scrollTop : t.scrollTop + Math.max(24, t.clientHeight * 0.6); }); await page.waitForTimeout(260); } return false; };
 const until = async (page, fn, ms = 8000, arg) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await page.evaluate(fn, arg)) return true; await page.waitForTimeout(60); } return false; };
 
 const CASES = Object.entries(SIZES).flatMap(([name, how]) => [['short', '#command'], ['long', '#long']].map(([what, word]) => (b) => one(b, `${name} ${what}`, how, async ({ page, door, say, shot }) => {
@@ -87,7 +89,7 @@ const CASES = Object.entries(SIZES).flatMap(([name, how]) => [['short', '#comman
   await box.fill(''); await say(word); await box.fill('Half a thought'); await page.locator(ASK).waitFor({ timeout: 15000 }); await page.waitForTimeout(500); let s = await look(page); await shot('1-asks');
   check(await box.inputValue() === 'Half a thought', `${at}: his words stay`); if (s.box) check(Math.abs(s.box[1] - before.box[1]) <= 1 && s.touch >= -1 && s.touch <= 1, `${at}: the box doesn't move, and the question stands on it`, JSON.stringify(s)); else check(s.room === 'alone', `${at}: no room for both: the box waits`, JSON.stringify(s));
   check(!s.over && s.sideways <= 0 && (s.room !== 'normal' || s.half <= 0.51), `${at}: no answer over the command, nothing sideways, at most half of what he sees`, JSON.stringify(s));
-  let no = await inReach(page, DENY); check(!no, `${at}: "Deny" is in reach at once`, no); if (what === 'long') check(s.allow === false, `${at}: "Allow" is off before he has read it`);
+  let no = await inReach(page, DENY); check(!no, `${at}: "Deny" is in reach at once`, no); if (what === 'long') check(s.allow !== true, `${at}: "Allow" is off before he has read it`);
   if (how.kb) {
     await page.evaluate(() => { const r = document.querySelector('[data-novie-ask]'); r.dataset.seenBefore = '1'; });
     if (!s.box) { /* the box waits: he can't write now, so no keyboard */ } else {
@@ -97,10 +99,13 @@ const CASES = Object.entries(SIZES).flatMap(([name, how]) => [['short', '#comman
       await openKeyboard(page, 0); await page.evaluate(() => document.activeElement?.blur()); await page.waitForTimeout(400);
     }
   }
+  // Where he writes and there is no room to read: "Read it" gives it the room.
+  if ((await look(page)).room === 'compact') { no = await inReach(page, '[data-novie-read]'); check(!no && await page.locator(ALLOW).count() === 0, `${at}: too little room while he writes: "Read it", and no "Allow"`, no); await page.locator('[data-novie-read]').click(); await page.waitForTimeout(500); no = await inReach(page, DENY); check(!no, `${at}: room to read: "Deny" is in reach`, no); await shot('2-room-to-read'); }
+  s = await look(page); check(s.ask[1] <= s.low && s.sideways <= 0, `${at}: all of it stands inside the page`, JSON.stringify(s));
   // Something lies over it, and goes away again.
   await page.evaluate(() => { const t = document.querySelector('[data-approval-reads]').getBoundingClientRect(), e = document.createElement('div'); e.id = 'qa-over'; e.style.cssText = `position:fixed;z-index:99999;left:0;right:0;top:${t.top}px;height:${t.height}px;background:#345`; document.body.append(e); });
   check(await until(page, () => document.querySelector('[data-novie-allow]')?.disabled !== false && !!document.querySelector('[data-novie-ask-shut="covered"]')), `${at}: covered: "Allow" is off, and it says why`); await page.evaluate(() => document.getElementById('qa-over').remove());
-  check(await reads(page), `${at}: he reads it to the end and can allow`, JSON.stringify(await look(page))); await shot('3-read'); await page.waitForTimeout(700);
+  check(await reads(page), `${at}: he reads it to the end and can allow`, JSON.stringify(await look(page))); await shot('3-read'); await page.waitForTimeout(700); await page.locator(ALLOW).evaluate((b) => b.scrollIntoView({ block: 'nearest' })); await page.waitForTimeout(700);
   const said = await page.locator('[data-novie-answered]').count(); await page.locator(ALLOW).click(); check(await until(page, (n) => document.querySelectorAll('[data-novie-answered="once"]').length > n, 12000, said), `${at}: allowed, by a press on it`);
   await page.locator(ASK).waitFor({ state: 'detached', timeout: 8000 }); check(await box.isVisible() && await box.inputValue() === 'Half a thought', `${at}: and the box is there with his words`); await shot('4-after');
 })));
