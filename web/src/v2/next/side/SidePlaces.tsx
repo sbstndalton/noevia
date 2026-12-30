@@ -33,6 +33,7 @@ import { goPath, useSubroute, type Surface } from '../../shell/routes';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
 import { herState } from '../her-state';
+import { onDiaryDay, openDiary } from '../diary/open';
 import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
 import { diaryDatesOnly, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
@@ -121,6 +122,15 @@ function DiaryRecentDays({ query, onGo }: { query: string; onGo?: () => void }) 
     return () => { live = false; };
   }, []);
 
+  // Live updates when a day is saved or deleted inside the Diary: only a date and boolean pass here.
+  useEffect(() => onDiaryDay((day, has) => {
+    setDates((prev) => {
+      const base = prev ?? [];
+      if (has) return diaryDatesOnly([day, ...base]).slice(0, 14);
+      return base.filter((d) => d !== day);
+    });
+  }), []);
+
   const visibleDates = useMemo(() => {
     if (!dates) return [];
     return dates.filter((d) => matchesQuery(d, query, t.locale) || matchesQuery(formatLongDay(new Date(`${d}T12:00:00`), false, t.locale), query, t.locale));
@@ -135,16 +145,17 @@ function DiaryRecentDays({ query, onGo }: { query: string; onGo?: () => void }) 
       {visibleDates.map((iso) => {
         const label = formatLongDay(new Date(`${iso}T12:00:00`), false, t.locale);
         return (
-          <div
+          <button
             key={iso}
+            type="button"
             className="nx-line nx-side-line"
             data-next-line={`diary-day:${iso}`}
             data-diary-date={iso}
-            onClick={onGo}
+            onClick={() => { openDiary({ day: iso }); onGo?.(); }}
           >
             <span className="nx-side-lead" aria-hidden="true" />
             <span className="nx-side-label">{label}</span>
-          </div>
+          </button>
         );
       })}
     </>
@@ -155,10 +166,10 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
   const t = useT();
   const activeSub = page === 'diary' ? sub[0] ?? '' : '';
 
-  // Note: "Calendar", "On this day", and day-row navigation await next/diary/open.ts (ae564c4f).
-  // Until then, only truthful destinations are rendered (Today and Files).
-  const links = [
-    { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub },
+  const links: { id: string; label: string; to: string; lit: boolean; wish?: 'today' | 'calendar' | 'earlier' }[] = [
+    { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub, wish: 'today' },
+    { id: 'diary-calendar', label: t('diary.cal.calendar'), to: '#/diary', lit: false, wish: 'calendar' },
+    { id: 'diary-on-this-day', label: t('next.side.onThisDay'), to: '#/diary', lit: false, wish: 'earlier' },
     { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files' },
   ].filter((x) => matchesQuery(x.label, query, t.locale));
 
@@ -171,7 +182,13 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
           className="nx-line nx-side-line"
           data-next-line={item.id}
           aria-current={item.lit ? 'page' : undefined}
-          onClick={onGo}
+          onClick={(e) => {
+            if (item.wish) {
+              e.preventDefault();
+              openDiary(item.wish);
+            }
+            onGo?.();
+          }}
         >
           <span className="nx-side-lead" aria-hidden="true">{item.id === 'diary-today' ? <NextIcon name="diary" /> : null}</span>
           <span className="nx-side-label">{item.label}</span>
