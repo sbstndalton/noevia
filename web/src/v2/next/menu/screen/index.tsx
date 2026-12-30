@@ -28,7 +28,7 @@ export function NextOldBrowser() {
 /** `there`: her computer answers. Without it the page says so, and the way back to her is there. */
 export function NextScreen({ there }: { there: boolean }) {
   const t = useT();
-  if (there) return <><NextHead title={t('next.menu.screen')} /><NovieComputer framed back={t('next.screen.back')} /><HerFoot /></>;
+  if (there) return <div className="nxm-ground"><Sky picture="last" /><NextHead title={t('next.menu.screen')} /><NovieComputer framed back={t('next.screen.back')} /><HerFoot /></div>;
   return (
     <div className="nxm-ground"><Sky picture="last" /><SkyRoom.Provider value>
       <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page">

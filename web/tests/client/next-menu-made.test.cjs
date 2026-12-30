@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { startServer, withDom: dom } = require('./v2-dom-harness.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -13,6 +13,8 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
+/** The message box under the page has the one chat of this account, which asks her door again and again: it ends with the test. */
+const withDom = (at, given, fn) => dom(at, given, async (d) => { try { await fn(d); } finally { (await d.ssr('/src/v2/data/novie-tab.ts')).novieTabOf('u1').close(); } });
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 async function mountMade(d) {
@@ -100,7 +102,6 @@ test('made page: old agents off shows unavailable; failed probe shows Can’t te
   await withDom(server, { role: 'admin', hash: '#/agents/more/made', handler: offHandler }, async (d) => {
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made="unavailable"]'), { what: 'unavailable notice' });
-    assert.equal(d.q('[data-next-made="empty"]'), null);
   });
 
   let probeFail = true;
@@ -115,11 +116,10 @@ test('made page: old agents off shows unavailable; failed probe shows Can’t te
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made="error"]'), { what: 'probe error' });
     assert.match(d.q('[data-next-made="error"]').textContent, /Can’t tell right now\./);
-    assert.equal(d.q('[data-next-made="empty"]'), null);
     probeFail = false;
     await d.click(d.q('[data-next-made-retry]'));
-    await d.waitFor(() => d.q('[data-next-made="empty"]'), { what: 'empty after probe recovery' });
-    assert.match(d.q('[data-next-made="empty"]').textContent, /Nothing from the old agents yet\./);
+    await d.waitFor(() => !d.q('[data-next-made-old-agents]'), { what: 'the page without the old agents, who made nothing' });
+    assert.ok(d.q('[data-next-made-open-chat]'));
   });
 });
 
@@ -165,7 +165,7 @@ test('made page: failed outputs read recovers; failed save keeps button; unreada
 test('made page: all nine nextMenu locales define every nextMenu.made key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/^\s*"(nextMenu\.made\.[^"]+)":/gm)].map((m) => m[1]);
-  assert.ok(keys.length >= 11, `expected nextMenu.made keys, got ${keys.length}`);
+  assert.ok(keys.length >= 10, `expected nextMenu.made keys, got ${keys.length}`);
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const src = read(`src/v2/i18n/nextMenu/${loc}.ts`);
     for (const k of keys) {

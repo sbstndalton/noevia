@@ -202,7 +202,7 @@ test('Sky.tsx only reads the shared switch and loads SkyBehind lazily; the switc
   assert.doesNotMatch(runtimeImports, /components\/ui\/moving-background|lib\/dots\//);
   assert.match(read('tokens.css'), /\n\[data-sky-stage\] \{ height: 0; \}\n\[data-sky-on\] \[data-sky-stage\] \{ height: max\(0px, calc\(var\(--start, var\(--sky-h, 0px\)\) - var\(--sky-above, 0px\)\)\); \}/);
   assert.match(read('next/SkyBehind.tsx'), /toggleAttribute\('data-sky-on', startH > 0\)/); assert.match(read('next/SkyBehind.tsx'), /removeAttribute\('data-sky-on'\)/);
-  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
+  assert.match(read('lib/moving-background.ts'), /isNext\(\) \? readPref<unknown>\(NEXT_KEY, readPref<unknown>\(KEY, true\)\) : readPref<unknown>\(KEY, false\)\) === true/);
   assert.equal(room.share(393, 852), 243);
   assert.equal(room.share(1440, 900), 315);
   assert.equal(typeof finger.listenFinger, 'function');
@@ -687,6 +687,7 @@ test('a page can have a scroller of its own inside the frame\'s, and a list put 
   assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner, away], stage: [roomAway] })).scroll, inner, 'what is put away counts for nothing');
   assert.equal(skyBehind.skyParts(page({ scroll: [outer], stage: [box(true, outer)] })).scroll, outer);
   assert.deepEqual(skyBehind.skyParts(page({})), { scroll: null, stage: null, floor: null });
+  const screen = box(true); assert.equal(skyBehind.skyParts(page({ cover: [screen] })).stage, screen, 'her screen stands where the picture would'); assert.equal(skyBehind.skyParts(page({ stage: [room], cover: [screen] })).stage, room);
 });
 
 test('a menu at the left and a list at the right of the picture don\'t make it step back; words over it do', () => {
