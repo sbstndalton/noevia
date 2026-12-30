@@ -33,6 +33,7 @@ export type EntryAction =
   | { kind: 'device'; code: string }
   | { kind: 'replace'; url: string; notice?: string };
 
+const NEXT_PATHS: readonly string[] = ['/next', '/next/', '/ui-next.html'];
 export interface EntryLocation { pathname: string; search?: string; hash?: string }
 
 // Chat and project ids are stored sanitised to this alphabet, so anything else cannot name one (same rule as classic's routes.ts).
@@ -102,7 +103,7 @@ export function renamedHash(hash: string): string | null {
 }
 
 /** What to do about the address this page was opened with. */
-export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean } = {}): EntryAction {
+export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean; /** The next front end's page (../front.ts): its own address is a place to stay. */ next?: boolean } = {}): EntryAction {
   const search = loc.search ?? '';
   const typed = typeof loc.hash === 'string' && loc.hash !== '#' ? loc.hash : '';
   if (isDevicePath(loc.pathname)) return { kind: 'device', code: codeFromSearch(search) };
@@ -112,7 +113,7 @@ export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean }
   const hash = renamed ?? typed;
 
   // This page's own addresses. They are kept as they are, unless the hash used the old name: then only the hash changes.
-  if (loc.pathname === '/' || loc.pathname === '' || (loc.pathname === '/ui-v2.html' && !opts.servedAtRoot)) {
+  if (loc.pathname === '/' || loc.pathname === '' || (loc.pathname === '/ui-v2.html' && !opts.servedAtRoot) || (opts.next && NEXT_PATHS.includes(loc.pathname))) {
     return renamed === null ? { kind: 'keep' } : { kind: 'replace', url: `${loc.pathname || '/'}${search}${renamed}` };
   }
   if (loc.pathname === '/ui-v2.html') return to(hash);
@@ -168,6 +169,11 @@ let wantArchived = false;
 export const ARCHIVED_EVENT = 'noevia:v2-show-archived';
 export function requestArchivedList(): void { wantArchived = true; if (typeof window !== 'undefined') window.dispatchEvent(new Event(ARCHIVED_EVENT)); }
 export function takeArchivedRequest(): boolean { const v = wantArchived; wantArchived = false; return v; }
+
+/** The same for a tag chosen in a chat (ChatLinks.tsx): the next front end's list of earlier talks is a page of its own, which may not be there yet when the tag is pressed. */
+let wantTag = '';
+export function requestTag(tag: string): void { wantTag = tag; }
+export function takeTagRequest(): string { const v = wantTag; wantTag = ''; return v; }
 
 // ── A line that says why the address changed ────────────────────────────────────────────────
 

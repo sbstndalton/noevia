@@ -10,7 +10,7 @@ import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import '../i18n/next';
 import '../i18n/shell';
-import { AgentStopSection } from '../shell/Rail';
+import { AgentStopSection, RailList, RailPrimary } from '../shell/Rail';
 import type { Surface } from '../shell/routes';
 import { openSettingsPage } from '../shell/settings-nav';
 import type { PhoneMenuState } from '../shell/use-phone-menu';
@@ -52,6 +52,8 @@ export function HerLines({ hers, locked, page, sub, app, places, apps, onGo }: H
   const on = (surface: Surface) => page === surface;
   return (
     <div className="nx-lines" data-next-lines="">
+      {/* Today's Code keeps its list here: a wide screen has no other place for it. */}
+      {page === 'code' && sub.length > 0 && <div data-next-code-list=""><RailPrimary mode="code" collapsed={false} onNavigate={onGo} /><RailList mode="code" surface={page} collapsed={false} rail={[]} agentNav={{ recent: 'hide' }} onNavigate={onGo} sheet /></div>}
       {hers && (
         <>
           <Line id="search" icon={Search} to={more('search')} lit={at === 'search'} onGo={onGo}>{t('next.menu.search')}</Line>

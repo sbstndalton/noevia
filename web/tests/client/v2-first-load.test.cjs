@@ -243,12 +243,12 @@ test('the page names a start page\'s own files only, also when the bundler gave 
   assert.throws(() => pageCodeTags({}), /is in no file of the build/);
 });
 
-test('the build: the scripts that run before the first paint have a name of their content, in both pages, and stay at their plain address', () => {
+test('the build: the scripts that run before the first paint have a name of their content, in every page, and stay at their plain address', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'first-load-'));
   try {
     const run = spawnSync(process.execPath, [path.join(WEB, 'scripts', 'build.cjs'), '--outDir', out], { encoding: 'utf8', env: { ...process.env, STAMP_VERSION: 'first-load-test' } });
     assert.equal(run.status, 0, run.stderr);
-    for (const page of ['index.html', 'ui-v2.html']) {
+    for (const page of ['index.html', 'ui-v2.html', 'ui-next.html']) {
       const html = fs.readFileSync(path.join(out, page), 'utf8');
       for (const name of ['v2-boot', 'layout-mode', 'viewport']) {
         const at = new RegExp(`<script[^>]* src="/(v2-assets/${name}-[0-9a-f]{10}\\.js)"></script>`).exec(html);
