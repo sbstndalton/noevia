@@ -2,23 +2,26 @@
 // between them, and the side of a wide screen. What stands in the bar is decided in shell/nav-list.ts (`next`); the header itself is SurfaceLayout's, so every page keeps its own buttons.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useOptionalActiveTasks } from '../data/active-tasks';
-import { useHer, type Her } from '../data/novie-mood';
-import { useT, type Translate, type V2Key } from '../i18n';
+import { useHer } from '../data/novie-mood';
+import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
 import '../i18n/next';
 import '../i18n/shell';
-import { isHers, TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
+import { TASKS_SUB, type Nav, type NavPlace, type PlaceId } from '../shell/nav-list';
 import { useNovieHome } from '../shell/novie-home';
-import { useTaskLights, type TaskLightsSnapshot } from '../lib/dots/task-lights';
+import { useTaskLights } from '../lib/dots/task-lights';
 import { useHash, useHashParts, useSurface } from '../shell/routes';
 import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
+import { herState } from './her-state';
 import { MORE_SUB } from './menu/pages';
 import { NextIcon, type NextIconName } from './icons';
 import { NextLogo } from './NextLogo';
 import './frame.css';
+
+export { herState };
 
 const ICON: Partial<Record<PlaceId, NextIconName>> = { agent: 'chat', classic: 'chat', tasks: 'tasks', diary: 'diary', code: 'code', made: 'made', screen: 'screen' };
 type OnPick = (place: NavPlace) => void;
@@ -29,13 +32,14 @@ function usePlaceName(): (id: PlaceId) => string {
 }
 /** What stands on a place: its sign, its name, and how many need him. The way back is a sign alone. */
 function Face({ place }: { place: NavPlace }) {
-  const t = useT(), nameOf = usePlaceName(), { id, count = 0 } = place;
+  const t = useT(), nameOf = usePlaceName(), { id, count = 0, unknown } = place;
   if (id === 'back') return <NextIcon name="back" />;
   return (
     <>
       {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NextLogo size={27} /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
       <span>{nameOf(id)}</span>
       {count > 0 && <><span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span><em aria-hidden="true">{formatCount(count)}</em></>}
+      {!count && unknown && <><span className="sr-only">, {t('shell.waiting.unknown')}</span><em aria-hidden="true">?</em></>}
     </>
   );
 }
@@ -123,22 +127,12 @@ export function NextMark({ open, onOpen }: { open: boolean; onOpen: () => void }
   return <button type="button" className="nx-mark-button" data-menu-button="" aria-label={t('next.menu.open')} aria-haspopup="dialog" aria-expanded={open} onClick={onOpen}><NextLogo size={34} /></button>;
 }
 
-const STEPS = new Set(['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']);
-/** What she is doing, in a word or two. Null: not asked yet, so nothing is said. `lights`: his tasks as the picture behind the talk knows them (lib/dots/steps.ts), by the same rule: "Here" would say that there
- *  is nothing for him while she works at one of them. */
-export const herState = (her: Pick<Her, 'at' | 'asks' | 'working' | 'mood' | 'step'>, lights?: TaskLightsSnapshot): V2Key | null =>
-  her.asks ? 'next.her.asks' : her.at === 'checking' ? null : her.at === 'locked' ? 'next.her.locked' : her.at === 'unreachable' ? 'next.her.away'
-    : her.step && STEPS.has(her.step) ? `next.step.${her.step}` as V2Key
-    : her.working ? 'next.her.working' : her.mood === 'awake' && lights?.tasks.some((k) => k.state === 'working') ? (lights.known ? 'next.her.onTask' : 'next.unknown') : her.mood === 'awake' ? 'next.her.awake' : her.mood === 'asleep' ? 'next.her.asleep' : 'next.unknown';
-
-/** The Diary says that it is private, Code what runs there, and her own places what she is doing. Under any other name (Settings, a channel, Earlier) "Here" would read as if she were there: nothing stands there. */
+/** The Diary says that it is private, Code what runs there, and every other page shows what she is doing when known. */
 function useSays(): { id: string; text: string } | null {
   const t: Translate = useT(), surface = useSurface(), her = herState(useHer(), useTaskLights()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
-  // Her screen and her place are apps: the address alone says so, and `surface` is then the page before.
-  const app = workspaceFromHash(useHash()), hers = on && (app ? isHers(null, [], app) : surface === 'agents' && parts[0] !== 'channels' && isHers(surface, parts, null));
-  if (app) return hers && her ? { id: her, text: t(her) } : null;
-  if (surface === 'diary') return { id: 'private', text: t('next.her.private') };
-  if (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code')) {
+  const app = workspaceFromHash(useHash());
+  if (!app && surface === 'diary') return { id: 'private', text: t('next.her.private') };
+  if (!app && (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code'))) {
     if (!code) return null;
     const { tasks, needsYou, error, loaded } = code;
     if (error) return { id: 'unknown', text: t('next.unknown') };
@@ -146,16 +140,20 @@ function useSays(): { id: string; text: string } | null {
     const runs = tasks.filter((x) => x.status === 'running').length;
     return { id: 'code', text: [runs > 0 && t.plural('next.code.working', runs), needsYou > 0 && t.plural('next.code.needs', needsYou)].filter(Boolean).join(', ') || t('next.code.none') };
   }
-  return hers && her ? { id: her, text: t(her) } : null;
+  return on && her && her !== 'next.unknown' ? { id: her, text: t(her) } : null;
 }
 
 /** `heading`: it is the page's heading for a screen reader too (one-title.ts). */
 export function NextName({ title, heading = true }: { title: ReactNode; heading?: boolean }) {
   const says = useSays();
-  // Her tasks are hers as the talk is: the header there is hers, and the page's own title says something. A screen reader hears where he is.
-  const parts = useHashParts(), hers = useSurface() === 'agents' && parts[0] === TASKS_SUB;
+  // Her talk's siblings (Tasks, Made, Screen) wear "Novie" in the header; the page's own name stands below.
+  const surface = useSurface(), parts = useHashParts(), app = workspaceFromHash(useHash());
+  const isTasks = surface === 'agents' && parts[0] === TASKS_SUB;
+  const isMade = !app && surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'made';
+  const isScreen = app === 'novie-computer';
+  const hers = isTasks || isMade || isScreen;
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
-  return <div className="nx-name">{/* Inside a task the task's own name is the heading. */}
-    {hers && !parts[1] && <h1 className="sr-only">{title}</h1>}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+  return <div className="nx-name">{/* Inside a task the task's own name is the heading; Made has its own visible h1. */}
+    {(isTasks && !parts[1]) || (isScreen && heading) ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
 }

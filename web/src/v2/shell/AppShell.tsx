@@ -73,6 +73,7 @@ const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 // The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
 const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NextGround = lazyNamed(() => import('../next/NextGround'), 'NextGround');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
@@ -189,12 +190,12 @@ function CoveredDiary() {
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
-    case 'projects': return <ProjectsSurface />;
+    case 'projects': return isNext() ? <NextGround><ProjectsSurface /></NextGround> : <ProjectsSurface />;
     case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
-    case 'spaces': return <SpacesSurface />;
-    case 'assistants': return <AssistantsSurface />;
+    case 'spaces': return isNext() ? <NextGround><SpacesSurface /></NextGround> : <SpacesSurface />;
+    case 'assistants': return isNext() ? <NextGround><AssistantsSurface /></NextGround> : <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
     case 'waiting': return <WaitingSurface />;
@@ -254,10 +255,13 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
+  const activeTasks = useActiveTasks();
   const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
+  const codeCount = canOpenCode && activeTasks.loaded && !activeTasks.error ? activeTasks.needsYou : null;
+  const codeUnknown = Boolean(canOpenCode && activeTasks.error);
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
-    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, last,
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, codeCount, codeUnknown, last,
   };
   // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
@@ -337,7 +341,6 @@ function Shell() {
     setEngineDrawerMounted(true);
     setEngineDrawerOpenState((v) => !v);
   }, []);
-  const activeTasks = useActiveTasks();
   // What the bar, the menu and the header hold is decided in one place, for everybody and both widths (nav-list.ts).
   // The Settings dialog lies over a page: in the one navigation that page is where he still is.
   const beneathDialog = one && settingsDialog;

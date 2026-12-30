@@ -73,9 +73,10 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
       if (phone) await d.click(d.q('[data-menu-button]'));
       const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line').filter((x) => !/^(channel|talk):/.test(x));
       assert.deepEqual(lines.slice(0, 1), ['search']);
-      const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
+      const order = ['search', 'screen', 'made', 'place', 'our-talk', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
       assert.deepEqual(lines, order.filter((x) => lines.includes(x)), 'the owner\'s order');
-      for (const must of ['channels', 'earlier', ...(phone ? ['screen', 'made', 'model'] : []), 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
+      for (const must of ['our-talk', 'channels', 'earlier', ...(phone ? ['screen', 'made', 'model'] : []), 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
+      assert.ok(d.q(`${phone ? '[data-next-menu]' : '[data-next-side]'} [data-next-menu-foot] b`), 'her state stands at the foot of the menu');
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
       assert.equal(d.q('[data-next-line="today"]').getAttribute('href'), '/');
     });
@@ -98,9 +99,9 @@ test('the drawer: a line leads to its page and closes it, Escape closes it, and 
     await d.click(d.q('[data-menu-button]')); await d.waitFor(isOpen, { what: 'the drawer again' });
     await d.click(d.q('[data-next-line="made"]')); await quiet(d);
     if (!d.w.location.hash.includes('made')) await moves(d, '#/agents/more/made', () => { d.w.location.hash = '#/agents/more/made'; });
-    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
+    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'Novie' && d.q('h1.nx-title')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
     assert.equal(isOpen(), false);
-    assert.equal(d.q('.nx-word').textContent, 'What she made');
+    assert.equal(d.q('.nx-word').textContent, 'Novie');
   });
 });
 

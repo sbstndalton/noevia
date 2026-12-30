@@ -335,7 +335,7 @@ export class NovieTab {
       tab: deps.tab, tries: deps.tries ?? (() => switchedOn('tasks', userId)), uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
     }, unsent?.tasks);
     // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.
-    this.made = new NovieMadeStore({ fetch: deps.fetch, locked: () => this.lock(), save: (bytes, name) => { saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name); } });
+    this.made = new NovieMadeStore({ fetch: deps.fetch, locked: () => this.lock(), save: (bytes, name) => { saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name); }, small: (bytes, type) => realFileDeps.preview(new Blob([bytes], { type })) });
     this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now() })), gone));
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now(), tab = deps.tab();

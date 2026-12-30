@@ -39,7 +39,7 @@ module.exports = (getServer) => {
   const BOTH = { agents: true, novieTab: true, tryNew: true, nextPage: true, codeHarness: true, workspaceNovieComputer: true };
   const markIt = (w) => { const m = w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); w.document.head.append(m); };
 
-  async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0, waits = {}, place = null, features = null }, fn) {
+  async function app({ next = true, flags = BOTH, phone = true, hash = '#/agents', open = true, running = 0, waits = {}, place = null, features = null, status: givenStatus = null, hidden = false, areas = false }, fn) {
     const status = open ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { unlocked: false };
     const handler = (p) => {
       if (p === '/api/workspace') return { projects: [], freeChats: [] };
@@ -49,14 +49,17 @@ module.exports = (getServer) => {
       if (p.startsWith('/api/agents/feed')) return { items: [], next: null };
       if (p === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
       if (p === '/api/channels') return { channels: [] };
+      if (areas && p === '/api/spaces') return { spaces: [] };
+      if (areas && p === '/api/specialists') return { specialists: [] };
       if (p.startsWith('/api/code/active')) return { tasks: waits.code ?? [], total: waits.total ?? waits.code?.length ?? 0 };
-      if (p === '/api/novie-tab/status') return status;
+      if (p === '/api/novie-tab/status') return givenStatus ? (typeof givenStatus === 'function' ? givenStatus() : givenStatus) : status;
       if (place && p === '/app/novies-place/') return new Response('<title>x</title>', { status: 200, headers: { 'x-noevia-workspace': 'novies-place', 'x-noevia-snapshot-state': place } });
       if (place && p.startsWith('/app/novies-place/meta')) return { state: place, caption: 'Morning walk', generatedAt: null, ageSeconds: 7200, snapshot: 's1', parts: 1, covered: 0 };
       if (p.startsWith('/api/novie-tab/history')) return { messages: [{ message: 'm1', at: soon(), who: 'novie', text: 'Hi there.', cut: false, pictures: 0 }], older: null };
       return undefined;
     };
     await withDom(getServer(), { role: 'admin', hash, handler }, async (d) => {
+      if (hidden) Object.defineProperty(d.w.document, 'visibilityState', { value: 'hidden', configurable: true });
       if (next) markIt(d.w);
       d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
       (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
@@ -65,10 +68,10 @@ module.exports = (getServer) => {
       // isn't finished ("Cannot access ... before initialization"); a browser waits for the whole of it.
       for (const file of ['surfaces/NovieChat.tsx', 'next/chat/Beside.tsx', 'next/tasks/NextTasks.tsx', 'next/diary/index.tsx', 'surfaces/Code.tsx', 'next/menu/index.tsx', 'next/menu/place/index.tsx', 'next/menu/screen/index.tsx', 'next/Cover.tsx', 'next/KeepsLights.tsx', 'next/SkyBehind.tsx']) await d.ssr(`/src/v2/${file}`);
       const E = d.React.createElement;
-      const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
+      const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider'), ...(areas ? [await load('data/areas.tsx', 'AreasProvider')] : [])];
       await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
       await quiet(d);
-      try { await fn(d); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); }
+      try { await fn(d); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); (await d.ssr('/src/v2/data/novie-mood.ts')).tellHer(null); }
     });
   }
   return { app, BOTH, markIt, soon, quiet, moves, hold };

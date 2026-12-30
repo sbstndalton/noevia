@@ -33,6 +33,10 @@ export interface MadeState {
   open: { it: Made; how: 'fetching' | 'here' | MadeFault; got: Got | null } | null;
   /** What became of the last press on a card. */
   cards: Record<string, 'fetching' | MadeFault>;
+  /** Small pictures in "What she made", by file; null until he presses for them. */
+  peeks: Record<string, string> | null;
+  /** Some of those he pressed for didn't arrive or can't be drawn. */
+  missed: boolean;
 }
 
 /** What is drawn for a file that is here. The door's word and the server's own look at the bytes must agree; otherwise it is only for saving. */
@@ -73,8 +77,13 @@ export interface MadeDeps {
   /** Her door wants a touch first. */
   locked: () => void;
   save: (bytes: Uint8Array<ArrayBuffer>, name: string) => void;
+  /** A small copy of a picture, as a `data:` address; null when the browser can't read it. */
+  small?: (bytes: Uint8Array<ArrayBuffer>, type: string) => Promise<string | null>;
 }
-const EMPTY: MadeState = { open: null, cards: {} };
+const EMPTY: MadeState = { open: null, cards: {}, peeks: null, missed: false };
+/** So many small pictures are kept at most, and after so many failures in a row nothing more is asked for until he presses again. */
+const PEEKS = 200;
+const FAILS = 3;
 class NotThere extends Error { constructor(readonly why: MadeFault) { super(why); } }
 
 export class NovieMadeStore {
@@ -82,6 +91,12 @@ export class NovieMadeStore {
   private readonly listeners = new Set<() => void>();
   private looking: AbortController | null = null;
   private readonly saving = new Map<string, AbortController>();
+  /** Small pictures: whose tiles are on the screen, which of them isn't tried again, and the one on its way. */
+  private readonly near = new Map<string, Made>();
+  private readonly tried = new Set<string>();
+  private peeking: { made: string; stop: AbortController } | null = null;
+  private fails = 0;
+  private resting = false;
 
   constructor(private readonly deps: MadeDeps) {}
 
@@ -93,10 +108,17 @@ export class NovieMadeStore {
     this.set({ ...this.state, cards: how ? { ...cards, [it.made]: how } : cards });
   }
 
-  /** He pressed it: large, over the talk. */
+  /** He pressed it: large, over the talk. Types that can't be previewed open the window without fetching so Save fetches only on demand. */
   async look(it: Made): Promise<void> {
     this.looking?.abort();
+    if (LOOKS[it.type] === null) {
+      this.looking = null;
+      const cards = this.state.cards[it.made] === 'lost' ? (({ [it.made]: _, ...rest }) => rest)(this.state.cards) : this.state.cards;
+      this.set({ ...this.state, cards, open: { it, how: 'here', got: null } });
+      return;
+    }
     const mine = this.looking = new AbortController();
+    this.dropPeek();
     this.card(it, null);
     this.set({ ...this.state, open: { it, how: 'fetching', got: null } });
     try {
@@ -108,8 +130,9 @@ export class NovieMadeStore {
       this.set({ ...this.state, open: { it, how: why, got: null } });
       if (why === 'gone') this.card(it, why);
     }
+    void this.nextPeek();
   }
-  shut(): void { this.looking?.abort(); this.looking = null; this.set({ ...this.state, open: null }); }
+  shut(): void { this.looking?.abort(); this.looking = null; this.set({ ...this.state, open: null }); void this.nextPeek(); }
 
   async save(it: Made): Promise<void> {
     const { open } = this.state;
@@ -117,6 +140,7 @@ export class NovieMadeStore {
     if (this.saving.has(it.made)) return;
     const mine = new AbortController();
     this.saving.set(it.made, mine);
+    this.dropPeek();
     this.card(it, 'fetching');
     try {
       const { bytes } = await this.fetched(it, mine.signal);
@@ -125,7 +149,41 @@ export class NovieMadeStore {
       this.deps.save(bytes, it.name);
     } catch (e) {
       if (!mine.signal.aborted) this.card(it, e instanceof NotThere ? e.why : 'lost');
-    } finally { if (this.saving.get(it.made) === mine) this.saving.delete(it.made); }
+    } finally { if (this.saving.get(it.made) === mine) this.saving.delete(it.made); void this.nextPeek(); }
+  }
+
+  /** "Show pictures" in "What she made", for as long as he is on that page. One file at a time, only while its tile is on the screen, and never while a file he pressed himself is on its way: her door
+   *  never has more to do for it than for his own presses. Only the small copy stays, and only here. */
+  peekAll(on: boolean): void { this.dropPeek(); this.tried.clear(); this.fails = 0; this.set({ ...this.state, peeks: on ? {} : null, missed: false }); void this.nextPeek(); }
+  peek(it: Made): void { this.near.set(it.made, it); void this.nextPeek(); }
+  unpeek(it: Made): void { this.near.delete(it.made); if (this.peeking?.made === it.made) { this.dropPeek(); void this.nextPeek(); } }
+  /** The page is out of sight: what is on its way is dropped, and it goes on when he is back. */
+  restPeeks(on: boolean): void { this.resting = on; if (on) this.dropPeek(); else void this.nextPeek(); }
+  private dropPeek(): void { this.peeking?.stop.abort(); this.peeking = null; }
+  private async nextPeek(): Promise<void> {
+    const { peeks, open, cards } = this.state, { small } = this.deps;
+    if (!peeks || !small || this.peeking || this.resting || this.saving.size || open?.how === 'fetching' || this.fails >= FAILS) return;
+    const it = [...this.near.values()].find((x) => LOOKS[x.type] === 'picture' && !Object.hasOwn(peeks, x.made) && !this.tried.has(x.made) && cards[x.made] !== 'gone');
+    if (!it) return;
+    const mine = this.peeking = { made: it.made, stop: new AbortController() };
+    let src: string | null = null, why: MadeFault | null = null;
+    try {
+      const { bytes, type } = await this.fetched(it, mine.stop.signal);
+      // As when it is opened: her door's word and the server's own look at the bytes must agree.
+      if (this.peeking === mine && LOOKS[type as MadeType] === 'picture') src = await small(bytes, type);
+    } catch (e) { why = e instanceof NotThere ? e.why : 'lost'; }
+    if (this.peeking !== mine || !this.state.peeks) return;
+    this.peeking = null;
+    this.fails = why === 'lost' ? this.fails + 1 : 0;
+    if (src) {
+      const all = { ...this.state.peeks, [it.made]: src }, ids = Object.keys(all), old = ids.length > PEEKS ? ids.find((id) => !this.near.has(id)) : undefined;
+      if (old) delete all[old];
+      this.set({ ...this.state, peeks: all });
+    } else {
+      this.tried.add(it.made);
+      if (why === 'gone') this.card(it, why); else this.set({ ...this.state, missed: true });
+    }
+    void this.nextPeek();
   }
 
   /** One page of everything she gave him; `before` is the `older` of the page before. It is read anew each time and kept only by the page that asks. `none`: her side has no such list. `gone`: that
@@ -145,6 +203,7 @@ export class NovieMadeStore {
     this.looking?.abort(); this.looking = null;
     for (const s of this.saving.values()) s.abort();
     this.saving.clear();
+    this.dropPeek(); this.near.clear(); this.tried.clear(); this.fails = 0;
     this.set(EMPTY);
   }
 

@@ -66,14 +66,14 @@ test('her screen has its place also where there is none to show, and says so the
   });
 });
 
-test('the header names the page: a large title with the same words is not drawn, another stays; one heading of the first level either way', async () => {
+test('a large title is drawn again alongside the header name; one heading of the first level either way', async () => {
   await withDom(server, {}, async (d) => {
     markIt(d.w);
     const E = d.React.createElement, load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name], Tasks = await load('data/active-tasks.tsx', 'ActiveTasksProvider'), Shell = await load('shell/shell-context.tsx', 'ShellContext'), Layout = await load('shell/SurfaceLayout.tsx', 'SurfaceLayout');
     const shell = { isMobile: true, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openSettings() {}, layout: {}, setLayout() {}, one: { end: null, back: 'agent', onEnd() {} } };
     const draw = async (title, ...inside) => { await d.mount(E(Tasks, null, E(Shell.Provider, { value: shell }, E(Layout, { title }, ...inside)))); await quiet(d); };
-    const firsts = () => [...d.qa('h1:not([data-said])'), ...d.qa('[role="heading"][aria-level="1"]')].map((x) => x.textContent);
-    await draw('What she made', E('h1', { key: 1 }, 'What  she made'), E('p', { key: 2 }, 'x')); assert.equal(d.qa('h1[data-said]').length, 1); assert.deepEqual(firsts(), ['What she made']);
+    const firsts = () => [...d.qa('h1'), ...d.qa('[role="heading"][aria-level="1"]')].map((x) => x.textContent.replace(/\s+/g, ' ').trim());
+    await draw('What she made', E('h1', { key: 1 }, 'What  she made'), E('p', { key: 2 }, 'x')); assert.equal(d.qa('h1[data-said]').length, 0); assert.deepEqual(firsts(), ['What she made']);
     await draw('Tasks', E('h1', { key: 1 }, '2 need you')); assert.equal(d.qa('h1[data-said]').length, 0); assert.deepEqual(firsts(), ['2 need you']);
     await draw('Tasks', E('h1', { key: 1 }, 'Tasks')); assert.deepEqual(firsts(), ['Tasks']);
     await draw('Tasks', E('p', { key: 1 }, 'x')); assert.deepEqual(firsts(), ['Tasks']);
@@ -81,7 +81,7 @@ test('the header names the page: a large title with the same words is not drawn,
 });
 
 test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, her screen and the everyday pages name themselves', async () => {
-  for (const [hash, word] of [['#/agents', 'Novie'], ['#/agents/our-tasks', 'Novie'], ['#/agents/our-tasks/t1', 'Novie'], ['#/agents/more/made', 'What she made'], ['#/diary', 'Diary'], ['#/code', 'Code']]) await app({ hash, flags: { ...BOTH } }, async (d) => {
+  for (const [hash, word] of [['#/agents', 'Novie'], ['#/agents/our-tasks', 'Novie'], ['#/agents/our-tasks/t1', 'Novie'], ['#/agents/more/made', 'Novie'], ['#/diary', 'Diary'], ['#/code', 'Code']]) await app({ hash, flags: { ...BOTH } }, async (d) => {
     await d.waitFor(() => d.q('main .nx-word')?.textContent === word, { what: `${word} at ${hash}` }); await quiet(d); assert.equal(d.q('main .nx-word')?.textContent, word, hash);
     if (hash.endsWith('our-tasks')) { assert.equal(d.q('main .nx-name h1')?.textContent, 'Tasks'); assert.equal(d.qa('main [role="heading"][aria-level="1"]').length, 0); }
     if (hash.endsWith('/t1')) assert.equal(d.q('main .nx-name h1'), null, 'inside a task its own name is the heading');
@@ -89,13 +89,21 @@ test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, 
   });
 });
 
-test('the chip in the header names what it counts, so its number never seems to be the one on Tasks; nothing waits, no chip', async () => {
+test('the chip in the header shows Earlier only on everyday/desktop pages, keeps Code on phone at her own places, and Code shows its count in the bar', async () => {
   const code = [{ id: 't1', projectId: 'p1', projectName: 'Kitchen', title: 'x', status: 'waiting_approval', stage: null, updatedAt: 1, approvalAction: 'execute_command' }];
   const runs = [1, 2].map((n) => ({ id: `r${n}`, title: 'x', channel: 'tasks', state: 'needs-input', bucket: 'needs-you', elapsedMs: 5, createdAt: n, trigger: 'manual', kind: 'task', archived: false }));
-  for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, 'Code 1', BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Code 1 · Earlier 2', BOTH], [{ code, total: 9 }, 'Code 1+', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
+  for (const [waits, said, flags] of [[{}, undefined, BOTH], [{ code }, undefined, BOTH], [{ runs }, 'Earlier 2', BOTH], [{ code, runs }, 'Earlier 2', BOTH], [{ runs }, 'Agents 2', { ...BOTH, novieTab: false }]]) await app({ waits, flags, hash: '#/diary' }, async (d) => {
     if (said) await d.waitFor(() => d.q('main .nx-waits a')?.textContent === said, { what: said }); await quiet(d); const chip = d.q('main .nx-waits a'); assert.equal(chip?.textContent, said, JSON.stringify(said));
     if (chip) { assert.equal(chip.getAttribute('href'), '#/waiting'); assert.ok(chip.getAttribute('aria-label').startsWith(`${said}. `), 'its name begins with what is seen'); assert.match(chip.getAttribute('aria-label'), /wait/); }
   });
+  const { navigation } = await server.ssrLoadModule('/src/v2/shell/nav-list.ts');
+  const who = { novie: true, novieKnown: true, agents: true, agentsKnown: true, agentsFailed: false, code: true, diary: true, screen: false, tasks: true, count: 0, codeCount: 2, codeUnknown: false, last: 'novie' };
+  const phoneNav = navigation('next', who, { wide: false, page: 'diary', sub: [], app: null, routed: 'diary', intent: 'diary', locked: false, closed: false });
+  assert.equal(phoneNav.bar.find((p) => p.id === 'code').count, 2);
+  const sideNav = navigation('next', who, { wide: true, page: 'diary', sub: [], app: null, routed: 'diary', intent: 'diary', locked: false, closed: false });
+  assert.equal(sideNav.menu.first.find((p) => p.id === 'code').count, 2);
+  const unknownNav = navigation('next', { ...who, codeCount: null, codeUnknown: true }, { wide: false, page: 'diary', sub: [], app: null, routed: 'diary', intent: 'diary', locked: false, closed: false });
+  assert.equal(unknownNav.bar.find((p) => p.id === 'code').unknown, true);
 });
 
 test('the lights of her tasks are kept for every page, without a question to her door, and only in the next front end', async () => {
@@ -115,14 +123,29 @@ test('her place has the header of every page: her name for it, what she is doing
     await d.waitFor(() => d.q('main [data-next-her]'), { what: 'the talk' }); await moves(d, '#/workspace/novies-place', () => { d.w.location.hash = '#/workspace/novies-place'; });
     await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]') && d.q('main .nx-word')?.textContent === 'Her place', { what: 'her page' });
     assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
-    assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a').textContent, 'Code 1'); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
+    assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a')?.textContent ?? null, phone ? 'Code 1' : null); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
   });
+});
+
+test('Projects, Spaces and Assistants share the sky ground and unified main New button style in /next', async () => {
+  await app({ hash: '#/projects' }, async (d) => {
+    await d.waitFor(() => d.q('.nxm-ground [data-sky-stage]'), { what: 'sky stage at #/projects' });
+    assert.ok(d.q('.nxm-ground [data-column="page"] h1'), 'visible title at #/projects');
+    assert.equal(d.q('.nxm-ground [data-column="page"] .nx-subtitle')?.textContent, 'Folders for work that belongs together.');
+    assert.ok(d.q('.nxm-ground [data-projects-new]'));
+  });
+  const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
+  for (const [k, comp] of [['projects', 'ProjectsSurface'], ['spaces', 'SpacesSurface'], ['assistants', 'AssistantsSurface']]) {
+    assert.match(shell, new RegExp(`case '${k}': return isNext\\(\\) \\? <NextGround><${comp} \\/></NextGround> : <${comp} \\/>;`));
+  }
+  const css = read('src', 'v2', 'next', 'menu', 'menu.css');
+  assert.match(css, /:is\(\[data-projects-new\],\s*\[data-spaces-new\],\s*\[data-assistants-new\]\)/);
 });
 
 test('her screen that can\'t be shown says so, with the way back to her', async () => {
   await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
     await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
-    assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
+    assert.equal(d.q('main .nx-word').textContent, 'Novie'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
   });
 });
 

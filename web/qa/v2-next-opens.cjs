@@ -69,6 +69,8 @@ async function walk(browser, size) {
     await looks(there, at, 'locked without passkeys');
     await there.page.locator('[data-novie-word="open"]').fill(WORD); await there.page.locator('[data-novie-password-open]').click(); await there.page.locator('[data-nx-opens]').waitFor({ timeout: 10000 });
     check(true, `${at}: the password opens the page behind`); await looks(there, at, 'opened with the password');
+    await there.page.locator('[data-nx-opens-row="password"]').click(); await there.page.locator('[data-novie-needs]').waitFor({ timeout: 10000 });
+    await looks(there, at, 'password needs passkey');
     // Without https, in a browser with passkeys and in one without: one sentence and nothing else.
     for (const how of ['hers', 'none']) {
       const plain = await make(how); await plain.page.addInitScript(() => { Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true }); });
@@ -85,12 +87,15 @@ async function walk(browser, size) {
     check(middle.scrolls || Math.abs(middle.above - middle.below) <= 48, `${at}: it stands in the middle`, middle);
     check(await page.locator('[data-novie-unlock]').evaluate((e) => { const r = e.getBoundingClientRect(), x = r.left + r.width / 2; return [r.top + 2, r.bottom - 2].every((y) => e.contains(document.elementFromPoint(x, y))); }), `${at}: the button is in sight without scrolling`);
     await page.locator('[data-novie-password]').click(); await page.locator('[data-novie-word="open"]').waitFor({ timeout: 5000 }); await looks(his, at, 'locked with the box');
-    await page.locator('[data-novie-unlock]').click(); await page.locator('[data-nx-opens]').waitFor({ timeout: 10000 }); await page.locator('[data-novie-session]').nth(1).waitFor({ timeout: 10000 });
+    await page.locator('[data-novie-unlock]').click(); await page.locator('[data-nx-opens-rows]').waitFor({ timeout: 10000 });
     await looks(his, at, 'what opens her');
-    await page.locator('[data-novie-sessions]').scrollIntoViewIfNeeded(); await looks(his, at, 'what is open');
+    await page.locator('[data-nx-opens-row="open"]').click(); await page.locator('[data-novie-session]').nth(1).waitFor({ timeout: 10000 });
+    await looks(his, at, 'what is open');
+    await page.locator('[data-novie-close-others]').click(); await page.waitForFunction(() => document.querySelectorAll('[data-novie-session]').length === 1, null, { timeout: 8000 });
+    await page.locator('[data-nx-opens-back]').click();
+    await page.locator('[data-nx-opens-row="password"]').click();
     await page.locator('[data-novie-password-change]').click(); await page.locator('[data-novie-password-new]').scrollIntoViewIfNeeded(); await looks(his, at, 'a new password');
     await page.locator('[data-novie-password-cancel]').click();
-    await page.locator('[data-novie-close-others]').scrollIntoViewIfNeeded(); await page.locator('[data-novie-close-others]').click(); await page.waitForFunction(() => document.querySelectorAll('[data-novie-session]').length === 1, null, { timeout: 8000 });
     await there.page.evaluate(() => window.dispatchEvent(new Event('online'))); await there.page.locator('[data-nx-locked]').waitFor({ timeout: 10000 });
     check(await there.page.locator('[data-nx-opens]').count() === 0, `${at}: "Close all others" locks the other page, and nothing of it stays`);
     check(all.every((d) => !d.errors.length), `${at}: no page error`, all.flatMap((d) => d.errors));
