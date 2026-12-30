@@ -150,5 +150,5 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }

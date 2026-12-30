@@ -172,7 +172,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
   const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
   const shownWorks = known && !isDiary && picture !== 'last' && works;
   const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
-  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? EMPTY_DONE;
+  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
   useEffect(() => {
     wasDiary.current = isDiary;

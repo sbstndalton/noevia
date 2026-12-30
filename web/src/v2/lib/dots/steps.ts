@@ -15,7 +15,7 @@ const of = (step: string | null | undefined): SceneName | null => (step && Objec
 
 /** `works`: the picture moves. Whatever isn't known for sure stands still. */
 export interface Behind { picture: SceneName; works: boolean; /** Between two steps, and while she writes. One without a word (his Diary) is the same, so the picture tells nothing of it. */ between?: true }
-const REST: Behind = { picture: 'rest', works: false }, SLEEPS: Behind = { picture: 'sleep', works: false }, TASK: Behind = { picture: 'planet', works: true }, ANSWERS: Behind = { picture: 'weigh', works: true, between: true };
+const REST: Behind = { picture: 'rest', works: false }, SLEEPS: Behind = { picture: 'sleep', works: true, between: true }, TASK: Behind = { picture: 'planet', works: true }, ANSWERS: Behind = { picture: 'weigh', works: true, between: true };
 
 /** `doing`, `away` and `sure` as the page reads them (NovieTab.doing, awayUntil, sure): old news is none. null: nobody can tell just now (she is away without a time, or her line is
  *  gone). Then the last picture stays, still: the sun would say "nothing for you right now". */

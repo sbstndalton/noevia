@@ -6,14 +6,15 @@ import type { TaskItem } from './engine';
 export interface TaskLightsSnapshot {
   tasks: readonly TaskItem[];
   known: boolean;
+  done: readonly string[];
 }
 
-const EMPTY: TaskLightsSnapshot = { tasks: [], known: false };
+const EMPTY: TaskLightsSnapshot = { tasks: [], known: false, done: [] };
 let current: TaskLightsSnapshot = EMPTY;
 const listeners = new Set<() => void>();
 
-export function setTaskLights(tasks: readonly TaskItem[], known: boolean): void {
-  current = { tasks, known };
+export function setTaskLights(tasks: readonly TaskItem[], known: boolean, done: readonly string[] = []): void {
+  current = { tasks, known, done };
   for (const tell of listeners) tell();
 }
 
