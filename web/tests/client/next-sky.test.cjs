@@ -620,3 +620,52 @@ test('ten small scrolls in ten frames measure words once at most and collect gla
     global.cancelAnimationFrame = prevCAF;
   }
 });
+
+test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root first child and is reused across page changes', async () => {
+  const { acquireSkyCanvasHost, releaseSkyCanvasHost } = await server.ssrLoadModule('/src/v2/components/ui/moving-background.tsx');
+  const prevCreate = global.document.createElement;
+  const prevSetTimeout = global.window.setTimeout;
+  const prevClearTimeout = global.window.clearTimeout;
+  const children = [];
+  let timerId = 1, pending = null;
+  global.window.setTimeout = (fn) => { pending = fn; return timerId++; };
+  global.window.clearTimeout = () => { pending = null; };
+  global.document.createElement = (tag) => {
+    const attrs = {};
+    return {
+      tagName: tag.toUpperCase(),
+      setAttribute: (k, v) => { attrs[k] = v; },
+      getAttribute: (k) => attrs[k],
+      remove() { const idx = children.indexOf(this); if (idx >= 0) children.splice(idx, 1); },
+    };
+  };
+  const root = {
+    contains: (n) => children.includes(n),
+    querySelector: () => null,
+    prepend(n) { children.unshift(n); },
+  };
+  try {
+    const h1 = acquireSkyCanvasHost(root);
+    assert.equal(children.length, 1);
+    assert.equal(children[0], h1, 'host is the root first child');
+    assert.equal(h1.getAttribute('data-sky-canvas'), '');
+    assert.equal(h1.getAttribute('aria-hidden'), 'true');
+    // Page change: previous page releases, next page acquires within 1.5 s -> same node.
+    releaseSkyCanvasHost();
+    assert.equal(children.length, 1, 'host stays during page change');
+    const h2 = acquireSkyCanvasHost(root);
+    assert.equal(h2, h1, 'reuses the exact same host node across page change');
+    assert.equal(pending, null, 'removal timer cancelled on re-acquire');
+    // No page wants dots for 1.5 s -> removed.
+    releaseSkyCanvasHost();
+    assert.ok(pending);
+    pending();
+    assert.equal(children.length, 0, 'host removed after 1.5 s idle');
+    assert.match(read('tokens.css'), /\[data-sky-ground\]\s*\{\s*position:\s*relative;\s*isolation:\s*isolate;\s*\}/);
+    assert.match(read('tokens.css'), /\[data-sky-canvas\]\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*z-index:\s*-1;\s*overflow:\s*hidden;\s*pointer-events:\s*none;\s*\}/);
+  } finally {
+    global.document.createElement = prevCreate;
+    global.window.setTimeout = prevSetTimeout;
+    global.window.clearTimeout = prevClearTimeout;
+  }
+});
