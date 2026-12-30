@@ -84,6 +84,9 @@ async function overCode({ page, name, how, LINE, door, aim }) {
 async function overCard({ page, name, how, LINE, door, aim }) {
   const answers = [];
   await page.route(/\/api\/agents\/approvals\//, (route) => { answers.push(route.request().postDataJSON().choice); return route.fulfill({ json: { state: answers.at(-1) === 'approve' ? 'approved' : 'rejected' } }); });
+  // Nothing else waits anywhere, so that no line stands there yet: then hers pushes the page down.
+  await page.route(/\/api\/code\/active$/, (route) => route.fulfill({ json: { tasks: [], total: 0 } }));
+  await page.route(/\/api\/agents\/runs\?.*needs-input/, async (route) => { const res = await route.fetch(), body = await res.json(); await route.fulfill({ response: res, json: { ...body, runs: (body.runs ?? []).filter((x) => x.id === 'qa-pelican-pending') } }); });
   await page.evaluate(() => { location.hash = '#/agents/tasks/qa-pelican-pending'; }); await page.reload();
   await page.locator('[data-run-approval-card]').waitFor({ timeout: 15000 });
   await underThumb({ page, name, how, LINE, door, answers, attr: 'data-agent-action', yes: 'approve', aim });
@@ -92,7 +95,9 @@ async function overCard({ page, name, how, LINE, door, aim }) {
 async function underThumb({ page, name, how, LINE, door, answers, attr, yes, aim }) {
   const sel = `[${attr}="${yes}"]`, allow = page.locator(sel).first();
   await allow.waitFor({ timeout: 15000 });
-  await allow.evaluate((b) => { for (let e = b.parentElement; e; e = e.parentElement) for (const x of e.children) if (x.scrollHeight > x.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(x).overflowY)) x.scrollTop = x.scrollHeight; b.scrollIntoView({ block: 'nearest' }); });
+  // Read from its beginning to its end, as he would: before that "Allow" is off, and rightly.
+  for (const [block, up] of [['start', true], ['center', true], ['end', false], ['nearest', false]]) { await allow.evaluate((x, [to, top]) => ((top && x.closest('[data-approval], [data-code-page]')) || x).scrollIntoView({ block: to }), [block, up]); await page.waitForTimeout(350); }
+  await allow.evaluate((x) => { const page = x.closest('[data-code-page]'); for (const e of page?.querySelectorAll('*') ?? []) if (e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight; });
   await page.waitForFunction((x) => { const b = document.querySelector(x); return b && !b.disabled; }, sel, { timeout: 8000 });
   // A button that has only just come to life hears no press for half a second, line or no line: that is not what is looked at here.
   await page.waitForTimeout(1200);
@@ -118,8 +123,9 @@ async function underThumb({ page, name, how, LINE, door, answers, attr, yes, aim
   await page.waitForTimeout(250); await page.screenshot({ path: path.join(OUT, `${name}-pressed.png`) });
   const yeses = () => answers.filter((x) => !/deny|decline|reject/i.test(x)), aims = aim === 'yes' ? '"Allow"' : '"Deny"';
   console.log(`SEEN ${name}: the buttons moved ${s.moved} px when the line came; where ${aims} stood lies then: ${s.hit === 'yes' ? '"Allow"' : s.hit === 'no' ? '"Deny"' : s.hit ?? 'nothing that acts'}; sent: ${answers.join(' | ') || 'nothing'}`);
+  if (/^card/.test(name)) check(s.moved > 1.5, `${name}: the line does push this card down, or nothing was tried here`, s.moved);
   check(s.hit === null || s.hit === 'yes' || s.hit === 'no', `${name}: nothing else that acts lies where ${aims} stood`, s.hit);
-  if (aim === 'no') { check(yeses().length === 0, `${name}: he meant "Deny", and nothing is allowed`, answers); return; }
+  if (aim === 'no') { check(yeses().length === 0, `${name}: he meant "Deny", and nothing is allowed`, answers); if (s.moved > 1.5) { await page.waitForTimeout(900); check(yeses().length === 0, `${name}: nor a moment later`, answers); } return; }
   if (s.moved <= 1.5) { check(yeses().length === 1 && answers.length === 1, `${name}: "Allow" stayed where it was, and the press he meant counts once`, answers); return; }
   check(yeses().length === 0, `${name}: "Allow" moved, so the press at once allows nothing`, answers);
   if (answers.length) return;
