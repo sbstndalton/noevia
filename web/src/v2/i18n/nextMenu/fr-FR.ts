@@ -90,7 +90,7 @@ export const FR_FR_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.unknown": "Impossible de dire pour l’instant ce qui l’ouvre.",
   "nextMenu.opens.locked": "Novie est verrouillée",
   "nextMenu.opens.locked.about": "Votre clé d’accès ouvre votre conversation, ses tâches et son écran.",
-  "nextMenu.opens.locked.deny": "Noevia demande une fois à l’ouverture. Si on vous demande autre chose sans que vous ayez appuyé, appuyez sur Refuser.",
+  "nextMenu.opens.locked.deny": "Noevia demande une fois à l’ouverture. Si on vous le demande à un autre moment sans que vous ayez appuyé sur quelque chose, appuyez sur Refuser.",
   "nextMenu.opens.rowDevices": "Ajouter un appareil ou votre téléphone",
   "nextMenu.opens.rowPassword": "Un mot de passe là où aucune clé d’accès ne fonctionne",
   "nextMenu.opens.rowOpen": "Ce qui est ouvert maintenant, et fermer tous les autres",

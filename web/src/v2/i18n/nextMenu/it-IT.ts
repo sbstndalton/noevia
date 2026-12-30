@@ -90,7 +90,7 @@ export const IT_IT_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.unknown": "Ora non si può dire che cosa la apre.",
   "nextMenu.opens.locked": "Novie è bloccata",
   "nextMenu.opens.locked.about": "La tua passkey apre la vostra conversazione, le sue attività e il suo schermo.",
-  "nextMenu.opens.locked.deny": "Noevia chiede una volta all’apertura. Se ti viene chiesto in un altro momento e non hai premuto nulla, premi Nega.",
+  "nextMenu.opens.locked.deny": "Noevia chiede una volta all’apertura. Se ti viene chiesto in un altro momento e non hai premuto nulla, premi Rifiuta.",
   "nextMenu.opens.rowDevices": "Aggiungi un dispositivo o il tuo telefono",
   "nextMenu.opens.rowPassword": "Una password dove non funziona una passkey",
   "nextMenu.opens.rowOpen": "Cosa è aperto ora e chiudi tutti gli altri",

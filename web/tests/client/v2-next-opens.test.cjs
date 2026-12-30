@@ -33,6 +33,7 @@ function madeUp(more = {}) {
       if (step === '/password open') { she.unlocked = true; return ok({ until: soon(), with: 'password' }); }
       if (step === '/sessions list') return ok({ list: she.list });
       if (step === '/sessions close') { she.list = she.list.filter((s) => s.session !== body.session); return ok({ list: she.list }); }
+      if (step === '/sessions not_me') { she.list = she.list.filter((s) => s.session !== body.session); she.set = false; return ok({ list: she.list }); }
       return refuse('not_found');
     },
     touch: async (options, phone) => { touches.push(phone === true); if (she.noTouch) throw Object.assign(new Error('no'), { name: she.noTouch }); return { id: 'k' }; },
@@ -135,12 +136,53 @@ test('what opens her: three rows in one card; each opens its own page; "Close al
   await d.click(d.q('[data-novie-close-others]')); await d.settle(30);
   assert.deepEqual(m.steps('/sessions close').map((b) => b.session), ['s_pc', 's_tab']);
   assert.ok(d.q('[data-novie-sessions="1"]'));
-  // Today's notices ask for the list with `show`: that ends on the first page and opens no window over it.
+  // Today's notices ask for the list with `show`: that opens "What is open" without a window over it.
   await d.act(async () => { tab.keys.show(); }); await d.settle(20);
-  assert.deepEqual([tab.keys.snapshot().listed, !!d.q('[role="dialog"]'), !!d.q('[data-nx-opens-rows]')], [false, false, true]);
-  // Older door without passwords: only row 1 is shown.
-  await mount(d, madeUp({ unlocked: true, can: false }), opens(d));
+  assert.deepEqual([tab.keys.snapshot().listed, !!d.q('[role="dialog"]'), !!d.q('[data-novie-sessions]')], [false, false, true]);
+  // Older door without passwords: only row 1 is shown; `show()` goes to devices.
+  const oldTab = await mount(d, madeUp({ unlocked: true, can: false }), opens(d));
   assert.deepEqual(d.qa('[data-nx-opens-rows] .nx-row-title').map((e) => e.textContent), ['Add a device, or your phone']);
+  await d.act(async () => { oldTab.keys.show(); }); await d.settle(20);
+  assert.ok(d.q('[data-novie-keys]'));
+}));
+
+test('a new device notice stands above the rows and on a row’s page; "That wasn’t me" shows the sentence and form here and anew', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ unlocked: true, list: [MINE, session('s_new', { new: true, name: 'Phone, Safari' })] });
+  const tab = await mount(d, m, opens(d));
+  await d.waitFor(() => d.q('[data-novie-new-sign-in]'), { what: 'new device notice' });
+  const notice = d.q('[data-novie-new-sign-in]'), rows = d.q('[data-nx-opens-rows]');
+  assert.ok(notice.compareDocumentPosition(rows) & 4, 'notice stands before the rows');
+  await d.click(d.q('[data-nx-opens-row="devices"]'));
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
+  const noticeOnRow = d.q('[data-novie-new-sign-in]'), keysSection = d.q('[data-novie-keys]');
+  assert.ok(noticeOnRow && (noticeOnRow.compareDocumentPosition(keysSection) & 4), 'notice stays above the row page');
+  await d.click(d.q('[data-novie-not-me]'));
+  await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'closed sentence on this page' });
+  assert.ok(d.q('[data-novie-password-new]'), 'form is open on this page');
+  // Opened anew (as when coming from Chat after `show()` was already cleared).
+  await d.mount(await opens(d)(tab));
+  await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'closed sentence on a fresh mount' });
+  assert.ok(d.q('[data-novie-password-new]'), 'form is open on a fresh mount');
+}));
+
+test('Back wipes a typed new password and closes the form', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ unlocked: true });
+  const tab = await mount(d, m, opens(d));
+  await d.click(d.q('[data-nx-opens-row="password"]'));
+  await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'password view' });
+  await d.click(d.q('[data-novie-password-change]'));
+  await d.waitFor(() => d.q('[data-novie-word="first"]'), { what: 'new password box' });
+  await d.setValue(d.q('[data-novie-word="first"]'), 'unfinished secret');
+  assert.equal(tab.password.typed('first'), 'unfinished secret');
+  await d.click(d.q('[data-nx-opens-back]'));
+  await d.waitFor(() => d.q('[data-nx-opens-rows]'), { what: 'rows again' });
+  assert.equal(tab.password.typed('first'), '');
+  await d.click(d.q('[data-nx-opens-row="password"]'));
+  await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'form is closed' });
+  assert.equal(d.q('[data-novie-password-new]'), null);
+  await d.click(d.q('[data-novie-password-change]'));
+  await d.waitFor(() => d.q('[data-novie-word="first"]'), { what: 'new password box again' });
+  assert.equal(d.q('[data-novie-word="first"]').value, '');
 }));
 
 test('what opens her, while she is locked or nobody can say it', () => withDom(server, {}, async (d) => {

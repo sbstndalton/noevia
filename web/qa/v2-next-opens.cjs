@@ -69,6 +69,8 @@ async function walk(browser, size) {
     await looks(there, at, 'locked without passkeys');
     await there.page.locator('[data-novie-word="open"]').fill(WORD); await there.page.locator('[data-novie-password-open]').click(); await there.page.locator('[data-nx-opens]').waitFor({ timeout: 10000 });
     check(true, `${at}: the password opens the page behind`); await looks(there, at, 'opened with the password');
+    await there.page.locator('[data-nx-opens-row="password"]').click(); await there.page.locator('[data-novie-needs]').waitFor({ timeout: 10000 });
+    await looks(there, at, 'password needs passkey');
     // Without https, in a browser with passkeys and in one without: one sentence and nothing else.
     for (const how of ['hers', 'none']) {
       const plain = await make(how); await plain.page.addInitScript(() => { Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true }); });

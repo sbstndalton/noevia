@@ -18,6 +18,13 @@ import './opens.css';
 
 type View = 'home' | 'devices' | 'password' | 'open';
 
+function wantedView(tab: NovieTab, fallback: 'home' | 'open'): View {
+  const s = tab.password.snapshot();
+  if (s.said || s.why || s.form) return 'password';
+  if (fallback === 'open') return s.set !== null ? 'open' : 'devices';
+  return 'home';
+}
+
 /** Today's notices lead to this list with `keys.show()`. Whoever draws them says here how to get to this page. */
 export function useOpensHerWanted(tab: NovieTab, go: () => void): void {
   const { listed } = useKeys(tab.keys);
@@ -33,9 +40,10 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
   const t = useT();
   const { keys } = useKeys(tab.keys), title = useId();
   const pwState = usePassword(tab.password), pwKnown = pwState.set !== null;
-  const [view, setView] = useState<View>('home');
-  const goHome = useCallback(() => setView('home'), []);
-  useOpensHerWanted(tab, goHome);
+  const [view, setView] = useState<View>(() => wantedView(tab, 'home'));
+  const goHome = useCallback(() => { tab.password.change(false); setView('home'); }, [tab.password]);
+  const goWanted = useCallback(() => setView(wantedView(tab, 'open')), [tab]);
+  useOpensHerWanted(tab, goWanted);
 
   // Keep HerPassword's lifecycle active across home and all three sub-views (NEXT-EXACT-SAFETY.md).
   useEffect(() => {
