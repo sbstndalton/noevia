@@ -335,3 +335,16 @@ test('he has scrolled between two changes of the list: no row glides for it, onl
   scroller.scrollTop = 200; assert.deepEqual(glide.glideTo(root, before, false, false), { moved: 0, arrived: 0, skipped: 0 });
   b.at = 220; assert.equal(glide.glideTo(root, before, false, false).moved, 1); assert.equal(a.calls.length, 0); assert.match(b.calls[0][0].transform, /translate\(0px, -60px\)/);
 });
+
+test('with the moving background switched off nothing of the sky is fetched ahead; switched on, it is', async () => {
+  const { withDom, startServer } = require('./v2-dom-harness.cjs'), server = await startServer();
+  try {
+    await withDom(server, {}, async (d) => {
+      const page = await d.ssr('/src/v2/next/alive/keep-page.ts'), bg = await d.ssr('/src/v2/lib/moving-background.ts'), sky = () => page.loadersNow().filter((l) => /SkyBehind/.test(String(l))).length;
+      assert.ok(page.NEXT_PAGE_LOADERS.every((l) => !/SkyBehind|NovieDots|lib\/dots/.test(String(l))), 'not among the pages');
+      bg.setMovingBackground(false); assert.equal(sky(), 0); assert.equal(page.loadersNow().length, page.NEXT_PAGE_LOADERS.length);
+      bg.setMovingBackground(true); assert.equal(sky(), 1); assert.equal(page.loadersNow().length, page.NEXT_PAGE_LOADERS.length + 1);
+    });
+  } finally { await server.close(); }
+  assert.match(fs.readFileSync(path.join(V2, 'next/alive/keep-page.ts'), 'utf8'), /loaders: readonly PageLoader\[\] = loadersNow\(\)/);
+});
