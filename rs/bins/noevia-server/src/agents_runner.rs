@@ -2553,6 +2553,11 @@ impl Service {
         }
     }
 
+    /// Whether another interactive request is currently active (mirrors `complete_aside`).
+    pub fn other_interactive_active(&self) -> bool {
+        (self.held)() > 0 || self.inflight.load(Ordering::SeqCst) > 1
+    }
+
     /// Whether interactive inference is in flight or was asked for within the quiet window.
     pub fn busy(&self, now_ms: i64) -> bool {
         let quiet = i64::try_from(self.timing.quiet.as_millis()).unwrap_or(i64::MAX);

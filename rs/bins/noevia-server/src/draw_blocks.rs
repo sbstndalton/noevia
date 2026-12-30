@@ -5,15 +5,18 @@
 //! - Opt-in switch [`SWITCH`] defaults OFF (unset/`""`/`"0"` = off, `"1"` = on, else refuse boot).
 //! - Diary provenance refusal happens BEFORE any cache lookup or model call, purely by WHERE the
 //!   request comes from (`isDiary`, `diaryJournal`, mandatory `spaceId`, `projectId` including
-//!   `cowork-chat-context-diary-*`/`cowork-diary*`/`diary*`/`journal*`, all copies of
-//!   `x-noevia-space` and `referer`, and `chatId`/`projectId` metadata in `free-chats.json`,
-//!   `projects.json`, sticky marks, and `chat_graph::used_diary`), failing closed on corrupt or
-//!   unreadable files and on non-UTF-8 `x-noevia-space` bytes. Never uses regex on `words`.
+//!   `cowork-chat-context-diary-*`/`cowork-diary*`/`diary*`/`journal*` and `cowork-chat-context-<id>`,
+//!   all copies of `x-noevia-space` and `referer`, and `chatId`/`projectId` metadata in
+//!   `free-chats.json`, `projects.json`, sticky marks, and `chat_graph::used_diary`), failing closed
+//!   on corrupt or unreadable files and on non-UTF-8 `x-noevia-space` bytes. Never uses regex on `words`.
 //! - Clients MUST send a non-empty `spaceId` because browsers strip `#/diary` from `Referer`.
 //! - Model names come strictly from the server's own loaded local chat models (never hardcoded,
-//!   never triggering a model swap/load: always sent with `?autoload=false` and
-//!   `X-Noevia-Class: background`). Reports and caches the actual `model` returned by the engine.
-//! - One total deadline wraps model discovery, upstream call, body read, and validation.
+//!   never triggering a model swap/load): calls go through [`crate::model_maint::router::Router`]
+//!   (`no_redirects`, `no_proxy`, engine key/gate credentials) to
+//!   `/v1/chat/completions?autoload=false` using the gate's `Lane::Background` headers when
+//!   configured. Reports and caches the actual `model` returned by the engine.
+//! - Runs at most 1 drawing at a time, steps aside when a user chat is active or arrives, and
+//!   coalesces concurrent duplicate words via `tokio::sync::watch` under one total deadline.
 //! - Strict validation rejects partial, malformed, non-finite, or out-of-range answers (never
 //!   returns a half drawing, never caches bad/late/Diary results).
 //! - `mode: "novie"` enforces pure open-stroke outlines (`close: false`, `fill: 0`, `solid: false`,
@@ -33,14 +36,14 @@ use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Semaphore};
 
 /// Strict opt-in env flag (`"1"` = on, unset/`""`/`"0"` = off; anything else refuses startup).
 pub const SWITCH: &str = "NOEVIA_DRAW_BLOCKS";
@@ -51,8 +54,8 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024;
 /// Per-user rate limit: 12 requests per minute.
 pub const RATE_LIMIT: u64 = 12;
 pub const RATE_WINDOW_MS: i64 = 60_000;
-/// Maximum simultaneous drawing generations across the server.
-pub const MAX_CONCURRENT_DRAWINGS: usize = 4;
+/// At most one drawing generation runs at a time, stepping aside for user chats.
+pub const MAX_CONCURRENT_DRAWINGS: usize = 1;
 /// Prompt length clamps (matching `noevia-draw.js`).
 pub const MAX_WORDS_TINY: usize = 120;
 pub const MAX_WORDS_NOVIE: usize = 200;
@@ -66,6 +69,8 @@ pub const NOVIE_MAX_TOKENS: u32 = 2048;
 /// Per-user cache limits.
 pub const MAX_CACHE_ENTRIES: usize = 256;
 pub const MAX_CACHE_ENTRY_BYTES: usize = 64 * 1024;
+/// Only remove orphaned `.tmp.*` files older than this age.
+const TMP_ORPHAN_AGE_SECS: i64 = 60;
 /// Upper bound for upstream HTTP response body reading (128 KiB).
 const MAX_UPSTREAM_BYTES: usize = 128 * 1024;
 /// Maximum drawing title length in Unicode scalar values.
@@ -192,6 +197,11 @@ pub fn is_diary_project_id(raw: &str) -> bool {
     is_diary_project(raw) || normalise(raw).starts_with("cowork-diary")
 }
 
+/// Extracts the chat id from a `cowork-chat-context-<chatId>` attachments project id.
+fn context_project_chat_id(raw: &str) -> Option<&str> {
+    raw.trim().strip_prefix("cowork-chat-context-").filter(|s| !s.is_empty())
+}
+
 /// Returns true if a `Referer` header points at a Diary route (`#/diary` or `/diary`).
 pub fn referer_is_diary(raw: &str) -> bool {
     let norm = normalise(raw);
@@ -238,7 +248,7 @@ fn json_object_is_diary_scoped(obj: &js_json::JValue) -> bool {
 }
 
 /// Strictly reads a JSON file: only `ErrorKind::NotFound` yields `Ok(None)`.
-/// Any other I/O error (e.g., permission denied) or invalid JSON yields `Err(())` so callers fail closed.
+/// Any other I/O error or invalid JSON yields `Err(())` so callers fail closed.
 fn read_json_strict(path: &Path) -> Result<Option<js_json::JValue>, ()> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -254,6 +264,11 @@ fn read_json_strict(path: &Path) -> Result<Option<js_json::JValue>, ()> {
 pub fn project_metadata_is_diary(data_dir: &Path, user_id: &str, project_id: &str) -> bool {
     if is_diary_project_id(project_id) {
         return true;
+    }
+    if let Some(ctx_chat) = context_project_chat_id(project_id) {
+        if chat_metadata_is_diary(data_dir, user_id, ctx_chat) {
+            return true;
+        }
     }
     let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
         return true;
@@ -328,10 +343,7 @@ pub fn is_diary_provenance(prov: &Provenance<'_>) -> bool {
     if prov.is_diary || prov.diary_journal || prov.header_space_invalid_utf8 {
         return true;
     }
-    if prov
-        .space_id
-        .is_some_and(is_diary_or_exact_journal_space)
-    {
+    if prov.space_id.is_some_and(is_diary_or_exact_journal_space) {
         return true;
     }
     if prov
@@ -369,8 +381,8 @@ pub fn is_diary_provenance(prov: &Provenance<'_>) -> bool {
     false
 }
 
-/// Normalize cache key words: clamp to `mode.max_words()`, trim, collapse internal ASCII
-/// whitespace to single spaces, lowercase.
+/// Normalize cache key words: clamp to `max_chars`, trim, collapse internal ASCII whitespace to
+/// single spaces, lowercase.
 pub fn normalize_words(words: &str, max_chars: usize) -> String {
     let clamped: String = words.chars().take(max_chars).collect();
     let mut out = String::with_capacity(clamped.len());
@@ -503,11 +515,15 @@ pub fn blocks_schema() -> Value {
     })
 }
 
-/// Compact JSON schema for `mode: "novie"` open-stroke outlines (no `fill`, `solid`, or `close`).
+/// Compact JSON schema for `mode: "novie"` open-stroke outlines (`x` in ±150, `y` in ±90).
 pub fn outline_schema() -> Value {
     let pt = json!({
         "type": "array",
-        "items": { "type": "number", "minimum": -150, "maximum": 150 },
+        "prefixItems": [
+            { "type": "integer", "minimum": -150, "maximum": 150 },
+            { "type": "integer", "minimum": -90, "maximum": 90 }
+        ],
+        "items": false,
         "minItems": 2,
         "maxItems": 2
     });
@@ -567,7 +583,8 @@ pub fn novie_outline_prompt(words: &str) -> String {
     let clamped: String = words.chars().take(MAX_WORDS_NOVIE).collect();
     let quoted = serde_json::to_string(&clamped).unwrap_or_else(|_| "\"\"".to_owned());
     format!(
-        "You are drawing rough open outlines in the dust for a display made of 1600 small dots. Keep it quiet and honest: open lines only, NO shading and NO solid fills.\n\
+        "You are drawing rough open outlines in the dust for a display made of 1600 small dots. \
+Keep it quiet and honest: open lines only, NO shading and NO solid fills.\n\
 \n\
 Answer with JSON only:\n\
 {{\"name\":\"what it is, 2 to 6 words\",\"parts\":[{{\"p\":[[x,y],...],\"curve\":true,\"a\":1,\"move\":\"sway\"}}]}}\n\
@@ -816,7 +833,10 @@ fn ellipse_to_open_polyline(cx: f64, cy: f64, rx: f64, ry: f64) -> Value {
         let angle = (i % ELLIPSE_SEGMENTS) as f64 / (ELLIPSE_SEGMENTS as f64) * TAU;
         let x = (cx + rx * angle.cos()).clamp(-150.0, 150.0);
         let y = (cy + ry * angle.sin()).clamp(-90.0, 90.0);
-        pts.push(vec2_json([(x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0]));
+        pts.push(vec2_json([
+            (x * 100.0).round() / 100.0,
+            (y * 100.0).round() / 100.0,
+        ]));
     }
     Value::Array(pts)
 }
@@ -959,7 +979,7 @@ fn candidate_id(model: &model_library::Model) -> &str {
         .unwrap_or(&model.name)
 }
 
-/// Returns true if a model row is currently loaded, serves chat (not embedding/reranking),
+/// Returns the model id if a router row is currently loaded, serves chat (not embedding/reranking),
 /// and is not assigned a system-routing role.
 pub fn is_loaded_chat_row(row: &Value, roles: &HashMap<String, String>) -> Option<String> {
     if row.pointer("/status/value").and_then(Value::as_str) != Some("loaded") {
@@ -982,14 +1002,25 @@ fn is_eligible_library_chat_model(
     model.location == Location::Local
         && model.size_bytes > 0
         && !model.held
-        && model.type_name == "Language models"
-        && model.specialty != "Draft"
+        && model_library::slug(&model.type_name) == "language-models"
+        && model_library::slug(&model.specialty) != "draft"
         && !model_kind::is_system_model(roles, candidate_id(model))
+}
+
+fn explicitly_disqualified_by_library(id: &str, library: &[model_library::Model]) -> bool {
+    library.iter().any(|m| {
+        let mid = candidate_id(m);
+        mid.eq_ignore_ascii_case(id)
+            && (m.held
+                || model_library::slug(&m.type_name) != "language-models"
+                || model_library::slug(&m.specialty) == "draft")
+    })
 }
 
 /// Selects the smallest **currently loaded** local chat-generation model for `mode: "tiny"`.
 /// Never selects unloaded, held, archive, routing, draft, embedding, or reranking models.
-/// When no library sizes match, returns a model only if exactly one loaded chat model exists.
+/// When no library sizes match, returns a model only if exactly one loaded chat model exists and
+/// the library does not explicitly disqualify it as draft, routing, or held.
 pub fn select_tiny_loaded_model(
     library: &[model_library::Model],
     roles: &HashMap<String, String>,
@@ -1018,9 +1049,10 @@ pub fn select_tiny_loaded_model(
     if let Some((_, id)) = sized.into_iter().next() {
         return Some(id);
     }
-    // No size info available: succeed only when there is unambiguously one loaded chat model.
+    // No size info available: succeed only when exactly one loaded chat model exists and it is
+    // not explicitly disqualified by the library as held, draft, or non-language-models.
     match loaded.as_slice() {
-        [only] => Some(only.clone()),
+        [only] if !explicitly_disqualified_by_library(only, library) => Some(only.clone()),
         _ => None,
     }
 }
@@ -1073,7 +1105,6 @@ mod cache_io {
         let user_dir = server_projects::store::user_dir(data_dir, user_id).ok()?;
         let leaf = user_dir.file_name()?.to_str()?;
         let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        // Allow data_dir itself to be a symlink, while guarding every child below it with NOFOLLOW.
         let data_fd = open(
             data_dir,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -1140,19 +1171,13 @@ mod cache_io {
         let Ok(mut dir) = Dir::read_from(iter_fd) else {
             return;
         };
+        let now_secs = now_ms() / 1000;
         let mut files: Vec<(i64, String)> = Vec::new();
         while let Some(Ok(entry)) = dir.next() {
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
             if name == "." || name == ".." {
-                continue;
-            }
-            if name.starts_with(".tmp.") {
-                let _ = unlinkat(dir_fd, name, AtFlags::empty());
-                continue;
-            }
-            if !name.ends_with(".json") {
                 continue;
             }
             let Ok(st) = statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
@@ -1164,6 +1189,15 @@ mod cache_io {
             }
             #[allow(clippy::useless_conversion)]
             let mtime = i64::from(st.st_mtime);
+            if name.starts_with(".tmp.") {
+                if now_secs.saturating_sub(mtime) > TMP_ORPHAN_AGE_SECS {
+                    let _ = unlinkat(dir_fd, name, AtFlags::empty());
+                }
+                continue;
+            }
+            if !name.ends_with(".json") {
+                continue;
+            }
             files.push((mtime, name.to_owned()));
         }
         if files.len() <= max_entries {
@@ -1281,20 +1315,32 @@ pub fn user_cache_dir(data_dir: &Path, user_id: &str) -> Option<PathBuf> {
         .map(|d| d.join(CACHE_DIR_NAME))
 }
 
-/// Shared concurrency limiter and in-flight per-key deduplication coordinator.
+/// Single-slot concurrency limiter so drawings never compete for GPU capacity.
 pub fn concurrency_semaphore() -> &'static Semaphore {
     static SEM: OnceLock<Semaphore> = OnceLock::new();
     SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_DRAWINGS))
 }
 
-fn inflight_map() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
-    static MAP: OnceLock<Mutex<HashMap<String, Arc<Notify>>>> = OnceLock::new();
+/// Outcome shared among concurrent duplicate requests coalesced via `tokio::sync::watch`.
+pub type SharedOutcome = Result<GeneratedDrawing, FailReason>;
+
+fn inflight_map() -> &'static Mutex<HashMap<String, watch::Receiver<Option<SharedOutcome>>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, watch::Receiver<Option<SharedOutcome>>>>> =
+        OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub struct InflightGuard {
     key: String,
-    notify: Arc<Notify>,
+    tx: Option<watch::Sender<Option<SharedOutcome>>>,
+}
+
+impl InflightGuard {
+    pub fn finish(&mut self, outcome: SharedOutcome) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(outcome));
+        }
+    }
 }
 
 impl Drop for InflightGuard {
@@ -1302,32 +1348,36 @@ impl Drop for InflightGuard {
         if let Ok(mut map) = inflight_map().lock() {
             map.remove(&self.key);
         }
-        self.notify.notify_waiters();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(Err(FailReason::Error)));
+        }
     }
 }
 
 pub enum InflightClaim {
     Leader(InflightGuard),
-    Follower(Arc<Notify>),
+    Follower(watch::Receiver<Option<SharedOutcome>>),
 }
 
-/// Claims leadership for a `(user_id, key_hex)` drawing, or returns the leader's `Notify`.
+/// Claims leadership for `(user_id, key_hex)` using a `watch` channel inserted under the lock
+/// so waiting followers have zero lost wake-ups and receive the exact outcome without disk reads.
 pub fn claim_inflight(user_id: &str, key_hex: &str) -> InflightClaim {
     let composite = format!("{}:{key_hex}", sha256_hex(user_id.as_bytes()));
     let Ok(mut map) = inflight_map().lock() else {
+        let (tx, _rx) = watch::channel(None);
         return InflightClaim::Leader(InflightGuard {
             key: composite,
-            notify: Arc::new(Notify::new()),
+            tx: Some(tx),
         });
     };
-    if let Some(existing) = map.get(&composite) {
-        return InflightClaim::Follower(Arc::clone(existing));
+    if let Some(rx) = map.get(&composite) {
+        return InflightClaim::Follower(rx.clone());
     }
-    let notify = Arc::new(Notify::new());
-    map.insert(composite.clone(), Arc::clone(&notify));
+    let (tx, rx) = watch::channel(None);
+    map.insert(composite.clone(), rx);
     InflightClaim::Leader(InflightGuard {
         key: composite,
-        notify,
+        tx: Some(tx),
     })
 }
 
@@ -1335,7 +1385,11 @@ pub fn claim_inflight(user_id: &str, key_hex: &str) -> InflightClaim {
 pub fn build_completion_body(mode: DrawMode, model: &str, words: &str) -> Value {
     let (prompt, schema_name, schema) = match mode {
         DrawMode::Tiny => (small_prompt(words), "drawing", blocks_schema()),
-        DrawMode::Novie => (novie_outline_prompt(words), "outline_drawing", outline_schema()),
+        DrawMode::Novie => (
+            novie_outline_prompt(words),
+            "outline_drawing",
+            outline_schema(),
+        ),
     };
     json!({
         "model": model,
@@ -1364,20 +1418,29 @@ pub struct GeneratedDrawing {
     pub drawing: Value,
 }
 
-/// Runs model discovery, non-evicting completion (`?autoload=false`, `X-Noevia-Class: background`),
-/// and strict validation inside ONE total deadline (`total_timeout`).
+/// Runs model discovery, non-evicting completion (`?autoload=false`, gate `Lane::Background`
+/// headers), and strict validation inside one shared `deadline`, stepping aside immediately if
+/// another user chat becomes active.
 pub async fn generate_drawing(
     router: &Router,
     library: &model_library::Handle,
     preferred_novie_model: Option<&str>,
+    lane_headers: &[(HeaderName, HeaderValue)],
+    agents: Option<&Arc<agents_runner::Service>>,
     mode: DrawMode,
     words: &str,
-    total_timeout: Duration,
+    deadline: tokio::time::Instant,
 ) -> Result<GeneratedDrawing, FailReason> {
-    let deadline = tokio::time::Instant::now() + total_timeout;
     let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
+    let total = remaining();
+    if total.is_zero() {
+        return Err(FailReason::Timeout);
+    }
 
     let work = async {
+        if agents.is_some_and(|svc| svc.other_interactive_active()) {
+            return Err(FailReason::Error);
+        }
         let roles = model_kind::roles_beside(library.src.presets.as_deref());
         let models_timeout = remaining();
         if models_timeout.is_zero() {
@@ -1415,17 +1478,13 @@ pub async fn generate_drawing(
             return Err(FailReason::Timeout);
         }
         let payload = build_completion_body(mode, &model, words);
-        let extra = [(
-            HeaderName::from_static("x-noevia-class"),
-            HeaderValue::from_static("background"),
-        )];
         let raw_reply = router
             .send_raw(
                 reqwest::Method::POST,
                 COMPLETION_PATH,
                 Some(&payload),
                 None,
-                &extra,
+                lane_headers,
                 call_timeout,
             )
             .await
@@ -1468,9 +1527,21 @@ pub async fn generate_drawing(
         })
     };
 
-    tokio::time::timeout(total_timeout, work)
-        .await
-        .unwrap_or(Err(FailReason::Timeout))
+    let chat_arrives = async {
+        match agents {
+            Some(svc) => {
+                while !svc.other_interactive_active() {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+
+    tokio::select! {
+        res = tokio::time::timeout(total, work) => res.unwrap_or(Err(FailReason::Timeout)),
+        () = chat_arrives => Err(FailReason::Error),
+    }
 }
 
 #[cfg(test)]
@@ -1547,7 +1618,6 @@ mod tests {
             let fenced = format!("```json\n{sample}\n```");
             assert!(validate_blocks_drawing(&fenced).is_ok(), "{label} fenced");
         }
-        // Raw boat with box depth 0.2 violates SCHEMA minimum 0.3 and MUST be rejected.
         assert_eq!(validate_blocks_drawing(raw_boat_02), Err("bad-size"));
     }
 
@@ -1623,7 +1693,7 @@ mod tests {
     }
 
     #[test]
-    fn outline_validator_forces_open_strokes_and_expands_ellipses() {
+    fn outline_validator_and_schema_enforce_y_bounds_and_open_strokes() {
         let raw = r#"{"name":"A quiet fox","parts":[{"p":[[-20,20],[0,-20],[20,20]],"curve":true,"close":true,"fill":0.8,"solid":true,"a":0.9},{"o":[0,-30,10,8],"fill":0.5,"solid":true}]}"#;
         let out = validate_outline_drawing(raw).unwrap();
         let parts = out["parts"].as_array().unwrap();
@@ -1634,16 +1704,28 @@ mod tests {
             assert_eq!(part["solid"], json!(false));
             assert!(part.get("o").is_none());
         }
-        // Closed polyline repeated first point at end.
         let p0 = parts[0]["p"].as_array().unwrap();
         assert_eq!(p0.len(), 4);
         assert_eq!(p0.first(), p0.last());
-        // Ellipse expanded to 41 open points.
         let p1 = parts[1]["p"].as_array().unwrap();
         assert_eq!(p1.len(), ELLIPSE_SEGMENTS + 1);
         assert_eq!(p1.first(), p1.last());
 
-        // Single part, OOB point, and zero-radius ellipse rejected.
+        // y = 120 rejected by validator and bounded to ±90 in schema.
+        assert_eq!(
+            validate_outline_drawing(
+                r#"{"name":"Tall","parts":[{"p":[[0,0],[0,120]]},{"p":[[1,1],[2,2]]}]}"#
+            ),
+            Err("point-y-oob")
+        );
+        let schema = outline_schema();
+        let pt_schema = &schema["properties"]["parts"]["items"]["properties"]["p"]["items"];
+        assert_eq!(pt_schema["prefixItems"][0]["minimum"], json!(-150));
+        assert_eq!(pt_schema["prefixItems"][0]["maximum"], json!(150));
+        assert_eq!(pt_schema["prefixItems"][1]["minimum"], json!(-90));
+        assert_eq!(pt_schema["prefixItems"][1]["maximum"], json!(90));
+        assert_eq!(pt_schema["items"], json!(false));
+
         assert!(validate_outline_drawing(r#"{"name":"One","parts":[{"o":[0,0,5,5]}]}"#).is_err());
         assert!(validate_outline_drawing(
             r#"{"name":"Bad","parts":[{"p":[[-151,0],[0,0]]},{"o":[0,0,5,5]}]}"#
@@ -1656,17 +1738,47 @@ mod tests {
     }
 
     #[test]
-    fn loaded_model_selection_excludes_unloaded_helpers_and_uses_preferred_for_novie() {
+    fn loaded_model_selection_uses_slug_and_never_picks_disqualified_fallback() {
         let roles = model_kind::roles_of(r#"{"routing-test":"system-routing"}"#);
         let library = vec![
             synthetic_model("routing-test", 100, "Routing", "General", Location::Local),
-            synthetic_model("draft-test", 200, "Language models", "Draft", Location::Local),
+            synthetic_model(
+                "draft-test",
+                200,
+                "Language Models",
+                "draft",
+                Location::Local,
+            ),
             synthetic_model("embed-test", 300, "Embeddings", "General", Location::Local),
             synthetic_model("image-test", 400, "Image", "General", Location::Local),
-            synthetic_model("archive-tiny", 500, "Language models", "General", Location::Archive),
-            synthetic_model("tiny-loaded-1b", 1_000, "Language models", "General", Location::Local),
-            synthetic_model("tiny-unloaded", 600, "Language models", "General", Location::Local),
-            synthetic_model("big-loaded-8b", 8_000, "Language models", "General", Location::Local),
+            synthetic_model(
+                "archive-tiny",
+                500,
+                "Language Models",
+                "General",
+                Location::Archive,
+            ),
+            synthetic_model(
+                "tiny-loaded-1b",
+                1_000,
+                "language models",
+                "general",
+                Location::Local,
+            ),
+            synthetic_model(
+                "tiny-unloaded",
+                600,
+                "Language models",
+                "General",
+                Location::Local,
+            ),
+            synthetic_model(
+                "big-loaded-8b",
+                8_000,
+                "Language models",
+                "General",
+                Location::Local,
+            ),
         ];
         let rows = vec![
             loaded_row("routing-test", &[]),
@@ -1682,22 +1794,27 @@ mod tests {
             select_tiny_loaded_model(&library, &roles, &rows).as_deref(),
             Some("tiny-loaded-1b")
         );
-        // Unloaded-only rows yield None.
         assert_eq!(
             select_tiny_loaded_model(&library, &roles, &[unloaded_row("tiny-unloaded")]),
             None
         );
-        // Novie picks preferred loaded model, not largest unloaded.
         assert_eq!(
             select_novie_loaded_model(&roles, &rows, Some("big-loaded-8b")).as_deref(),
             Some("big-loaded-8b")
         );
-        // Ambiguous live-only rows with no library sizes yield None.
         assert_eq!(select_tiny_loaded_model(&[], &roles, &rows), None);
-        // Single live-only loaded chat row succeeds.
         assert_eq!(
             select_tiny_loaded_model(&[], &roles, &[loaded_row("only-chat", &[])]).as_deref(),
             Some("only-chat")
+        );
+        // Single loaded row explicitly identified as Draft or Routing in library MUST be refused.
+        assert_eq!(
+            select_tiny_loaded_model(&library, &roles, &[loaded_row("draft-test", &[])]),
+            None
+        );
+        assert_eq!(
+            select_tiny_loaded_model(&library, &roles, &[loaded_row("routing-test", &[])]),
+            None
         );
     }
 
@@ -1755,34 +1872,32 @@ mod tests {
     #[test]
     fn cache_lives_in_user_dir_never_creates_user_dir_and_evicts() {
         let dir = tempfile::tempdir().unwrap();
-        let uid_valid = "00000000-0000-4000-8000-0000000000a1";
+        let uid = "00000000-0000-4000-8000-0000000000a1";
         let drawing = validate_blocks_drawing(TEAPOT_EXAMPLE_JSON).unwrap();
 
-        // Missing users/<id> is NOT created.
         assert!(!cache_put(
             dir.path(),
-            uid_valid,
+            uid,
             DrawMode::Tiny,
             "a teapot",
             "tiny-test-1b",
             &drawing
         ));
-        assert!(!dir.path().join("users").join(uid_valid).exists());
+        assert!(!dir.path().join("users").join(uid).exists());
 
-        // Create users/<id> as workspace init does.
-        let user_dir = server_projects::store::user_dir(dir.path(), uid_valid).unwrap();
+        let user_dir = server_projects::store::user_dir(dir.path(), uid).unwrap();
         std::fs::create_dir_all(&user_dir).unwrap();
         assert!(cache_put(
             dir.path(),
-            uid_valid,
+            uid,
             DrawMode::Tiny,
             "  A   Teapot ",
             "tiny-test-1b",
             &drawing
         ));
-        let hit = cache_get(dir.path(), uid_valid, DrawMode::Tiny, "a teapot").unwrap();
+        let hit = cache_get(dir.path(), uid, DrawMode::Tiny, "a teapot").unwrap();
         assert_eq!(hit.model, "tiny-test-1b");
-        assert!(user_cache_dir(dir.path(), uid_valid).unwrap().exists());
+        assert!(user_cache_dir(dir.path(), uid).unwrap().exists());
 
         #[cfg(unix)]
         {
@@ -1795,10 +1910,10 @@ mod tests {
                     saved_at_ms: i,
                 };
                 let key = cache_key_hex(DrawMode::Tiny, &format!("item-{i}"));
-                assert!(cache_io::write_entry(dir.path(), uid_valid, &key, &entry, 3));
+                assert!(cache_io::write_entry(dir.path(), uid, &key, &entry, 3));
                 std::thread::sleep(Duration::from_millis(1100));
             }
-            let remaining = std::fs::read_dir(user_cache_dir(dir.path(), uid_valid).unwrap())
+            let remaining = std::fs::read_dir(user_cache_dir(dir.path(), uid).unwrap())
                 .unwrap()
                 .flatten()
                 .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
@@ -1817,7 +1932,6 @@ mod tests {
         assert!(clamped_prompt.contains(&format!("\"{}\"", "x".repeat(120))));
         assert!(!clamped_prompt.contains(&"x".repeat(121)));
 
-        // Cache key clamps identically to prompt length.
         let k1 = cache_key_hex(DrawMode::Tiny, &"a".repeat(120));
         let k2 = cache_key_hex(DrawMode::Tiny, &"a".repeat(180));
         assert_eq!(k1, k2);

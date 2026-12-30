@@ -12,8 +12,8 @@
 //!    `Referer` headers).
 //! 7. Diary provenance refusal BEFORE empty check, cache lookup, or model call (and again right
 //!    before cache write).
-//! 8. Cache hit / in-flight coalescing / concurrency-bounded non-evicting generation
-//!    (`?autoload=false`, `X-Noevia-Class: background`).
+//! 8. Cache hit / `tokio::sync::watch` in-flight coalescing / single-slot non-evicting generation
+//!    (`?autoload=false`, gate `Lane::Background` headers) sharing one total deadline.
 
 use crate::draw_blocks::{self, DrawMode, FailReason, InflightClaim, Provenance};
 use crate::{identity, reply, App};
@@ -22,6 +22,7 @@ use axum::{
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,10 +72,7 @@ struct ParsedRequest {
 fn parse_request_body(bytes: &[u8]) -> Result<ParsedRequest, &'static str> {
     let val: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid request")?;
     let obj = val.as_object().ok_or("Invalid request")?;
-    if !obj
-        .keys()
-        .all(|k| ALLOWED_BODY_KEYS.contains(&k.as_str()))
-    {
+    if !obj.keys().all(|k| ALLOWED_BODY_KEYS.contains(&k.as_str())) {
         return Err("unexpected field");
     }
     let words = obj
@@ -144,6 +142,21 @@ fn collect_headers(parts: &axum::http::request::Parts) -> (Vec<String>, bool, Ve
     (header_spaces, invalid_space_utf8, referers)
 }
 
+fn background_lane_headers(app: &App) -> Vec<(HeaderName, HeaderValue)> {
+    let ticket = format!("draw-{}", identity::now_ms());
+    if let Some(gate) = app.config.maint.gate.as_ref() {
+        return gate
+            .background_lane_headers(&ticket)
+            .into_iter()
+            .map(|(k, v)| (HeaderName::from_static(k), v))
+            .collect();
+    }
+    vec![(
+        HeaderName::from_static("x-noevia-class"),
+        HeaderValue::from_static("background"),
+    )]
+}
+
 async fn check_diary_blocking(
     user: &str,
     parsed: &ParsedRequest,
@@ -182,6 +195,16 @@ async fn check_diary_blocking(
 
 /// Serves `POST /api/draw/blocks` (and 404/401/403/405 for disabled, unauthorized, or wrong methods).
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+    serve_with_timeout(app, req, path, None).await
+}
+
+/// Serves `POST /api/draw/blocks` with an optional total deadline override (used by integration tests).
+pub async fn serve_with_timeout(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: String,
+    timeout_override: Option<Duration>,
+) -> Response<Body> {
     if !app.config.draw_blocks {
         return reply::error(StatusCode::NOT_FOUND, "not found", true);
     }
@@ -285,37 +308,42 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return fail_open(FailReason::NoModel);
     };
 
-    let total_timeout = parsed.mode.default_timeout();
+    // Single deadline shared across coalescing wait, semaphore wait, discovery, and generation.
+    let total_timeout = timeout_override.unwrap_or_else(|| parsed.mode.default_timeout());
+    let deadline = tokio::time::Instant::now() + total_timeout;
+    let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
     let key_hex = draw_blocks::cache_key_hex(parsed.mode, trimmed_words);
 
-    // Coalesce concurrent identical requests for the same user so each drawing is made once.
-    let _leader_guard = match draw_blocks::claim_inflight(&user, &key_hex) {
-        InflightClaim::Follower(notify) => {
-            let _ = tokio::time::timeout(total_timeout, notify.notified()).await;
-            if let Some(dir) = data_dir.clone() {
-                let user_c = user.clone();
-                let words_c = trimmed_words.to_owned();
-                let mode = parsed.mode;
-                if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || {
-                    draw_blocks::cache_get(&dir, &user_c, mode, &words_c)
-                })
-                .await
-                {
-                    return success_body(parsed.mode, true, &hit.model, &hit.drawing);
+    let mut leader_guard = match draw_blocks::claim_inflight(&user, &key_hex) {
+        InflightClaim::Follower(mut rx) => {
+            let wait_res = tokio::time::timeout(remaining(), async {
+                loop {
+                    if let Some(outcome) = rx.borrow().clone() {
+                        return outcome;
+                    }
+                    if rx.changed().await.is_err() {
+                        return Err(FailReason::Error);
+                    }
                 }
-            }
-            return fail_open(FailReason::Error);
+            })
+            .await;
+            return match wait_res {
+                Ok(Ok(gen)) => success_body(parsed.mode, true, &gen.model, &gen.drawing),
+                Ok(Err(reason)) => fail_open(reason),
+                Err(_) => fail_open(FailReason::Timeout),
+            };
         }
         InflightClaim::Leader(guard) => guard,
     };
 
     let Ok(_permit) = tokio::time::timeout(
-        total_timeout,
+        remaining(),
         draw_blocks::concurrency_semaphore().acquire(),
     )
     .await
     .map_err(|_| FailReason::Timeout)
     .and_then(|r| r.map_err(|_| FailReason::Error)) else {
+        leader_guard.finish(Err(FailReason::Timeout));
         return fail_open(FailReason::Timeout);
     };
 
@@ -329,23 +357,31 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         })
         .await
         {
+            let gen = draw_blocks::GeneratedDrawing {
+                model: hit.model.clone(),
+                drawing: hit.drawing.clone(),
+            };
+            leader_guard.finish(Ok(gen));
             return success_body(parsed.mode, true, &hit.model, &hit.drawing);
         }
     }
 
     let preferred = app.config.maint.last_loaded();
-    match draw_blocks::generate_drawing(
+    let lane_headers = background_lane_headers(app);
+    let outcome = draw_blocks::generate_drawing(
         router,
         &app.config.model_library,
         preferred.as_deref(),
+        &lane_headers,
+        app.agents.as_ref(),
         parsed.mode,
         trimmed_words,
-        total_timeout,
+        deadline,
     )
-    .await
-    {
+    .await;
+
+    match outcome {
         Ok(gen) => {
-            // Re-check Diary provenance before persisting to cache.
             if check_diary_blocking(
                 &user,
                 &parsed,
@@ -356,6 +392,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             )
             .await
             {
+                leader_guard.finish(Err(FailReason::Diary));
                 return fail_open(FailReason::Diary);
             }
             if let Some(dir) = data_dir {
@@ -369,8 +406,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 })
                 .await;
             }
+            leader_guard.finish(Ok(gen.clone()));
             success_body(parsed.mode, false, &gen.model, &gen.drawing)
         }
-        Err(reason) => fail_open(reason),
+        Err(reason) => {
+            leader_guard.finish(Err(reason));
+            fail_open(reason)
+        }
     }
 }

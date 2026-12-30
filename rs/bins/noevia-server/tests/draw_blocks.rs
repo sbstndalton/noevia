@@ -6,9 +6,11 @@
     clippy::panic
 )]
 
+use axum::body::Body;
+use axum::http::Request;
+use http_body_util::BodyExt;
 use noevia_server::config::Config;
 use noevia_server::draw_blocks::{self, user_cache_dir};
-use noevia_server::model_maint::router::Router;
 use noevia_server::serve::{serve, Limits};
 use serde_json::{json, Value};
 use server_store::rusqlite::Connection;
@@ -42,6 +44,7 @@ enum MockMode {
     OnePart,
     ModelsError,
     UnloadedOnly,
+    SlowOk,
     SlowTimeout,
 }
 
@@ -162,13 +165,16 @@ async fn spawn_mock_engine(model_ids: Vec<&'static str>) -> MockEngine {
                         .unwrap()
                         .push((path.clone(), class_hdr, req_json.clone()));
                     let cur = *m.lock().unwrap();
-                    if cur == MockMode::SlowTimeout {
+                    if cur == MockMode::SlowOk {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                    } else if cur == MockMode::SlowTimeout {
                         tokio::time::sleep(Duration::from_millis(350)).await;
                         sd.notify_waiters();
                     }
                     let content = match cur {
                         MockMode::OkBlocks
                         | MockMode::OkBlocksRedirectedModel
+                        | MockMode::SlowOk
                         | MockMode::SlowTimeout => VALID_BLOCKS,
                         MockMode::OkOutline => OUTLINE_WITH_FILL,
                         MockMode::Garbage => "not json at all {broken",
@@ -226,6 +232,7 @@ fn create_synthetic_library(root: &Path) {
 
 struct Front {
     dir: tempfile::TempDir,
+    app: Arc<noevia_server::App>,
     addr: SocketAddr,
     jar: String,
     csrf: String,
@@ -300,7 +307,6 @@ async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) 
         .query_row("SELECT id FROM users", [], |r| r.get(0))
         .unwrap();
 
-    // Create the user's own workspace directory so cache lives under users/<id>/drawings.
     let user_dir = server_projects::store::user_dir(&data, &user).unwrap();
     std::fs::create_dir_all(&user_dir).unwrap();
 
@@ -308,18 +314,18 @@ async fn boot(draw_switch: Option<&str>, enroll_owner: bool, use_library: bool) 
         env.insert(noevia_server::try_new::ACCOUNTS_ENV, user.clone());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
-    // Seed active loaded model for `mode: "novie"` tests.
     app.config.maint.adopt_last_loaded("big-test-8b");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
     Front {
         dir,
+        app,
         addr,
         jar,
         csrf,
@@ -335,16 +341,6 @@ async fn send(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
-    send_raw(addr, method, path, headers, body.as_bytes()).await
-}
-
-async fn send_raw(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
@@ -355,7 +351,7 @@ async fn send_raw(
         req.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
     }
     req.extend_from_slice(b"\r\n");
-    req.extend_from_slice(body);
+    req.extend_from_slice(body.as_bytes());
     s.write_all(&req).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
@@ -459,10 +455,8 @@ async fn auth_csrf_method_mandatory_space_id_and_body_cap() {
         ("x-csrf-token", f.csrf.as_str()),
         ("origin", ORIGIN),
     ];
-    // Missing spaceId rejected with 400.
     let (no_space, _) = send(f.addr, "POST", PATH, &hdrs, r#"{"words":"a cat"}"#).await;
     assert_eq!(no_space, 400);
-    // Unknown field rejected with 400.
     let (extra, _) = send(
         f.addr,
         "POST",
@@ -472,13 +466,64 @@ async fn auth_csrf_method_mandatory_space_id_and_body_cap() {
     )
     .await;
     assert_eq!(extra, 400);
-    // Oversized body (>16 KiB) rejected with 413.
     let big = format!(
         r#"{{"words":"{}","spaceId":"free"}}"#,
         "x".repeat(draw_blocks::MAX_BODY_BYTES + 1)
     );
     let (too_big, _) = send(f.addr, "POST", PATH, &hdrs, &big).await;
     assert_eq!(too_big, 413);
+}
+
+#[tokio::test]
+async fn ordinary_stored_chat_and_project_succeed_positive_control() {
+    let f = boot(Some("1"), true, true).await;
+    let user_dir = server_projects::store::user_dir(f.dir.path(), &f.user).unwrap();
+    std::fs::write(
+        user_dir.join("projects.json"),
+        r#"{"projects":[{"id":"p-normal","spaceId":"work","chats":[{"id":"c-proj"}]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        user_dir.join("free-chats.json"),
+        r#"[{"id":"c-normal","spaceId":"free"}]"#,
+    )
+    .unwrap();
+    // Clean transcript file for c-normal so chat_graph::used_diary returns false.
+    let history = json!({"history":[{"role":"user","content":"hello"}]}).to_string();
+    std::fs::write(user_dir.join("history-c-normal.json"), history).unwrap();
+
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+    let (st1, body1) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"a lantern","spaceId":"free","chatId":"c-normal"}"#,
+    )
+    .await;
+    assert_eq!(st1, 200, "{body1}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body1).unwrap()["ok"],
+        json!(true)
+    );
+
+    let (st2, body2) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"a compass","spaceId":"work","projectId":"p-normal"}"#,
+    )
+    .await;
+    assert_eq!(st2, 200, "{body2}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body2).unwrap()["ok"],
+        json!(true)
+    );
 }
 
 #[tokio::test]
@@ -557,7 +602,7 @@ async fn diary_provenance_and_corrupt_files_fail_closed_with_zero_calls() {
         );
     }
 
-    // Corrupt free-chats.json MUST fail closed as Diary when chatId is passed.
+    // Corrupt free-chats.json and projects.json MUST fail closed as Diary.
     std::fs::write(user_dir.join("free-chats.json"), b"{corrupt").unwrap();
     let (st_c, text_c) = send(
         f.addr,
@@ -570,6 +615,21 @@ async fn diary_provenance_and_corrupt_files_fail_closed_with_zero_calls() {
     assert_eq!(st_c, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&text_c).unwrap(),
+        json!({"ok": false, "reason": "diary", "drawing": null})
+    );
+
+    std::fs::write(user_dir.join("projects.json"), b"{corrupt").unwrap();
+    let (st_p, text_p) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &base_hdrs,
+        r#"{"words":"a flower","spaceId":"free","projectId":"p-unknown"}"#,
+    )
+    .await;
+    assert_eq!(st_p, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text_p).unwrap(),
         json!({"ok": false, "reason": "diary", "drawing": null})
     );
 
@@ -586,7 +646,6 @@ async fn tiny_happy_path_autoload_false_background_class_and_cache() {
         ("x-csrf-token", f.csrf.as_str()),
         ("origin", ORIGIN),
     ];
-    // Words mentioning "diary" from an ordinary space MUST still be served.
     let (st1, body1) = send(
         f.addr,
         "POST",
@@ -618,7 +677,6 @@ async fn tiny_happy_path_autoload_false_background_class_and_cache() {
     );
     assert_eq!(sent[0].2["cache_prompt"], json!(false));
 
-    // Normalized equivalent hits cache with 0 extra completion calls.
     let (st2, body2) = send(
         f.addr,
         "POST",
@@ -634,7 +692,6 @@ async fn tiny_happy_path_autoload_false_background_class_and_cache() {
     assert_eq!(f.engine.completions.lock().unwrap().len(), 1);
     assert_eq!(cache_file_count(&f), 1);
 
-    // Diary request for words already in cache is STILL refused.
     let (st_d, body_d) = send(
         f.addr,
         "POST",
@@ -648,6 +705,45 @@ async fn tiny_happy_path_autoload_false_background_class_and_cache() {
         serde_json::from_str::<Value>(&body_d).unwrap(),
         json!({"ok": false, "reason": "diary", "drawing": null})
     );
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_requests_coalesce_to_one_model_call() {
+    let f = boot(Some("1"), true, true).await;
+    *f.engine.mode.lock().unwrap() = MockMode::SlowOk;
+    let body = r#"{"words":"a shared kite","spaceId":"free"}"#;
+    let (a, b) = tokio::join!(
+        send(
+            f.addr,
+            "POST",
+            PATH,
+            &[
+                ("cookie", f.jar.as_str()),
+                ("x-csrf-token", f.csrf.as_str()),
+                ("origin", ORIGIN),
+            ],
+            body,
+        ),
+        send(
+            f.addr,
+            "POST",
+            PATH,
+            &[
+                ("cookie", f.jar.as_str()),
+                ("x-csrf-token", f.csrf.as_str()),
+                ("origin", ORIGIN),
+            ],
+            body,
+        ),
+    );
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert_eq!(b.0, 200, "{}", b.1);
+    let va: Value = serde_json::from_str(&a.1).unwrap();
+    let vb: Value = serde_json::from_str(&b.1).unwrap();
+    assert_eq!(va["ok"], json!(true));
+    assert_eq!(vb["ok"], json!(true));
+    assert_eq!(va["drawing"], vb["drawing"]);
+    assert_eq!(f.engine.completions.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -791,23 +887,75 @@ async fn rate_limit_returns_429_after_12_requests() {
 }
 
 #[tokio::test]
-async fn late_answer_times_out_and_writes_nothing_even_after_upstream_finishes() {
-    let engine = spawn_mock_engine(vec!["only-loaded"]).await;
-    *engine.mode.lock().unwrap() = MockMode::SlowTimeout;
-    let router = Router::new(&format!("http://{}", engine.addr), None).unwrap();
-    let library = noevia_server::model_library::Handle::default();
-    let res = draw_blocks::generate_drawing(
-        &router,
-        &library,
-        None,
-        draw_blocks::DrawMode::Tiny,
-        "a sleepy turtle",
-        Duration::from_millis(120),
+async fn route_level_late_answer_leaves_cache_empty_and_preserves_existing_entry() {
+    let f = boot(Some("1"), true, true).await;
+    let hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+    // Seed one good cached entry first.
+    let (st_ok, body_ok) = send(
+        f.addr,
+        "POST",
+        PATH,
+        &hdrs,
+        r#"{"words":"existing boat","spaceId":"free"}"#,
     )
     .await;
-    assert_eq!(res.unwrap_err(), draw_blocks::FailReason::Timeout);
-    // Wait until AFTER the mock's delayed reply completes before asserting nothing was written.
-    tokio::time::timeout(Duration::from_secs(2), engine.slow_done.notified())
+    assert_eq!(st_ok, 200, "{body_ok}");
+    assert_eq!(cache_file_count(&f), 1);
+    let before = draw_blocks::cache_get(
+        f.dir.path(),
+        &f.user,
+        draw_blocks::DrawMode::Tiny,
+        "existing boat",
+    )
+    .unwrap();
+
+    // Now invoke the real route handler with a short deadline against a delayed mock reply.
+    *f.engine.mode.lock().unwrap() = MockMode::SlowTimeout;
+    let req = Request::builder()
+        .method("POST")
+        .uri(PATH)
+        .header("host", "front.test")
+        .header("origin", ORIGIN)
+        .header("cookie", &f.jar)
+        .header("x-csrf-token", &f.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"words":"a sleepy turtle","spaceId":"free"}"#))
+        .unwrap();
+    let resp = noevia_server::draw_blocks_routes::serve_with_timeout(
+        &f.app,
+        req,
+        PATH.to_owned(),
+        Some(Duration::from_millis(120)),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v, json!({"ok": false, "reason": "timeout", "drawing": null}));
+
+    // Wait past the mock upstream's delayed reply before asserting cache stayed unchanged.
+    tokio::time::timeout(Duration::from_secs(2), f.engine.slow_done.notified())
         .await
         .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(cache_file_count(&f), 1);
+    assert!(draw_blocks::cache_get(
+        f.dir.path(),
+        &f.user,
+        draw_blocks::DrawMode::Tiny,
+        "a sleepy turtle",
+    )
+    .is_none());
+    let after = draw_blocks::cache_get(
+        f.dir.path(),
+        &f.user,
+        draw_blocks::DrawMode::Tiny,
+        "existing boat",
+    )
+    .unwrap();
+    assert_eq!(before.drawing, after.drawing);
 }
