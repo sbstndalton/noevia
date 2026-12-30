@@ -848,6 +848,35 @@ async fn a_stop_counts_when_her_door_says_so_and_not_before() {
     assert_eq!(him.just("stop", &asks).await["state"], "stopped");
 }
 
+/// His Stop has looked, and no run was known. Before it is written down that he wants it, her first word comes, and whoever
+/// reads it sees no Stop either. Between two looks it isn't lost: the file is held until both wait for it, one behind the
+/// other.
+#[tokio::test]
+async fn a_stop_between_two_looks_is_not_lost() {
+    let (data, door, _app, him) = begin().await;
+    let him_locked = Him::new(him.at);
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    door.set(json!({"yesMs": 700}));
+    for round in 0..5 {
+        let task = him.add("#tillstop Run it").await;
+        c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        // The first to ask waits for the file, and all others wait for the first.
+        let first = him.get("/status");
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            him_locked.press("stop", &task).await.status
+        };
+        let free = async {
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+            c.execute_batch("COMMIT").unwrap();
+        };
+        let (_, stopped, ()) = tokio::join!(first, stop, free);
+        assert_eq!(stopped, 200, "{round}");
+        him.until(&task, "stopped").await;
+    }
+}
+
 /// He presses Stop while her door hasn't said yet that she has it: nobody knows the run then. With her first word she is
 /// stopped, once, and not before.
 #[tokio::test]
