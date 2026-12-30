@@ -219,12 +219,13 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     } finally { await it.end(); }
   };
 
-  /** What stands in the fade at the top doesn't count as seen. The same without the dots, where a beginning at that place counts: so this check can tell the two apart. */
+  /** What stands in the fade at the top doesn't count as seen. And the planted fault: with the strip over the fade taken away it does, or this check would prove nothing. */
   const fades = (size) => async () => {
     const said = {};
     for (const on of [false, true]) {
-      const it = await open(size, { on }), { page } = it;
+      const it = await open(size), { page } = it;
       try {
+        if (!on) await page.evaluate(() => { document.querySelector('[data-dots-fade]').style.display = 'none'; });
         await it.say('#long #command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(1200);
         const put = (y) => page.evaluate((to) => { const e = document.querySelector('.nt-scroll'), m = document.querySelector('[data-novie-ask] [data-request-start]'); e.scrollTop += m.getBoundingClientRect().top - e.getBoundingClientRect().top - to; return Math.round(m.getBoundingClientRect().top - e.getBoundingClientRect().top); }, y);
         const waits = () => page.locator('[data-novie-allow]').evaluate((b) => b.matches('[aria-disabled="true"], :disabled'));
@@ -235,7 +236,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         check(!it.wrong.length, `fade/${size.name}: no errors`, it.wrong);
       } finally { await it.end(); }
     }
-    check(said[true][1] === true, `fade/${size.name}: its beginning ${said[true][0]} px below the edge, in the fade: Allow still waits`, said); console.log(`     fade/${size.name}: without the dots, ${said[false][0]} px below the edge, it ${said[false][1] ? 'waits too' : 'counts'}`);
+    check(said[true][1] === true, `fade/${size.name}: its beginning ${said[true][0]} px below the edge, in the fade: Allow still waits`, said); check(said[false][1] === false, `fade/${size.name}: the planted fault, no strip: it counts there, so the strip is what keeps Allow waiting`, said);
   };
   // The most important one: at rest nothing is drawn, for a whole minute, in every state.
   const rest = (what, before, more) => async () => {
@@ -302,7 +303,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const sharp = async () => {
     for (const points of [2, 3]) {
       let changed = 0;
-      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(3,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
+      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(this\.points,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
       try {
         await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(3000); await it.shot('book');
         const has = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); return [c.width / c.getBoundingClientRect().width, c.width * c.height * 4 / 1e6]; }); check(changed === 1 && Math.abs(has[0] - points) < 0.02, `sharp: ${points} points drawn for each`, [changed, has]);

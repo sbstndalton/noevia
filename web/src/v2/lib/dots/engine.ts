@@ -21,6 +21,7 @@ export const MOTION = {
   waveSpeed: 330, // px/s of the ring that runs out from it when it comes
   waveLife: 1.15, // s
   calmFps: 30, // while only the picture moves
+  slow: 24, // fewer than this for four seconds, and the dots are drawn less finely
   skyFps: 15, // while only the sky does
   skyPace: 0.45, // and how fast it turns then
   dim: 0.12, // no dot of the picture is ever fainter than this, and none right behind a word is brighter
@@ -51,6 +52,8 @@ export class NoeviaDots {
   private clock = 0; private sky = 0; private last = 0; private fade = 1; private raf = 0;
   /** For so many seconds dots are on their way to a new place: those are drawn as often as the screen can. */
   private hurry = 0;
+  /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second with three gets two, once and for as long as the page is open. */
+  private points = 3; private span = 0; private shown = 0;
   private dust: string | null = null; private started = false; private known = false; private away = false;
   private o: Dot = { u: 0, v: 0, s: 1.75, a: 1 };
   private readonly pen: CanvasRenderingContext2D;
@@ -90,7 +93,7 @@ export class NoeviaDots {
     const first = !this.started || this.away;
     this.W = w; this.H = h; this.stage = stage; this.floor = floor;
     this.R = Math.min(stage.h * 0.4, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + stage.h * 0.42;
-    const d = this.dpr = Math.min(3, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
+    const d = this.dpr = Math.min(this.points, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
     this.started = true; this.away = false;
     this.aim();
@@ -193,11 +196,18 @@ export class NoeviaDots {
     if (calm && this.last && gap < 1000 / (live && !active ? MOTION.skyFps : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    if (active) this.clock += dt;
+    if (active) { this.clock += dt; this.pace(gap); }
     this.words.look();
     if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace); this.aim(); }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
     if (live || busy || this.waves.length || this.waits?.gone != null || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
+  }
+  private pace(gap: number): void {
+    if (gap > 1000) return; // it was away
+    this.span += gap; this.shown += 1;
+    if (this.span < 4000) return;
+    if (this.points > 2 && this.shown / (this.span / 1000) < MOTION.slow) { this.points = 2; this.place(this.W, this.H, this.stage, this.floor); }
+    this.span = this.shown = 0;
   }
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {

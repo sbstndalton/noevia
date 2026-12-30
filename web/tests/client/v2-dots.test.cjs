@@ -100,6 +100,15 @@ test('a still picture stops the loop, whichever it is; only while she works does
   e.place(390, 720, STAGE, 500); assert.ok(run(500) > 5);
 });
 
+test('a device that can\'t hold 24 pictures a second gets two points instead of three, once, and nothing jumps by it; a quick one keeps three', () => {
+  global.window.devicePixelRatio = 3;
+  try {
+    const at = (fps, ms) => { const it = start(); it.e.show(parts.PICTURES.read); it.e.working = true; it.e.go(); it.run(ms, fps); return it; }, wide = (e) => e.back.width / 390;
+    assert.equal(wide(at(60, 20000).e), 3); assert.equal(wide(at(18, 2500).e), 3, 'a short while says nothing');
+    const slow = at(18, 9000); assert.equal(wide(slow.e), 2); const was = [...slow.e.x]; slow.run(20000, 60); assert.equal(wide(slow.e), 2, 'and it stays so'); assert.equal(was.length, 2401); assert.ok(slow.e.check().pass);
+  } finally { global.window.devicePixelRatio = 2; }
+});
+
 test('with reduced motion no dot travels: between two pictures none is anywhere but in the one or the other', () => {
   const { e, run } = start({ reduced: true }); let last; e.working = true; run(1000, 60, (d) => { last = d; }); const from = last.map((d) => [d.x, d.y]);
   const seen = []; e.show(parts.PICTURES.look); run(1500, 60, (d) => { seen.push(d.map((x) => [x.x, x.y])); last = d; });
