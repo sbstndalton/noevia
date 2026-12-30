@@ -2922,6 +2922,18 @@ html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box-asks)::befor
   z-index: -1;
 }
 html[data-front="next"] .nx-card-ready::before { --nx-state-colour: var(--success); }
+/* No band across the page: the header, the foot of the Diary's talk and of Novie's, and the field inside a message box have no ground and no blur, so what moves behind the page stays sharp; only the
+   box itself is glass. A page must end above such a foot, since nothing covers it there. (!important, because every solid rule of the glass is meant to win over a choice, and there is no choice here.)
+   High contrast keeps its plain grounds. */
+@media not (forced-colors: active) {
+  html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nx-box .composer) {
+    border-color: transparent !important;
+    background: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
 /* The row chosen with the arrow keys (Search): the ground of the active place in the menu, a little wider than its words, and the ring of the focus, because the ground alone differs by less than 3:1. The mouse chooses rows too: under it there is the ground only. */
 html[data-front="next"] .nx-row[aria-selected="true"] { position: relative; isolation: isolate; border-bottom-color: transparent; }
 html[data-front="next"] .nx-row[aria-selected="true"]::before {
