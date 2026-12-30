@@ -41,10 +41,10 @@ export function drawGlow(canvas: HTMLCanvasElement, spec: GlowSpec, random: () =
       const v = spec.peak * Math.pow(0.5 + 0.5 * Math.cos(Math.PI * r), 1.2);
       if (v <= 0) continue;
       const n = random() + random() - 1;
-      d[k] = v * r0 + n + 0.5;
-      d[k + 1] = v * g0 + n + 0.5;
-      d[k + 2] = v * b0 + n + 0.5;
-      d[k + 3] = 255;
+      d[k] = r0;
+      d[k + 1] = g0;
+      d[k + 2] = b0;
+      d[k + 3] = Math.max(0, Math.min(255, v * 255 + n + 0.5));
     }
   }
   g.clearRect(0, 0, W, H);
