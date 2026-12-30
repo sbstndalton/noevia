@@ -31,18 +31,21 @@ export class Words {
   private inView(y: number): boolean { return y >= this.view.top - UP && y <= this.view.bottom + UP; }
   behind(x: number, y: number): boolean { return this.still.at(x, y) || (this.inView(y) && this.talk.at(x, y + this.at)); }
   /** Whether a word stands anywhere in this row. */
-  inLine(y: number): boolean { return !!this.still.row(y) || (this.inView(y) && !!this.talk.row(y + this.at)); }
+  inLine(y: number, left = -Infinity, right = Infinity): boolean {
+    const over = (row?: readonly number[]) => { if (row) for (let i = 0; i < row.length; i += 2) if (row[i + 1] > left && row[i] < right) return true; return false; };
+    return over(this.still.row(y)) || (this.inView(y) && over(this.talk.row(y + this.at)));
+  }
   /** x where no word is near; else left of all that stands there. */
   beside(x: number, y: number): number {
     let left = Infinity, near = false;
     for (let dy = -16; dy <= 16; dy += 4) for (const row of [this.still.row(y + dy), this.inView(y + dy) ? this.talk.row(y + dy + this.at) : undefined]) for (let i = 0; row && i < row.length; i += 2) { left = Math.min(left, row[i]); near ||= x >= row[i] - 4 && x <= row[i + 1] + 4; }
     return near ? Math.max(6, left - 4) : x;
   }
-  /** Where the words begin, from `from` down; null: there are none. */
-  begin(from: number): number | null {
-    let first = Infinity;
-    for (const [, t, , b] of this.still.boxes) if (b > from + 8) first = Math.min(first, Math.max(from, t));
-    for (const [, t, , b] of this.talk.boxes) if (b - this.at > from + 8 && t - this.at < this.view.bottom) first = Math.min(first, Math.max(from, t - this.at));
+  /** Where the words begin, from `from` down; null: there are none. Only between `left` and `right`, where the picture lies: a menu or a list at its side doesn't lie over it. */
+  begin(from: number, left = -Infinity, right = Infinity): number | null {
+    let first = Infinity; const over = (l: number, r: number) => r > left && l < right;
+    for (const [l, t, r, b] of this.still.boxes) if (b > from + 8 && over(l, r)) first = Math.min(first, Math.max(from, t));
+    for (const [l, t, r, b] of this.talk.boxes) if (b - this.at > from + 8 && t - this.at < this.view.bottom && over(l, r)) first = Math.min(first, Math.max(from, t - this.at));
     return Number.isFinite(first) ? first : null;
   }
 }

@@ -411,6 +411,7 @@ test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 3
     const startR = e.R;
     run(1000, 60);
     assert.equal(e.softOff, false);
+    e.span = e.shown = 0; // the first second is drawn faster, right after it was placed
     assert.equal(e.points, 3);
     assert.equal(e.skySlow, false);
     // Step 1: 4 s below 24 fps turns softness (frost + halo) off first.
@@ -639,6 +640,7 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
       tagName: tag.toUpperCase(),
       setAttribute: (k, v) => { attrs[k] = v; },
       getAttribute: (k) => attrs[k],
+      removeAttribute: (k) => { delete attrs[k]; },
       remove() { const idx = children.indexOf(this); if (idx >= 0) children.splice(idx, 1); },
     };
   };
@@ -657,8 +659,11 @@ test('with a [data-sky-ground] root, one [data-sky-canvas] host sits as the root
     // Page change: previous page releases, next page acquires within 1.5 s -> same node.
     releaseSkyCanvasHost();
     assert.equal(children.length, 1, 'host stays during page change');
+    assert.equal(h1.getAttribute('data-leaving'), '', 'and fades at once, if no page takes it');
     const h2 = acquireSkyCanvasHost(root);
     assert.equal(h2, h1, 'reuses the exact same host node across page change');
+    assert.equal(h2.getAttribute('data-leaving'), undefined, 'and there is nothing of the fading left');
+    assert.match(read('tokens.css'), /\[data-sky-canvas\]\[data-leaving\] \{ opacity: 0; transition: opacity 0\.25s 0\.05s; \}/);
     assert.equal(pending, null, 'removal timer cancelled on re-acquire');
     // No page wants dots for 1.5 s -> removed.
     releaseSkyCanvasHost();
@@ -682,4 +687,17 @@ test('a page can have a scroller of its own inside the frame\'s, and a list put 
   assert.equal(skyBehind.skyParts(page({ scroll: [outer, inner, away], stage: [roomAway] })).scroll, inner, 'what is put away counts for nothing');
   assert.equal(skyBehind.skyParts(page({ scroll: [outer], stage: [box(true, outer)] })).scroll, outer);
   assert.deepEqual(skyBehind.skyParts(page({})), { scroll: null, stage: null, floor: null });
+});
+
+test('a menu at the left and a list at the right of the picture don\'t make it step back; words over it do', () => {
+  const light = (still) => {
+    const e = new engine.NoeviaDots({ back: canvas() }); let now = 1000; e.concept = true; e.words = new words.Words(() => 0); e.words.set(still, [], { top: 54, bottom: 800 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES.planet);
+    e.place(1440, 900, { x: 236, y: 54, w: 884, h: 432 }, 900); for (let i = 0; i < 200; i++) { const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now += 17); }
+    return [e.cover, made.drawn.filter((d) => d.a > 0.5).length];
+  };
+  const bare = light([]), side = light([[30, 70, 200, 90], [30, 110, 200, 130], [1140, 60, 1400, 90], [260, 10, 340, 40]]), over = light([[260, 100, 700, 130]]);
+  assert.equal(side[0], bare[0], 'the words begin where they did'); assert.ok(Math.abs(side[1] - bare[1]) < bare[1] * 0.03, `${side[1]} bright dots of ${bare[1]}`);
+  assert.equal(over[0], 100); assert.ok(over[1] < bare[1] * 0.7, `${over[1]} of ${bare[1]}`);
+  const w = new words.Words(() => 0); w.set([[30, 70, 200, 90]], [], { top: 54, bottom: 800 }); assert.ok(w.inLine(80)); assert.ok(!w.inLine(80, 236, 1120));
+  assert.match(read('surfaces/NovieDots.tsx'), /STEP = nextFace \? 0 : ROOM/);
 });

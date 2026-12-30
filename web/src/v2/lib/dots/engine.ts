@@ -440,7 +440,7 @@ export class NoeviaDots {
   }
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
-    const s = this.stage, to = this.words.begin(s.y) ?? s.y + s.h + 100;
+    const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100;
     if (this.cover === null || this.reduced) { this.cover = to; return false; }
     this.cover += (to - this.cover) * (1 - Math.exp(-14 * dt));
     if (Math.abs(to - this.cover) >= 0.5) return true;
@@ -501,7 +501,7 @@ export class NoeviaDots {
       }
       if (y > cover - 26 && i < DUST) {
         const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
-        if (i < PICTURE && this.picture.letters && words.inLine(y)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; } // letters of dots never stand beside real ones: there they fall apart
+        if (i < PICTURE && this.picture.letters && words.inLine(y, this.stage.x, this.stage.x + this.stage.w)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; } // letters of dots never stand beside real ones: there they fall apart
         else if (i < PICTURE) a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
         else { y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4)); a *= 1 - 0.55 * smooth(z); } // under words the line falls apart into dust, so none runs through a sentence; never behind the message box
       }
