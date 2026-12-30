@@ -15,7 +15,7 @@ const card = (ms = 240_000) => ({ run: 'r_1', request: 'q_1', generation: 1, com
 const HERS = { agents: true, novieTab: true };
 
 /** `door.status`: what her door says, read anew each time. */
-async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = [], role = 'admin' }, fn) {
+async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = [], role = 'admin', ms = {} }, fn) {
   const handler = (p) => {
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
     if (p === '/api/features') return { flags, features: [] };
@@ -32,6 +32,7 @@ async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = 
   await withDom(server, { role, hash, handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { ASKS_MS } = await d.ssr('/src/v2/data/novie-asks.ts'), was = { ...ASKS_MS }; Object.assign(ASKS_MS, ms);
     const load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name], E = d.React.createElement;
     const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
     await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
@@ -39,7 +40,7 @@ async function app({ flags = HERS, phone = true, hash = '#/diary', door, code = 
     const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; }); await d.settle(300); };
     /** He looks at the app again. */
     const look = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(250); };
-    try { await fn({ ...d, goTo, look }); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); (await d.ssr('/src/v2/data/novie-mood.ts')).tellHer(null); }
+    try { await fn({ ...d, goTo, look }); } finally { Object.assign(ASKS_MS, was); (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); (await d.ssr('/src/v2/data/novie-mood.ts')).tellHer(null); }
   });
 }
 const open = (approval = null, more = {}) => ({ unlocked: true, until: iso(3_600_000), novie: 'awake', wakes: null, runs: [], approval, ...more });
@@ -124,6 +125,41 @@ test('Settings on a computer is a dialog over the line: it has one of its own, f
     assert.equal(d.w.location.hash, '#/agents');
     assert.equal(d.w.document.querySelector('[data-settings-modal]'), null, 'and the dialog is gone');
   });
+});
+
+test('no answer is asked again soon; only a clear "locked" waits long', async () => {
+  const quick = { open: 60, shut: 60_000 }, asked = async (status) => { const door = { status }; let n = 0; await app({ door, ms: quick }, async (d) => { const from = door.asked; await d.settle(500); n = door.asked - from; }); return n; };
+  for (const none of [() => new Response('{}', { status: 502 }), () => Promise.reject(new TypeError('offline')), () => new Response('not json')]) assert.ok(await asked(none) >= 2, String(none));
+  assert.equal(await asked({ unlocked: false }), 0);
+  // Her question comes while her door was out of reach for a moment: it is seen with the next look, not two minutes later.
+  const door = { status: () => new Response('{}', { status: 502 }) };
+  await app({ door, ms: quick }, async (d) => { assert.equal(line(d), null); door.status = open(card()); await d.waitFor(() => line(d), { timeout: 2000, what: 'the line' }); });
+});
+
+test('an asking that hangs is given up, the next ones go on, and what it says too late counts no more', async () => {
+  let answer; const door = { status: () => new Promise((r) => { answer = r; }) };
+  await app({ door, ms: { open: 60, patience: 120 } }, async (d) => {
+    const first = answer; door.status = open(null); await d.settle(400);
+    assert.ok(door.asked >= 2, `${door.asked} askings`);
+    await d.act(async () => { first(open(card())); }); await d.settle(40);
+    assert.equal(line(d), null, 'the late answer is not the newest');
+    door.status = open(card()); await d.waitFor(() => line(d), { timeout: 2000, what: 'the line' });
+  });
+});
+
+test('the device slept over the end of her time: the line is gone as soon as the page is back, without an answer and whoever speaks for her', async () => {
+  const real = Date.now, gone = () => new Response('{}', { status: 502 });
+  for (const hash of ['#/diary', '#/agents']) for (const event of ['visibilitychange', 'focus', 'pageshow', 'online']) {
+    const door = { status: open(hash === '#/diary' ? card() : null) };
+    await app({ door, hash }, async (d) => {
+      if (hash === '#/agents') { await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' }); await d.goTo('#/diary'); door.status = open(card()); await d.look(); }
+      await d.waitFor(() => line(d), { what: 'the line' });
+      const wake = () => d.act(async () => { (event === 'visibilitychange' ? d.w.document : d.w).dispatchEvent(new d.w.Event(event)); });
+      door.status = gone; await wake(); assert.ok(line(d), 'her time is not over');
+      Date.now = () => real() + 10 * 60_000;
+      try { await wake(); await d.settle(20); assert.equal(line(d), null, `${hash} ${event}`); } finally { Date.now = real; }
+    });
+  }
 });
 
 test('until when: this device\'s clock may be wrong, and never more than five minutes', async () => {

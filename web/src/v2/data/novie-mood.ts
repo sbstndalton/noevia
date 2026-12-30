@@ -38,18 +38,21 @@ const readers = new Set<() => void>();
 
 /** `asksUntil`: until when her question can be answered, by this device's clock; 0 or not there: she asks nothing. */
 export type HerTold = Omit<Her, 'asks'> & { asksUntil?: number };
-let ends: ReturnType<typeof setTimeout> | undefined;
+let ends: ReturnType<typeof setTimeout> | undefined, until = 0;
 /** Her question is over when its time is, also if nobody comes to say so. */
-function endsAt(until: number): boolean {
+function endsAt(at: number): boolean {
   clearTimeout(ends);
+  until = at;
   const left = until - Date.now();
   if (!(left > 0)) return false;
   ends = setTimeout(() => put({ ...her, asks: false }), left);
   (ends as { unref?: () => void }).unref?.();
   return true;
 }
+/** The page is there again, perhaps after the device slept: a question whose time is over by the clock is gone, whatever its timer says. */
+export function asksOver(): void { if (her.asks && until <= Date.now()) put({ ...her, asks: false }); }
 /** While nobody else speaks for her: only that she asks. */
-export function tellAsks(until: number): void { if (!held) put({ ...her, asks: endsAt(until) }); }
+export function tellAsks(at: number): void { if (!held) put({ ...her, asks: endsAt(at) }); }
 export function tellHer(next: HerTold | null): void {
   held = next?.at === 'open';
   clearTimeout(stale);

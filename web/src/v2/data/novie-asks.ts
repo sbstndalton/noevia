@@ -2,10 +2,11 @@
 // ask her door then. Only that she asks, and until when, is kept; the question itself is dropped here. Her page's code is not fetched for it. Once she is open there, that object asks, and this is still.
 import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
-import { herIsHeld, tellAsks } from './novie-mood';
+import { asksOver, herIsHeld, tellAsks } from './novie-mood';
 
-/** While she is unlocked here, and while she is locked or nobody answers. A question waits five minutes at most. */
-export const ASKS_MS = { open: 20_000, shut: 120_000, most: 5 * 60_000 };
+/** How often: while she is unlocked here or nobody could say, and after a clear "locked". One asking is given up after `patience`, or one that hangs would end them all. A question waits
+ *  five minutes at most. Tests shorten them. */
+export const ASKS_MS = { open: 20_000, shut: 120_000, patience: 15_000, most: 5 * 60_000 };
 
 /** Until when her question can be answered, by this device's clock. Zero: none, or she is locked, and then nothing is said. */
 export function asksUntil(status: unknown, serverDate: string | null, now: number): number {
@@ -16,6 +17,18 @@ export function asksUntil(status: unknown, serverDate: string | null, now: numbe
   return left > 0 ? now + Math.min(left, ASKS_MS.most) : 0;
 }
 
+/** What her door says now; null when it gave no answer in time. One that comes too late counts no more. */
+async function status(): Promise<{ said: { unlocked?: unknown }; date: string | null } | null> {
+  const stop = new AbortController(), limit = window.setTimeout(() => stop.abort(), ASKS_MS.patience);
+  const late = new Promise<never>((_, no) => { stop.signal.addEventListener('abort', () => no(new Error('no answer in time'))); });
+  const asked = (async () => {
+    const res = await apiFetch('/api/novie-tab/status', { cache: 'no-store', signal: stop.signal });
+    const said: unknown = res.ok ? await res.json() : null;
+    return said && typeof said === 'object' ? { said, date: res.headers.get('date') } : null;
+  })();
+  try { return await Promise.race([asked, late]); } catch { return null; } finally { window.clearTimeout(limit); }
+}
+
 /** Mounted once, by the shell. `on`: Noevia is Novie's for this account. */
 export function useNovieAsks(on: boolean, userId: string): void {
   useEffect(() => {
@@ -23,24 +36,29 @@ export function useNovieAsks(on: boolean, userId: string): void {
     let live = true, timer = 0, out = false;
     const ask = async () => {
       window.clearTimeout(timer);
-      let next = ASKS_MS.shut;
+      let next = ASKS_MS.open;
       if (!out && !herIsHeld() && document.visibilityState === 'visible') {
         out = true;
-        try {
-          const res = await apiFetch('/api/novie-tab/status', { cache: 'no-store' });
-          const status: unknown = res.ok ? await res.json() : null;
-          // What gave no answer takes nothing back: a question that was there ends with its own time.
-          if (live && status) {
-            tellAsks(asksUntil(status, res.headers.get('date'), Date.now()));
-            if ((status as { unlocked?: unknown }).unlocked === true) next = ASKS_MS.open;
-          }
-        } catch { /* asked again */ } finally { out = false; }
-      } else if (herIsHeld()) next = ASKS_MS.open;
+        const got = await status();
+        out = false;
+        // What gave no answer takes nothing back (a question that was there ends with its own time), and is asked again soon.
+        if (live && got) {
+          tellAsks(asksUntil(got.said, got.date, Date.now()));
+          if (got.said.unlocked === false) next = ASKS_MS.shut;
+        }
+      }
       if (live) { window.clearTimeout(timer); timer = window.setTimeout(() => void ask(), next); }
     };
-    const back = () => { if (document.visibilityState === 'visible') void ask(); };
+    // While a device sleeps its timers stand still: the clock has the last word, before anything is asked and whoever speaks for her.
+    const awake = () => asksOver();
+    const back = () => { awake(); if (document.visibilityState === 'visible') void ask(); };
     void ask();
     document.addEventListener('visibilitychange', back);
-    return () => { live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', back); tellAsks(0); };
+    for (const e of ['focus', 'pageshow', 'online']) window.addEventListener(e, awake);
+    return () => {
+      live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', back);
+      for (const e of ['focus', 'pageshow', 'online']) window.removeEventListener(e, awake);
+      tellAsks(0);
+    };
   }, [on, userId]);
 }
