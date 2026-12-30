@@ -91,6 +91,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.ask.ended": "Esta pergunta acabou. Nada aqui a responde mais.",
   "novie.ask.read": "Ler",
   "novie.ask.zoomOut": "Reduza o zoom para permitir",
+  "novie.ask.room": "Há pouco espaço para ler isto. Vire o telefone ou diminua as letras.",
   "novie.ask.covered": "Há algo por cima. Quando sair, você poderá permitir.",
   "novie.ask.cancelled": "Nada foi permitido.",
   "novie.ask.changed": "Agora ela pergunta outra coisa. Nada foi permitido.",

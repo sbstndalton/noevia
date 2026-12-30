@@ -14,8 +14,9 @@ test('the room: half of what he sees; else the box waits; while he writes it nev
   assert.deepEqual(roomFor(h, false), { room: 'normal', most: 350 }); assert.deepEqual(roomFor(h, true), roomFor(h, false), 'writing changes nothing where there is room');
   const low = { ...h, free: 230, sees: 270 }; assert.deepEqual(roomFor(low, false), { room: 'alone', most: 230 }); assert.deepEqual(roomFor(low, true), { room: 'compact', most: 170 });
   assert.deepEqual(roomFor({ ...low, free: 260 }, true), { room: 'typing', most: 200 }, 'three lines and the answers, with a line of the box');
-  assert.equal(roomFor({ ...low, text: 30 }, true).room, 'typing', 'a short one needs less');
-  for (let free = 80; free < 900; free += 7) for (const text of [20, 90, 4000]) for (const writes of [true, false]) { const r = roomFor({ ...h, free, sees: free + 60, text }, writes); assert.ok(r.most <= free && r.most >= 0); assert.ok(!writes || r.room !== 'alone', 'he never loses the box he writes in'); assert.ok(writes || r.room === 'normal' || r.room === 'alone'); }
+  assert.equal(roomFor({ ...low, text: 30 }, true).room, 'normal', 'a short one needs less');
+  assert.deepEqual(roomFor({ ...low, free: 170 }, false), { room: 'low', most: 170 }, 'not even alone: everything scrolls together'); assert.equal(roomFor({ ...low, free: 174 }, false).room, 'alone');
+  for (let free = 80; free < 900; free += 7) for (const text of [20, 90, 4000]) for (const writes of [true, false]) { const r = roomFor({ ...h, free, sees: free + 60, text }, writes); assert.ok(r.most <= free && r.most >= 0); assert.ok(!writes || r.room !== 'alone', 'he never loses the box he writes in'); assert.ok(writes || r.room !== 'compact', 'he can always read it'); }
 });
 
 test('one at a time: the next question comes after a moment without any, also after an answer', async () => {

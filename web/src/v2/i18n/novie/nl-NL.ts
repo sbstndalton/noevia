@@ -91,6 +91,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.ask.ended": "Deze vraag is voorbij. Niets hier beantwoordt haar nog.",
   "novie.ask.read": "Lezen",
   "novie.ask.zoomOut": "Zoom uit om dit toe te staan",
+  "novie.ask.room": "Er is te weinig ruimte om dit te lezen. Draai de telefoon of maak de letters kleiner.",
   "novie.ask.covered": "Er ligt iets overheen. Is dat weg, dan kun je het toestaan.",
   "novie.ask.cancelled": "Er is niets toegestaan.",
   "novie.ask.changed": "Ze vraagt nu iets anders. Er is niets toegestaan.",

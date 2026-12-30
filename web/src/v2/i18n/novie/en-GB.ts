@@ -90,6 +90,7 @@ export const EN_GB_NOVIE = {
   "novie.ask.ended": "This question is over. Nothing you press here answers it.",
   "novie.ask.read": "Read it",
   "novie.ask.zoomOut": "Zoom out to allow this",
+  "novie.ask.room": "There is too little room to read this. Turn the phone or make the letters smaller.",
   "novie.ask.covered": "Something lies over it. Once that is gone you can allow it.",
   "novie.ask.cancelled": "Nothing was allowed.",
   "novie.ask.changed": "She asks something else now. Nothing was allowed.",

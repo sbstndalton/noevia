@@ -91,6 +91,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.ask.ended": "Den här frågan är över. Inget här besvarar den längre.",
   "novie.ask.read": "Läs den",
   "novie.ask.zoomOut": "Zooma ut för att tillåta detta",
+  "novie.ask.room": "Det finns för lite plats för att läsa det här. Vrid telefonen eller gör texten mindre.",
   "novie.ask.covered": "Något ligger över. När det är borta kan du tillåta det.",
   "novie.ask.cancelled": "Inget tilläts.",
   "novie.ask.changed": "Hon frågar om något annat nu. Inget tilläts.",

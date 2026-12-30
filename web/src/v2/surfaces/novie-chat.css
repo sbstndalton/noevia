@@ -287,13 +287,6 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* While she asks, what waits for her steps aside on a phone and wherever there is little height: with two messages in the list a small phone had no room to read a long command to its end, at
    the normal size too, and nothing could be allowed. The list is back with his answer. */
 @media (max-width: 48rem), (max-height: 34rem) { .nt[data-asks] .nt-queue { display: none } }
-/* Very large letters on a small phone: the row with the answers is higher than what he sees of the talk. If it stayed at the bottom it would lie over the end of a long command for good,
-   and nothing could ever be allowed. It stands below the command there, and only "Deny" stays in reach from the first moment. The same on its side. */
-@media (max-width: 19rem) and (max-height: 38rem), (max-height: 12rem) {
-  .nt-scroll :is(.nt-foot, .nt-foot > .nt-acts) { display: contents }
-  .nt-scroll .nt-ask [data-novie-allow] { align-self: flex-start }
-  .nt-scroll .nt-ask [data-novie-deny] { position: sticky; bottom: var(--sp-2); align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }
-}
 /* Larger still: a list of what waits must not push the box off the screen. */
 @media (max-width: 18rem) and (max-height: 18rem) { .nt-queue { max-height: 20dvh } }
 :root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
@@ -311,6 +304,14 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-docked .nt-acts { order: 9 }
 .nt-docked + .nt-box .composer { border-start-start-radius: 0; border-start-end-radius: 0 }
 /* No room for both: the box waits, unless he is writing in it. Then it is one line high; and where not even three lines of the command would fit, only what it is about stands there. */
-.nt-docked[data-room="alone"] + .nt-box { display: none }
+.nt-docked:is([data-room="alone"], [data-room="low"]) + .nt-box { display: none }
 :root .nt-docked:is([data-room="typing"], [data-room="compact"]) + .nt-box .composer > textarea { max-height: 44px }
 .nt-docked[data-room="compact"] > [data-approval-reads] > :not(:nth-child(2)) { display: none }
+/* Very large letters, or hardly any height: everything scrolls together, and only "Deny" stays in reach from the first moment. A row that stood there whole would leave no room to read a long command to
+   its end, and nothing could ever be allowed. */
+.nt-docked:is([data-room="low"], [data-room="compact"]) { overflow-y: auto; overscroll-behavior: contain }
+.nt-docked:is([data-room="low"], [data-room="compact"]) > * { flex: none }
+.nt-docked[data-room="low"] > [data-approval-reads] { overflow: visible }
+.nt-docked:is([data-room="low"], [data-room="compact"]) :is(.nt-foot, .nt-foot > .nt-acts) { display: contents }
+.nt-docked:is([data-room="low"], [data-room="compact"]) [data-allow-around] { align-self: flex-start }
+.nt-docked:is([data-room="low"], [data-room="compact"]) [data-novie-deny] { position: sticky; bottom: 0; align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }

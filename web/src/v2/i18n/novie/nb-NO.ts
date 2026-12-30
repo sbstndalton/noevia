@@ -91,6 +91,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.ask.ended": "Dette spørsmålet er over. Ingenting her svarer på det lenger.",
   "novie.ask.read": "Les den",
   "novie.ask.zoomOut": "Zoom ut for å tillate dette",
+  "novie.ask.room": "Det er for lite plass til å lese dette. Snu telefonen eller gjør skriften mindre.",
   "novie.ask.covered": "Noe ligger over. Når det er borte, kan du tillate det.",
   "novie.ask.cancelled": "Ingenting ble tillatt.",
   "novie.ask.changed": "Hun spør om noe annet nå. Ingenting ble tillatt.",
