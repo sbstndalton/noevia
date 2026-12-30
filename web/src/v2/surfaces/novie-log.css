@@ -56,6 +56,8 @@ header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inl
 :root[data-short-viewport] .nt-log > * { flex: none }
 :root[data-short-viewport] .nt-log > .nt-log-list { overflow: visible }
 :root[data-short-viewport] .nt-log > .nt-log-head { padding-top: var(--sp-2) }
+/* There the title and the sentence share a line, so that two lines of the log are in view. */
+:root[data-short-viewport] .nt-log-head > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-3) }
 @media (max-height: 45rem) {
   .nt-log { overflow-y: auto; overscroll-behavior: contain }
   .nt-log > * { flex: none }
