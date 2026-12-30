@@ -149,6 +149,23 @@ test('F: a command in a task is asked on the page of that task, with the card an
   await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.line.tries = false; m.ask(COMMAND(id)); const tab = await hersTab(d, m); assert.equal(tab.snapshot().card, null); tab.close(); });
 });
 
+test('F: a command in a task comes with the very next look at his tasks, and goes with one; a question of Our talk is left alone by it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }), look = () => d.act(async () => { await m.later(); }), card = () => tab.snapshot().card; assert.equal(card(), null);
+    m.hers.wantsToRun(TITLE); m.ask(COMMAND(id)); await look(); assert.equal(card()?.task, id); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/);
+    m.ask(null); m.hers.is(TITLE, 'working'); await look(); assert.equal(card(), null); assert.ok(!d.q('[data-novie-ask]'));
+    // Its time is over: it doesn't come. Answered: it doesn't come back, though her door still names it.
+    m.ask({ ...COMMAND(id), request: 'a_2', expires: new Date(Date.now() - 1000).toISOString() }); await look(); assert.equal(card(), null, 'over');
+    const again = COMMAND(id); m.hers.wantsToRun(TITLE); m.ask(again); await look(); assert.equal(card()?.task, id); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.filter((x) => x.p === '/approval').length, 1);
+    m.ask(again); await look(); assert.equal(card(), null, 'answered'); assert.ok(!d.q('[data-novie-ask]')); m.ask(null);
+    // In Our talk none of a task shows, however soon it is known.
+    m.ask({ ...COMMAND(id), request: 'a_3', generation: 3 }); await look(); assert.equal(card()?.request, 'a_3'); const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'); await d.mount(d.React.createElement(NovieChat, { tab })); await settle(d); assert.equal(card()?.request, 'a_3'); assert.ok(!d.q('[data-novie-ask]'), 'not in Our talk');
+    await show(d, m, 'NovieTask', { id }, tab); m.ask(null); await look(); assert.equal(card(), null);
+    // Hers in Our talk: this look brings none, and takes none away.
+    m.ask(COMMAND()); await look(); assert.equal(card(), null); m.ask({ ...COMMAND(), request: 'a_4' }); await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(card()?.request, 'a_4'); m.ask(null); await look(); assert.equal(card()?.request, 'a_4'); tab.close();
+  });
+});
+
 test('F: the line above every page leads to where she asks, and is not there on that very page', async () => {
   await withDom(server, {}, async (d) => {
     const { WaitingLine } = await d.ssr('/src/v2/components/WaitingLine.tsx'), { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), at = async (hash, asksIn) => { d.w.location.hash = hash; tellHer({ at: 'open', mood: 'awake', working: false, running: true, asleepOver: false, wrote: false, stop: null, asksUntil: Date.now() + 60_000, asksIn }); await d.mount(d.React.createElement(ActiveTasksProvider, null, d.React.createElement(WaitingLine, { only: 'hers' }))); await settle(d); return d.q('[data-waiting-line=hers]')?.getAttribute('href') ?? null; };

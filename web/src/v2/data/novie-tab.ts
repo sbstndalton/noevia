@@ -929,8 +929,17 @@ export class NovieTab {
   /** One look beside the ordinary ones, also while she answers: who may do what, and whether somebody new has opened her. */
   private async status(): Promise<Status> {
     const s = await this.ask<Status>('GET', '/status');
-    if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); if (this.state.at === 'open') this.tasks.tell(s.tasks); } else if (this.state.at === 'open' && !this.now?.stream) this.lock();
+    if (s.unlocked) { this.password.told(s); const byTap = s.once_touch === false; if (byTap !== this.state.byTap) this.set({ byTap }); if (this.state.at === 'open') { this.tasks.tell(s.tasks); this.asksInTask(s.approval ?? null); } } else if (this.state.at === 'open' && !this.now?.stream) this.lock();
     return s;
+  }
+  /** What she wants to run in a task comes with every look at his tasks, too, or he would hear of it much later, and not at all while she answers in Our talk. A question of Our talk is that
+   *  talk's own: this neither shows one nor takes one away. Nor does it touch one he is answering just now, nor bring one whose time is over;
+   *  one he has answered stays away as ever (`show`). */
+  private asksInTask(card: Card | null): void {
+    const { card: here, cardBusy } = this.state;
+    if (cardBusy || (here && !here.task)) return;
+    const its = card?.task && (here || Date.parse(card.expires) > this.clock()) ? card : null;
+    if (here || its) this.show(its);
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */
   heard(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
