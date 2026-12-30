@@ -421,3 +421,26 @@ fn only_a_clear_yes_says_that_a_talk_is_clean() {
     assert!(!untouched(true, None, Some(true)) && !untouched(true, Some(true), Some(true)));
     assert!(!untouched(VOUCHED, Some(false), Some(true)), "not before Security has said so");
 }
+
+/// He has gone on, and only then comes the mark of the Stop before: it says nothing of the message that is with her now. A
+/// Stop of that one is marked.
+#[tokio::test]
+async fn the_mark_of_an_old_stop_is_not_put_on_his_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = |name: &str| if name == ENABLE_ENV { "1".to_owned() } else { String::new() };
+    let tasks = Tasks::read(&on, Some(dir.path().display().to_string())).unwrap().unwrap();
+    tasks
+        .with(|c| {
+            c.execute_batch(
+                "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t','u1','k','x','working',1,1,1);
+                 INSERT INTO turns(task_id,n,message_id,run,at) VALUES('t',1,'m1','r_1',1),('t',2,'m2','r_2',2);",
+            )
+        })
+        .await
+        .unwrap();
+    for (n, how, stands) in [(1, 1, 0), (1, 2, 0), (2, 2, 2), (1, 0, 2), (2, 0, 0)] {
+        tasks.stops("t", n, how).await.unwrap();
+        let t = tasks.one("u1", "t").await.unwrap().unwrap();
+        assert_eq!((t.n, t.stopping), (2, stands), "message {n}, mark {how}");
+    }
+}
