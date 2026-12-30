@@ -97,6 +97,9 @@ function usePhoneBar(enabled: boolean) {
   return { canvas, headingVisible, scrolled, onScrollCapture };
 }
 
+/** What scrolls on a page of the next front end, for the dots behind it (next/Sky): they measure where lines stand, never what they say. */
+const skyScroll = (el: HTMLElement | null): void => { el?.setAttribute('data-sky-scroll', ''); };
+
 /**
  * One layout for every surface: topbar + canvas + optional inspector.
  * Desktop: the head sits on the page's own column, and the inspector is a resizable panel beside both (no overlay, no z-index).
@@ -175,7 +178,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const canvas = bare ? (
     <div className="run" data-bare={runs ? 'runs' : ''}>{children}</div>
   ) : (
-    <div className="run"><ScrollArea className="flex-1">{lead}{children}</ScrollArea></div>
+    <div className="run"><ScrollArea className="flex-1" viewportRef={next ? skyScroll : undefined}>{lead}{children}</ScrollArea></div>
   );
 
   return (
