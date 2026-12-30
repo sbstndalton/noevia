@@ -727,6 +727,40 @@ test('every opening that nobody has answered for is told, open or over, with how
   assert.deepEqual(told(d), ['s_2', 's_4', 's_5']);
 }));
 
+test('while something stands in the notice it is asked for once a minute too: that it has ended, or was answered elsewhere, her door’s number doesn’t say', () => withDom(server, {}, async (d) => {
+  const m = keeps([opening('s_o')], { ever: 1, list: [session('s_o'), MINE] }), tab = await page(d, m), look = () => d.act(() => tab.open()), fetched = () => m.steps('/sessions list').length;
+  const says = () => d.q('[data-novie-opening="s_o"]')?.textContent ?? '';
+  await d.waitFor(() => /Open right now/.test(says()), { what: 'the open one' });
+  m.she.openings = [over('s_o', 'time')]; m.she.list = [MINE];
+  const first = fetched(); m.later(30000); await look();
+  assert.equal(fetched(), first, 'not with every look');
+  // Nobody can say it: then it isn't called open either.
+  m.says['/sessions list'] = () => refuse('away', {}, 503); m.later(61000); await look(); await d.settle(20);
+  assert.ok(says() && !/Open right now/.test(says()));
+  delete m.says['/sessions list']; await look();
+  await d.waitFor(() => /4 hours were over/.test(says()), { what: 'that it is over' });
+  m.she.openings = [over('s_o', 'time', { said: 'me' })]; m.later(61000); await look();
+  await d.waitFor(() => !d.q('[data-novie-openings]'), { what: 'answered on another device' });
+  const last = fetched(); m.later(600000); await look(); await d.settle(20);
+  assert.equal(fetched(), last, 'nothing stands there, and nobody was here');
+}));
+
+test('a list that can’t be read is not passed over: twice in a row, and her page says that nobody can say it', () => withDom(server, {}, async (d) => {
+  // From the very first one on, and after a list that was empty.
+  for (const start of [[{ session: 's_bad' }], []]) {
+    const m = keeps(start, { ever: 1 }), tab = await page(d, m), look = async () => { await d.act(() => tab.open()); await d.settle(20); }, line = () => d.q('[data-novie-new-why]');
+    await d.settle(20);
+    if (!start.length) { m.she.ever = 2; m.she.openings = [{ session: 's_bad' }]; await look(); }
+    assert.equal(!!line(), false, 'once can be the line');
+    await look();
+    assert.match(line().textContent, /What is open can’t be shown right now/);
+    m.she.openings = [opening('s_x')];
+    await d.click(d.q('[data-novie-new-again]'));
+    await d.waitFor(() => told(d).join() === 's_x', { what: 'the one that was here' });
+    assert.equal(!!line(), false);
+  }
+}));
+
 test('more than fifty go to her door in parts, and what she had no room for is said', () => withDom(server, {}, async (d) => {
   const many = Array.from({ length: 100 }, (_, i) => over(`s_${i}`, 'time')), m = keeps(many, { dropped: 2 });
   await page(d, m);

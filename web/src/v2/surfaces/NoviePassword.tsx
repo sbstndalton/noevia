@@ -167,11 +167,13 @@ export function Notices({ tab }: { tab: NovieTab }) {
     </>
   );
 }
+/** Her door keeps the openings and her list can't be read, twice in a row: somebody may have been here, and that is said although there is nothing to show. */
+const blind = (s: PasswordState): boolean => s.names && !s.list && s.unread > 1;
 function NewSignIn({ tab }: { tab: NovieTab }) {
   const t = useT();
   const { password } = tab, state = usePassword(password), news = password.news(), busy = state.closing !== null, { unsure } = state;
   if (state.openings) return <Openings tab={tab} state={state} />;
-  if (!news.length && !unsure) return null;
+  if (!news.length && !unsure && !blind(state)) return null;
   const may = state.with === 'passkey', all = news.map((s) => s.session);
   /** Her door takes the answer for one of them; or there is only one. Otherwise there is one answer for all, below the last. */
   const each = state.names || news.length === 1;
@@ -191,7 +193,7 @@ function NewSignIn({ tab }: { tab: NovieTab }) {
         </section>
       ))}
       {may && !each && <div className="np-acts"><Answer which={all.join(' ')} data-novie-were-me="" disabled={busy} press={() => void password.known(all)}>{t('password.new.allMe')}</Answer></div>}
-      <Became tab={tab} state={state} notices={news.length > 0} />
+      <Became tab={tab} state={state} notices={news.length > 0 || blind(state)} />
     </div>
   );
 }
@@ -226,9 +228,10 @@ const HOW: Record<string, Parameters<T>[0]> = { locked: 'password.past.locked', 
 function Openings({ tab, state }: { tab: NovieTab; state: PasswordState }) {
   const t = useT();
   const { password } = tab, all = password.waiting(), [whole, setWhole] = useState(false), { closing, dropped, unsure } = state, busy = closing !== null;
-  if (!all.length && !dropped && !unsure) return null;
+  if (!all.length && !dropped && !unsure && !blind(state)) return null;
   const may = state.with === 'passkey', shown = whole ? all : all.slice(0, FEW), ids = shown.map((o) => o.session), fresh = all.length === 1 && all[0]!.new;
-  const how = (o: Opening) => (o.ended ? t(HOW[o.how ?? ''] ?? 'password.past.over', { time: when(o.ended) }) : t('password.past.open'));
+  // While her list doesn't come nobody knows whether it is still open.
+  const how = (o: Opening) => (o.ended ? t(HOW[o.how ?? ''] ?? 'password.past.over', { time: when(o.ended) }) : state.list ? t('password.past.open') : '');
   return (
     <div className="nt-new-key">
       {(all.length > 0 || dropped > 0) && (
@@ -240,7 +243,7 @@ function Openings({ tab, state }: { tab: NovieTab; state: PasswordState }) {
                 <li key={o.session} data-novie-opening={o.session}>
                   <div>
                     <p>{o.name ? <Foreign name={o.name} /> : t('password.open.noName')}{o.new && all.length > 1 && <> · {t('password.past.new')}</>} · <time dateTime={o.opened}>{when(o.opened)}</time> · <Where from={o.from} /></p>
-                    <p className="nt-left">{how(o)}</p>
+                    {how(o) && <p className="nt-left">{how(o)}</p>}
                   </div>
                   {(may || !o.ended) && <Answer which={o.session} data-novie-not-me="" disabled={busy} press={() => void (may ? password.notMe(o.session) : password.shutNew(o.session))}>{t(closing === o.session ? 'password.open.closing' : may ? 'password.new.notMe' : 'password.open.close')}</Answer>}
                 </li>
@@ -258,7 +261,7 @@ function Openings({ tab, state }: { tab: NovieTab; state: PasswordState }) {
           </div>
         </section>
       )}
-      <Became tab={tab} state={state} notices={all.length > 0} />
+      <Became tab={tab} state={state} notices={all.length > 0 || blind(state)} />
     </div>
   );
 }
