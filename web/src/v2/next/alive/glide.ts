@@ -33,12 +33,15 @@ export function keyedElements(root: Element): Array<[string, HTMLElement]> {
   return out;
 }
 
+/** How far what it lies in is scrolled: where he has scrolled in between, nothing has moved. */
+const scrolledBy = (el: Element): number => el.closest('.nxt-scroll')?.scrollTop ?? 0;
+
 export function snapshotBoxes(root: Element): Map<string, RectBox> {
   const map = new Map<string, RectBox>();
   for (const [key, el] of keyedElements(root)) {
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) {
-      map.set(key, { left: r.left, top: r.top, width: r.width, height: r.height });
+      map.set(key, { left: r.left, top: r.top + scrolledBy(el), width: r.width, height: r.height });
     }
   }
   return map;
@@ -79,7 +82,7 @@ export function glideTo(
     if (prev) {
       if (pageMoved && !isShot) continue;
       const dx = prev.left - r.left;
-      const dy = prev.top - r.top;
+      const dy = prev.top - (r.top + scrolledBy(el));
       const scale = isShot && r.width > 0 ? prev.width / r.width : 1;
       if (Math.abs(dx) + Math.abs(dy) < ALIVE.glideMinPx && Math.abs(scale - 1) < 0.01) continue;
       if (!isShot && Math.hypot(dx, dy) > ALIVE.glideMaxPx) continue;
