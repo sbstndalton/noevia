@@ -424,6 +424,20 @@ impl Tasks {
         f(held(&self.live).entry(id.to_owned()).or_default())
     }
 
+    /// A helper nobody has heard of for [`HELPS`] isn't at it any more, for all anybody knows. The page hears of that by
+    /// the number: it wouldn't ask again by itself.
+    fn helps_no_more(&self) {
+        let mut any = false;
+        for l in held(&self.live).values_mut() {
+            if l.helps.is_some_and(|at| at.elapsed() >= HELPS) {
+                (l.helps, any) = (None, true);
+            }
+        }
+        if any {
+            self.changed();
+        }
+    }
+
     /// How the task stands, as long as it still stands at the message `n`: what is heard late about an older one
     /// changes nothing. Touched once, nothing of hers and no answer of his stays in the file.
     async fn put(self: &Arc<Self>, id: &str, n: i64, now: Now<'_>) -> Result<(), Unkept> {
@@ -1045,7 +1059,7 @@ pub async fn act(
                 .with(move |c| {
                     let (tx, now) = (c.transaction()?, identity::now_ms());
                     tx.execute("INSERT INTO writes(id,task_id,at) VALUES(?1,?2,?3)", params![write, id, now])?;
-                    tx.execute("UPDATE tasks SET state='done',since=?2,updated_at=?2 WHERE id=?1 AND state<>'done'", params![id, now])?;
+                    tx.execute("UPDATE tasks SET state='done',why=CASE WHEN why='helpers' THEN NULL ELSE why END,since=?2,updated_at=?2 WHERE id=?1 AND state<>'done'", params![id, now])?;
                     tx.commit()
                 })
                 .await?;
@@ -1174,7 +1188,8 @@ async fn stop(
             let asked = settle(settings, tasks, pass, &t).await;
             asked.map_err(|_| Refusal::Lost)?;
             let now = tasks.one(&settings.account, id).await?;
-            let now = now.filter(|now| now.n == t.n && now.with_her());
+            // She is done, and only a helper goes on: nothing is left to stop.
+            let now = now.filter(|now| now.n == t.n && now.with_her() && !now.only_helpers());
             let run = now.ok_or(Not::MovedOn)?.run;
             let run = run.and_then(|r| Id::try_from(r).ok()).ok_or(Refusal::Lost)?;
             stop_run(settings, tasks, &t.id, &t.own, &run).await?;
@@ -1434,6 +1449,8 @@ fn helped(helpers: Option<u32>, now: Now<'static>) -> Now<'static> {
 /// With every look at her while she is open: her door is asked about the tasks nobody follows, not more often than
 /// [`AGAIN`], and nobody waits for it.
 pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
+    // With every look, also while her door is slow or another task can't be read: what follows may not come to this one.
+    tasks.helps_no_more();
     {
         let mut asked = held(&tasks.asked);
         if asked.0 || asked.1.is_some_and(|at| at.elapsed() < AGAIN) {
@@ -1463,10 +1480,13 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
         // Of a stopped one only whether a helper is still at it. When nobody can say, nothing is said.
         let stopped = "t.state='stopped' ORDER BY t.updated_at DESC";
         for t in tasks.all(&settings.account, stopped).await.unwrap_or_default() {
-            if (t.stopped_helped() || tasks.live(&t.id, |l| l.asks_helps))
-                && still_helped(&settings, &tasks, &pass, &t).await.is_err()
-            {
-                return;
+            if !t.stopped_helped() && !tasks.live(&t.id, |l| l.asks_helps) {
+                continue;
+            }
+            match still_helped(&settings, &tasks, &pass, &t).await {
+                // What her door says of this one can't be understood: looked at, and the next one gets its turn.
+                Ok(()) | Err(Refusal::Odd) => {}
+                Err(_) => return,
             }
         }
         // Only after that, and the newest first: one that is still with her keeps every new one waiting.
