@@ -40,6 +40,13 @@ export function resolveSkyTasks(want: SkyPicture, tasks: readonly TaskItem[] | u
   return tasks ?? EMPTY_TASKS;
 }
 
+/** The parts of a page that he sees now. A page's own scroller can stand inside the frame's, and a list beside a task be put away: it is the scroller round the room for the picture, else the innermost. */
+export function skyParts(el: HTMLElement): { scroll: HTMLElement | null; stage: HTMLElement | null; floor: HTMLElement | null } {
+  const seen = (name: string) => [...el.querySelectorAll<HTMLElement>(`[data-sky-${name}]`)].filter((e) => e.getClientRects().length > 0);
+  const stage = seen('stage')[0] ?? null;
+  return { stage, scroll: stage?.closest<HTMLElement>('[data-sky-scroll]') ?? seen('scroll').at(-1) ?? null, floor: seen('floor')[0] ?? null };
+}
+
 export interface SkyWatchDeps {
   words: Words;
   measureWords: (words: Words, el: HTMLElement, sc: HTMLElement, x: number, y: number) => boolean;
@@ -62,9 +69,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   sizes.observe(el);
 
   const syncTargets = (): boolean => {
-    const nextScroll = el.querySelector<HTMLElement>('[data-sky-scroll]');
-    const nextStage = el.querySelector<HTMLElement>('[data-sky-stage]');
-    const nextFloor = el.querySelector<HTMLElement>('[data-sky-floor]');
+    const { scroll: nextScroll, stage: nextStage, floor: nextFloor } = skyParts(el);
     let changed = false;
     if (nextScroll !== scroll) {
       if (scroll) sizes.unobserve(scroll);
@@ -119,7 +124,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   });
 
   const scrolls = (e: Event) => {
-    const current = el.querySelector<HTMLElement>('[data-sky-scroll]');
+    const current = scroll;
     if (!current || e.target !== current) return;
     deps.onScrollAt(performance.now());
     deps.over();
@@ -170,9 +175,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
   const look = useRef(() => {
     const g = it.current?.ground();
     if (!g) return;
-    const scroll = g.el.querySelector<HTMLElement>('[data-sky-scroll]');
-    const stageEl = g.el.querySelector<HTMLElement>('[data-sky-stage]');
-    const floorEl = g.el.querySelector<HTMLElement>('[data-sky-floor]');
+    const { scroll, stage: stageEl, floor: floorEl } = skyParts(g.el);
     talk.current = scroll;
     const { innerWidth: width, innerHeight: height } = window;
     const letter = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -228,7 +231,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     void document.fonts?.ready.then(() => {
       const at = it.current?.ground();
       if (!at) return;
-      const sc = el.querySelector<HTMLElement>('[data-sky-scroll]');
+      const sc = skyParts(el).scroll;
       talk.current = sc;
       if (measure(words, el, sc ?? el, at.x, at.y, at.root)) it.current?.over();
     });
