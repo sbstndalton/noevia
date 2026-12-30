@@ -216,6 +216,8 @@ export class NoeviaDots {
     this.tx[i] = (below ? h[0] * this.W : s.x + h[0] * s.w) + dx;
     this.ty[i] = (below ? s.y + s.h + (h[1] - 1) * Math.max(0, this.floor - s.y - s.h - 6) : s.y * 0.3 + h[1] * (s.y * 0.7 + s.h)) + dy;
     this.ta[i] = Math.max(MOTION.dim, below ? h[2] * 0.62 : h[2]); this.ts[i] = h[3];
+    // Not only in `aim`: dust that has just been given back stands here before that is asked again, and one that wants to go off the page would never arrive.
+    this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3);
   }
   private jump(): void { for (let i = 0; i < COUNT; i++) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
 

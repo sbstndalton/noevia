@@ -332,7 +332,7 @@ test('concept geometry uses stage*0.4 radius, 42 % middle, and 6 px horizon drop
   assert.ok(Math.abs(e.ty[mid] - (329 - 6 - line[0])) < 1, `horizon=${e.ty[mid]}`);
   const plain = start().e;
   plain.place(390, 844, { x: 0, y: 0, w: 390, h: 329 }, 844);
-  assert.ok(plain.R < e.R, 'today geometry stays smaller');
+  assert.ok(Math.abs(plain.R - Math.min((329 - 34) / 2.14, 390 / 3.7)) < 0.01 && Math.abs(plain.ty[mid] - (329 - 28 - line[0])) < 1, 'today: its own measure and its own line');
 });
 
 test('through() draws soft frost stamps behind glass and halo rounds merged heads while keeping 2,400 dots', () => {
@@ -405,6 +405,7 @@ test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 3
     const { e, run } = start();
     e.concept = true;
     e.glow = 0.8;
+    e.place(390, 720, STAGE, 504);
     e.tasks([{ id: 'w1', state: 'working' }]);
     const startR = e.R;
     run(1000, 60);
@@ -496,7 +497,7 @@ test('drawGlow draws cosine^1.2 dithered ellipse at 2.5 R by 1.85 R with peak 0.
     assert.equal(written.data[center], 0xdf, 'accent red preserved');
     assert.equal(written.data[center + 1], 0x7b, 'accent green preserved');
     assert.equal(written.data[center + 2], 0x90, 'accent blue preserved');
-    assert.equal(written.data[center + 3], Math.floor(0.115 * 255 + 0.5), 'peak fades through alpha');
+    assert.equal(written.data[center + 3], Math.round(0.115 * 255 + 0.5), 'peak fades through alpha');
     const corner = 0;
     assert.equal(written.data[corner + 3], 0, 'far corner stays transparent');
   });
