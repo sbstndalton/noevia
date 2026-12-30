@@ -98,3 +98,39 @@ test('chat and task ask place choices and HisAnswer in one wrapping row with con
     tab.close();
   });
 });
+
+test('code way-in: glass card, aligned nx-mark on door off and error rows, no nested card chrome', async () => {
+  const codeCss = read('src/v2/next/menu/code/code.css');
+  assert.match(codeCss, /\[data-next-page="code"\] > \.nx-subtitle\s*\{\s*text-shadow:\s*var\(--nx-text-halo\)/);
+  assert.match(codeCss, /background:\s*transparent;\s*box-shadow:\s*none/);
+  assert.match(codeCss, /a\.nx-row\s*\{\s*text-decoration:\s*none/);
+
+  let fail = true;
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+    if (rel === '/api/features') return fail ? new Response('{}', { status: 500 }) : { flags: { codeHarness: true } };
+    if (rel === '/api/code/active') return { tasks: [], total: 0 };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/code', handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { NextCodePage } = await d.ssr('/src/v2/next/menu/code/index.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(NextCodePage)))));
+    await d.waitFor(() => d.q('[data-next-code-door="error"]'), { what: 'door error' });
+    assert.ok(d.q('[data-next-page="code"] .nx-group').hasAttribute('data-sky-glass'));
+    assert.ok(d.q('[data-next-code-door="error"] .nx-row .nx-mark'));
+    assert.ok(d.q('[data-next-code-door="error"] .nx-row-acts [data-next-code-retry]').classList.contains('nx-chip'));
+
+    fail = false;
+    await d.click(d.q('[data-next-code-retry]'));
+    await d.waitFor(() => d.q('[data-next-code-door="off"]'), { what: 'door off' });
+    const off = d.q('[data-next-code-door="off"]');
+    assert.ok(off.classList.contains('nx-row'));
+    assert.ok(off.classList.contains('nx-not-yet'));
+    assert.ok(off.querySelector('.nx-mark'));
+  });
+});
