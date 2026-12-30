@@ -28,6 +28,8 @@ function useShown(now: Behind): Behind {
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const shown = useShown(pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure() }));
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), stands = useRef(false);
+  /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
+  const atEnd = useRef(true), owed = useRef(false);
   const talk = useRef<HTMLElement | null>(null), [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   stands.current = !!state.card;
   const look = useRef(() => {
@@ -35,10 +37,13 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     if (!g || !scroll) return;
     talk.current = scroll;
     const { innerWidth: width, innerHeight: height } = window, top = scroll.getBoundingClientRect().top - g.y, floor = box?.getClientRects().length ? box.getBoundingClientRect().top - g.y : g.height, free = floor - top;
-    const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low: document.documentElement.hasAttribute('data-short-viewport') });
+    const low = document.documentElement.hasAttribute('data-short-viewport');
+    const want = freeTop({ width, height, free, letter: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, asks: stands.current, low });
     const put = (h: number) => { had.current = h; g.el.style.setProperty('--dots-top', `${h}px`); g.el.toggleAttribute('data-dots-top', h > 0); };
     window.clearTimeout(timer.current);
-    if (had.current === null || want < had.current) put(want);
+    // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
+    owed.current = had.current !== null && want < had.current && stands.current && !low && !atEnd.current && scroll.scrollTop < had.current;
+    if (had.current === null || (want < had.current && !owed.current)) put(want);
     else if (want > had.current) timer.current = window.setTimeout(() => { if (!touches.current) put(want); look.current(); }, QUIET_MS);
     it.current?.place({ top, height: pictureHeight(width, height, free), floor });
   });
@@ -50,12 +55,12 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const { el } = g;
     let asked = 0, from = 0;
     // Once for each frame at most, and only what stands elsewhere than before is drawn again.
-    const again = () => { asked ||= requestAnimationFrame(() => { asked = 0; const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
+    const ends = () => { atEnd.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48; }, again = () => { asked ||= requestAnimationFrame(() => { asked = 0; ends(); const at = it.current?.ground(); if (!at) return; from = scroll.scrollTop; if (measure(words, el, scroll, at.x, at.y)) it.current?.over(); }); };
     const both = () => { look.current(); again(); };
     const sizes = new ResizeObserver(both), changes = new MutationObserver(again);
     for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e);
     changes.observe(el, { subtree: true, childList: true, characterData: true });
-    const scrolls = () => { it.current?.over(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
+    const scrolls = () => { it.current?.over(); ends(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     const down = () => { touches.current = true; }, up = () => { touches.current = false; };
     scroll.addEventListener('scroll', scrolls, { passive: true });
     window.addEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.addEventListener(e, up, true);

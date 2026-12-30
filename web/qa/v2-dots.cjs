@@ -39,7 +39,7 @@ async function unlock(ctx, { base, door }) {
 const COUNT = () => {
   window.qa = { pictures: 0 };
   const clear = CanvasRenderingContext2D.prototype.clearRect;
-  CanvasRenderingContext2D.prototype.clearRect = function counted(...a) { if (this.canvas.dataset.dots === 'back') window.qa.pictures += 1; return clear.apply(this, a); };
+  CanvasRenderingContext2D.prototype.clearRect = function counted(...a) { if (this.canvas.dataset.dots === 'back') { window.qa.pictures += 1; if (window.qa.log) window.qa.log.push([performance.now(), document.querySelector('.nt-scroll')?.scrollTop]); } return clear.apply(this, a); };
 };
 /** The picture, and how strong the dots are right behind the words: every line on the bare ground is found here another way than the page does it. */
 const LOOK = () => {
@@ -183,6 +183,34 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
       // No jump: from one drawing to the next the picture under the words goes with the finger or a little at a time.
       const n = await page.evaluate(async () => { const e = document.querySelector('.nt-scroll'), from = window.qa.pictures; for (let i = 0; i < 60; i += 1) { e.scrollTop += 7; await new Promise((ok) => { requestAnimationFrame(ok); }); } return window.qa.pictures - from; }); check(n <= 62, `look/${scheme}: sixty steps of the finger, ${n} drawings`, n);
       await to(-1); await it.says(doing(null)); await wait(500); await it.say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); await wait(3000); await it.shot('question'); check(!(await it.look()).strong.length, `look/${scheme}: her question, and every word can be read`); check(!it.wrong.length, `look/${scheme}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
+
+  /** The free top goes when her question comes. At the end of the talk nothing moves by that; at its top the words stay under his finger; and a press where "Allow" has just come allows nothing. */
+  const goes = (where) => async () => {
+    const it = await open(PHONE, { set: { history: where === 'a short talk' ? TALK(false).slice(0, 2) : Array.from({ length: 9 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat() } }), { page } = it, at = `goes/${where}`;
+    try {
+      check((await it.look()).free === 243, `${at}: before it the top is free`); await it.say('#long #command'); await page.evaluate((top) => { if (top) document.querySelector('.nt-scroll').scrollTop = 0; window.line = [...document.querySelectorAll('.nt-col [data-line]')].find((e) => { const r = e.getBoundingClientRect(); return top ? r.top > 100 : r.bottom > 200; }); window.tops = []; const step = () => { if (window.line?.isConnected) window.tops.push([!!document.querySelector('[data-novie-ask]'), Math.round(window.line.getBoundingClientRect().top)]); if (window.tops.length < 400) requestAnimationFrame(step); }; step(); }, where === 'its top');
+      await page.waitForFunction(() => document.querySelector('[data-novie-allow]'), null, { polling: 'raf', timeout: 15_000 });
+      const spot = await page.evaluate(() => { const b = document.querySelector('[data-novie-allow]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; });
+      if (where !== 'its top') await page.touchscreen.tap(...spot); else await page.touchscreen.tap(196, 420);
+      await wait(1500); check(await page.locator('[data-novie-ask]').count() === 1 && await page.locator('[data-novie-answered]').count() === 0, `${at}: a press in that moment answers nothing`);
+      if (where === 'its top') { const after = await page.evaluate(() => [...new Set(window.tops.map((x) => x[1]))]); check(after.length === 1, `${at}: the words stay where he reads them`, after); await page.evaluate(() => { document.querySelector('.nt-scroll').scrollTop = 400; }); await wait(300); check((await it.look()).free === 0, `${at}: further down the free top has gone`); }
+      else check((await it.look()).free === 0, `${at}: and it has gone`);
+      check(!it.wrong.length, `${at}: no errors`, it.wrong);
+    } finally { await it.end(); }
+  };
+  /** After a fast scroll: how long until the dots are drawn for the place where it has stopped. */
+  const swipe = async () => {
+    const many = Array.from({ length: 12 }, (_, i) => TALK(false).map((m) => ({ ...m, message: `${m.message}-${i}` }))).flat(), it = await open({ name: '390-swipe', w: 390, h: 844 }, { set: { history: many, ...doing('reading') } }), { page } = it, late = [];
+    try {
+      await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await page.mouse.move(195, 420);
+      for (let i = 0; i < 12; i += 1) {
+        await page.evaluate(() => { window.qa.log = []; window.moves = []; const e = document.querySelector('.nt-scroll'); e.onscroll = () => window.moves.push([performance.now(), e.scrollTop]); });
+        for (let k = 0; k < 6; k += 1) await page.mouse.wheel(0, i % 2 ? 180 : -180); await wait(700);
+        late.push(await page.evaluate(() => { const last = window.moves.at(-1); if (!last) return null; const right = window.qa.log.find(([t, y]) => t >= last[0] && Math.abs(y - last[1]) < 1); return right ? Math.round(right[0] - last[0]) : -1; }));
+      }
+      const ms = late.filter((x) => x !== null); check(ms.length > 6 && ms.every((x) => x >= 0 && x <= 100), `swipe: the dots are drawn for the last place after ${ms.join(', ')} ms`, late);
     } finally { await it.end(); }
   };
 
@@ -341,14 +369,13 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
     breaks('its file is missing', (ctx) => ctx.route(/NovieDots[^/]*\.js/, (r) => r.abort())),
   ];
   const jobs = WEBKIT
-    ? [pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, long('dark'), counting(false), off, switching, inARow, iphone, ...BROKEN()]
-    : [pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
-      ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), long('dark'), long('light'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
-      rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(PHONE), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
-      hidden, counting(false), counting(true), off, switching, inARow, iphone, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
+    ? [long('dark'), long('light'), swipe, iphone, sharp, goes('a long talk'), goes('its top'), pictures(PHONE, 'dark'), question(PHONE, false, '#command'), question(SMALL, false, '#command'), sky(PHONE), low, counting(false), off, switching, inARow, ...BROKEN()]
+    : [long('dark'), long('light'), iphone, sharp, sky(PHONE), swipe, goes('a long talk'), goes('a short talk'), goes('its top'), pictures(PHONE, 'dark'), pictures(SMALL, 'dark'), pictures(COMPUTER, 'dark'), pictures(PHONE, 'light'),
+      ...[PHONE, SMALL].flatMap((s) => [false, true].flatMap((big) => [question(s, big, '#command'), question(s, big, '#long #command')])), question(COMPUTER, false, '#command'), question({ name: '568', w: 568, h: 320, phone: true, locale: 'de-DE' }, false, '#command'), low,
+      rest('nothing is running', async () => {}), rest('asleep', (it) => it.says({ novie: 'asleep', wakes: Date.now() + 3_600_000 })), rest('away, with a time', (it) => it.says({ novie: 'away', wakes: Date.now() + 3_600_000 })), rest('her question, with reduced motion', async (it) => { await it.say('#command'); await it.page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); }, { reduced: true }), sky(SMALL), rest('after an answer', async (it) => { await it.say('#search the balcony'); await it.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {}); }),
+      hidden, counting(false), counting(true), off, switching, inARow, ...BROKEN(), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []), themes('dark', true), themes('dark', false), themes('light', false)];
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
-  else if (!WEBKIT) jobs.push(sharp);
   const left = jobs.entries();
   await Promise.all(Array.from({ length: Number(process.env.QA_AT_ONCE || 4) }, async () => { for (const [i, job] of left) await job().catch((e) => check(false, `job ${i}: ${String(e).split('\n')[0]}`)); }));
   await browser.close();
