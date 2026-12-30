@@ -345,4 +345,6 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.keys": "Wat haar opent",
   "rail.hers.newKey": "Nieuwe sleutel",
   "rail.hers.tasks": "Taken",
+  "shell.waiting.hers": "Novie vraagt je iets",
+  "rail.hers.asks": "vraagt je iets",
 };

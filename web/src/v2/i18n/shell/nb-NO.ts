@@ -345,4 +345,6 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.keys": "Hva som åpner henne",
   "rail.hers.newKey": "Ny nøkkel",
   "rail.hers.tasks": "Oppgaver",
+  "shell.waiting.hers": "Novie spør deg om noe",
+  "rail.hers.asks": "spør deg om noe",
 };

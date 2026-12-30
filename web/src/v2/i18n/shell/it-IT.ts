@@ -345,4 +345,6 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.hers.keys": "Che cosa la apre",
   "rail.hers.newKey": "Nuova chiave",
   "rail.hers.tasks": "Attività",
+  "shell.waiting.hers": "Novie ti chiede qualcosa",
+  "rail.hers.asks": "ti chiede qualcosa",
 };

@@ -344,5 +344,7 @@ export const EN_GB_SHELL = {
   "rail.hers.keys": "What opens her",
   "rail.hers.newKey": "New key",
   "rail.hers.tasks": "Tasks",
+  "shell.waiting.hers": "Novie asks you something",
+  "rail.hers.asks": "asks you something",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;
