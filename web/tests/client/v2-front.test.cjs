@@ -160,3 +160,25 @@ test('the moving background and Tinted are on there until he chooses; his choice
     assert.equal(forFront({ ...saved, nextGlass: 'odd' }, true).glass, 'tinted');
   });
 });
+
+test('its address is a place to stay: opened, reloaded, for a newer build, and with an address inside it; without the mark /next is no address of the app', async () => {
+  await withDom(server, {}, async (d) => {
+    const { entryAction } = await d.ssr('/src/v2/lib/entry-routes.ts');
+    const { shellReloadTarget } = await d.ssr('/src/shared/stale-shell-guard.ts');
+    for (const hash of ['', '#/diary', '#/agents/our-tasks/t1', '#/settings/appearance']) for (const pathname of ['/next', '/next/']) for (const search of ['', '?_shell=2']) assert.deepEqual(entryAction({ pathname, search, hash }, { next: true }), { kind: 'keep' });
+    assert.deepEqual(entryAction({ pathname: '/next', hash: '#/diary' }), { kind: 'replace', url: '/' }, 'today\'s page there, as for any unknown address');
+    assert.deepEqual(entryAction({ pathname: '/c/abc', hash: '' }, { next: true }), entryAction({ pathname: '/c/abc', hash: '' }), 'every other address as ever');
+    assert.equal(shellReloadTarget({ build: '1', serverVersion: '2', already: null, href: 'https://x.test/next#/agents/our-tasks/t1' }).url, 'https://x.test/next?_shell=2#/agents/our-tasks/t1', 'an old page learns of a new build and comes back to where it was');
+  });
+  assert.match(read('src', 'v2', 'main.tsx'), /hash: window\.location\.hash \}, \{ next: isNext\(\) \}\);/);
+});
+
+test('nothing in the browser answers for the server: no service worker, no cache of pages; and the installed app holds both pages, so neither opens in a browser strip', () => {
+  const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.(tsx?|js|html|webmanifest)$/.test(e.name) ? [path.join(dir, e.name)] : []));
+  const web = path.join(__dirname, '../..'), all = [...files(path.join(web, 'src')), ...files(path.join(web, 'public')), path.join(web, 'ui-v2.html'), path.join(web, 'ui-next.html')];
+  assert.ok(all.length > 300);
+  assert.deepEqual(all.filter((f) => /serviceWorker|caches\.open|importScripts/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(web, f)), []);
+  const manifest = JSON.parse(read('public', 'v2-assets', 'logo', 'planet', 'manifest.webmanifest'));
+  assert.equal(manifest.display, 'standalone'); assert.equal(manifest.start_url, '/'); assert.ok(manifest.scope === undefined || manifest.scope === '/', 'everything under / is the app');
+  assert.match(read('ui-next.html'), /rel="manifest" href="\/v2-assets\/logo\/planet\/manifest\.webmanifest"/);
+});
