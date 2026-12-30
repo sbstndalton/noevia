@@ -328,6 +328,7 @@ export function NextEarlierPage() {
                 setRenaming(null);
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') e.currentTarget.blur();
                 if (e.key === 'Escape') setRenaming(null);
               }}
@@ -388,6 +389,7 @@ export function NextEarlierPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Escape' && query) setQuery('');
               }}
               placeholder={framing ? t('rail.searchPlaceholderTags') : t('rail.searchPlaceholder')}

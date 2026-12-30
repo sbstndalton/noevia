@@ -125,7 +125,11 @@ test('earlier page: failed message text search shows alert instead of Nothing wi
   await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
     await mountEarlier(d);
     await d.waitFor(() => d.q('[data-earlier-search]'), { what: 'search input' });
-    await d.setValue(d.q('[data-earlier-search]'), 'zzznomatch');
+    const search = d.q('[data-earlier-search]');
+    await d.setValue(search, 'zzznomatch');
+    search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }));
+    search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true }));
+    assert.equal(search.value, 'zzznomatch');
     await d.waitFor(() => d.q('[data-earlier-search-error]'), { what: 'search error alert' });
     assert.match(d.q('[data-earlier-search-error]').textContent, /Message text could not be searched right now\./);
     assert.equal(d.q('[data-next-earlier="empty"]'), null);

@@ -135,6 +135,7 @@ test('search page: more than 12 chats shows a more row that expands the list; ke
     input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', isComposing: true, bubbles: true }));
     input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowUp', isComposing: true, bubbles: true }));
     input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    input.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
     await d.settle(30);
     assert.equal(d.q('#next-search-opt-0')?.getAttribute('aria-selected'), 'true');
     assert.equal(d.w.location.hash, '#/agents/more/search');
