@@ -194,7 +194,7 @@ function next(who: NavWho, at: NavAt, base: Base): Nav {
   // Whose app it is isn't known: the bar's place is kept, and the menu still has the way to Settings.
   if (!who.novieKnown) return { ...from, bar: at.wide ? null : [], round: null, menu, header };
   const lit: Partial<Record<PlaceId, boolean>> = {
-    diary: at.page === 'diary', classic: at.page === 'chat', code: at.page === 'code' && who.code,
+    diary: at.page === 'diary', classic: at.page === 'chat', code: who.code && (at.page === 'code' || (at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'code')),
     agent: at.page === 'agents' && (!at.sub[0] || at.sub[0] === 'channels'), tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, made: at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'made', screen: at.app === 'novie-computer',
   };
   const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });

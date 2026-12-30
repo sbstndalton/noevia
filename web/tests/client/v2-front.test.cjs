@@ -71,7 +71,7 @@ test('two bars of five: every day Diary, Chat, Novie, Tasks, Code; at one of her
   const AT = { wide: false, page: 'agents', sub: [], app: null, routed: 'agent', intent: null, locked: false, closed: false };
   const see = (who, at) => navigation('next', { ...WHO, ...who }, { ...AT, ...at });
   const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'tasks', 'code'], HERS = ['back', 'made', 'agent', 'tasks', 'screen'];
-  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
+  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ sub: ['more', 'code'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
     [{ sub: ['more', 'search'] }, DAY, null], [{ sub: ['more', 'earlier'] }, DAY, null], [{ sub: ['more', 'opens'] }, DAY, null], [{ sub: ['more', 'channels'] }, DAY, null],
     [{}, HERS, 'agent'], [{ sub: ['channels', 'ops'] }, HERS, 'agent'], [{ sub: ['our-tasks'] }, HERS, 'tasks'], [{ sub: ['our-tasks', 't1'] }, HERS, 'tasks'], [{ sub: ['more', 'made'] }, HERS, 'made'], [{ page: null, app: 'novie-computer' }, HERS, 'screen'], [{ page: null, app: 'novies-place' }, HERS, null]]) {
     const n = see({}, at);
