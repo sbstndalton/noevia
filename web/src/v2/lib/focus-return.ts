@@ -4,7 +4,9 @@ import { useRef } from 'react';
 // windows themselves. Only an entry of a small menu is never such a place: it is gone by then, and its button stands for it.
 const MENU = '[role=menu]', WINDOW = '[role=dialog],[role=alertdialog]', TYPES = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 /** What waits for his answer: while it is there nothing on the page may move because of the focus. */
-const ASKS = '[data-approval="open"],[data-novie-ask],[data-question]';
+const ASKS = '[data-approval="open"],[data-novie-ask],[data-question],[data-answers]';
+/** A button that answers a question: with the guard (use-armed.ts), or without it (an assistant's run). */
+const ANSWERS = '[data-armed],[data-answers]';
 /** Where he was last, and where he was last outside every window. */
 let last: HTMLElement | null = null, lastOutside: HTMLElement | null = null;
 const wasAt = (el: HTMLElement) => { if (el.closest(MENU)) return; last = el; if (!el.closest(WINDOW)) lastOutside = el; };
@@ -29,23 +31,26 @@ function inView(el: HTMLElement): boolean {
   }
   return true;
 }
-/** Puts the focus there, and says whether it took it: nothing hidden, switched off or behind an open window does. The page is only moved for a place that is out of view, and never while a question waits. */
-function take(el: HTMLElement | null | undefined): boolean {
+/** Puts the focus there, and says whether it took it: nothing hidden, switched off or behind an open window does. The page is only moved for a place that is out of view, and never while a question waits
+ *  or with `still`. */
+function take(el: HTMLElement | null | undefined, still = false): boolean {
   if (!el?.isConnected || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
-  el.focus({ preventScroll: inView(el) || !!document.querySelector(ASKS) });
+  el.focus({ preventScroll: still || inView(el) || !!document.querySelector(ASKS) });
   return document.activeElement === el;
 }
-/** The opener may have been re-created by a route change; its twin has the same accessible name. The one in the same window first. */
+/** The opener may have been re-created by a route change; its twin has the same accessible name. The one in the same window first.
+ *  Never a button that answers a question: the same words may stand on a new one by now, and a key would answer that. */
 function twinOf(el: HTMLElement, win: Element | null): HTMLElement[] {
   const label = el.getAttribute('aria-label');
   if (el.isConnected || !label) return [];
-  const all = [...document.querySelectorAll<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)];
+  const all = [...document.querySelectorAll<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)].filter((x) => !x.matches(ANSWERS) && !x.closest(ASKS));
   return [...all.filter((x) => win?.contains(x)), ...all.filter((x) => !win?.contains(x))];
 }
 /** Somebody knows a better place for the time after something was removed (focusAfterRemoval): the page itself doesn't take the focus then. And what it took last, only lent. */
 let betterPlace = 0;
 let lentTo: HTMLElement | null = null;
-/** The page itself, when nothing of where he was is left: its heading, or its main part. Tab goes on from there, not from the top of everything. */
+/** The page itself, when nothing of where he was is left: its heading, or its main part. Tab goes on from there, not from the top of everything.
+ *  He never was there, so the page stays where he has it. */
 function takePage(): boolean {
   if (betterPlace > 0) return false;
   const main = document.querySelector<HTMLElement>('main');
@@ -53,7 +58,7 @@ function takePage(): boolean {
     if (!el) continue;
     const lent = !el.hasAttribute('tabindex');
     if (lent) el.tabIndex = -1;
-    if (take(el)) { lentTo = el; if (lent) el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true }); return true; }
+    if (take(el, true)) { lentTo = el; if (lent) el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true }); return true; }
     if (lent) el.removeAttribute('tabindex');
   }
   return false;

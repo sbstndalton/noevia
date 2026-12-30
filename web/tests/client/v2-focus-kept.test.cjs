@@ -173,6 +173,41 @@ test('where the focus goes when nothing is left: the heading, or the main part, 
   });
 });
 
+test('nothing of where he was is left and the heading is out of view: it takes the focus, and the page stays where he has it', async () => {
+  await withDom(server, {}, async (d) => {
+    const n = await nested(d), to = d.w.HTMLElement.prototype.focus, moved = [], h1 = d.q('main h1');
+    d.w.innerHeight = 800; h1.getBoundingClientRect = () => ({ top: -900, bottom: -860, left: 0, right: 300, width: 300, height: 40 });
+    d.w.HTMLElement.prototype.focus = function (o) { moved.push([this.tagName, !!o?.preventScroll]); return to.call(this, o); };
+    try {
+      // A file is deleted: the list is read again before the question closes, so its row and its button are gone.
+      await n.open(); await d.act(async () => n.set.gone(true)); await key(d, n.window_(), 'Escape'); await d.waitFor(() => !n.window_(), { what: 'the window to close' });
+      await n.comes('the heading', () => h1);
+      assert.deepEqual(moved.filter(([x]) => x === 'H1'), [['H1', true]], 'the page is not moved for a place he never was at');
+      h1.remove(); d.q('main').getBoundingClientRect = h1.getBoundingClientRect; moved.length = 0;
+      await d.act(async () => n.set.gone(false)); await n.open(); await d.act(async () => n.set.gone(true)); await key(d, n.window_(), 'Escape'); await d.waitFor(() => !n.window_(), { what: 'the window to close' });
+      await n.comes('the main part', () => d.q('main')); assert.deepEqual(moved.filter(([x]) => x === 'MAIN'), [['MAIN', true]]);
+    } finally { d.w.HTMLElement.prototype.focus = to; }
+  });
+});
+
+test('a button that answers a question is no twin: a new request with the same words gets no focus, and a key answers nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const n = await nested(d), doc = d.w.document;
+    const put = (html) => { const x = doc.createElement('div'); x.innerHTML = html; doc.querySelector('main').append(x); return x; };
+    for (const [what, html] of [['an assistant\'s run', '<button data-answers="" aria-label="Forget it" data-new="">Approve</button>'], ['a guarded one', '<button data-armed="" aria-label="Forget it" data-new="">Allow</button>'],
+      ['anything in an open question', '<div data-approval="open"><button aria-label="Forget it" data-new="">Details</button></div>']]) {
+      await n.open(); await n.ask(); const fresh = put(html);
+      // The button he came from goes with its window; the new one has the same name.
+      await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60); await n.shut();
+      await n.comes(`${what}: the page, not the new request`, () => d.q('main h1'));
+      assert.ok(at(d) !== fresh.querySelector('[data-new]'), what); fresh.remove(); await d.act(async () => n.set.gone(false));
+    }
+    // An ordinary twin still is one.
+    await n.open(); await n.ask(); const twin = put('<button aria-label="Forget it" data-new="">Forget</button>');
+    await d.act(async () => { n.set.gone(true); n.set.win(false); }); await d.settle(60); await n.shut(); await n.comes('the same button, drawn again', () => twin.querySelector('button'));
+  });
+});
+
 test('who writes goes on writing: a closing window takes the focus from no box, and gives it back to the box he wrote in', async () => {
   await withDom(server, {}, async (d) => {
     const n = await nested(d), box = d.q('#box');
@@ -306,4 +341,9 @@ test('Tab goes round inside the phone\'s menu, both ways, and Escape still close
     assert.equal(d.q('[role="dialog"][data-phone-menu]'), null);
     assert.equal(at(d), button);
   });
+});
+
+test('both answers of an assistant\'s run carry the mark', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/Assistants.tsx'), 'utf8');
+  assert.equal(src.match(/data-answers=""\n\s*aria-label=\{t\('spaces\.asst\.run\.(?:approve|decline)Aria'/g)?.length, 2);
 });
