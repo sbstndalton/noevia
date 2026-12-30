@@ -349,7 +349,9 @@ test('a plan whose details are folded: opening them makes it longer, and it is a
     const look = (yes) => d.act(async () => { for (const o of [...watching]) o.cb([{ isIntersecting: yes }]); });
     try {
       const { TaskApproval } = await d.ssr('/src/v2/components/TaskApproval.tsx');
-      const approval = { id: 'a1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', diff: null, plan: { goal: 'Tidy up', steps: [{ n: 1, do: 'Look', done_when: 'Seen' }] }, arguments: { goal: 'Tidy up', notes: Array.from({ length: 300 }, (_, i) => `note ${i}`) } };
+      // Only a repeat of the plan is ever folded; this one is long, so it is open and cut.
+      const GOAL = Array.from({ length: 7000 }, () => 'x').join('');
+      const approval = { id: 'a1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', diff: null, plan: { goal: GOAL, steps: [{ n: 1, do: 'Look', done_when: 'Seen' }] }, arguments: { goal: GOAL } };
       const got = [];
       await d.mount(d.React.createElement(TaskApproval, { approval, busy: false, onDecide: (x) => got.push(x) }));
       const allow = () => d.byText('button', 'Approve the plan');
