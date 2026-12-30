@@ -7,6 +7,7 @@
 .nk-asks { display: flex; justify-content: center; flex: none; padding: var(--look-task-pad-asks) }
 .nk-off { width: 100%; margin-top: var(--bar-top, 0px); max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page); color: var(--text-muted); font-size: var(--look-task-letters-next) }
 .nk-unreached { flex: 1; align-items: center; justify-content: center; text-align: center }
+.nk-left { display: flex; flex-wrap: wrap; align-items: center; gap: var(--look-task-gap-acts) }
 .nk-asks:empty { display: none }
 .nk-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
 .nk-col { display: flex; flex-direction: column; gap: var(--look-task-gap-groups); width: 100%; max-width: var(--look-task-wide); margin-inline: auto; padding: var(--look-task-pad-page) }

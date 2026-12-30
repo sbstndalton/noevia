@@ -36,6 +36,8 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
   const touch = (t) => { number += 1; t.updated = Date.now(); };
   const aTask = (id) => { const t = tasks.get(id); if (!t) throw new Problem('not_found'); return t; };
   const open = (t) => t.questions.filter((q) => q.answer === null);
+  /** An end leaves no question open, as at her real door; the record keeps it without an answer. */
+  const shut = (t) => { for (const q of open(t)) q.answer = undefined; };
 
   /** The first that fits, as the format has it. Nothing else says what a task is. */
   const stateOf = (t) => {
@@ -204,11 +206,11 @@ function makeTasks({ door, Problem, stamp, needPass, has, attach, begin, takeFil
       owe(t, question, { kind: 'question', question: entry, choices, answer: null });
     },
     heard(t, { answer }) { const q = open(t)[0]; if (q) settleQuestion(t, q, answer, 'him'); },
-    result(t, { text = 'The plan is ready.', files = [] } = {}) { for (const s of t.steps) if (s.state !== 'done') Object.assign(s, { state: 'done', ended: stamp(Date.now()) }); endRound(t); t.queued = false; t.ended = null; t.outcome += 1; const mine = files.map(attach); t.files.unshift(...mine); note(t, 'her', 'result', { text, files: mine }); owe(t, text, { kind: 'result', outcome: t.outcome }); },
+    result(t, { text = 'The plan is ready.', files = [] } = {}) { shut(t); for (const s of t.steps) if (s.state !== 'done') Object.assign(s, { state: 'done', ended: stamp(Date.now()) }); endRound(t); t.queued = false; t.ended = null; t.outcome += 1; const mine = files.map(attach); t.files.unshift(...mine); note(t, 'her', 'result', { text, files: mine }); owe(t, text, { kind: 'result', outcome: t.outcome }); },
     fails(t, { reason = 'The page with the nights didn\u2019t open.' } = {}) { const s = t.steps.find((x) => x.state === 'now'); if (s) s.state = 'failed'; endRound(t); t.queued = false; t.ended = 'failed'; t.reason = reason; t.outcome += 1; }, // the task says it; nothing of it is owed to the talk
-    declines(t, { reason = null } = {}) { endRound(t); t.queued = false; t.ended = 'declined'; t.reason = reason; happened(t, 'her', 'declined'); },
-    rests(t, { reason = null } = {}) { endRound(t); t.queued = false; t.ended = 'resting'; t.reason = reason; happened(t, 'her', 'rested'); },
-    done(t, { closing = null } = {}) { endRound(t); t.queued = false; t.ended = 'done'; t.closing = closing; happened(t, 'her', 'done'); },
+    declines(t, { reason = null } = {}) { shut(t); endRound(t); t.queued = false; t.ended = 'declined'; t.reason = reason; happened(t, 'her', 'declined'); },
+    rests(t, { reason = null } = {}) { shut(t); endRound(t); t.queued = false; t.ended = 'resting'; t.reason = reason; happened(t, 'her', 'rested'); },
+    done(t, { closing = null } = {}) { shut(t); endRound(t); t.queued = false; t.ended = 'done'; t.closing = closing; happened(t, 'her', 'done'); },
     stopped(t) { ends(t); },
     attaches(t, { files }) { const mine = files.map(attach); t.files.unshift(...mine); note(t, 'her', 'line', { text: '', files: mine }); },
     fills(t, { entries }) { for (let i = 1; i <= entries; i += 1) note(t, 'her', 'line', { text: `line ${i}` }); },

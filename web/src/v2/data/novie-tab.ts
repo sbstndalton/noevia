@@ -330,7 +330,7 @@ export class NovieTab {
       /* A write goes on when he shuts the app. */ ask: (method, path, body) => this.ask(method, path, body, method === 'POST'), look: async () => { if (this.state.at === 'open') await this.status().catch(() => { this.tasks.unreachable(); }); },
       ...(deps === realDeps || deps.shell ? { shell: deps.shell ?? tellNavTasks } : {}),
       talk: { open: () => this.chat, goTo: (line) => { void this.goTo(line); } },
-      uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
+      tab: deps.tab, uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
     }, unsent?.tasks);
     if (deps === realDeps) setActiveTasks(this.tasks);
     // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.

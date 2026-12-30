@@ -3,7 +3,7 @@
 // words he hasn't sent, and a write that is under way, with the id it was made with, so that a broken line can't make it count twice. Both live in this page's memory. The browser
 // keeps no word of a task: only the id and the kind of a write under way, so that after a reload her door can be asked whether it arrived.
 import { useSyncExternalStore } from 'react';
-import { keepTasks, keptTasks } from '../../shared/novie-hints';
+import { keepTasks, keptTasks, tabLives } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
 import { goPath } from '../shell/routes';
 
@@ -58,7 +58,12 @@ export function closed(record: readonly TaskEntry[], question: TaskEntry): boole
   return question.answer !== null || record.some((e, i) => i > at && (e.kind === 'result' || (e.kind === 'event' && CLOSES.has(e.event))));
 }
 /** The question that waits for him, the first of them. */
-export const asksNow = (t: Task): TaskEntry | undefined => (t.state === 'needs_you' ? t.record.find((e) => e.kind === 'question' && !closed(t.record, e)) : undefined);
+export function asksNow(t: Task): TaskEntry | undefined {
+  if (t.state !== 'needs_you') return undefined;
+  const open = t.record.filter((e) => e.kind === 'question' && e.answer === null);
+  // Her door names the one it is about. Only when it can't be found does the record decide.
+  return (t.question ? open.filter((e) => e.text === t.question).at(-1) : undefined) ?? open.find((e) => !closed(t.record, e));
+}
 /** What stands under the title: the next concrete thing. Null: she hasn't said one, and nothing is made up. */
 export const nextOf = (r: TaskRow): string | null => (r.state === 'needs_you' ? r.question ?? r.line : r.state === 'done' ? r.closing : r.reason ?? r.line);
 /** Looks through everything a row says. */
@@ -124,6 +129,7 @@ export interface TasksDeps {
   talk: { open: () => string | null; goTo: (line: string) => void };
   /** Asks how she is; what it says of tasks comes back through `told`. */
   look: () => Promise<void>;
+  /** This tab's name. */ tab: () => string;
   uuid: () => string; now: () => number; clock: () => number;
   /** Tells the shell what the bar and the menu may know: whether her door has tasks, and the one count. Null: this account is gone from here. */
   shell?: (said: { on: boolean; count: number | null } | null) => void;
@@ -133,8 +139,8 @@ export interface TasksDeps {
 const LOOK_MS = 4000;
 /** So long a request may take. After it nobody knows, and the same one goes out again. */
 const ANSWER_MS = 45_000, STOP_MS = 20_000;
-/** A request of the page before may still be on its way for as long as our server waits for her door (35 s). Before that is over "not there" is no answer. */
-const LEFT_MS = 45_000;
+/** A request of the page before may still be on its way for as long as our server waits for her door (35 s, a Stop twice that). Before that is over "not there" is no answer. */
+const LEFT_MS = 75_000;
 const ACTS = new Set<unknown>(['add', 'reply', 'answer', 'retry', 'done', 'stop'] satisfies TaskAct[]);
 /** After these nobody knows whether it arrived: the same write goes out again. */
 const UNKNOWN = new Set(['lost', 'away', 'door_failed', 'update']);
@@ -206,38 +212,57 @@ export class NovieTasksStore {
 
   // ── His own part: unsent words, and what is under way ─────────────────────────────────────
 
+  /** The tab that wrote it down, when that is another name than ours. */
+  private from: string | null = null;
   private kept(): Left[] {
     try {
-      const all = JSON.parse(keptTasks(this.userId) || '[]') as Partial<Left>[];
-      return (Array.isArray(all) ? all : []).filter((x) => typeof x?.write === 'string' && ACTS.has(x.act)).map((x) => ({ write: x.write!, act: x.act!, how: 'asking' }));
-    } catch { return []; }
+      const { tab, open } = JSON.parse(keptTasks(this.userId) || '{}') as { tab?: unknown; open?: Partial<Left>[] };
+      const good = (Array.isArray(open) ? open : []).filter((x) => typeof x?.write === 'string' && ACTS.has(x.act)).map((x): Left => ({ write: x.write!, act: x.act!, how: x.how === 'not' ? 'not' : 'asking' }));
+      if (typeof tab === 'string' && tab !== this.deps.tab()) this.from = tab;
+      if (good.length) return good;
+    } catch { /* nothing that can be read */ }
+    keepTasks(this.userId, null); // also what an older version wrote there
+    return [];
   }
-  /** No word, no title, no choice and no task: a random id, and what kind of write it was. */
+  /** No word, no title, no choice and no task: a random id, what kind of write it was, and whether he has still to hear that it didn't arrive. */
   private keep(): void {
-    const { tries, left } = this.state, open = [...left.filter((x) => x.how === 'asking'), ...tries.filter((x) => x.act !== 'opened')].map(({ write, act }) => ({ write, act }));
-    keepTasks(this.userId, open.length ? JSON.stringify(open) : null);
+    const { tries, left } = this.state;
+    const open = [...left.filter((x) => x.how !== 'arrived').map(({ write, act, how }) => ({ write, act, ...(how === 'not' ? { how } : {}) })), ...tries.filter((x) => x.act !== 'opened').map(({ write, act }) => ({ write, act }))];
+    keepTasks(this.userId, open.length ? JSON.stringify({ tab: this.deps.tab(), open }) : null);
   }
   /** For the time between a session that has run out and his signing in again, in the same page. */
   unsent(): Mine | null { const { drafts, tries, left } = this.state; return Object.keys(drafts).length || tries.length || left.length ? { drafts, tries, left } : null; }
   private askingLeft = false;
   /** Whether what the page before had under way has arrived. It is only asked, never sent again. */
   private async askLeft(): Promise<void> {
-    if (this.askingLeft) return;
+    if (this.askingLeft || !this.state.left.length) return;
     this.askingLeft = true;
     try {
+      // He has duplicated a tab: what is under way there is that one's to tell.
+      if (this.from !== null) { const other = await tabLives(this.from); this.from = null; if (this.closed) return; if (other) { this.set({ left: [] }); this.keep(); return; } }
       for (const { write } of this.state.left.filter((x) => x.how === 'asking')) {
-        const { arrived } = await this.deps.ask<{ arrived: boolean }>('GET', `/task-write?write=${encodeURIComponent(write)}`);
+        // Only a question that went out when nothing could be on its way any more can say "not there".
+        const late = this.deps.now() - this.born > LEFT_MS;
+        let arrived: unknown;
+        try { ({ arrived } = await this.within(this.deps.ask<{ arrived: boolean }>('GET', `/task-write?write=${encodeURIComponent(write)}`), ANSWER_MS)); } catch (e) { if (UNKNOWN.has(codeOf(e)) || codeOf(e) === 'locked') return; continue; }
         if (this.closed) return;
-        const how = arrived === true ? 'arrived' as const : arrived === false && this.deps.now() - this.born > LEFT_MS ? 'not' as const : null;
+        const how = arrived === true ? 'arrived' as const : arrived === false && late ? 'not' as const : null;
         if (!how) continue;
         this.set({ left: this.state.left.map((x) => (x.write === write ? { ...x, how } : x)) });
         this.keep();
         if (how === 'arrived') void this.load();
       }
-    } catch { /* nobody can say, and with the next look it is asked again */ } finally { this.askingLeft = false; }
+    } finally { this.askingLeft = false; }
   }
-  /** He has read what became of them. */
-  readLeft(): void { this.set({ left: this.state.left.filter((x) => x.how === 'asking') }); this.keep(); }
+  /** He has read what became of this one. */
+  readLeft(write: string): void { this.set({ left: this.state.left.filter((x) => x.write !== write) }); this.keep(); }
+  /** An answer, or nothing for too long. */
+  private within<T>(ask: Promise<T>, ms: number): Promise<T> {
+    return new Promise((done, no) => {
+      const stop = this.deps.later(() => no({ code: 'lost' }), ms);
+      ask.then((v) => { stop(); done(v); }, (e: unknown) => { stop(); no(e); });
+    });
+  }
   type(task: string, words: string): void { this.set({ drafts: words ? { ...this.state.drafts, [task]: words } : without(this.state.drafts, task), why: without(this.state.why, task) }); }
 
   // ── What her door says ────────────────────────────────────────────────────────────────────
@@ -397,13 +422,6 @@ export class NovieTasksStore {
   private drop(write: string): void { this.waits.get(write)?.(); this.waits.delete(write); this.set({ tries: this.state.tries.filter((x) => x.write !== write) }); this.keep(); }
   private swap(it: TaskTry): void { this.set({ tries: this.state.tries.map((x) => (x.write === it.write ? it : x)) }); this.keep(); }
 
-  /** An answer, or nothing for too long. */
-  private asked(body: unknown, ms = ANSWER_MS): Promise<RawTask | { stopping: true }> {
-    return new Promise((done, no) => {
-      const stop = this.deps.later(() => no({ code: 'lost' }), ms);
-      this.deps.ask<RawTask | { stopping: true }>('POST', '/task', body).then((v) => { stop(); done(v); }, (e: unknown) => { stop(); no(e); });
-    });
-  }
   /** The try as it is now, at each step: over a lock and an unlock two of these can run for one write. */
   private async go(write: string, tried = 0): Promise<void> {
     const now = () => (this.closed ? undefined : this.state.tries.find((x) => x.write === write)), there = () => !!now(), it = now();
@@ -417,7 +435,7 @@ export class NovieTasksStore {
       return;
     }
     try {
-      const said = await this.asked({ act, write, ...body }, act === 'stop' ? STOP_MS : ANSWER_MS);
+      const said = await this.within(this.deps.ask<RawTask | { stopping: true }>('POST', '/task', { act, write, ...body }), act === 'stop' ? STOP_MS : ANSWER_MS);
       if (!there()) return;
       // Somebody was faster: what he said didn't count, and he hears that.
       if (act === 'answer' && 'task' in said && said.settled) refused('settled'); else this.drop(write);

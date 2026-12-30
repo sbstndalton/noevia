@@ -297,12 +297,18 @@ function TaskBox({ store, state, name, placeholder, asks = null, busy, send }: {
 }
 /** What the page before this one had under way when it was loaded again: arrived, not arrived, or nobody can say. It is never sent again by itself. */
 function LeftOpen({ store, state: { left, lost } }: { store: NovieTasksStore; state: TasksState }) {
-  const t = useT(), how = left.find((x) => x.how === 'not')?.how ?? left.find((x) => x.how === 'asking')?.how ?? left[0]?.how;
+  const t = useT();
+  // Which one it was: he may have done something new meanwhile, and that is not what this is about.
+  const what = { add: t('novie.task.left.add'), reply: t('novie.task.left.reply'), answer: t('novie.task.left.answer'), retry: `“${t('common.tryAgain')}”`, done: `“${t('novie.task.done')}”`, stop: `“${t('novie.task.stop')}”`, opened: '' };
   return (
-    <>
-      <p role="status" className="nt-note" data-task-left={how && (how === 'asking' && lost ? 'unknown' : how)}>{how && t(`novie.task.left.${how === 'asking' && lost ? 'unknown' : how}`)}</p>
-      {how && how !== 'asking' && <div className="nk-acts"><HerButton kind="pill" data-task-left-read="" onClick={() => store.readLeft()}>{t('common.close')}</HerButton></div>}
-    </>
+    <div role="status">
+      {left.map(({ write, act, how }) => (
+        <div key={write} className="nk-left" data-task-left={how === 'asking' && lost ? 'unknown' : how}>
+          <p className="nt-note">{t(`novie.task.left.${how === 'asking' && lost ? 'unknown' : how}`, { what: what[act] })}</p>
+          {how !== 'asking' && <HerButton kind="text" data-task-left-read="" onClick={() => store.readLeft(write)}>{t('common.close')}</HerButton>}
+        </div>
+      ))}
+    </div>
   );
 }
 /** She has asked, or a question is over, while he was writing: what he sends now is something else than when he began, and he hears that before he sends it. */
@@ -338,7 +344,7 @@ export function TaskCameBack({ back, at, words, store, children }: { back: TaskB
   const entry = back.kind === 'question' ? it?.record.find((e) => e.entry === back.question) : undefined, answer = back.kind === 'question' ? back.answer ?? entry?.answer ?? null : null;
   // Open only while the door says that the task needs him: an answer on another device, or a Stop, closes it here as well. A list from before her question says nothing about it.
   const newer = !!row && (Date.parse(row.updated) >= Date.parse(at) || (state.list?.at ?? 0) > Date.parse(at) + 5000);
-  const over = back.kind === 'question' && (answer !== null || state.tasks[back.task]?.how === 'gone' || (newer && row.state !== 'needs_you') || (!!entry && (it!.state !== 'needs_you' || closed(it!.record, entry))));
+  const over = back.kind === 'question' && (answer !== null || state.tasks[back.task]?.how === 'gone' || (newer && row.state !== 'needs_you') || (!!entry && (it!.state !== 'needs_you' || (closed(it!.record, entry) && asksNow(it!) !== entry))));
   const known = over || newer || !!entry, unsure = back.kind === 'question' && answer === null && !entry && (over || !known), number = state.list?.number;
   useEffect(() => { if (unsure) void store.read(back.task); }, [unsure, store, back.task, number]);
   const name = it?.title ?? row?.title;

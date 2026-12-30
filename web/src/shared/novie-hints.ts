@@ -135,6 +135,11 @@ export function thisTab(): string {
   return mine;
 }
 
+/** Whether a page of that name is open right now: a tab he has duplicated has a copy of what the other one keeps for itself. */
+export async function tabLives(tab: string): Promise<boolean> {
+  try { return !!(await globalThis.navigator.locks?.query())?.held?.some((l) => l.name === DRAFT + tab); } catch { return false; }
+}
+
 function readDraft(key: string): (KeptDraft & { user: string }) | null {
   try {
     const kept = JSON.parse(safeLocal.get(key) ?? 'null') as (KeptDraft & { user?: unknown }) | null;
