@@ -3593,6 +3593,12 @@ html[data-front="next"] .nx-row[aria-selected="true"]::before {
   box-shadow: var(--nx-edge);
 }
 html[data-front="next"] .nx-row[aria-selected="true"]:not(:hover)::before { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Search result cards already sit on tinted glass (--nx-card): use the softer --nx-on highlight instead of --nx-on2 so the selected row stays warm and quiet. */
+@media not (forced-colors: active) {
+  html[data-front="next"] #next-search-results .nx-row[aria-selected="true"]::before {
+    background: var(--nx-on);
+  }
+}
 /* A row that was just brought back (Earlier): a light on it that stands a moment and fades within 4 s. Nothing moves; with reduced motion it is there and then gone. */
 html[data-front="next"] .nx-row[data-restored] { position: relative; isolation: isolate; }
 html[data-front="next"] .nx-row[data-restored]::after {
