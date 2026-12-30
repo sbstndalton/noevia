@@ -296,7 +296,7 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
 }
 
 /// The longest a write to one of her tasks can be: 4000 characters, each written as `\uXXXX\uXXXX`, and its ids.
-const WRITE: u64 = 64 * 1024;
+const WRITE: usize = 64 * 1024;
 
 /// A write to one of her tasks, and the places for such. Once it is with this server it is done, also when his app is
 /// shut in that moment: a request that is given up would otherwise end while this server is still asking who he is.
@@ -309,7 +309,7 @@ pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
         Some(long) => long
             .to_str()
             .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+            .and_then(|v| v.parse::<usize>().ok())
             .is_some_and(|long| long <= WRITE),
         None => true,
     };
@@ -345,7 +345,7 @@ where
     A: std::future::Future<Output = Response<Body>> + std::marker::Send + 'static,
 {
     let (parts, body) = req.into_parts();
-    let read = crate::account_routes::read_body(body, BODY);
+    let read = crate::account_routes::read_body(body, WRITE);
     let read = match tokio::time::timeout(arrives, read).await {
         Ok(Ok(read)) if !read.over => read,
         Ok(Ok(_)) => return reply::error(StatusCode::PAYLOAD_TOO_LARGE, "Too large", true),

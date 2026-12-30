@@ -12,6 +12,9 @@ export const TRYABLE: readonly NewThing[] = ['tasks'];
 const readers = new Set<() => void>();
 const key = (thing: NewThing, userId: string): string => `tryNew.${thing}.${userId}`;
 
+/** Whether he has switched it on here, for what isn't drawn (data/novie-tasks.ts). Who may is another question, and the page asks it. */
+export const switchedOn = (thing: NewThing, userId: string): boolean => readPref<unknown>(key(thing, userId), false) === true;
+
 export interface Trying {
   /** The server offers it to this account and he has switched it on here. The only one of these that shows anything. */
   on: boolean;

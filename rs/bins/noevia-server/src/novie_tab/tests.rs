@@ -1163,3 +1163,23 @@ async fn a_sender_who_dawdles_takes_nobodys_place() {
     assert_eq!(places.available_permits(), 1);
     assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);
 }
+
+/// No more of a request is read here than a write can be long, whoever sends it.
+#[tokio::test]
+async fn a_write_that_is_too_long_is_not_read() {
+    let places = Arc::new(Semaphore::new(1));
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    for (long, status) in [
+        (WRITE, StatusCode::OK),
+        (WRITE + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let said = |req: Request<Body>| async move {
+            let got = crate::account_routes::read_body(req.into_body(), BODY).await;
+            assert_eq!(got.map(|b| b.bytes.len()), Ok(WRITE));
+            Response::new(Body::empty())
+        };
+        let req = Request::new(Body::from(vec![b'x'; long]));
+        let answer = goes_on_for(soon, most, Arc::clone(&places), req, said).await;
+        assert_eq!(answer.status(), status, "{long}");
+    }
+}

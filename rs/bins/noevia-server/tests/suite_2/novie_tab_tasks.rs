@@ -513,6 +513,27 @@ async fn many_strangers_who_leave_at_once_leave_nothing_behind() {
     assert!(!door.heard().iter().any(|h| h.to_string().contains(MARKER)));
 }
 
+/// One byte more than a write can have is too much, with a length and without one, and her door hears nothing of it.
+#[tokio::test]
+async fn a_write_that_is_too_long_is_refused_with_and_without_a_length() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, door, him) = with_tasks().await;
+    let empty = act("add", json!({"text": ""})).to_string().len();
+    let long = act("add", json!({"text": "x".repeat(64 * 1024 + 1 - empty)})).to_string();
+    assert_eq!(long.len(), 64 * 1024 + 1);
+    let said = him.post_text("/task", &long).await;
+    assert_eq!(said.status, 413, "{}", said.text);
+    let whole = as_sent(&him.headers(), &json!({}));
+    let (head, _) = whole.split_once("content-length").unwrap();
+    let raw = format!("{head}connection: close\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{long}\r\n0\r\n\r\n", long.len());
+    let mut line = TcpStream::connect(him.at).await.unwrap();
+    let _ = line.write_all(raw.as_bytes()).await;
+    let mut said = Vec::new();
+    let _ = line.read_to_end(&mut said).await;
+    assert!(String::from_utf8_lossy(&said).starts_with("HTTP/1.1 413"));
+    assert_eq!(asked_of_tasks(&door), 0);
+}
+
 /// Strangers announce many requests and never finish them. His own still goes on when he shuts the app, also one that comes in pieces.
 #[tokio::test]
 async fn senders_who_dawdle_dont_take_his_place() {

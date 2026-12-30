@@ -3,7 +3,7 @@
 // words he hasn't sent, and a write that is under way, with the id it was made with, so that a broken line can't make it count twice. Both live in this page's memory. The browser
 // keeps no word of a task: only the id and the kind of a write under way, so that after a reload her door can be asked whether it arrived.
 import { useSyncExternalStore } from 'react';
-import { keepTasks, keptTasks, tabLives } from '../../shared/novie-hints';
+import { keepTasks, keptTasks, leftTasks } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
 import { goPath } from '../shell/routes';
 
@@ -112,7 +112,7 @@ export function onceEach<T>(lines: readonly T[], backIn: (line: T) => TaskBack |
 export type TaskWhy = 'lost' | 'stop' | 'settled' | 'moved_on' | 'gone' | 'too_large' | 'too_many' | 'wrong' | 'locked';
 export type TaskAct = 'add' | 'reply' | 'answer' | 'retry' | 'done' | 'stop' | 'opened';
 /** One write that is under way. It keeps its id until the door has said what became of it. */
-export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost'; /** Once nobody could say whether it had arrived. From then on a refusal that comes before her door looks at the id says nothing about it. */ unsure?: boolean }
+export interface TaskTry { write: string; act: TaskAct; task: string | null; body: Record<string, unknown>; /** When he pressed. */ at: number; /** `lost`: it was tried for a while, and nobody knows. */ how: 'going' | 'lost'; /** When that was the last time: nobody could say whether it had arrived. From then on a refusal that comes before her door looks at the id says nothing about it. */ unsure?: number }
 /** A write of the page before this one: its words are gone with that page. `asking`: nobody here knows yet whether it arrived; `unknown`: it was asked, and nobody can say just now. */
 export interface Left { write: string; act: TaskAct; how: 'asking' | 'unknown' | 'arrived' | 'not' }
 /** What is his alone: words he hasn't sent, what is under way, and what a reload has left open. */
@@ -141,6 +141,7 @@ export interface TasksDeps {
   /** Asks how she is; what it says of tasks comes back through `told`. */
   look: () => Promise<void>;
   /** This tab's name. */ tab: () => string;
+  /** Whether he tries tasks at all on this device. Without it nothing of them is fetched. */ tries: () => boolean;
   uuid: () => string; now: () => number; clock: () => number;
   /** Tells the shell what the bar and the menu may know: whether her door has tasks, and the one count. Null: this account is gone from here. */
   shell?: (said: { on: boolean; count: number | null } | null) => void;
@@ -206,7 +207,7 @@ export class NovieTasksStore {
     // Whoever had it before is gone, and with them what became of it: nobody here knows.
     // A Stop never goes out again by itself: of that it is only asked whether it arrived.
     const stops = tries.filter((x) => x.act === 'stop').map(({ write, act }): Left => ({ write, act, how: 'asking' }));
-    this.state = { ...START, drafts, tries: tries.filter((x) => x.act !== 'stop').map((x) => ({ ...x, unsure: true })), left: [...left, ...stops] };
+    this.state = { ...START, drafts, tries: tries.filter((x) => x.act !== 'stop').map((x) => ({ ...x, unsure: this.born })), left: [...left, ...stops] };
     if (mine) this.keep();
   }
 
@@ -225,34 +226,34 @@ export class NovieTasksStore {
 
   // ── His own part: unsent words, and what is under way ─────────────────────────────────────
 
-  /** The tab that wrote it down, when that is another name than ours. */
-  private from: string | null = null;
-  private kept(): Left[] {
+  private kept(said = keptTasks(this.userId, this.deps.tab())): Left[] {
     try {
-      const { tab, open } = JSON.parse(keptTasks(this.userId) || '{}') as { tab?: unknown; open?: Partial<Left>[] };
-      const good = (Array.isArray(open) ? open : []).filter((x) => typeof x?.write === 'string' && ACTS.has(x.act)).map((x): Left => ({ write: x.write!, act: x.act!, how: x.how === 'not' ? 'not' : 'asking' }));
-      if (typeof tab === 'string' && tab !== this.deps.tab()) this.from = tab;
-      if (good.length) return good;
-    } catch { /* nothing that can be read */ }
-    keepTasks(this.userId, null); // also what an older version wrote there
-    return [];
+      const open = JSON.parse(said || '[]') as Partial<Left>[];
+      return (Array.isArray(open) ? open : []).filter((x) => typeof x?.write === 'string' && ACTS.has(x.act)).map((x) => ({ write: x.write!, act: x.act!, how: x.how === 'not' ? 'not' : 'asking' }));
+    } catch { return []; /* nothing that can be read */ }
   }
   /** No word, no title, no choice and no task: a random id, what kind of write it was, and whether he has still to hear that it didn't arrive. */
   private keep(): void {
     const { tries, left } = this.state;
     const open = [...left.filter((x) => x.how !== 'arrived').map(({ write, act, how }) => ({ write, act, ...(how === 'not' ? { how } : {}) })), ...tries.filter((x) => x.act !== 'opened').map(({ write, act }) => ({ write, act }))];
-    keepTasks(this.userId, open.length ? JSON.stringify({ tab: this.deps.tab(), open }) : null);
+    keepTasks(this.userId, this.deps.tab(), open.length ? JSON.stringify(open) : null);
   }
   /** For the time between a session that has run out and his signing in again, in the same page. */
   unsent(): Mine | null { const { drafts, tries, left } = this.state; return Object.keys(drafts).length || tries.length || left.length ? { drafts, tries, left } : null; }
   private askingLeft = false;
+  /** What a shut app or a closed tab has left was looked for. */
+  private lookedBack = false;
   /** Whether what the page before had under way has arrived. It is only asked, never sent again. */
   private async askLeft(): Promise<void> {
-    if (this.askingLeft || !this.state.left.length) return;
+    if (this.askingLeft || (this.lookedBack && !this.state.left.length)) return;
     this.askingLeft = true;
     try {
-      // He has duplicated a tab: what is under way there is that one's to tell.
-      if (this.from !== null) { const other = await tabLives(this.from); this.from = null; if (this.closed) return; if (other) { this.set({ left: [] }); this.keep(); return; } }
+      if (!this.lookedBack) {
+        this.lookedBack = true;
+        const all = (await leftTasks(this.userId, this.deps.tab(), () => !this.closed)).flatMap((x) => this.kept(x)), known = new Set([...this.state.left, ...this.state.tries].map((x) => x.write)), more = all.filter((x) => !known.has(x.write));
+        if (this.closed) return;
+        if (more.length) { this.set({ left: [...this.state.left, ...more] }); this.keep(); }
+      }
       const now = (write: string, how: Left['how']) => this.set({ left: this.state.left.map((x) => (x.write === write ? { ...x, how } : x)) });
       for (const { write } of this.state.left.filter((x) => x.how === 'asking' || x.how === 'unknown')) {
         // Only a question that went out when nothing could be on its way any more can say "not there".
@@ -267,6 +268,10 @@ export class NovieTasksStore {
         if (how === 'arrived') void this.load();
       }
     } finally { this.askingLeft = false; }
+  }
+  /** Whether her door has this write. Null: nobody can say. */
+  private async arrived(write: string): Promise<boolean | null> {
+    try { const { arrived } = await this.within(this.deps.ask<{ arrived: boolean }>('GET', `/task-write?write=${encodeURIComponent(write)}`), ANSWER_MS); return typeof arrived === 'boolean' ? arrived : null; } catch { return null; }
   }
   /** He has read what became of this one. */
   readLeft(write: string): void { this.set({ left: this.state.left.filter((x) => x.write !== write) }); this.keep(); }
@@ -295,6 +300,7 @@ export class NovieTasksStore {
     const first = !this.state.on;
     this.told = number as number;
     if (first) { this.set({ on: true, none: false }); for (const { write, act } of this.state.tries) if (act !== 'stop') void this.go(write); }
+    if (!this.deps.tries()) { if (this.state.list) { this.turn += 1; this.set({ list: null, lost: false, unloaded: false, tasks: {} }); } return; }
     void this.askLeft();
     // One that didn't come is asked for again with every look.
     for (const id of this.open.keys()) if (this.state.tasks[id]?.how === 'lost') void this.read(id);
@@ -319,6 +325,7 @@ export class NovieTasksStore {
   unreachable(): void { if ((this.state.on && !this.state.lost) || this.state.unloaded) this.set({ lost: true, unloaded: false }); }
 
   async load(): Promise<void> {
+    if (!this.deps.tries()) return;
     const mine = this.turn += 1;
     this.loading = this.told;
     try {
@@ -484,14 +491,22 @@ export class NovieTasksStore {
       const code = codeOf(e), unknown = UNKNOWN.has(code);
       // He hears at once that a Stop didn't get through, and presses again if he still wants it. It never goes out by itself, at a moment he has long forgotten it.
       if (act === 'stop' && (unknown || busyNow(e))) { refused('stop'); void this.load(); if (task) void this.read(task); return; }
-      if (unknown) this.swap({ ...now()!, unsure: true });
+      if (unknown) this.swap({ ...now()!, unsure: this.deps.now() });
       // Her door has answered, and nobody can read it: most likely it is done. How it stands is asked before anything is said of it.
       if (code === 'door_failed' && !tried) { void this.load(); if (task) void this.read(task); }
       if (unknown || busyNow(e)) { this.waits.set(write, this.deps.later(() => { this.waits.delete(write); void this.go(write, tried + 1); }, WAITS[Math.min(tried, WAITS.length - 1)]!)); return; }
       // Locked before her door looked at the id: an earlier try may have counted. It stays, with its id, and goes out again once he has unlocked her (`tell`).
       if (code === 'locked' && now()!.unsure) { this.deps.locked(); return; }
+      // Not this one, that is. An earlier one may have counted, or still be on its way: his words come back only when her door has been asked, and nothing can be on its way any more.
+      const last = now()!.unsure;
+      if (last !== undefined) {
+        const has = await this.arrived(write);
+        if (!there()) return;
+        if (has === true) { this.drop(write); void this.load(); if (task) void this.read(task); return; }
+        if (has === null || this.deps.now() - last <= LEFT_MS) { this.waits.set(write, this.deps.later(() => { this.waits.delete(write); void this.go(write, tried + 1); }, WAITS[Math.min(tried, WAITS.length - 1)]!)); return; }
+      }
       // It did not count.
-      refused(code === 'too_many' && act !== 'add' ? 'wrong' : WHY[code] ?? 'wrong');
+      refused((code === 'too_many' && act !== 'add') || (code === 'not_found' && act === 'add') ? 'wrong' : WHY[code] ?? 'wrong');
       if (code === 'locked') { this.deps.locked(); return; }
       void this.load();
       if (task) void this.read(task);
@@ -515,7 +530,7 @@ export class NovieTasksStore {
     this.set({ ...START, drafts: this.state.drafts, tries: this.state.tries, left: this.state.left });
   }
   /** Another account, a sign-out: his words go, too. */
-  close(): void { this.clear(); this.closed = true; this.stopLooking?.(); this.stopLooking = null; keepTasks(this.userId, null); this.set(START); this.deps.shell?.(null); }
+  close(): void { this.clear(); this.closed = true; this.stopLooking?.(); this.stopLooking = null; keepTasks(this.userId, this.deps.tab(), null); this.set(START); this.deps.shell?.(null); }
 }
 /** A whole task as its row in the list. */
 const rowOf = ({ promise: _a, steps: _b, record: _c, files: _d, older: _e, settled: _f, ...row }: Task): TaskRow => row;

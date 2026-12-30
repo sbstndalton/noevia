@@ -5,8 +5,8 @@
 // once it is sent, a day after he last wrote, with a sign-out and with another account. A locked page says nothing about it.
 // Third, the files that stand in his box: what they are called, how large they are and the ids her door has given them, so that they are still there after a
 // reload. Never what is in them. They go once they are sent or taken out, after a day, and with a sign-out.
-// Fourth, for this tab only: the random id and the kind of a write to one of her tasks that is under way, so that after a reload her door can be asked whether it arrived. No word of a
-// task, ever. Gone with a sign-out and with another account.
+// Fourth: the random id and the kind of a write to one of her tasks that is under way, so that after a reload, or once a phone has shut the app, her door can be asked whether it arrived.
+// No word of a task, ever. Each tab has its own; the next page takes over what a tab left that is gone. Gone with a sign-out and with another account.
 import { safeLocal, safeSession } from './safe-storage';
 
 const KEY = 'noevia.v2.novieTab.hints';
@@ -54,9 +54,22 @@ export function claimNovieHints(user: string): void {
   dropTasks(user);
 }
 const TASKS = 'noevia.v2.novieTasks.';
-export const keptTasks = (user: string): string | null => safeSession.get(TASKS + user);
-export function keepTasks(user: string, value: string | null): void { if (value === null) safeSession.remove(TASKS + user); else if (!blocked()) safeSession.set(TASKS + user, value); }
-const dropTasks = (but?: string): void => { for (const key of safeSession.keys()) if (key.startsWith(TASKS) && key !== TASKS + (but ?? '')) safeSession.remove(key); };
+const taskKeys = (): string[] => safeLocal.keys().filter((k) => k.startsWith(TASKS));
+export const keptTasks = (user: string, tab: string): string | null => safeLocal.get(`${TASKS}${user}:${tab}`);
+export function keepTasks(user: string, tab: string, value: string | null): void { if (value === null) safeLocal.remove(`${TASKS}${user}:${tab}`); else if (!blocked()) safeLocal.set(`${TASKS}${user}:${tab}`, value); }
+/** What tabs have left that are gone, a phone's app that was shut among them. A tab that is open keeps its own. */
+export async function leftTasks(user: string, tab: string, still: () => boolean): Promise<string[]> {
+  const mine = `${TASKS}${user}:`, others = taskKeys().filter((k) => k.startsWith(mine) && k !== mine + tab);
+  if (!others.length) return [];
+  let open: (string | undefined)[] = [];
+  try { open = (await globalThis.navigator.locks?.query())?.held?.map((l) => l.name) ?? []; } catch { /* as without locks: there is only this tab */ }
+  if (blocked() || !still()) return [];
+  return others.filter((k) => !open.includes(DRAFT + k.slice(mine.length))).flatMap((k) => { const was = safeLocal.get(k); safeLocal.remove(k); return was === null ? [] : [was]; });
+}
+function dropTasks(but?: string): void {
+  for (const key of taskKeys()) if (but === undefined || !key.startsWith(`${TASKS}${but}:`)) safeLocal.remove(key);
+  for (const key of safeSession.keys()) if (key.startsWith(TASKS)) safeSession.remove(key); // where it stood before
+}
 
 export function clearNovieHints(): void {
   dropTasks();
@@ -133,11 +146,6 @@ export function thisTab(): string {
   window.addEventListener('pageshow', () => { safeSession.remove(TAB); });
   try { void globalThis.navigator.locks?.request(DRAFT + mine, () => new Promise(() => undefined)).catch(() => undefined); } catch { /* without locks there is only this tab to think of */ }
   return mine;
-}
-
-/** Whether a page of that name is open right now: a tab he has duplicated has a copy of what the other one keeps for itself. */
-export async function tabLives(tab: string): Promise<boolean> {
-  try { return !!(await globalThis.navigator.locks?.query())?.held?.some((l) => l.name === DRAFT + tab); } catch { return false; }
 }
 
 function readDraft(key: string): (KeptDraft & { user: string }) | null {

@@ -29,6 +29,7 @@ import { madeOf, NovieMadeStore, type Made } from './novie-made';
 import { saveBlob } from '../lib/download';
 import { NoviePassword } from './novie-password';
 import { clearActiveNovieThings, NovieThingsStore, novieThingsOf, thingRevsOf, thingsOf, type ThingRef } from './novie-things';
+import { switchedOn } from './try-new';
 import { backKey, backOf, namedOf, NovieTasksStore, setActiveTasks, type Mine as MyTasks, type NamedTask, type TaskBack } from './novie-tasks';
 import { tellNavTasks } from '../shell/nav-tasks';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
@@ -182,6 +183,7 @@ export interface Deps {
   visible: () => boolean;
   /** Where the count of tasks goes, in a test. */
   shell?: (said: { on: boolean; count: number | null } | null) => void;
+  /** Whether he tries tasks (data/try-new.ts). */ tries?: () => boolean;
   files?: FileDeps;
   /** The moment right after loading: `take` is true once, `still` as long as it lasts, in view and with the focus. */
   opening: { take: () => boolean; still: () => boolean };
@@ -330,7 +332,7 @@ export class NovieTab {
       /* A write goes on when he shuts the app. */ ask: (method, path, body) => this.ask(method, path, body, method === 'POST'), look: async () => { if (this.state.at === 'open') await this.status().catch(() => { this.tasks.unreachable(); }); },
       ...(deps === realDeps || deps.shell ? { shell: deps.shell ?? tellNavTasks } : {}),
       talk: { open: () => this.chat, goTo: (line) => { void this.goTo(line); } },
-      tab: deps.tab, uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
+      tab: deps.tab, tries: deps.tries ?? (() => switchedOn('tasks', userId)), uuid: deps.uuid, now: deps.now, clock: () => this.clock(), later: deps.later, visible: deps.visible, locked: () => this.lock(),
     }, unsent?.tasks);
     if (deps === realDeps) setActiveTasks(this.tasks);
     // Saved as bytes and nothing more: a page of hers that opened from here would have this app's own origin.
