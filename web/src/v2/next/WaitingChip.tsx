@@ -1,5 +1,6 @@
 // What today's line above every page says (components/WaitingLine.tsx), in the next front end: a small button at the end of the header, only while something waits. It leads to the same places and,
 // like the line, tells nothing of a question and answers none. It pushes nothing down when it comes.
+import { useOptionalActiveTasks } from '../data/active-tasks';
 import { useHer } from '../data/novie-mood';
 import { useWaiting, waitingFrom } from '../data/waiting';
 import { withHer } from '../components/WaitingLine';
@@ -10,7 +11,12 @@ import { useT } from '../i18n';
 import '../i18n/next';
 import '../i18n/shell';
 
+/** Without the app's list of tasks around it (a page drawn by itself) nobody knows what waits, and nothing is said. */
 export function WaitingChip() {
+  return useOptionalActiveTasks() ? <Chip /> : null;
+}
+
+function Chip() {
   const t = useT(), { code, agents } = useWaiting(), hash = useHash(), { asks, asksIn = null } = useHer();
   const hers = asks && !withHer(hash, asksIn), listed = parseHash(hash).surface === 'waiting';
   const says = listed ? null : waitingLine([code, agents], hash);

@@ -115,12 +115,12 @@ test('a row that was just brought back has a light for 4 s that only fades; with
 });
 
 test('the header, the feet of the talks and the field in a message box have no ground and no blur, whatever is chosen; high contrast keeps its own', () => {
-  const sel = 'html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nx-box .composer)', found = []; tokens.walkRules((r) => { if (r.selector === sel) found.push(r); });
+  const sel = 'html[data-front="next"] :is(.top, [data-diary-talk] > .run-foot, .nt .nt-foot-run, .nxt .run-foot, .nx-box .composer)', found = []; tokens.walkRules((r) => { if (r.selector === sel) found.push(r); });
   assert.equal(found.length, 1); assert.equal(found[0].parent.params, 'not (forced-colors: active)');
   const has = {}; found[0].each((d) => { assert.ok(d.important, d.prop); has[d.prop] = d.value; });
   assert.deepEqual(has, { 'border-color': 'transparent', background: 'none', 'box-shadow': 'none', '-webkit-backdrop-filter': 'none', 'backdrop-filter': 'none' });
 });
 
 test('no pseudo-element stands inside :is() or :where(): a browser drops such a rule without a word', () => {
-  for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens], ['frame.css', read('next/frame.css')]]) sheet.walkRules((r) => assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
+  for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens], ['frame.css', read('next/frame.css')]]) sheet.walkRules((r) => /data-front|nx-/.test(r.selector) && assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
 });

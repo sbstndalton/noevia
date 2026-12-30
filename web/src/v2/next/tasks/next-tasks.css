@@ -149,6 +149,8 @@
 }
 
 /* Concept one task (.tv, .tk, .ask, .acts) */
+/* Inside a task the words begin higher (.intask). */
+html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px); }
 .nxt-tv { width: 100%; max-width: 760px; margin-inline: auto; padding: 14px max(16px, calc((100% - 680px) / 2)) 18px; }
 .nxt-top {
   display: flex;

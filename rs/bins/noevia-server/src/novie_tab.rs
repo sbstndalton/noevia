@@ -1438,7 +1438,38 @@ async fn approval(
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;
-    let event = only(door::once(settings, Ask::new("approval", fields)).await?)?;
+    // Written down before it goes: a Stop after it has to say that this may have run. Only a clear no takes it back, and
+    // these are the clear ones. `away` is none: her door says it, too, when it had passed the yes on and heard nothing.
+    let clear_no = |code: Code| {
+        matches!(
+            code,
+            Code::BadRequest
+                | Code::Locked
+                | Code::TouchRefused
+                | Code::NeedPasskey
+                | Code::ChallengeOver
+                | Code::NotFound
+                | Code::ApprovalOver
+        )
+    };
+    let noted = match (&settings.tasks, &task) {
+        (Some(tasks), Some(id)) if step == Step::Answer && choice == Choice::Once => {
+            let mine = identity::now_ms();
+            let was = tasks.allowed(id, &run, mine).await?;
+            Some((tasks, id, mine, was))
+        }
+        _ => None,
+    };
+    let said = match door::once(settings, Ask::new("approval", fields)).await {
+        Ok(events) => only(events),
+        Err(why) => Err(why),
+    };
+    if let (Some((tasks, id, mine, was)), Err(Refusal::Door { code, .. })) = (noted, &said) {
+        if clear_no(*code) {
+            tasks.not_allowed(id, &run, mine, was).await?;
+        }
+    }
+    let event = said?;
     if step == Step::Begin {
         return challenge(app, event, Purpose::Once).await;
     }

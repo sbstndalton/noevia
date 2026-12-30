@@ -368,3 +368,22 @@ test('the header names the page: a large title with the same words is not drawn,
     await draw('Tasks', E('p', { key: 1 }, 'x')); assert.deepEqual(firsts(), ['Tasks']);
   });
 });
+
+test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, her screen and the everyday pages name themselves', async () => {
+  for (const [hash, word] of [['#/agents', 'Novie'], ['#/agents/our-tasks', 'Novie'], ['#/agents/our-tasks/t1', 'Novie'], ['#/agents/more/made', 'What she made'], ['#/diary', 'Diary'], ['#/code', 'Code']]) await app({ hash, flags: { ...BOTH } }, async (d) => {
+    await d.settle(300); assert.equal(d.q('main .nx-word')?.textContent, word, hash);
+    if (hash.endsWith('our-tasks')) { assert.equal(d.q('main .nx-name h1')?.textContent, 'Tasks'); assert.equal(d.qa('main [role="heading"][aria-level="1"]').length, 0); }
+    if (hash.endsWith('/t1')) assert.equal(d.q('main .nx-name h1'), null, 'inside a task its own name is the heading');
+    if (hash === '#/diary') assert.equal(d.q('[data-next-her]').textContent, 'Private');
+  });
+});
+
+test('the lights of her tasks are kept for every page, without a question to her door, and only in the next front end', async () => {
+  for (const [next, hash, flags, kept] of [[true, '#/code', BOTH, true], [true, '#/chat', { ...BOTH, novieTab: false, agents: false }, false], [false, '#/code', BOTH, false]]) await app({ next, hash, flags, open: false }, async (d) => {
+    await d.settle(400);
+    const asked = JSON.stringify(d.requests).match(/novie-tab\/\w+/g) ?? [];
+    if (kept) assert.deepEqual(asked.filter((u) => !/status/.test(u)), [], 'the page asks whether she wants something, as today; nothing more for the lights');
+  });
+  const shell = read('src', 'v2', 'shell', 'AppShell.tsx'); assert.match(shell, /\{next && novie\.on && <Later fallback=\{null\}><KeepsLights userId=\{userId\} \/><\/Later>\}/); assert.equal(shell.match(/<KeepsLights/g).length, 1);
+  assert.doesNotMatch(read('src', 'v2', 'next', 'KeepsLights.tsx'), /\.open\(|useNovieTab/, 'it does not open her tab');
+});
