@@ -394,7 +394,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helpersLeft.one": "{count} hjelper jobber fortsatt.",
   "novie.task.r.helpersLeft.other": "{count} hjelpere jobber fortsatt.",
   "novie.task.r.nothingRuns": "Ingenting av dette kjører lenger.",
-  "novie.task.r.helpersUnknown": "Ingen kan si om en hjelper fortsatt holder på.",
+  "novie.task.r.helpersUnknown": "Vi kan ikke si om en hjelper fortsatt jobber.",
   "novie.task.why.one_at_a_time": "Novie holder på med en annen oppgave. Ordene dine blir her til hun er ferdig.",
   "novie.task.why.not_kept": "Det kunne ikke lagres, så det ble ikke sendt.",
 };

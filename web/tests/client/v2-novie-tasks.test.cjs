@@ -163,7 +163,7 @@ test('what a Stop did to her helpers: how many ended stays said, one that works 
     for (const [helpers, says, away] of [
       [{ ended: 2, left: 0 }, '2 helpers ended. Nothing of it runs any more.', '2 helpers ended. Nothing of it runs any more.'], [{ ended: 0, left: 0 }, 'Nothing of it runs any more.', 'Nothing of it runs any more.'],
       [{ ended: 0, left: 1 }, '1 helper is still working.', null], [{ ended: 1, left: 2 }, '1 helper ended. 2 helpers are still working.', '1 helper ended.'],
-      [{ ended: 1, left: null }, '1 helper ended. Whether a helper is still at it, nobody can say.', '1 helper ended.'], [{ ended: null, left: null }, 'Whether a helper is still at it, nobody can say.', null], [{ ended: 0, left: '0' }, 'Whether a helper is still at it, nobody can say.', null], [{ ended: 3 }, null, null]]) {
+      [{ ended: 1, left: null }, '1 helper ended. We can’t tell whether a helper is still working.', '1 helper ended.'], [{ ended: null, left: null }, 'We can’t tell whether a helper is still working.', null], [{ ended: 0, left: '0' }, 'We can’t tell whether a helper is still working.', null], [{ ended: 3 }, null, null]]) {
       m.hers.is(TITLE, 'stopped', { helpers, allowed: null }); await look(d, tab); assert.equal(line(), says, JSON.stringify(helpers)); assert.ok(!d.q('[data-task-stop]'), 'there is nothing he could stop');
       m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.equal(line(), away, `out of reach: ${JSON.stringify(helpers)}`); m.line.cut = null; await look(d, tab);
     }

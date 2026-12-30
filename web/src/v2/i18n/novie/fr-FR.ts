@@ -394,7 +394,7 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.task.r.helpersLeft.one": "{count} aide travaille encore.",
   "novie.task.r.helpersLeft.other": "{count} aides travaillent encore.",
   "novie.task.r.nothingRuns": "Plus rien ne tourne.",
-  "novie.task.r.helpersUnknown": "Personne ne peut dire si un aide y travaille encore.",
+  "novie.task.r.helpersUnknown": "Nous ne pouvons pas dire si un aide travaille encore.",
   "novie.task.why.one_at_a_time": "Novie est sur une autre tâche. Tes mots restent ici jusqu’à ce qu’elle ait fini.",
   "novie.task.why.not_kept": "Impossible de l’enregistrer, donc rien n’a été envoyé.",
 };
