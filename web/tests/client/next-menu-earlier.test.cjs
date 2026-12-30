@@ -77,17 +77,149 @@ test('earlier page: shows pinned and recent chats labelled as a model with no ta
     await d.click(d.q('[aria-label="Show all chats"]'));
     await d.waitFor(() => d.q('[data-chat-row="c2"]'), { what: 'all chats restored' });
 
+    assert.equal(d.q('[data-earlier-search]').getAttribute('placeholder'), 'Search these chats or #tag');
+
     // Tags tree filters by #tag.
     await d.waitFor(() => d.q('[data-earlier-tag="work"]'), { what: 'work tag' });
     await d.click(d.q('[data-earlier-tag="work"]'));
     await d.waitFor(() => !d.q('[data-chat-row="c2"]'), { what: 'tag filter applied' });
     assert.ok(d.q('[data-chat-row="c1"]'));
 
+    // Clear the tag filter before opening archive so untagged archived row c3 appears.
+    await d.setValue(d.q('[data-earlier-search]'), '');
+    await d.waitFor(() => d.q('[data-chat-row="c2"]'), { what: 'tag filter cleared' });
+
     // Archive toggle shows archived list and back button.
     await d.click(d.q('[data-earlier-archive-toggle]'));
     await d.waitFor(() => d.q('[data-chat-row="c3"]'), { what: 'archived chat shown' });
     assert.match(d.q('[data-earlier-archive-toggle]').textContent, /Back to chats/);
     assert.match(d.q('[data-chat-row="c3"] a').textContent, /a model/);
+  });
+});
+
+test('earlier page: searching state waits for text search, truncated answer never says nothing, activity filter offers Show all', async () => {
+  let releaseSearch;
+  let truncated = false;
+  const now = Date.now();
+  const handler = (rel) => {
+    if (rel === '/api/workspace') {
+      return {
+        projects: [],
+        freeChats: [{ id: 'c1', title: 'Old chat', updatedAt: now - 5 * 86400000, createdAt: now - 6 * 86400000 }],
+      };
+    }
+    if (rel === '/api/features') return { flags: { chatFraming: false }, features: [] };
+    if (rel.startsWith('/api/chats/search')) {
+      return new Promise((r) => {
+        releaseSearch = () => r(jsonRes({ chats: [], truncated }));
+      });
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
+    await mountEarlier(d);
+    await d.waitFor(() => d.q('[data-chat-row="c1"]'), { what: 'old chat row' });
+
+    // Activity filter hiding the only chat explains why and offers Show all.
+    await d.click(d.q('[aria-label="Show only chats with activity"]'));
+    await d.waitFor(() => d.q('[data-next-earlier="empty-active"]'), { what: 'empty active message' });
+    assert.match(d.q('[data-next-earlier="empty-active"]').textContent, /No chat with activity in the last day\./);
+    await d.click(d.q('[data-earlier-show-all]'));
+    await d.waitFor(() => d.q('[data-chat-row="c1"]'), { what: 'chat restored by Show all' });
+
+    // Pending text search shows Searching… instead of Nothing with that word.
+    truncated = true;
+    await d.setValue(d.q('[data-earlier-search]'), 'zznomatch');
+    await d.waitFor(() => d.q('[data-earlier-searching]'), { what: 'searching state' });
+    assert.equal(d.q('[data-next-earlier="empty"]'), null);
+    await d.waitFor(() => typeof releaseSearch === 'function', { what: 'search request issued' });
+    releaseSearch();
+    await d.waitFor(() => d.q('[data-next-earlier="empty"]'), { what: 'truncated empty state' });
+    assert.match(d.q('[data-next-earlier="empty"]').textContent, /not everything could be searched/i);
+  });
+});
+
+test('earlier page: rename saves on Enter and cancels on Escape; delete asks first; failed save keeps list', async () => {
+  const calls = [];
+  let failPatch = false;
+  const handler = (rel, method, body) => {
+    calls.push({ rel, method, body });
+    if (rel === '/api/workspace') {
+      return { projects: [], freeChats: [{ id: 'c1', title: 'Alpha', updatedAt: Date.now(), createdAt: Date.now() }] };
+    }
+    if (rel === '/api/features') return { flags: { chatFraming: false }, features: [] };
+    if (rel === '/api/chats/c1' && method === 'PATCH') {
+      return failPatch ? jsonRes({ error: 'Save refused' }, 500) : { chat: { id: 'c1', title: body.title, updatedAt: Date.now(), createdAt: Date.now() } };
+    }
+    if (rel === '/api/chats/c1' && method === 'DELETE') return { ok: true };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
+    await mountEarlier(d);
+    await d.waitFor(() => d.q('[data-chat-row="c1"] [data-row-menu]'), { what: 'row menu button' });
+
+    // Open row menu via pointerDown (Radix DropdownMenu) -> Rename -> Escape cancels.
+    const openMenu = async () => {
+      const btn = d.q('[data-chat-row="c1"] [data-row-menu]');
+      btn.dispatchEvent(new d.w.PointerEvent('pointerdown', { button: 0, bubbles: true }));
+      btn.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true }));
+      await d.waitFor(() => d.w.document.querySelector('[role="menuitem"]'), { what: 'menu open' });
+    };
+    const pickItem = async (re) => {
+      const item = [...d.w.document.querySelectorAll('[role="menuitem"]')].find((el) => re.test(el.textContent));
+      assert.ok(item, `menu item matching ${re}`);
+      await d.click(item);
+    };
+
+    await openMenu();
+    await pickItem(/Rename/);
+    await d.waitFor(() => d.q('[aria-label="Chat name"]'), { what: 'rename input' });
+    await d.setValue(d.q('[aria-label="Chat name"]'), 'Ignored');
+    d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await d.waitFor(() => !d.q('[aria-label="Chat name"]'), { what: 'rename cancelled' });
+    assert.equal(calls.filter((c) => c.method === 'PATCH').length, 0);
+
+    // Rename -> Enter sends PATCH.
+    await openMenu();
+    await pickItem(/Rename/);
+    await d.waitFor(() => d.q('[aria-label="Chat name"]'), { what: 'rename input again' });
+    await d.setValue(d.q('[aria-label="Chat name"]'), 'Beta');
+    d.q('[aria-label="Chat name"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await d.waitFor(() => calls.some((c) => c.method === 'PATCH' && c.body?.title === 'Beta'), { what: 'rename PATCH sent' });
+
+    // Failed save keeps loaded row visible and shows error banner.
+    failPatch = true;
+    await openMenu();
+    await pickItem(/Pin/);
+    await d.waitFor(() => d.q('[data-earlier-save-error]'), { what: 'save error banner' });
+    assert.ok(d.q('[data-chat-row="c1"]'));
+
+    // Delete asks first and only sends DELETE after confirm.
+    await openMenu();
+    await pickItem(/Delete/);
+    await d.waitFor(() => d.w.document.querySelector('[role="alertdialog"]'), { what: 'delete confirm dialog' });
+    assert.equal(calls.filter((c) => c.method === 'DELETE').length, 0);
+    const confirmBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((el) => /Delete/.test(el.textContent));
+    await d.click(confirmBtn);
+    await d.waitFor(() => calls.some((c) => c.method === 'DELETE'), { what: 'DELETE sent after confirm' });
+  });
+});
+
+test('earlier page: > 50 chats shows more row and expands', async () => {
+  const now = Date.now();
+  const freeChats = Array.from({ length: 55 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, updatedAt: now - i * 1000, createdAt: 1 }));
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats };
+    if (rel === '/api/features') return { flags: { chatFraming: false }, features: [] };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
+    await mountEarlier(d);
+    await d.waitFor(() => d.q('[data-earlier-more]'), { what: 'more chats row' });
+    assert.match(d.q('[data-earlier-more]').textContent, /5 more chats/);
+    assert.equal(d.q('[data-chat-row="c54"]'), null);
+    await d.click(d.q('[data-earlier-more]'));
+    await d.waitFor(() => d.q('[data-chat-row="c54"]'), { what: 'last chat shown after expand' });
   });
 });
 

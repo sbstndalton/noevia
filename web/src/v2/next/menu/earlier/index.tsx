@@ -41,6 +41,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../../../components/ui/dropdown-menu';
+import { FILTER_TAG_EVENT } from '../../../components/ChatLinks';
 import { clearGeneratedTitle } from '../../../data/chat-streams';
 import { useFeature } from '../../../data/features';
 import { shortAge, useWorkspace, type ChatRow, type Project } from '../../../data/workspace';
@@ -191,6 +192,9 @@ function EarlierTagTree({
   );
 }
 
+const MORE_STEP = 50;
+const EMPTY_HITS: ReadonlySet<string> = new Set();
+
 export function NextEarlierPage() {
   const { chats: rows, projects, loaded, error, again, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
@@ -199,8 +203,8 @@ export function NextEarlierPage() {
   const [activeOnly, setActiveOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(() => takeArchivedRequest());
   const [query, setQuery] = useState('');
-  const [textHits, setTextHits] = useState<Set<string>>(() => new Set());
-  const [searchFailed, setSearchFailed] = useState(false);
+  const [textAnswer, setTextAnswer] = useState<{ query: string; hits: ReadonlySet<string>; truncated: boolean; failed: boolean } | null>(null);
+  const [restLimit, setRestLimit] = useState(MORE_STEP);
   const [exportError, setExportError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ChatRow | null>(null);
@@ -217,35 +221,51 @@ export function NextEarlierPage() {
     return () => window.removeEventListener(ARCHIVED_EVENT, on);
   }, []);
 
+  useEffect(() => {
+    if (!framing) return undefined;
+    const onTag = (e: Event) => {
+      const tag = (e as CustomEvent<{ tag?: string }>).detail?.tag;
+      if (typeof tag === 'string' && tag) setQuery(`#${tag}`);
+    };
+    window.addEventListener(FILTER_TAG_EVENT, onTag);
+    return () => window.removeEventListener(FILTER_TAG_EVENT, onTag);
+  }, [framing]);
+
   const q = query.trim().toLowerCase();
   const parsed = framing ? parseSidebarQuery(query) : { tags: [] as string[], text: q };
   const tagQuery = parsed.tags.length > 0;
   const textQuery = (tagQuery ? parsed.text : q).toLowerCase();
+  const needsServerSearch = !tagQuery && q.length >= 2;
+  const currentAnswer = needsServerSearch && textAnswer?.query === q ? textAnswer : null;
+  const searching = needsServerSearch && currentAnswer === null;
+  const searchFailed = Boolean(currentAnswer?.failed);
+  const searchTruncated = Boolean(currentAnswer?.truncated);
+  const textHits = currentAnswer ? currentAnswer.hits : EMPTY_HITS;
 
   useEffect(() => {
-    setSearchFailed(false);
-    if (tagQuery || q.length < 2) {
-      setTextHits(new Set());
-      return;
+    if (!needsServerSearch) {
+      setTextAnswer(null);
+      return undefined;
     }
     let live = true;
     const id = window.setTimeout(() => {
       searchChatText(q)
         .then((r) => {
-          if (live) setTextHits(new Set(r.chats));
+          if (live) setTextAnswer({ query: q, hits: new Set(r.chats), truncated: Boolean(r.truncated), failed: false });
         })
         .catch(() => {
-          if (live) {
-            setTextHits(new Set());
-            setSearchFailed(true);
-          }
+          if (live) setTextAnswer({ query: q, hits: EMPTY_HITS, truncated: false, failed: true });
         });
     }, 250);
     return () => {
       live = false;
       window.clearTimeout(id);
     };
-  }, [q, tagQuery]);
+  }, [q, needsServerSearch]);
+
+  useEffect(() => {
+    setRestLimit(MORE_STEP);
+  }, [showArchived, activeOnly, q]);
 
   const isActive = (c: ChatRow) => Date.now() - (c.updatedAt || 0) < 86400000;
   const projectName = (c: ChatRow) => projects.find((p) => p.id === c.projectId)?.name;
@@ -282,7 +302,13 @@ export function NextEarlierPage() {
 
   const pinned = visible.filter((c) => c.pinned);
   const rest = visible.filter((c) => !c.pinned);
+  const restoredIdx = restored && !showArchived ? rest.findIndex((c) => c.id === restored) : -1;
+  const effectiveLimit = restoredIdx >= 0 ? Math.max(restLimit, restoredIdx + 1) : restLimit;
+  const shownRest = rest.slice(0, effectiveLimit);
+  const hiddenRestCount = rest.length - shownRest.length;
   const archivedCount = rows.filter((c) => c.archived).length;
+  const hasUnfilteredRows = rows.some((c) => !!c.archived === showArchived);
+  const hiddenByActiveOnly = activeOnly && !q && hasUnfilteredRows && visible.length === 0;
   const tags = framing ? tagTree(rows) : [];
 
   const restoredShown = !!restored && !showArchived && visible.some((c) => c.id === restored && !c.archived);
@@ -392,8 +418,8 @@ export function NextEarlierPage() {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Escape' && query) setQuery('');
               }}
-              placeholder={framing ? t('rail.searchPlaceholderTags') : t('rail.searchPlaceholder')}
-              aria-label={framing ? t('rail.searchLabelTags') : t('rail.searchLabel')}
+              placeholder={framing ? t('nextMenu.earlier.searchPlaceholderTags') : t('nextMenu.earlier.searchPlaceholder')}
+              aria-label={framing ? t('nextMenu.earlier.searchPlaceholderTags') : t('nextMenu.earlier.searchPlaceholder')}
               data-earlier-search=""
             />
           </div>
@@ -517,21 +543,59 @@ export function NextEarlierPage() {
               </section>
             )}
 
-            {rest.length > 0 && (
+            {shownRest.length > 0 && (
               <section aria-label={showArchived ? t('rail.headingArchived') : t('rail.recentChats')} data-earlier-list="">
                 <h2 className="nx-heading">{showArchived ? t('rail.headingArchived') : t('rail.recentChats')}</h2>
-                <div className="nx-group">{rest.map(renderRow)}</div>
+                <div className="nx-group">
+                  {shownRest.map(renderRow)}
+                  {hiddenRestCount > 0 && (
+                    <button
+                      type="button"
+                      className="nx-row"
+                      data-earlier-more=""
+                      onClick={() => setRestLimit((n) => n + MORE_STEP)}
+                    >
+                      <span className="nx-mark" aria-hidden />
+                      <span className="nx-row-title">{t.plural('rail.moreChats', hiddenRestCount)}</span>
+                    </button>
+                  )}
+                </div>
               </section>
             )}
 
-            {visible.length === 0 && !error && !searchFailed && (
-              <p className="nx-empty" data-next-earlier="empty">
-                {q
-                  ? t('nextMenu.earlier.emptyMatch')
-                  : showArchived
-                    ? t('nextMenu.earlier.emptyArchived')
-                    : t('nextMenu.earlier.empty')}
+            {searching && visible.length === 0 && !error && (
+              <p className="nx-empty" role="status" data-earlier-searching="">
+                {t('nextMenu.earlier.searching')}
               </p>
+            )}
+
+            {visible.length > 0 && searchTruncated && !searching && (
+              <p className="nx-empty" role="status" data-earlier-truncated="">
+                {t('nextMenu.earlier.truncated')}
+              </p>
+            )}
+
+            {visible.length === 0 && !error && !searchFailed && !searching && (
+              hiddenByActiveOnly ? (
+                <div className="nx-empty" data-next-earlier="empty-active">
+                  <p className="m-0">{t('nextMenu.earlier.emptyActive')}</p>
+                  <div className="nx-actions">
+                    <button type="button" className="nx-btn" data-earlier-show-all="" onClick={() => setActiveOnly(false)}>
+                      {t('rail.showAll')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="nx-empty" data-next-earlier="empty">
+                  {searchTruncated
+                    ? t('rail.noMatchPart', { query: query.trim() })
+                    : q
+                      ? t('nextMenu.earlier.emptyMatch')
+                      : showArchived
+                        ? t('nextMenu.earlier.emptyArchived')
+                        : t('nextMenu.earlier.empty')}
+                </p>
+              )
             )}
           </>
         )}
