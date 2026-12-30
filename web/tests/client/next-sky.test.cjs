@@ -813,3 +813,9 @@ test('asleep they still get out of the way of words, on their way and not at onc
   const two = sky([HIS[1]]); two.run(20_000); const left = two.e.drift; made.hidden = true; two.run(1000); assert.ok(two.asleep()); made.hidden = false; made.turned(); two.run(100); assert.ok(left - two.e.drift < 0.5); assert.ok(!two.asleep());
 });
 test('today\'s page keeps its lights as they were', () => { const it = sky(HIS); it.e.concept = false; it.run(200_000, 30); assert.ok(!it.asleep()); });
+test('behind what she made stands the paper boat, still, and it isn\'t the one that says she is asleep', () => {
+  const { boat, sleep, rest } = parts.PICTURES; assert.ok(parts.sound(boat)); assert.equal(boat.move, undefined); assert.equal(skyBehind.resolveSkyPicture('boat', rest, true), boat); assert.equal(skyBehind.resolveSkyPicture('boat', rest, false), rest, 'nobody can tell: the last one stays');
+  const low = (p) => p.dots.filter((d) => d.v > 0.6).length; assert.ok(low(sleep) > 200, `water under the one asleep: ${low(sleep)}`); assert.ok(low(boat) < 20, `none here: ${low(boat)}`);
+  assert.notDeepEqual(boat.dots, rest.dots); assert.ok(boat.dots.every((d) => d.v > -0.75 && Math.abs(d.u) < 1.25), 'it fits');
+  assert.match(read('next/menu/index.tsx'), /props\.page === 'made' \? 'boat' : 'last'/);
+});

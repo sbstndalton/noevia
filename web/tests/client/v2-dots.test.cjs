@@ -93,7 +93,7 @@ test('a still picture stops the loop, whichever it is; only while she works does
     e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
     e.working = false; run(3000); assert.equal(made.raf, null, `${name}: her work is over, and it stands still`);
   }
-  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['rest', 'sleep']);
+  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['boat', 'rest', 'sleep']);
   const { e, run } = start(); e.show(PICTURES.read); e.working = true; run(1000); assert.ok(made.raf);
   made.hidden = true; assert.equal(run(1000), 0); assert.equal(made.raf, null);
   made.hidden = false; made.turned(); assert.ok(run(500) > 5, 'it goes on when he is back');

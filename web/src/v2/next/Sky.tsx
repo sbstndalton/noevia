@@ -4,7 +4,7 @@ import { Component, lazy, Suspense, type ReactNode } from 'react';
 import { useMovingBackground } from '../lib/moving-background';
 import type { TaskItem } from '../lib/dots/engine';
 
-export type SkyPicture = 'planet' | 'moon' | 'code' | 'last';
+export type SkyPicture = 'planet' | 'moon' | 'code' | 'boat' | 'last';
 export interface SkyProps {
   picture: SkyPicture;
   works?: boolean;
