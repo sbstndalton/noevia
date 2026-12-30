@@ -283,9 +283,9 @@ for them. Without that `status` has no `tasks`, and nothing of them is anywhere 
 
 - **Her door works out everything:** the state, the order inside a group, the count, what he may do. The page adds
   nothing and keeps nothing of it. His unsent words and a write that is under way live in the page's memory. The
-  browser keeps no word, title or choice of a task: only the random id and the kind of a write under way, in local
-  storage for each tab (`noevia.v2.novieTasks.`), so that it outlives an app that a phone has shut, until her door has said
-  what became of it. Words he typed and didn't send go with the page.
+  browser keeps no word, title or choice of a task: only the random id, the kind and the time of a write under way, in local
+  storage for each tab (`noevia.v2.novieTasks.`), so that it outlives an app that a phone has shut. It goes once he has
+  heard what became of it, after a day, with a sign-out and with another account; a tab keeps five at most. Words he typed and didn't send go with the page.
 - **One count** (`countOf`): what `attention` says, added up. Locked, out of reach or with a door without tasks there is
   no number, never a 0. With the switch off (`data/try-new.ts`) nothing of a task is fetched.
 - **Each write counts once.** The page makes its id before the first try and sends the same one again after a broken
