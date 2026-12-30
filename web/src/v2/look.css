@@ -86,4 +86,36 @@
   --radius-look-task-his: var(--radius-lg);
   --radius-look-task-question: var(--radius-lg);
   --radius-look-task-box: var(--radius-xl);
+
+  /* The frame: the phone's bar, the header's two ends, the menus (shell/OneNav.tsx, shell/HeaderEnd.tsx). The bar itself is today's (.tabbar in tokens.css): flat, with the short line. */
+  --look-bar-apart: .25rem;
+  --look-bar-her-name: .8125rem;
+  --look-bar-her-line: 1rem;
+  --look-bar-her-sign: min(1.5rem, 30px);
+  --look-bar-her-sign-room: -.125rem;
+  --look-count: var(--accent);
+  --look-count-fg: var(--accent-fg);
+  --look-count-size: min(1rem, 20px);
+  --look-count-pad: .25rem;
+  --look-count-letters: min(.6875rem, 14px);
+  --look-count-weight: 600;
+  --look-count-top: -.125rem;
+  --look-count-beside: .5rem;
+  --radius-look-count: var(--radius-full);
+  /* Never taller than the header they stand in. */
+  --look-ends-size: min(var(--look-press), var(--topbar-h));
+  --look-ends-sign: min(var(--look-sign), calc(var(--topbar-h) * .5));
+  --look-corner-top: .5rem;
+  --look-corner-side: .75rem;
+  --look-mark: .5rem;
+  --look-mark-off: -.125rem;
+  --look-menu-pad: .75rem;
+  --look-menu-row-gap: .125rem;
+  --look-menu-part-gap: 1.25rem;
+  --look-menu-top-gap: .5rem;
+  --look-menu-under: 1.25rem;
+  --look-menu-line-gap: .25rem;
+  --look-menu-her-sign: 1.375rem;
+  --look-menu-her-sign-room: -.125rem;
+  --look-page-lifted: var(--shadow-overlay);
 }

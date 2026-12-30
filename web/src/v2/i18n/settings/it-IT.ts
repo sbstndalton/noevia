@@ -70,6 +70,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.type.sample": "Felci vicino al muro.",
   "settings.glass.little": "Un po’",
   "settings.glass.more": "Di più",
+  "settings.glass.tinted": "Tinto",
   "settings.glass.device": "No, come su questo dispositivo",
   "settings.glass.deviceNote": "Questo dispositivo chiede meno trasparenza, quindi è tutto opaco.",
   "settings.glass.browser": "No in questo browser",

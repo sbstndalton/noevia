@@ -69,6 +69,7 @@ export const EN_GB_SETTINGS = {
   "settings.type.sample": "Ferns by the wall.",
   "settings.glass.little": "A little",
   "settings.glass.more": "More",
+  "settings.glass.tinted": "Tinted",
   "settings.glass.device": "Off, as on this device",
   "settings.glass.deviceNote": "This device asks for less transparency, so everything is solid.",
   "settings.glass.browser": "Off in this browser",

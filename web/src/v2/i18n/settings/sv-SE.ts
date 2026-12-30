@@ -70,6 +70,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.type.sample": "Ormbunkar vid väggen.",
   "settings.glass.little": "Lite",
   "settings.glass.more": "Mer",
+  "settings.glass.tinted": "Tonad",
   "settings.glass.device": "Av, som på den här enheten",
   "settings.glass.deviceNote": "Den här enheten vill ha mindre genomskinlighet, så allt är heltäckande.",
   "settings.glass.browser": "Av i den här webbläsaren",

@@ -8,6 +8,7 @@ import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
 import { MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import type { ModeIntent } from './mode-intent';
+import type { NavPlace } from './nav-list';
 import { useNovieHome } from './novie-home';
 import { useNextAddress } from './use-next-address';
 import '../i18n/chat';
@@ -53,18 +54,18 @@ function Item({ entry, label, current, onPage, menuOpen, onPick, children }: {
 }
 
 /**
- * The computer's one menu: Agents, Chat, Code, Diary and Make, with Settings at the foot. An entry is here only when this person can open it.
+ * The computer's one menu: Agents, Chat, Code, Diary and Make, with Settings at the foot. An entry is here only when this person can open it (nav-list.ts).
  * `current` is the place you are in; on a page that belongs to none (Projects apart) it is the one you came from (`onPage` false).
  */
-export function SlimMenu({ modes, pending, current, onPage, menuOpen, needsYou, onPick }: {
-  modes: readonly ModeIntent[]; pending: boolean; current: MenuEntry; onPage: boolean; menuOpen?: boolean; needsYou: number; onPick: (entry: MenuEntry) => void;
+export function SlimMenu({ places, current, onPage, menuOpen, needsYou, onPick }: {
+  places: readonly NavPlace[]; current: MenuEntry; onPage: boolean; menuOpen?: boolean; needsYou: number; onPick: (entry: MenuEntry) => void;
 }) {
   const t = useT();
   const agentLabel = useAgentLabel();
   const stats = useEngineStats();
   const next = useNextAddress();
   // After Code, or where Code would be: the Diary comes last.
-  const nextAfter = modes.filter((m) => m !== 'diary').at(-1);
+  const nextAfter = places.filter((p) => !p.kept && (p.id === 'agent' || p.id === 'classic' || p.id === 'code')).at(-1)?.id;
   const waiting = useQueueSize()?.waiting ?? 0;
   const label = (e: MenuEntry) => (e === 'make' ? t('shell.make.title') : e === 'settings' ? t('common.settings') : e === 'diary' || e === 'code' ? surfaceLabel(t, e) : t(e === 'agent' ? agentLabel : MODE_LABEL[e]));
   const item = (entry: MenuEntry, children?: ReactNode) => (
@@ -74,15 +75,13 @@ export function SlimMenu({ modes, pending, current, onPage, menuOpen, needsYou, 
   return (
     <nav className="slim-menu print:hidden" aria-label={t('shell.mode.label')} data-slim-menu="">
       {/* Until the server says whether Agents is on for this person its place is kept, empty, so the others do not move. */}
-      {pending && !modes.includes('agent') && <span className="slim-item" data-waiting="" aria-hidden="true" />}
-      {modes.map((m) => (
-        <Fragment key={m}>
-          {item(m, m === 'code' && needsYou > 0 ? <span className="sr-only">{t('rail.waiting', { count: needsYou })}</span> : undefined)}
+      {places.map(({ id, kept }) => (kept ? <span key="kept" className="slim-item" data-waiting="" aria-hidden="true" /> : id === 'settings' ? null : (
+        <Fragment key={id}>
+          {item(id as MenuEntry, id === 'code' && needsYou > 0 ? <span className="sr-only">{t('rail.waiting', { count: needsYou })}</span> : undefined)}
           {/* Another address: a plain link that leaves this page. */}
-          {next && m === nextAfter && <a href={next} className="slim-item" data-next-link=""><SquareCode className="i" strokeWidth={1.6} aria-hidden /><span>{t('shell.nav.next')}</span></a>}
+          {next && id === nextAfter && <a href={next} className="slim-item" data-next-link=""><SquareCode className="i" strokeWidth={1.6} aria-hidden /><span>{t('shell.nav.next')}</span></a>}
         </Fragment>
-      ))}
-      {item('make')}
+      )))}
       <span className="sp" />
       {waiting > 0 && (
         <span data-ai-busy="" role="status" title={t('chat.line.busyLabel', { n: formatCount(waiting) })} aria-label={t('chat.line.busyLabel', { n: formatCount(waiting) })} className="flex flex-none items-center justify-center gap-1 py-1 text-xs text-fg-muted">

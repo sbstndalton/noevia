@@ -70,6 +70,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.type.sample": "Varens bij de muur.",
   "settings.glass.little": "Een beetje",
   "settings.glass.more": "Meer",
+  "settings.glass.tinted": "Getint",
   "settings.glass.device": "Uit, zoals op dit apparaat",
   "settings.glass.deviceNote": "Dit apparaat vraagt om minder transparantie, dus alles is dekkend.",
   "settings.glass.browser": "Uit in deze browser",

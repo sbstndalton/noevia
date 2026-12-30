@@ -1,17 +1,18 @@
 // The pictures behind Novie's talk, made of dots. Each says one thing she is doing, and every picture gives exactly PICTURE places, so that one can become another.
 import { PICS } from './pics';
+import { litMoon, moonPhase } from './moon';
 
 /** How many dots there are, once and for all, and what they are for. The only place with these numbers. */
 export const PICTURE = 1600, HORIZON = 300, FIELD = 500;
 export const COUNT = PICTURE + HORIZON + FIELD; // 2400
 
-/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. */
-export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice';
+/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. planet: ringed planet for tasks. */
+export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice' | 'planet';
 type Point = [number, number];
 /** A dot of a picture before it moves. `tag`: the part it belongs to. The page that turns: `s0` across it, `y` down it. The handwriting: `at` along it. */
 interface Place { u: number; v: number; a: number; s: number; tag: number; s0?: number; y?: number; at?: number }
-/** One dot of a picture: where it is (1 = half the height of the box, from its middle, v downwards), how large in px and how bright (0 to 1). */
-export interface Dot { u: number; v: number; s: number; a: number }
+/** One dot of a picture: where it is (1 = half the height of the box, from its middle, v downwards), how large in px, how bright (0 to 1), and optional accent flag. */
+export interface Dot { u: number; v: number; s: number; a: number; c?: 1 }
 /** A picture is data: a list of exactly PICTURE dots. The engine takes any such list (`sound`), wherever it comes from. */
 export interface Picture {
   dots: readonly Dot[];
@@ -19,6 +20,8 @@ export interface Picture {
   line: readonly [number, number, number];
   /** It holds letters. They never stand in one line with the page's words. */
   letters?: boolean;
+  /** It is the ringed planet: working tasks orbit it as moons. */
+  planet?: boolean;
   /** How it moves while she works: writes where dot k is at time t into `o`. Without it, it is a still one. */
   move?: (k: number, t: number, o: Dot) => void;
 }
@@ -192,10 +195,53 @@ SCENES.voice = ((): Scene => {
   } };
 })();
 
-const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1] };
+// Tasks: ringed planet with tilted ring, blush stripes, and shadow. Two dots make one bead.
+export const SAT = 0.8;
+export const RING = { a: 1.28, b: 0.3456, tilt: (-20 * Math.PI) / 180 } as const;
+export const ringAt = (th: number, m = 1): Point => {
+  const x = RING.a * m * Math.cos(th), y = RING.b * m * Math.sin(th), c = Math.cos(RING.tilt), s = Math.sin(RING.tilt);
+  return [x * c - y * s, x * s + y * c];
+};
+SCENES.planet = ((): Scene => {
+  const ROWS = 20, BLUSH = [3, 6, 7, 10, 14, 15], ct = Math.cos(-RING.tilt), st = Math.sin(-RING.tilt), se = 0.27, ce = Math.sqrt(1 - se * se), lean = Math.asin(se);
+  const M = [ct, -st, 0] as const, P = [-st * ce, -ct * ce, se] as const, D = [st * se, ct * se, ce] as const, L = [-0.62, -0.55, 0.56] as const;
+  const LP = L[0] * P[0] + L[1] * P[1] + L[2] * P[2], beads: [number, number, number, boolean][] = [], ring: [number, number, number][] = [];
+  const lat = Array.from({ length: ROWS }, (_, j) => lean + Math.asin(1 - (2 * j + 1) / ROWS)), sum = lat.reduce((n, f) => n + Math.abs(Math.cos(f)), 0);
+  lat.forEach((f, j) => { const n = Math.max(3, Math.round((560 * Math.abs(Math.cos(f))) / sum)); for (let i = 0; i < n; i++) beads.push([Math.sin(f), Math.cos(f), (i + (j % 2) / 2) / n, BLUSH.includes(j)]); });
+  const S = beads.length * 2, Q = Math.floor((PICTURE - S) / 6);
+  [[0.81, 0.85], [0.89, 1], [1, 0.82]].forEach(([m, a], j) => { for (let i = 0; i < Q; i++) ring.push([((i + (j % 2) / 2) / Q) * TAU, m, a]); });
+  return { live: true, at(k, t, o) {
+    o.c = undefined;
+    if (k < S) {
+      const q = beads[k >> 1]!, f = (q[2] + t * 0.03) % 1, th = f < 0.9 ? (f / 0.9 - 0.5) * Math.PI : (0.5 + (f - 0.9) / 0.1) * Math.PI, a = q[1] * Math.sin(th), b = q[1] * Math.cos(th);
+      const x = q[0] * P[0] + a * M[0] + b * D[0], y = q[0] * P[1] + a * M[1] + b * D[1], z = q[0] * P[2] + b * D[2]; o.u = x * SAT; o.v = y * SAT;
+      const u = x * ct - y * st, v = x * st + y * ct, w = Math.hypot((u * SAT) / RING.a, (v * SAT) / RING.b);
+      if (z < 0.06 || (v > 0 && w > 0.72 && w < 1.12)) { o.a = 0; o.s = 2.9; return; }
+      const day = Math.pow(clamp((x * L[0] + y * L[1] + z * L[2]) * 1.3 + 0.12, 0, 1), 0.8), d = -q[0] / LP; let shade = 1;
+      if (d > 0) { const rr = Math.hypot(x + d * L[0], y + d * L[1], z + d * L[2]); if (rr > 1.24 && rr < 1.64) shade = 0.5; }
+      const lit = day * shade; if (lit < 0.2) { o.c = 1; o.a = 0.16; o.s = 2.9; return; }
+      const a2 = 0.3 + 0.7 * lit; o.s = 4 + 2.3 * lit * Math.sqrt(z); if (q[3]) { o.s *= 0.88; if (k & 1) o.c = 1; o.a = a2 * (k & 1 ? 0.7 : 0.45); } else o.a = 1 - Math.sqrt(1 - Math.min(0.97, a2)); return;
+    }
+    const g = ring[Math.min(ring.length - 1, (k - S) >> 1)]!, th = g[0] + t * 0.1, q = ringAt(th, g[1]), sn = Math.sin(th), r = (g[1] * RING.a) / SAT, X = [r * (Math.cos(th) * M[0] + sn * D[0]), r * (Math.cos(th) * M[1] + sn * D[1]), r * sn * D[2]];
+    const l = X[0] * L[0] + X[1] * L[1] + X[2] * L[2], off = Math.hypot(X[0] - l * L[0], X[1] - l * L[1], X[2] - l * L[2]); o.u = q[0]; o.v = q[1]; o.c = 1; o.s = g[2] === 1 ? 4.5 + sn : 3.3 + 0.6 * sn;
+    o.a = sn < 0 && Math.hypot(q[0], q[1]) < SAT + 0.05 ? 0 : g[2] * (l < 0 && off < 1 ? 0.16 : 0.5 + 0.12 * sn);
+  } };
+})();
+
+// Diary: tonight's real moon, still. Always built from the date on open via `moonPicture` so it never goes stale over midnight.
+const MOON_PLACES: readonly Dot[] = baked('moon').map((p) => ({ u: p.u, v: p.v, s: p.s, a: p.a }));
+export const MOON_LINE: readonly [number, number, number] = [20, 0.74, 0.6];
+
+const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1], planet: [4, 0.5, 0.9] };
 const picture = (name: SceneName): Picture => {
   const { at, live } = SCENES[name];
-  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(name === 'code' ? { letters: true } : {}), ...(live ? { move: at } : {}) };
+  return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(name === 'code' ? { letters: true } : {}), ...(name === 'planet' ? { planet: true } : {}), ...(live ? { move: at } : {}) };
 };
 /** Every picture there is, by its name. A page only ever says the name. */
 export const PICTURES = Object.fromEntries(Object.keys(SCENES).map((n) => [n, picture(n as SceneName)])) as Record<SceneName, Picture>;
+/** Tonight's moon lit for `date`. Returns the sun if the date cannot be read. */
+export function moonPicture(date: Date = new Date()): Picture {
+  const phase = moonPhase(date);
+  if (phase === null) return PICTURES.rest;
+  return { dots: litMoon(MOON_PLACES, phase), line: MOON_LINE };
+}

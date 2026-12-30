@@ -11,7 +11,7 @@ const { rootVars, resolve } = require('./css-color-eval.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const read = (f) => fs.readFileSync(path.join(V2, f), 'utf8');
 let server, engine, parts, words, steps, room, dust, theme;
-const PAINT = { ink: 'ink', dust: 'dust', yellow: 'yellow', flow: Array.from({ length: 12 }, (_, i) => `flow${i}`) };
+const PAINT = { ink: 'ink', accent: 'accent', dust: 'dust', yellow: 'yellow', flow: Array.from({ length: 12 }, (_, i) => `flow${i}`) };
 const made = { drawn: [], stroke: [], raf: null, turned: null, hidden: false };
 const canvas = () => { const c = { style: {}, paint: '' }; const p = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); }, rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); }, fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); }, drawImage(stamp, x, y, s) { made.drawn.push({ paint: stamp.paint, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); }, globalAlpha: 1, fillStyle: '' }; c.getContext = () => p; return c; };
 const had = {};
@@ -25,7 +25,7 @@ test.before(async () => {
   dust = await server.ssrLoadModule('/src/v2/lib/dots/dust.ts');
   theme = await server.ssrLoadModule('/src/v2/shell/theme.ts');
   for (const k of ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame']) had[k] = Object.getOwnPropertyDescriptor(global, k);
-  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas };
+  global.document = { get hidden() { return made.hidden; }, addEventListener: (_n, f) => { made.turned = f; }, removeEventListener: (_n, f) => { if (made.turned === f) made.turned = null; }, createElement: canvas, querySelector: () => null };
   global.window = { devicePixelRatio: 2 };
   global.requestAnimationFrame = (f) => { made.raf = f; return 1; };
   global.cancelAnimationFrame = () => { made.raf = null; };
@@ -52,7 +52,7 @@ function start(more = {}, paint = PAINT) {
 
 test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and while a question stands: its light is lent from the dust', () => {
   const { COUNT } = engine, all = Object.values(parts.PICTURES);
-  assert.equal(COUNT, 2400); assert.equal(all.length, 8);
+  assert.equal(COUNT, 2400); assert.equal(all.length, 9);
   let frames = 0, asked = 0;
   for (const reduced of [false, true]) for (const fps of [120, 60, 24]) {
     const { e, run, size } = start({ reduced }); e.working = true;
@@ -280,7 +280,82 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <OnlyForTheEye><Suspense fallback=\{null\}><NovieDots /);
   const files = (dir) => fs.readdirSync(path.join(V2, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
-  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
+  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('next', 'SkyBehind.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
-  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, false\) === true/);
+  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
+});
+
+test('planet uses accent dots never behind words, turns only while working, and moons orbit behind it at 12 %', () => {
+  assert.equal(parts.PICTURES.planet.planet, true);
+  assert.deepEqual(parts.PICTURES.planet.line, [4, 0.5, 0.9]);
+  assert.deepEqual(parts.MOON_LINE, [20, 0.74, 0.6]);
+  assert.equal(parts.moonPicture(new Date('2025-03-14T06:55:00Z')).move, undefined);
+  assert.deepEqual(parts.moonPicture(new Date('2025-03-14T06:55:00Z')).line, [20, 0.74, 0.6]);
+  assert.equal('moon' in parts.PICTURES, false, 'moon is always built from the date, never cached at module load');
+  assert.equal(parts.moonPicture(new Date(NaN)), parts.PICTURES.rest);
+  assert.equal(parts.moonPicture(new Date('bad')).dots.length, parts.PICTURE);
+  LINES.at = 80;
+  const { e, run } = start();
+  e.show(parts.PICTURES.planet);
+  let last;
+  run(4000, 60, (d) => { last = d; });
+  assert.equal(last.length, 2400);
+  assert.ok(last.some((d) => d.paint === 'accent'), 'planet draws accent dots');
+  assert.ok(last.every((d) => !word(d.x, d.y) || d.paint === 'dust'), 'accent never behind words');
+  assert.equal(made.raf, null, 'planet stands still when nobody works');
+  LINES.at = -1000;
+  e.over();
+  e.tasks([{ id: 'w1', state: 'working' }]);
+  run(2000, 60);
+  const k = e.taskList[0];
+  let sawBehind = false, minX = Infinity, maxX = -Infinity;
+  for (let i = 0; i < 900; i++) {
+    run(100, 60, (drawn) => {
+      assert.equal(drawn.length, 2400);
+      assert.ok(drawn.every((d) => d.a >= 0.12 - 1e-6));
+    });
+    if (k.behind) sawBehind = true;
+    minX = Math.min(minX, e.tx[k.crew[0]]);
+    maxX = Math.max(maxX, e.tx[k.crew[0]]);
+  }
+  assert.ok(maxX - minX > 80, `moon orbits around planet: span ${maxX - minX}`);
+  assert.ok(sawBehind, 'moon passes behind planet');
+  LINES.at = 0;
+});
+
+test('page change under 1.5 s sweeps from where dots were; after 1.5 s it jumps', () => {
+  const { e, run } = start();
+  e.show(parts.PICTURES.planet);
+  run(4000, 60);
+  const before = e.x.slice();
+  const realNow = performance.now;
+  let clock = realNow.call(performance);
+  performance.now = () => clock;
+  try {
+    e.leaveOff();
+    clock += 400;
+    e.show(parts.PICTURES.code);
+    e.place(390, 720, STAGE, 720 * 0.7);
+    let maxStep = 0, prev = e.x.slice();
+    const moved = e.x.some((x, i) => Math.abs(x - e.tx[i]) > 10);
+    assert.ok(moved, 'returning quickly does not jump to targets');
+    assert.ok(e.x.every((x, i) => Math.abs(x - before[i]) < 0.01), 'dots start from where they were');
+    run(200, 60, () => {
+      for (let i = 0; i < parts.PICTURE; i++) maxStep = Math.max(maxStep, Math.abs(e.x[i] - prev[i]));
+      prev = e.x.slice();
+    });
+    assert.ok(maxStep > 0 && maxStep < 120, `smooth step: ${maxStep}`);
+    e.leaveOff();
+    clock += 2000;
+    e.show(parts.PICTURES.rest);
+    e.place(390, 720, STAGE, 720 * 0.7);
+    assert.ok(e.x.every((x, i) => Math.abs(x - e.tx[i]) < 0.01), 'returning after 1.5 s jumps');
+  } finally {
+    performance.now = realNow;
+  }
+});
+
+test('today\'s page: her question goes with the talk when the keyboard takes the room above it or gives it back, and "Deny" is never pushed under the edge', () => {
+  const page = read('surfaces/NovieDots.tsx');
+  assert.match(page, /ask = talk\.current\?\.querySelector\('\[data-novie-ask\]'\)/); assert.match(page, /holds\(\); follows\(\); both\(\); holds\(\);/); assert.match(page, /scroll\.scrollTop \+= was\.room - now\.room;/); assert.match(page, /if \(now\.room > was\.room && cut > 0\) scroll\.scrollTop \+= Math\.min\(cut, now\.room - was\.room\);/);
 });

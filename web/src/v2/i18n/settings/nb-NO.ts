@@ -70,6 +70,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.type.sample": "Bregner ved veggen.",
   "settings.glass.little": "Litt",
   "settings.glass.more": "Mer",
+  "settings.glass.tinted": "Tonet",
   "settings.glass.device": "Av, som på denne enheten",
   "settings.glass.deviceNote": "Denne enheten ber om mindre gjennomsiktighet, så alt er tett.",
   "settings.glass.browser": "Av i denne nettleseren",

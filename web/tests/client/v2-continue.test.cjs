@@ -390,7 +390,7 @@ test('the link in the menus: after Code, to the start, only while the server nam
       await withDom(server, { handler: (rel) => (rel === '/api/features' ? { flags: {}, continue: { origin } } : undefined) }, async (d) => {
         (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
         const { SlimMenu } = await d.ssr('/src/v2/shell/SlimMenu.tsx');
-        const menu = (modes) => d.React.createElement(SlimMenu, { modes, pending: false, current: 'classic', onPage: true, needsYou: 0, onPick() {} });
+        const menu = (modes) => d.React.createElement(SlimMenu, { places: [...modes, 'make', 'settings'].map((id) => ({ id, lit: false })), current: 'classic', onPage: true, needsYou: 0, onPick() {} });
         await d.mount(menu(['agent', 'classic', 'code', 'diary']));
         await d.settle();
         const names = () => d.qa('.slim-menu a').map((a) => a.textContent);

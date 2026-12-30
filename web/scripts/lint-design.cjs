@@ -31,7 +31,7 @@
 //   radius-token   a border-radius (or a corner longhand) that does not come from the shape tokens
 //                  (#529), so one family's corners drift apart. Each corner value must be
 //                  var(--radius-*) with no literal fallback, a calc()/max()/min()/clamp() built on
-//                  a --radius-* token (a concentric inset), or one of RADIUS_ALLOW: 0 (square),
+//                  a --radius-* token (a concentric inset; --nx-radius-* is the next front end's, in tokens.css too), or one of RADIUS_ALLOW: 0 (square),
 //                  50% (circle), 999px (pill; prefer var(--radius-pill)) and inherit.
 //                  tokens.css defines the tokens and is exempt.
 // Silence a deliberate case on the line itself or the line above:  /* design-lint: allow <rule> — reason */
@@ -48,7 +48,8 @@ function* files(target) {
 }
 
 // The sizes a font-size may use, in px at 100 %, written in rem (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
-const TYPE_SCALE = new Set([11, 12, 13, 14, 15, 16, 17, 20, 22, 26, 32, 40, 52]);
+// 14.5: the concept page's small lines under a question (next front end, 30 Dec 2026: its values are taken over, not rounded).
+const TYPE_SCALE = new Set([11, 12, 13, 14, 14.5, 15, 16, 17, /* the page's name in the next front end */ 19, 20, 22, /* the plus in its message box */ 24, 26, /* the name of a task there */ 27, 32, 40, 52]);
 // #951: 580 is the variable-font title weight from the reference (page titles, section headings).
 const WEIGHTS = new Set(['400', '500', '580', '600', '700', 'normal', 'bold', 'inherit']);
 // #529: the only literal corners a component may write. Everything else reads a --radius-* role.
@@ -67,8 +68,8 @@ function untokenizedRadii(value) {
   }
   if (current) parts.push(current);
   return parts.filter((part) => !(RADIUS_ALLOW.has(part)
-    || /^var\(\s*--radius-[\w-]+\s*\)$/.test(part)
-    || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--radius-[\w-]+\s*,/.test(part))));
+    || /^var\(\s*--(?:nx-)?radius-[\w-]+\s*\)$/.test(part)
+    || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--(?:nx-)?radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--(?:nx-)?radius-[\w-]+\s*,/.test(part))));
 }
 
 /** Why a size of letters doesn't grow with the browser's text size, or null. From the inside out, a function with a part in rem, em, % or a token counts as growing; one that

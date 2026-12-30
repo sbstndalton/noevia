@@ -314,7 +314,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
         await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-ask]').waitFor({ timeout: 15_000 }); const all = []; for (let i = 0; i < 30; i += 1) { all.push(await places()); await wait(80); } return all;
       };
       const plain = slow ? [was] : await visit(false), all = slow ? [] : await visit(true);
-      await page.locator('[data-dots]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.push(await places()); await wait(100); }
+      await page.locator('[data-dots="back"]').waitFor({ state: 'attached', timeout: 15_000 }); for (let i = 0; i < 25; i += 1) { all.push(await places()); await wait(100); }
       const tops = (list) => list.flatMap((x) => x.split(' ').map((b) => Number(b.split(',')[1]))), near = [Math.min(...tops(plain)) - 0.5, Math.max(...tops(plain)) + 0.5]; // her page glides in by a few px, with the dots and without
       check(tops(all).every((y) => y >= near[0] && y <= near[1]) && all.at(-1) === plain.at(-1), `${at}: Allow and Deny stay on the pixel`, { was, plain: [...new Set(plain)], all: [...new Set(all)] }); check((await it.look()).yellow > 4, `${at}: and the dots are there`); check(!it.wrong.length, `${at}: no errors`, it.wrong);
     } finally { await it.end(); }
@@ -477,7 +477,7 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   const sharp = async () => {
     for (const points of [2, 3]) {
       let changed = 0;
-      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/NovieDots[^/]*\.js/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(this\.points,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
+      const it = await open({ name: `sharp-${points}`, w: 390, h: 844, phone: true, dpr: 3 }, { set: doing('reading'), before: (ctx) => ctx.route(/\.js$/, async (route) => { const res = await route.fetch(), body = (await res.text()).replace(/Math\.min\(this\.points,(?=[\w.]*devicePixelRatio)/g, () => { changed += 1; return `Math.min(${points},`; }); await route.fulfill({ response: res, body }); }) }), { page } = it;
       try {
         await page.locator('[data-moving-background="read"]').waitFor({ state: 'attached', timeout: 25_000 }); await wait(3000); await it.shot('book');
         const has = await page.evaluate(() => { const c = document.querySelector('[data-dots="back"]'); return [c.width / c.getBoundingClientRect().width, c.width * c.height * 4 / 1e6]; }); check(changed === 1 && Math.abs(has[0] - points) < 0.02, `sharp: ${points} points drawn for each`, [changed, has]);
@@ -580,6 +580,8 @@ const TALK = (de) => { const at = (m) => new Date(START - m * 60_000).toISOStrin
   // QA_PART=still: only what doesn't depend on where the picture stands.
   if (process.env.QA_PART === 'still') jobs.splice(0, Infinity, off, switching, inARow, hidden, sky(PHONE), sharp, ...BROKEN(), rest('nothing is running', async () => {}), ...(process.env.QA_DIST_MAIN ? [likeMain(PHONE, 'dark'), likeMain(SMALL, 'dark'), likeMain(PHONE, 'light'), likeMain(COMPUTER, 'dark')] : []));
   if (process.env.QA_PART === 'returns') jobs.splice(0, Infinity, returns, stays, drifts, goes('a long talk'), long('dark'));
+  // QA_PART=late: they come while her question stands already.
+  if (process.env.QA_PART === 'late') jobs.splice(0, Infinity, late('a slow line'), late('switched on'));
   // How a stroke runs is measured alone: with other pages beside it, it would be their load. QA_PART=stroke: only that.
   const alone = !WEBKIT && (!process.env.QA_PART || process.env.QA_PART === 'stroke'); if (process.env.QA_PART === 'stroke') jobs.splice(0);
   const left = jobs.entries();

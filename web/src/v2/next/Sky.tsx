@@ -1,0 +1,35 @@
+// The dots behind every page of the next front end.
+// Switched off, nothing of the engine or canvas is loaded: only the switch is read here.
+import { Component, lazy, Suspense, type ReactNode } from 'react';
+import { useMovingBackground } from '../lib/moving-background';
+import type { TaskItem } from '../lib/dots/engine';
+
+export type SkyPicture = 'planet' | 'moon' | 'code' | 'last';
+export interface SkyProps {
+  picture: SkyPicture;
+  works?: boolean;
+  tasks?: readonly TaskItem[];
+  done?: readonly string[];
+  known?: boolean;
+  asks?: boolean;
+}
+
+const SkyBehind = lazy(() => import('./SkyBehind'));
+
+class OnlyForTheEye extends Component<{ children: ReactNode }, { broken: boolean }> {
+  state = { broken: false };
+  static getDerivedStateFromError(): { broken: boolean } { return { broken: true }; }
+  render() { return this.state.broken ? null : this.props.children; }
+}
+
+export function Sky(props: SkyProps) {
+  const on = useMovingBackground();
+  if (!on) return null;
+  return (
+    <OnlyForTheEye>
+      <Suspense fallback={null}>
+        <SkyBehind {...props} />
+      </Suspense>
+    </OnlyForTheEye>
+  );
+}
