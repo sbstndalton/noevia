@@ -1,0 +1,121 @@
+/* Every value of the new look, and the only place for one: tones, sizes, corners, spaces, speeds (UI lead, 29 Dec 2026). The look grows in a loop of its own; taking a portion of it over
+   means changing values here. No page and no part of the new look holds a value itself (tests/client/v2-her-button.test.cjs). Sizes are in rem, colours come from the theme.
+   Shapes are today's (his words, 29 Dec 2026, 5:30 PM: "the ui on the current build is much sleeker still"): the app's corners, bare signs, solid grounds.
+   Each part has its own section; a value two parts share stands at the top. */
+:root {
+  /* Tones. There are no outlines: things are told apart by tone. Parts of the letters' colour in the page's, so they are steps on every theme, true black included.
+     1: large quiet grounds only; many screens show it as the page itself. 2: whatever can be pressed, and the message box (at least 1.27 against the page). 3: chosen, or pressed. */
+  --tone-1: color-mix(in srgb, var(--text) 7%, var(--bg));
+  --tone-2: color-mix(in srgb, var(--text) 14%, var(--bg));
+  --tone-3: color-mix(in srgb, var(--text) 21%, var(--bg));
+  /* What a thumb needs, also with small letters. */
+  --look-press: max(var(--tap), 2.75rem);
+  --look-focus: 2px;
+  --look-sign: 1.3125rem;
+
+  /* The five buttons (components/HerButton.tsx) */
+  --look-button: var(--tone-2);
+  --look-button-round: transparent;
+  --look-button-round-fg: var(--text-muted);
+  --look-button-over: var(--tone-3);
+  --look-button-go: var(--accent);
+  --look-button-go-fg: var(--accent-fg);
+  --look-button-end: color-mix(in oklab, var(--danger) 35%, var(--bg));
+  --look-button-text: var(--accent);
+  --look-button-letters: .9375rem;
+  --look-button-weight: 600;
+  --look-button-line: 1.25;
+  --look-button-gap: .5rem;
+  --look-button-pad: .375rem 1rem;
+  --look-button-off: .5;
+  --look-button-over-go: .9;
+  --look-button-under: .25rem;
+  --radius-look-button: var(--radius-lg);
+  --radius-look-button-alone: var(--radius-full);
+
+  /* Tasks: the list, one task, and what a task leaves in the talk (surfaces/NovieTasks.tsx) */
+  --look-task-held: var(--tone-2);
+  --look-task-over: var(--tone-2);
+  --look-task-question: color-mix(in srgb, var(--warning) 11%, var(--bg));
+  --look-task-runs: conic-gradient(var(--accent) 0 62%, color-mix(in oklab, var(--accent) 26%, var(--bg)) 0);
+  --look-task-wide: calc(var(--prose-max) + 2rem);
+  --look-task-his-wide: 88%;
+  --look-task-letters-head: 1.5rem;
+  --look-task-letters-title: 1.0625rem;
+  --look-task-letters-next: .9375rem;
+  --look-task-letters-group: .875rem;
+  --look-task-letters-small: .8125rem;
+  /* Under 16 px an iPhone enlarges the page when he writes. */
+  --look-task-letters-box: max(1rem, 16px);
+  --look-task-weight: 500;
+  --look-task-weight-head: 600;
+  --look-task-line: 1.4;
+  --look-task-line-head: 1.25;
+  --look-task-tight: -.018em;
+  --look-task-gap-groups: 1.25rem;
+  --look-task-gap-page: .75rem;
+  --look-task-gap-sign: .75rem;
+  --look-task-gap-acts: .625rem;
+  --look-task-gap-stands: .375rem;
+  --look-task-gap-word: .25rem;
+  --look-task-gap-lines: .125rem;
+  --look-task-pad-page: .75rem 1rem 1.5rem;
+  --look-task-pad-page-narrow: .75rem .75rem 1.5rem;
+  --look-task-pad-group: 0 .25rem .25rem;
+  --look-task-pad-row: .625rem .25rem;
+  --look-task-pad-step: .375rem;
+  --look-task-step-in: 1.75rem;
+  --look-task-pad-search: 1rem;
+  --look-task-pad-his: .75rem 1rem;
+  --look-task-pad-question: 1.125rem;
+  --look-task-pad-asks: .5rem .75rem;
+  --look-task-pad-foot: .25rem .75rem .75rem;
+  --look-task-pad-box: .25rem;
+  --look-task-pad-words: .625rem .5rem .625rem .875rem;
+  --look-task-box-high: 12rem;
+  --look-task-sign: 1.25rem;
+  --look-task-sign-down: .0625rem;
+  --look-task-sign-letters: .8125rem;
+  --look-task-sign-weight: 700;
+  --look-task-dot: .4375rem;
+  --look-task-turn: 1.6s;
+  --look-task-round: rotate(1turn);
+  --look-task-unfolded: rotate(90deg);
+  --radius-look-task-row: var(--radius-md);
+  --radius-look-task-search: var(--radius-lg);
+  --radius-look-task-his: var(--radius-lg);
+  --radius-look-task-question: var(--radius-lg);
+  --radius-look-task-box: var(--radius-xl);
+
+  /* The frame: the phone's bar, the header's two ends, the menus (shell/OneNav.tsx, shell/HeaderEnd.tsx). The bar itself is today's (.tabbar in tokens.css): flat, with the short line. */
+  --look-bar-apart: .25rem;
+  --look-bar-her-name: .8125rem;
+  --look-bar-her-line: 1rem;
+  --look-bar-her-sign: min(1.5rem, 30px);
+  --look-bar-her-sign-room: -.125rem;
+  --look-count: var(--accent);
+  --look-count-fg: var(--accent-fg);
+  --look-count-size: min(1rem, 20px);
+  --look-count-pad: .25rem;
+  --look-count-letters: min(.6875rem, 14px);
+  --look-count-weight: 600;
+  --look-count-top: -.125rem;
+  --look-count-beside: .5rem;
+  --radius-look-count: var(--radius-full);
+  /* Never taller than the header they stand in. */
+  --look-ends-size: min(var(--look-press), var(--topbar-h));
+  --look-ends-sign: min(var(--look-sign), calc(var(--topbar-h) * .5));
+  --look-corner-top: .5rem;
+  --look-corner-side: .75rem;
+  --look-mark: .5rem;
+  --look-mark-off: -.125rem;
+  --look-menu-pad: .75rem;
+  --look-menu-row-gap: .125rem;
+  --look-menu-part-gap: 1.25rem;
+  --look-menu-top-gap: .5rem;
+  --look-menu-under: 1.25rem;
+  --look-menu-line-gap: .25rem;
+  --look-menu-her-sign: 1.375rem;
+  --look-menu-her-sign-room: -.125rem;
+  --look-page-lifted: var(--shadow-overlay);
+}

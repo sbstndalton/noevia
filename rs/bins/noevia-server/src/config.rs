@@ -267,6 +267,8 @@ pub struct Config {
     pub novie_tab: Option<crate::novie_tab::Settings>,
     /// `NOEVIA_TRY_NEW_ACCOUNTS`: who may try what is new (try_new.rs). Default nobody.
     pub try_new: crate::try_new::Accounts,
+    /// `NOEVIA_NEXT_PAGE_ACCOUNT`: who is shown the new page (next_page.rs). Default nobody.
+    pub next_page: crate::next_page::Account,
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
@@ -1427,6 +1429,8 @@ impl Config {
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
         let try_new =
             crate::try_new::Accounts::parse(get(crate::try_new::ACCOUNTS_ENV).as_deref())?;
+        let next_page =
+            crate::next_page::Account::parse(get(crate::next_page::ACCOUNT_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
@@ -1495,6 +1499,7 @@ impl Config {
             novie_screen,
             novie_tab,
             try_new,
+            next_page,
             novie_door,
             fork_door,
             mail_connect,

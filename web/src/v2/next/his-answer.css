@@ -1,0 +1,2 @@
+/* "Your answer" under a question of hers (HisAnswer.tsx). */
+html[data-front="next"] .nx-his { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 4px; color: var(--text-muted); font-size: 0.875rem }

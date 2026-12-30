@@ -248,8 +248,8 @@ impl Settings {
             h
         };
         let signed_out_mode = match val(SIGNED_OUT_ENV).as_str() {
-            "" | "not_there" => SignedOutMode::NotThere,
-            "start" => SignedOutMode::Start,
+            "" | "start" => SignedOutMode::Start,
+            "not_there" => SignedOutMode::NotThere,
             _ => return Err(format!("{SIGNED_OUT_ENV}: must be not_there or start")),
         };
         let script_hashes = parse_script_hashes(&val(CSP_SCRIPT_HASHES_ENV))?;

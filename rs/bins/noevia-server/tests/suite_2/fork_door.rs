@@ -1,7 +1,7 @@
 //! Integration tests for `noevia_server::fork_door`. Covers:
 //! - switch off = byte-for-byte existing behaviour (incl. HTML `form-action 'self'`)
 //! - `form-action` on/off and `/api/features` `"continue":{"origin":"..."}` (owner only, no `exchange_url`)
-//! - signed-out policy (`NOEVIA_FORK_DOOR_SIGNED_OUT`, default `not_there`): `GET /` included returns neutral `404` matching an unknown path (status, headers, body, size); optional `start` redirects ONLY top-level `GET /` to `/_door/start`
+//! - signed-out policy (`NOEVIA_FORK_DOOR_SIGNED_OUT`, default `start`): ONLY a top-level `GET /` with no query is sent `303` to `/_door/start`, everything else is the neutral `404`; `not_there` answers `GET /` like an unknown path (status, headers, body, size)
 //! - neutral `/#/continue?n=<sha256>` handover + `__Host-fork_nonce` (`Path=/`, `Max-Age=300`)
 //! - Origin `null` / missing / duplicate, other admin, member, replay, concurrent exchange, double start
 //! - odd Hosts (case, trailing dot, default port, duplicate, missing, absolute-form, internal health)
@@ -612,88 +612,362 @@ async fn handover_faults_roles_null_origin_replay_concurrent_and_double_start() 
     let _ = hash_b;
 }
 
+type Hdr<'a> = [(&'a str, &'a str)];
+
+const PAGE: &[(&str, &str)] = &[
+    ("sec-fetch-site", "none"),
+    ("sec-fetch-mode", "navigate"),
+    ("sec-fetch-dest", "document"),
+];
+
+async fn door(
+    app: &Arc<App>,
+    method: Method,
+    uri: &str,
+    headers: &Hdr<'_>,
+) -> axum::response::Response {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, DOOR_HOST);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    send(app, home_peer(), b.body(Body::empty()).unwrap()).await
+}
+
+async fn parts_of(res: axum::response::Response) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes().to_vec();
+    (parts.status, parts.headers, bytes)
+}
+
+/// The served bare 404: `not_found_response()` plus the length the server adds.
+async fn assert_bare_not_found(res: axum::response::Response, what: &str) {
+    let head = what.starts_with("HEAD ");
+    let (status, mut headers, body) = parts_of(res).await;
+    if let Some(len) = headers.remove(header::CONTENT_LENGTH) {
+        assert!(
+            len == "10" || (head && len == "0"),
+            "{what}: length {len:?}"
+        );
+    }
+    let (want_status, want_headers, want_body) = parts_of(fork_door::not_found_response()).await;
+    assert_eq!((status, headers), (want_status, want_headers), "{what}");
+    // A HEAD answer carries no body.
+    assert!(
+        body == want_body || (head && body.is_empty()),
+        "{what}: body {body:?}"
+    );
+}
+
+async fn assert_sent_to_sign_in(res: axum::response::Response, what: &str) {
+    let (status, headers, body) = parts_of(res).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{what}");
+    assert_eq!(
+        headers.get(header::LOCATION).unwrap(),
+        "/_door/start",
+        "{what}"
+    );
+    assert!(headers.get(header::SET_COOKIE).is_none(), "{what}");
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).unwrap(),
+        "no-store",
+        "{what}"
+    );
+    assert!(body.is_empty(), "{what}");
+}
+
 #[tokio::test]
-async fn signed_out_default_not_there_matches_unknown_and_start_is_opt_in() {
-    // Default (`not_there`): GET / and an unknown path return identical neutral 404 responses.
-    let f = fixture(true, None, &[]);
-    let root = send(
-        &f.app,
-        home_peer(),
-        Request::builder()
-            .method(Method::GET)
-            .uri("/")
-            .header(header::HOST, DOOR_HOST)
-            .header("sec-fetch-site", "none")
-            .header("sec-fetch-mode", "navigate")
-            .header("sec-fetch-dest", "document")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    let unknown = send(
-        &f.app,
-        home_peer(),
-        Request::builder()
-            .method(Method::GET)
-            .uri("/definitely-does-not-exist")
-            .header(header::HOST, DOOR_HOST)
-            .header("sec-fetch-site", "none")
-            .header("sec-fetch-mode", "navigate")
-            .header("sec-fetch-dest", "document")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(root.status(), StatusCode::NOT_FOUND);
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    assert_eq!(root.headers(), unknown.headers());
-    let root_bytes = root.into_body().collect().await.unwrap().to_bytes();
-    let unknown_bytes = unknown.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(root_bytes.len(), unknown_bytes.len());
-    assert_eq!(root_bytes, unknown_bytes);
+async fn signed_out_bare_address_is_sent_to_sign_in_by_default() {
+    for extra in [&[][..], &[(fork_door::SIGNED_OUT_ENV, "start")][..]] {
+        let f = fixture(true, None, extra);
+        assert_sent_to_sign_in(door(&f.app, Method::GET, "/", PAGE).await, "typed address").await;
+        // The door's own page, with and without its own Origin.
+        let own = [
+            ("sec-fetch-site", "same-origin"),
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+            ("origin", DOOR_ORIGIN),
+        ];
+        assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &own).await, "own origin").await;
+        // Absolute-form spelling of the same request: the target stays relative and fixed.
+        let abs = format!("https://{DOOR_HOST}/");
+        assert_sent_to_sign_in(door(&f.app, Method::GET, &abs, PAGE).await, "absolute form").await;
+        // A door cookie that is no session (unknown, malformed, doubled) is signed out.
+        for cookie in [
+            format!("{}={}", fork_door::DOOR_COOKIE, "A".repeat(43)),
+            format!("{}=nonsense", fork_door::DOOR_COOKIE),
+            format!("{0}=a; {0}=b", fork_door::DOOR_COOKIE),
+        ] {
+            let mut h = PAGE.to_vec();
+            h.push(("cookie", cookie.as_str()));
+            assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &h).await, &cookie).await;
+        }
+        // What the redirect leads to accepts the same kind of request.
+        let start = door(&f.app, Method::GET, fork_door::START_PATH, PAGE).await;
+        assert_eq!(start.status(), StatusCode::SEE_OTHER);
+        assert!(start
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with(MAIN_ORIGIN));
+    }
+}
 
-    // Optional `start`: ONLY top-level GET / redirects.
-    let f_start = fixture(true, None, &[(fork_door::SIGNED_OUT_ENV, "start")]);
-    let r_nav = send(
-        &f_start.app,
-        home_peer(),
-        Request::builder()
-            .method(Method::GET)
-            .uri("/")
-            .header(header::HOST, DOOR_HOST)
-            .header("sec-fetch-site", "none")
-            .header("sec-fetch-mode", "navigate")
-            .header("sec-fetch-dest", "document")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(r_nav.status(), StatusCode::SEE_OTHER);
-    assert_eq!(r_nav.headers().get(header::LOCATION).unwrap(), fork_door::START_PATH);
-
-    for (method, uri, mode, dest) in [
-        (Method::HEAD, "/", "navigate", "document"),
-        (Method::GET, "/other", "navigate", "document"),
-        (Method::GET, "/api/ready", "navigate", "document"),
-        (Method::GET, "/", "cors", "empty"),
-        (Method::GET, "/", "navigate", "iframe"),
+#[tokio::test]
+async fn signed_out_everything_else_stays_the_bare_not_found() {
+    // A fresh door per case, so no earlier refusal's backoff can stand in for the rule.
+    async fn refused(method: Method, uri: &str, headers: &Hdr<'_>) {
+        let f = fixture(true, None, &[]);
+        let res = door(&f.app, method.clone(), uri, headers).await;
+        assert_bare_not_found(res, &format!("{method} {uri} {headers:?}")).await;
+    }
+    for method in [
+        Method::HEAD,
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+        Method::TRACE,
     ] {
-        let r = send(
-            &f_start.app,
-            home_peer(),
-            Request::builder()
-                .method(method)
-                .uri(uri)
-                .header(header::HOST, DOOR_HOST)
-                .header("sec-fetch-site", "same-origin")
-                .header("sec-fetch-mode", mode)
-                .header("sec-fetch-dest", dest)
-                .body(Body::empty())
-                .unwrap(),
+        refused(method, "/", PAGE).await;
+    }
+    for uri in [
+        "/?",
+        "/?a=1",
+        "/?next=https%3A%2F%2Fevil.example",
+        "/index.html",
+        "/home",
+        "/api/ready",
+        "//",
+        "///",
+        "/.",
+        "/./",
+        "/..",
+        "/../",
+        "/%2e",
+        "/%2E/",
+        "/%2e%2e",
+        "/%2f",
+        "/%2F",
+        "/%5c",
+        "/%00",
+        "/%252f",
+        "/%20",
+        "/;",
+        "//evil.example",
+    ] {
+        refused(Method::GET, uri, PAGE).await;
+    }
+    let abs_query = format!("https://{DOOR_HOST}/?a=1");
+    refused(Method::GET, &abs_query, PAGE).await;
+    for (site, mode, dest) in [
+        ("same-origin", "cors", "empty"),
+        ("same-origin", "no-cors", "script"),
+        ("same-origin", "no-cors", "image"),
+        ("same-origin", "navigate", "iframe"),
+        ("same-origin", "navigate", "empty"),
+        ("none", "cors", "document"),
+        ("cross-site", "navigate", "document"),
+        ("same-site", "navigate", "document"),
+    ] {
+        refused(
+            Method::GET,
+            "/",
+            &[
+                ("sec-fetch-site", site),
+                ("sec-fetch-mode", mode),
+                ("sec-fetch-dest", dest),
+            ],
         )
         .await;
-        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{uri} {mode} {dest}");
     }
+    refused(Method::GET, "/", &[]).await;
+    refused(Method::GET, "/", &[("sec-fetch-site", "none")]).await;
+    for extra in [
+        ("origin", "null"),
+        ("origin", "https://evil.example"),
+        ("origin", MAIN_ORIGIN),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("upgrade", "websocket"),
+    ] {
+        let mut h = PAGE.to_vec();
+        h.push(extra);
+        refused(Method::GET, "/", &h).await;
+    }
+}
+
+#[tokio::test]
+async fn signed_out_not_there_keeps_the_bare_address_like_an_unknown_path() {
+    let f = fixture(true, None, &[(fork_door::SIGNED_OUT_ENV, "not_there")]);
+    for _ in 0..5 {
+        assert_bare_not_found(door(&f.app, Method::GET, "/", PAGE).await, "root").await;
+        assert_bare_not_found(
+            door(&f.app, Method::GET, "/definitely-does-not-exist", PAGE).await,
+            "unknown",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn signed_out_redirect_is_limited_per_address_in_total_and_by_backoff() {
+    // Per address: 60 a minute, then the bare not found.
+    let f = fixture(true, None, &[]);
+    for i in 0..60 {
+        assert_sent_to_sign_in(
+            door(&f.app, Method::GET, "/", PAGE).await,
+            &format!("request {i}"),
+        )
+        .await;
+    }
+    assert_bare_not_found(door(&f.app, Method::GET, "/", PAGE).await, "61st").await;
+
+    // Backoff: three refused signed-out requests from an address hold its redirect back.
+    let f = fixture(true, None, &[]);
+    for uri in ["/a", "/b", "/c"] {
+        assert_bare_not_found(door(&f.app, Method::GET, uri, PAGE).await, uri).await;
+    }
+    assert_bare_not_found(door(&f.app, Method::GET, "/", PAGE).await, "held back").await;
+
+    // In total: 300 a minute however many addresses ask.
+    let ft = fixture(
+        true,
+        None,
+        &[
+            (fork_door::ROUTE_MODE_ENV, "tunnel"),
+            (fork_door::TRUSTED_PROXY_ENV, "127.0.0.1"),
+            (fork_door::CLIENT_IP_HEADER_ENV, "x-forwarded-for"),
+        ],
+    );
+    let mut sent = 0;
+    for i in 0..400usize {
+        let ip = format!("198.51.{}.{}", i / 200, i % 200);
+        let mut h = PAGE.to_vec();
+        h.push(("x-forwarded-for", ip.as_str()));
+        let res = door(&ft.app, Method::GET, "/", &h).await;
+        if res.status() == StatusCode::SEE_OTHER {
+            sent += 1;
+        } else {
+            assert_bare_not_found(res, "over the total").await;
+        }
+    }
+    // The window is a fixed minute; a turn inside the loop may allow up to a second batch.
+    assert!((300..400).contains(&sent), "sent={sent}");
+}
+
+#[tokio::test]
+async fn signed_in_bare_address_is_proxied_and_an_ended_session_is_signed_out() {
+    let bin = tempfile::tempdir().unwrap();
+    let seen_file = bin.path().join("seen.txt");
+    let seen_s = seen_file.display().to_string();
+    install_fake_ssh(
+        bin.path(),
+        &format!(
+            r#"
+import sys
+while True:
+    raw = b""
+    while b"\r\n\r\n" not in raw:
+        chunk = sys.stdin.buffer.read1(4096)
+        if not chunk:
+            sys.exit(0)
+        raw += chunk
+    with open("{seen_s}", "a") as f:
+        f.write(raw.decode("latin1").split("\r\n", 1)[0] + "\n")
+    sys.stdout.buffer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfork")
+    sys.stdout.buffer.flush()
+"#
+        ),
+    );
+    let f = fixture(true, Some(bin.path()), &[]);
+    let dc = mint_and_exchange(&f.app, "owner-sess", "owner-csrf").await;
+    let cookie = format!("{}={dc}", fork_door::DOOR_COOKIE);
+    let mut h = PAGE.to_vec();
+    h.push(("cookie", cookie.as_str()));
+
+    for uri in ["/", "/?a=1"] {
+        let (status, headers, body) = parts_of(door(&f.app, Method::GET, uri, &h).await).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(headers.get(header::LOCATION).is_none(), "{uri}");
+        assert_eq!(body, b"fork", "{uri}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&seen_file).unwrap(),
+        "GET / HTTP/1.1\nGET /?a=1 HTTP/1.1\n"
+    );
+
+    // Known here but revoked: the bare address goes to sign-in, the rest stays not found.
+    let sess = f
+        .app
+        .fork_door
+        .as_ref()
+        .unwrap()
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .cloned()
+        .unwrap();
+    sess.revoked
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &h).await, "revoked").await;
+    assert_bare_not_found(
+        door(&f.app, Method::GET, "/other", &h).await,
+        "revoked other",
+    )
+    .await;
+    assert_bare_not_found(
+        door(&f.app, Method::GET, "/?a=1", &h).await,
+        "revoked query",
+    )
+    .await;
+    sess.revoked
+        .store(false, std::sync::atomic::Ordering::Release);
+
+    // The main sign-in is gone from the database: the same, and the session is cut.
+    let db = Connection::open(db_path(&f._dir.path().join("data"))).unwrap();
+    db.execute(
+        "DELETE FROM sessions WHERE id_hash=?1",
+        [digest("owner-sess")],
+    )
+    .unwrap();
+    drop(db);
+    assert_sent_to_sign_in(
+        door(&f.app, Method::GET, "/", &h).await,
+        "main sign-in ended",
+    )
+    .await;
+    assert!(f
+        .app
+        .fork_door
+        .as_ref()
+        .unwrap()
+        .sessions
+        .lock()
+        .unwrap()
+        .is_empty());
+    // The cut session's cookie is now simply unknown.
+    assert_sent_to_sign_in(door(&f.app, Method::GET, "/", &h).await, "after the cut").await;
+    assert_eq!(
+        std::fs::read_to_string(&seen_file).unwrap().lines().count(),
+        2,
+        "nothing more was proxied"
+    );
+}
+
+#[tokio::test]
+async fn door_off_leaves_the_bare_address_alone() {
+    let off = fixture(false, None, &[]);
+    let res = door(&off.app, Method::GET, "/", PAGE).await;
+    assert_ne!(res.status(), StatusCode::SEE_OTHER);
+    assert!(res.headers().get(header::LOCATION).is_none());
 }
 
 #[tokio::test]

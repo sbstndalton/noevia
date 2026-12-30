@@ -281,6 +281,8 @@ services:
       NOEVIA_DIARY_PERSISTENT_GRANT: ${NOEVIA_DIARY_PERSISTENT_GRANT:-}
       NOEVIA_DIARY_BACKGROUND_JOBS: ${NOEVIA_DIARY_BACKGROUND_JOBS:-}
       NOEVIA_DIARY_TALK: ${NOEVIA_DIARY_TALK:-}
+      # One account is shown the new page, in a browser session (default nobody; next_page.rs):
+      NOEVIA_NEXT_PAGE_ACCOUNT: ${NOEVIA_NEXT_PAGE_ACCOUNT:-}
       # Old cowork_* cookie names: unset = off on https-only installs, on with any http:// address; 1 = both; 0 = off.
       NOEVIA_OLD_COOKIE_NAMES: ${NOEVIA_OLD_COOKIE_NAMES:-}
       # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
@@ -306,6 +308,8 @@ services:
       # NOEVIA_NOVIE_TAB_DOOR: "<user>@<private address>:<port>"
       # NOEVIA_NOVIE_TAB_KEY_FILE: /run/novie-door/key
       # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
+      # Tasks for her that Noevia keeps (default OFF; docs/novie-tab.md, "Her tasks"):
+      # NOEVIA_NOVIE_TASKS: "1"
       # Speaking into her box, too (needs a listening service on your own machine; without this, no microphone anywhere):
       # NOEVIA_NOVIE_HEAR: "1"
       # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"
