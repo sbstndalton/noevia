@@ -12,7 +12,7 @@ const { startServer, withDom } = require('./v2-dom-harness.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const TOKENS = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
 const PRESETS = ['burgundy', 'slate', 'cobalt', 'terracotta', 'pine', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
-const OWN_SAMPLES = ['#2f7d5b', '#000000', '#ffffff', '#ff0000', '#0000ff', '#ffff00'];
+const OWN_SAMPLES = ['#2f7d5b', '#000000', '#ffffff', '#ff0000', '#0000ff', '#ffff00', '#00ff00', '#005e00', '#881f38'];
 
 function rulesOf(css) {
   const text = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@[\w-]+[^;{}]*;/g, '');
@@ -35,7 +35,13 @@ function rulesOf(css) {
 
 const RULES = rulesOf(TOKENS);
 
+function lumOf(h) {
+  const c = [0, 2, 4].map((i) => parseInt(h.slice(1 + i, 3 + i), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
 function nextVars({ mode, preset = 'burgundy', oled = false, nxOwn = null }) {
+  const tone = nxOwn ? (lumOf(nxOwn) > 0.28 ? 'light' : lumOf(nxOwn) < 0.1 ? 'dark' : null) : null;
   const wanted = [
     ':root',
     `[data-theme="${mode}"]`,
@@ -46,7 +52,10 @@ function nextVars({ mode, preset = 'burgundy', oled = false, nxOwn = null }) {
     'html[data-front="next"]',
     ...(mode === 'light' ? ['html[data-front="next"][data-theme="light"]'] : []),
     ...(nxOwn
-      ? ['html[data-front="next"][data-nx-own="on"]:root:root']
+      ? [
+          'html[data-front="next"][data-nx-own="on"]:root:root',
+          ...(tone ? [`html[data-front="next"][data-nx-own="on"][data-nx-own-tone="${tone}"]:root:root`] : []),
+        ]
       : [
           preset === 'burgundy'
             ? (mode === 'dark'

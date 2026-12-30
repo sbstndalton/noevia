@@ -4,3 +4,5 @@ export const MENU_PAGES = ['search', 'made', 'channels', 'earlier', 'opens', 'co
 export type MenuPage = (typeof MENU_PAGES)[number];
 /** The page an address names, or null. `parts`: what stands after `#/agents`. */
 export const menuPageOf = (parts: readonly string[]): MenuPage | null => (parts[0] === MORE_SUB ? MENU_PAGES.find((p) => p === parts[1]) ?? null : null);
+/** The pages with a picture of their own: Search the magnifying glass, what she made the paper boat, Code its lines. Null: what she is doing. */
+export const menuPicture = (page: MenuPage): 'code' | 'boat' | 'look' | null => (page === 'code' ? 'code' : page === 'made' ? 'boat' : page === 'search' ? 'look' : null);

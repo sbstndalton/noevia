@@ -21,6 +21,7 @@ export const NB_NO_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.g.ready": "Hun har svart",
   "nextTasks.g.working": "Pågår",
   "nextTasks.g.waiting": "Venter",
+  "nextTasks.g.put_off": "Utsatt av Novie",
   "nextTasks.g.schedule": "Etter en plan",
   "nextTasks.g.unknown": "Andre",
   "nextTasks.g.failed": "Stoppet eller mislyktes",

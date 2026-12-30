@@ -114,6 +114,9 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
+    // On /next the phone sheet and desktop side bar live on g.root outside .nt: watch g.root for glass changes without re-measuring talk words.
+    const glassChanges = g.root !== el ? new MutationObserver(glassSoon) : null;
+    glassChanges?.observe(g.root, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-open'] });
     const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); glassSoon(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
@@ -145,10 +148,10 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); if (glassAsked) cancelAnimationFrame(glassAsked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); glassChanges?.disconnect(); if (asked) cancelAnimationFrame(asked); if (glassAsked) cancelAnimationFrame(glassAsked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       for (const n of TOUCH) el.removeEventListener(n, touched); for (const n of MOUSE) el.removeEventListener(n, mouse);
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }

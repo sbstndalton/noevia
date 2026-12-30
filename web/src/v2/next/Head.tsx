@@ -4,7 +4,7 @@ import { useShell } from '../shell/shell-context';
 import { NextName } from './Frame';
 import { WaitingChip } from './WaitingChip';
 
-export function NextHead({ title }: { title: string }) {
+export function NextHead({ title, heading = true }: { title: string; heading?: boolean }) {
   const phone = useShell().isMobile ? '' : undefined;
-  return <header className="top print:hidden" data-mobile={phone} data-title-shown={phone} data-next-head=""><MenuButton /><NextName title={title} /><span className="sp" /><WaitingChip /></header>;
+  return <header className="top print:hidden" data-mobile={phone} data-title-shown={phone} data-next-head=""><MenuButton /><NextName title={title} heading={heading} /><span className="sp" /><WaitingChip /></header>;
 }

@@ -169,6 +169,29 @@ async function stitch(browser, title, items, outFile) {
     await stitch(browser, '/next Colours — Chat (390×844 phone)', chatItems, path.join(OUT, 'grid-chat-all.png'));
     await stitch(browser, '/next Colours — Tasks (390×844 phone)', taskItems, path.join(OUT, 'grid-tasks-all.png'));
     console.log('PASS: stitched grid-chat-all.png and grid-tasks-all.png');
+
+    // Also capture desktop Settings > Appearance (1280x800) to verify next/side's veil behind Settings.
+    const dCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', deviceScaleFactor: 1, reducedMotion: 'reduce' });
+    if (!(await dCtx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('desktop login failed');
+    const { user: dUser } = await (await dCtx.request.get(`${base}/api/auth/session`)).json();
+    await dCtx.addInitScript(({ uid }) => {
+      localStorage.setItem('noevia.v2.themeNext', JSON.stringify('dark'));
+      localStorage.setItem(`noevia.v2.tryNew.tasks.${uid}`, 'true');
+      localStorage.setItem('noevia.v2.appearanceNext', JSON.stringify({ preset: 'burgundy', custom: null, nxOwn: null, glass: 'tinted', ambient: 'subtle', trueBlack: true, reduceMotion: false, font: 'soft', radius: 'default' }));
+      localStorage.setItem('noevia.v2.movingBackgroundNext', JSON.stringify(true));
+    }, { uid: dUser.id });
+    const dPage = await dCtx.newPage();
+    await passkey(dCtx, dPage, base);
+    await dPage.goto(`${base}/ui-next.html#/agents`);
+    await dPage.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
+    if (await dPage.locator('[data-novie-unlock]').count()) await dPage.locator('[data-novie-unlock]').click({ timeout: 5000 });
+    await dPage.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 });
+    await dPage.evaluate(() => { location.hash = '#/settings/appearance'; });
+    await dPage.locator('.nx-swatch').first().waitFor({ timeout: 15000 });
+    await waitPaint(dPage);
+    await dPage.screenshot({ path: path.join(OUT, 'chooser-desktop-burgundy.png') });
+    console.log('PASS: captured chooser-desktop-burgundy');
+    await dCtx.close();
   } finally {
     await browser.close();
     child.kill();

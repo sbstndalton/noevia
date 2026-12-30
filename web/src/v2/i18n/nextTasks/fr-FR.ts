@@ -21,6 +21,7 @@ export const FR_FR_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.g.ready": "Elle a répondu",
   "nextTasks.g.working": "En cours",
   "nextTasks.g.waiting": "En attente",
+  "nextTasks.g.put_off": "Reportée par Novie",
   "nextTasks.g.schedule": "Programmées",
   "nextTasks.g.unknown": "Autres",
   "nextTasks.g.failed": "Arrêtées ou échouées",

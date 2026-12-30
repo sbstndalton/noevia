@@ -123,6 +123,10 @@ test('her place has the header of every page: her name for it, what she is doing
     await d.waitFor(() => d.q('main [data-next-her]'), { what: 'the talk' }); await moves(d, '#/workspace/novies-place', () => { d.w.location.hash = '#/workspace/novies-place'; });
     await d.waitFor(() => d.q('iframe[data-workspace-frame="novies-place"]') && d.q('main .nx-word')?.textContent === 'Her place', { what: 'her page' });
     assert.equal(d.q('main .nx-word').textContent, 'Her place'); assert.equal(d.qa('main [data-next-her]').length, 1); assert.equal(d.qa('main [data-menu-button]').length, phone ? 1 : 0);
+    assert.ok(d.q('.nxm-ground [data-sky-stage]') && d.q('.nxm-ground [data-sky-scroll]'), 'sky stage on her place');
+    assert.equal(d.q('.nx-place-head h1.nx-title')?.textContent, 'Her place');
+    assert.equal(d.q('.nx-place-head .nx-subtitle')?.textContent, 'What Novie keeps on her own page.');
+    assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
     assert.equal(d.qa('main [data-workspace-head], main .waiting-line').length, 0); assert.equal(d.q('main .nx-waits a')?.textContent ?? null, phone ? 'Code 1' : null); assert.match(d.q('[data-novies-place-caption]').textContent, /Morning walk/);
   });
 });
@@ -153,6 +157,7 @@ test('her screen while he watches: under her picture stand the two ways on, to t
   const css = read('src', 'v2', 'next', 'menu', 'hers.css'); assert.match(css, /\.her-screen\[data-framed\]:not\(\[data-full\]\) \.her-screen-room \{ order: -1 \}/);
   await app({ hash: '#/workspace/novie-computer' }, async (d) => {
     const back = await d.waitFor(() => d.q('.her-screen[data-framed] [data-next-screen-back]'), { what: 'the way back' }); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
+    assert.ok(d.q('.nxm-ground .nx-screen-scroll[data-sky-scroll] > [data-sky-stage]'), 'picture stage sits above her screen');
   });
   await app({ next: false, hash: '#/workspace/novie-computer' }, async (d) => { await quiet(d); assert.equal(d.qa('[data-next-screen-back], [data-framed]').length, 0, 'today\'s page has neither'); });
 });
@@ -169,5 +174,21 @@ test('behind the pages of her menu the picture says what the header says', async
     const HER = { at: 'open', mood: 'awake', asks: false, working: false, asleepOver: false, step: null }, both = (her, at = lights(true)) => [herState({ ...HER, ...her }, at), behindHer({ ...HER, ...her }, at)?.picture ?? null];
     assert.deepEqual([both({}), both({ mood: 'asleep' }), both({ working: true }), both({ step: 'reading' }), both({ step: 'terminal', working: true }), both({ asks: true, step: 'reading' }), both({ at: 'unreachable', mood: null }), both({ mood: null }), both({}, lights(true, 'working')), both({}, lights(false, 'working')), both({}, lights(true, 'ready'))],
       [['next.her.awake', 'rest'], ['next.her.asleep', 'sleep'], ['next.her.working', 'weigh'], ['next.step.reading', 'read'], ['next.step.terminal', 'code'], ['next.her.asks', 'rest'], ['next.her.away', null], ['next.unknown', null], ['next.her.onTask', 'planet'], ['next.unknown', null], ['next.her.awake', 'rest']]);
+  });
+});
+
+test('behind the pages of her menu and her screen: their own picture, or what she is doing; the planet stays with his tasks', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useMenuSky } = await d.ssr('/src/v2/next/menu/sky.ts'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts'), { setTaskLights } = await d.ssr('/src/v2/lib/dots/task-lights.ts');
+    let got, n = 0; const See = ({ own }) => { got = useMenuSky(own); return null; };
+    // Each is a page that has just been opened: one that is open already goes on with its last picture for a moment.
+    const sky = async (own, her = {}, tasks = []) => { tellHer({ at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, wrote: false, stop: null, step: null, ...her }); setTaskLights(tasks, true); await d.mount(d.React.createElement(See, { key: n += 1, own })); return [got.picture, got.works, !!got.calm]; };
+    const busy = [{ id: 'a', state: 'working' }];
+    try {
+      assert.deepEqual(await sky(null), ['rest', false, false]); assert.deepEqual(await sky(null, {}, busy), ['rest', false, false], 'no planet here');
+      assert.deepEqual(await sky(null, { step: 'reading' }, busy), ['read', true, false]); assert.deepEqual(await sky(null, { working: true }), ['weigh', true, true], 'she answers'); assert.deepEqual(await sky(null, { mood: 'asleep' }), ['sleep', true, true]);
+      for (const her of [{}, { step: 'reading' }, { working: true }, { mood: 'asleep' }]) { assert.deepEqual(await sky('look', her, busy), ['look', false, false], 'Search: the glass, still'); assert.deepEqual(await sky('boat', her, busy), ['boat', false, false]); assert.deepEqual(await sky('code', her, busy), ['code', false, false]); }
+      assert.deepEqual(await sky('look', { step: 'searching' }), ['look', true, false], 'it moves while she really looks');
+    } finally { tellHer(null); setTaskLights([], false); }
   });
 });

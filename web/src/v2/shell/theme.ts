@@ -547,10 +547,15 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
       const oled = !modded && appearance.trueBlack && resolved === 'dark';
       if (oled) ds.oled = 'on'; else delete ds.oled;
       if (ownHex) {
+        const lum = luminance(ownHex);
         ds.nxOwn = 'on';
+        if (lum > 0.28) ds.nxOwnTone = 'light';
+        else if (lum < 0.1) ds.nxOwnTone = 'dark';
+        else delete ds.nxOwnTone;
         root.style.setProperty('--nx-own', ownHex);
       } else {
         delete ds.nxOwn;
+        delete ds.nxOwnTone;
         root.style.removeProperty('--nx-own');
       }
       if (state) {

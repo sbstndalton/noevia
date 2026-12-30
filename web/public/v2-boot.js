@@ -19,8 +19,11 @@
   const nxOwn = next && typeof appearance.nxOwn === 'string' && hex(appearance.nxOwn) ? appearance.nxOwn.trim().toLowerCase() : null;
   let theme = choice === 'system' ? (systemLight ? 'light' : 'dark') : choice;
   if (nxOwn && !bg) {
+    const lum = luminance(hex(nxOwn));
     theme = 'dark';
     root.dataset.nxOwn = 'on';
+    if (lum > 0.28) root.dataset.nxOwnTone = 'light';
+    else if (lum < 0.1) root.dataset.nxOwnTone = 'dark';
     root.style.setProperty('--nx-own', nxOwn);
   } else if (bg) {
     theme = luminance(bg) > 0.4 ? 'light' : 'dark';

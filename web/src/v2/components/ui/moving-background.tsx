@@ -171,7 +171,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     };
     paint(); was.current = NOT_YET; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'data-nx-own', 'style'] });
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'data-nx-own', 'data-nx-own-tone', 'style'] });
     return () => {
       window.clearTimeout(glowTimer.current);
       watch.disconnect();

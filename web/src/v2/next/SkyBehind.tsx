@@ -9,6 +9,8 @@ import { collectGlass } from '../lib/dots/glass';
 import { useTaskLights } from '../lib/dots/task-lights';
 import { measure, Words } from '../lib/dots/words';
 import { listenFinger } from '../lib/dots/finger';
+import { useShown } from '../lib/dots/shown';
+import { behindTask } from '../lib/dots/steps';
 import type { SkyPicture, SkyProps } from './Sky';
 
 const EMPTY_TASKS: readonly TaskItem[] = [];
@@ -148,7 +150,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   };
 }
 
-export default function SkyBehind({ picture, works = false, calm = false, tasks, done, known = true, asks = false }: SkyProps) {
+export default function SkyBehind({ picture: rawPicture, works: rawWorks = false, calm = false, task, tasks, done, known = true, asks = false }: SkyProps) {
   const it = useRef<MovingBackgroundRef>(null);
   const talk = useRef<HTMLElement | null>(null);
   const asksRef = useRef(asks);
@@ -159,6 +161,10 @@ export default function SkyBehind({ picture, works = false, calm = false, tasks,
   const storeLights = useTaskLights();
   asksRef.current = asks;
 
+  const taskNow = useShown(behindTask(task ?? null, rawWorks));
+  const picture = task !== undefined ? taskNow.picture : rawPicture;
+  const works = task !== undefined ? taskNow.works : rawWorks;
+
   const isDiary = picture === 'moon';
   const effectiveTasks = tasks !== undefined ? tasks : storeLights.tasks;
   const effectiveKnown = tasks !== undefined ? known : known && storeLights.known;
@@ -166,7 +172,7 @@ export default function SkyBehind({ picture, works = false, calm = false, tasks,
   const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
   const shownWorks = known && !isDiary && picture !== 'last' && works;
   const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
-  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? EMPTY_DONE;
+  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
   useEffect(() => {
     wasDiary.current = isDiary;

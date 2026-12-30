@@ -3194,35 +3194,49 @@ html[data-front="next"] .nx-swatch[data-theme="dark"][data-preset="matcha"] {
   --nx-glow-halo: color-mix(in srgb, #b7df7e 14%, transparent);
   --nx-glow-ink: color-mix(in srgb, #b7df7e 28%, transparent);
 }
-/* Any single base colour (prototype :root[data-look=own]): always dark enough to read on, everything derived from --nx-own. */
+/* Any single base colour (prototype :root[data-look=own]): always dark enough to read on, everything derived from --nx-own.
+   Bubble, ring and logo carry the colour as strongly as Pine; theme.ts and v2-boot.js tag bright/very dark picks with data-nx-own-tone for AA. */
 html[data-front="next"][data-nx-own="on"]:root:root,
 html[data-front="next"] .nx-swatch[data-nx-own="on"] {
   color-scheme: dark;
   --nx-own: #2f7d5b;
-  --surface: color-mix(in srgb, var(--nx-own) 20%, #000000);
-  --elevated: color-mix(in srgb, var(--nx-own) 25%, #000000);
-  --black-surface: color-mix(in srgb, var(--nx-own) 20%, #000000);
-  --black-elevated: color-mix(in srgb, var(--nx-own) 25%, #000000);
-  --border: color-mix(in srgb, var(--nx-own) 46%, #111111);
-  --border-strong: color-mix(in srgb, var(--nx-own) 52%, #666666);
-  --bubble: color-mix(in srgb, var(--nx-own) 32%, #000000);
+  --surface: color-mix(in srgb, var(--nx-own) 28%, #000000);
+  --elevated: color-mix(in srgb, var(--nx-own) 34%, #000000);
+  --black-surface: color-mix(in srgb, var(--nx-own) 28%, #000000);
+  --black-elevated: color-mix(in srgb, var(--nx-own) 34%, #000000);
+  --border: color-mix(in srgb, var(--nx-own) 58%, #111111);
+  --border-strong: color-mix(in srgb, var(--nx-own) 62%, #666666);
+  --bubble: color-mix(in srgb, var(--nx-own) 68%, #000000);
   --text: #f7f2f3;
   --text-muted: #cbb8bb;
   --text-subtle: #b19d9f;
-  --accent: color-mix(in srgb, var(--nx-own) 48%, #ffffff);
+  --accent: color-mix(in srgb, var(--nx-own) 68%, #ffffff);
   --accent-fg: #0b0b0b;
-  --nx-logo-0: color-mix(in srgb, var(--nx-own) 12%, #ffffff);
-  --nx-logo-1: color-mix(in srgb, var(--nx-own) 42%, #ffffff);
-  --nx-logo-2: color-mix(in srgb, var(--nx-own) 72%, #ffffff);
-  --nx-logo-3: color-mix(in srgb, var(--nx-own) 70%, #222222);
+  --nx-logo-0: color-mix(in srgb, var(--nx-own) 18%, #ffffff);
+  --nx-logo-1: color-mix(in srgb, var(--nx-own) 58%, #ffffff);
+  --nx-logo-2: color-mix(in srgb, var(--nx-own) 92%, #ffffff);
+  --nx-logo-3: color-mix(in srgb, var(--nx-own) 84%, #181818);
   --nx-base: color-mix(in srgb, var(--surface) 46%, #000000);
   --nx-bubble: var(--bubble);
-  --nx-rim: color-mix(in srgb, color-mix(in srgb, var(--accent) 45%, #ffffff) 13%, transparent);
-  --nx-card: linear-gradient(180deg, color-mix(in srgb, var(--nx-bubble) 26%, transparent), color-mix(in srgb, var(--surface) 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
-  --nx-pane: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in srgb, var(--elevated) 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
-  --nx-top: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in srgb, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
-  --nx-me: linear-gradient(160deg, color-mix(in srgb, var(--accent) 15%, transparent), transparent), color-mix(in srgb, var(--nx-bubble) 84%, transparent);
+  --nx-rim: color-mix(in srgb, color-mix(in srgb, var(--accent) 48%, #ffffff) 15%, transparent);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, var(--nx-bubble) 27%, transparent), color-mix(in srgb, var(--surface) 36%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 45%, var(--elevated)) 45%, transparent), color-mix(in srgb, var(--elevated) 54%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in srgb, var(--elevated) 68%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, var(--accent) 20%, transparent), transparent), color-mix(in srgb, var(--nx-bubble) 90%, transparent);
   --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
+  --nx-glow-halo: color-mix(in srgb, var(--accent) 16%, transparent);
+  --nx-glow-ink: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+html[data-front="next"][data-nx-own="on"][data-nx-own-tone="dark"]:root:root {
+  --accent: color-mix(in srgb, var(--nx-own) 48%, #ffffff);
+}
+html[data-front="next"][data-nx-own="on"][data-nx-own-tone="light"]:root:root {
+  --surface: color-mix(in srgb, var(--nx-own) 18%, #000000);
+  --elevated: color-mix(in srgb, var(--nx-own) 24%, #000000);
+  --black-surface: color-mix(in srgb, var(--nx-own) 18%, #000000);
+  --black-elevated: color-mix(in srgb, var(--nx-own) 24%, #000000);
+  --bubble: color-mix(in srgb, var(--nx-own) 38%, #000000);
+  --accent: color-mix(in srgb, var(--nx-own) 82%, #ffffff);
 }
 html[data-front="next"][data-custom] { --nx-bubble: var(--elevated); }
 html[data-front="next"][data-glow="more"] {
@@ -3578,8 +3592,49 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    /* Living translucent frost for side bar & whole-screen phone sheet: light CSS blur preserves the engine's 20 px soft double-light frost stamps while dimming bright dots for >= 7:1 contrast. */
+    & :is(.nx-side[data-next-side], .nx-menu[data-next-menu] > .nx-menu-panel) { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
     & .nx-shot-cap { -webkit-backdrop-filter: var(--nx-filter-cap); backdrop-filter: var(--nx-filter-cap); }
   }
+}
+/* Settings as a page beside the 236 px side bar on desktop: living sky dots show behind it, no modal veil, no X close (Back does it), no Loading... flash. */
+@media (min-width: 768px) {
+  html[data-front="next"] [data-slot="dialog-overlay"]:has(+ [data-settings-modal]) { display: none !important; }
+  html[data-front="next"]:has([data-settings-modal]) [data-shell="desktop"] main {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+  html[data-front="next"]:has([data-settings-modal]) [data-next-side] {
+    pointer-events: auto !important;
+    position: relative;
+    z-index: calc(var(--z-overlay) + 1);
+  }
+  html[data-front="next"] [data-slot="dialog-content"][data-settings-modal] {
+    inset: 0 0 0 246px !important;
+    --tw-translate-x: 0px !important;
+    --tw-translate-y: 0px !important;
+    translate: 0 0 !important;
+    transform: none !important;
+    width: auto !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    border: 0 !important;
+    background: color-mix(in srgb, var(--bg) 56%, transparent) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+    backdrop-filter: blur(8px) !important;
+    box-shadow: none !important;
+  }
+  html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"]) [data-slot="dialog-content"][data-settings-modal] {
+    background: var(--bg) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] { display: none !important; }
+  html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }
+  html[data-front="next"] [data-settings-modal] [data-lazy-loading] { display: none !important; }
 }
 /* Respect solid fallbacks: off, slow device, unmeasured own colours, reduced transparency, forced colours, and open approvals/questions. */
 html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) {
