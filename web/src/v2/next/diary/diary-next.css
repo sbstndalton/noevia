@@ -4,3 +4,8 @@
 :is(.nd-top, .nd-under) [aria-current] { background: var(--nx-on2); color: var(--text) }
 .nd-under { display: flex; flex-direction: column; gap: var(--sp-4) }
 .nd-turn[data-open] { transform: rotate(90deg) }
+/* The foot has no ground of its own, as the header here (../frame.css): only the box in it keeps its glass. So the talk ends above it and never runs on beneath, where nothing would
+   cover it. After every rule of the glass, also the solid ones (tokens.css). */
+:root:root:root:root:root:root:root[data-front="next"] [data-diary-talk] > .run-foot { margin-top: 0; border-color: transparent; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none }
+[data-front="next"] [data-diary-talk] > * { --foot-h: 0px }
+[data-front="next"] [data-diary-talk] > :not(.run-foot) { --bar-bottom: 0px }

@@ -49,6 +49,11 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     await p.goto(`${base}/ui-next.html#/diary`); await box.waitFor({ timeout: 15000 }); await place('talk'); await shot('1-today'); await whole('today');
     check(await p.locator('[data-diary-top] [data-diary-calendar]').isVisible(), `${at}: an empty day opens with its top in view`);
     await box.fill(ME); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-fold]').waitFor({ timeout: 20000 }); await shot('2-answered'); await whole('answered');
+    const foot = await p.evaluate(() => {
+      const f = document.querySelector('[data-diary-talk] > .run-foot'), c = getComputedStyle(f), v = document.querySelector('.run-talk'), bar = document.querySelector('[data-next-bar]'), box = f.querySelector('.composer').getBoundingClientRect();
+      return { ground: c.backgroundImage === 'none' && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(c.backgroundColor) && c.boxShadow === 'none' && (c.backdropFilter ?? 'none') === 'none', under: Math.round(v.getBoundingClientRect().bottom - f.getBoundingClientRect().top), bar: bar && bar.getBoundingClientRect().top > innerHeight / 2 ? Math.round(bar.getBoundingClientRect().top - box.bottom) : 0, glass: getComputedStyle(f.querySelector('.composer')).backgroundColor };
+    });
+    check(foot.ground, `${at}: the foot has no ground of its own`); check(foot.under <= 1 && foot.bar >= 0, `${at}: the talk ends above the box, the box above the bar (${foot.under}, ${foot.bar})`);
     await p.locator('[data-diary-earlier]').click(); await p.locator('[data-diary-on-this-day]').waitFor(); await shot('3-on-this-day'); await whole('on this day');
     await top(); await shot('4-top');
     await p.locator('[data-day-before]').click(); await p.locator('.msg-u').getByText(ME.slice(0, 20)).waitFor(); await top(); await shot('5-yesterday'); await whole('yesterday');
