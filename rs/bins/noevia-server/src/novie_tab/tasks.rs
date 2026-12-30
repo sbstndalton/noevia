@@ -68,7 +68,7 @@ const VOUCHED: bool = false;
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','put_off','checking','unclear','failed','stopped','done')),
+  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
   why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
   touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
   since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -82,20 +82,6 @@ CREATE TABLE turns (
 CREATE TABLE writes (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, at INTEGER NOT NULL
 );";
-/// Rebuilds an older v1 `tasks` table in place so `put_off` fits the CHECK constraint while `user_version` stays 1.
-const PUT_OFF_SQL: &str = "
-CREATE TABLE tasks_next (
-  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','put_off','checking','unclear','failed','stopped','done')),
-  why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
-  touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
-  since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-);
-INSERT INTO tasks_next (id,user_id,own,request,state,why,question,choices,result,cut,touched,stopping,since,created_at,updated_at)
-  SELECT id,user_id,own,request,state,why,question,choices,result,cut,touched,stopping,since,created_at,updated_at FROM tasks;
-DROP TABLE tasks;
-ALTER TABLE tasks_next RENAME TO tasks;
-CREATE INDEX tasks_of ON tasks (user_id, updated_at);";
 
 // ── What she is told, and how her question is read ──
 
@@ -319,14 +305,27 @@ struct Task {
 const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at,u.allowed \
  FROM tasks t JOIN turns u ON u.task_id=t.id AND u.n=(SELECT max(n) FROM turns WHERE task_id=t.id) WHERE t.user_id=?1";
 
+/// How "put off by her" stands in the file: as an answer of hers, and why. So the table is the one it has always been, and an
+/// older app takes it for just that, an answer, with all its buttons.
+const PUT_OFF: (&str, &str) = ("ready", "put_off");
+
+/// What a task is called in here, from the two words in the file.
+fn stands(state: String, why: Option<String>) -> (String, Option<String>) {
+    if (state.as_str(), why.as_deref()) == (PUT_OFF.0, Some(PUT_OFF.1)) {
+        return ("put_off".to_owned(), None);
+    }
+    (state, why)
+}
+
 fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
+    let (state, why) = stands(r.get(3)?, r.get(4)?);
     let choices: Option<String> = r.get(6)?;
     Ok(Task {
         id: r.get(0)?,
         own: r.get(1)?,
         request: r.get(2)?,
-        state: r.get(3)?,
-        why: r.get(4)?,
+        state,
+        why,
         question: r.get(5)?,
         choices: choices
             .and_then(|c| serde_json::from_str(&c).ok())
@@ -495,9 +494,13 @@ impl Tasks {
     /// changes nothing. Touched once, nothing of hers and no answer of his stays in the file.
     async fn put(self: &Arc<Self>, id: &str, n: i64, now: Now<'_>) -> Result<(), Unkept> {
         let which = id.to_owned();
+        let (state, why) = match now.state {
+            "put_off" => (PUT_OFF.0, Some(PUT_OFF.1)),
+            state => (state, now.why),
+        };
         let (state, why, cut, touched) = (
-            now.state.to_owned(),
-            now.why.map(str::to_owned),
+            state.to_owned(),
+            why.map(str::to_owned),
             now.cut,
             now.touched,
         );
@@ -743,39 +746,6 @@ fn open(dir: &Path) -> Result<Connection, Unkept> {
         )?;
     }
     tx.commit()?;
-    // Came later too: widen CHECK for `put_off` while keeping user_version 1, so older versions still open the file.
-    // `foreign_keys = OFF` only takes effect outside a transaction, so `DROP TABLE tasks` doesn't cascade into `turns`/`writes`.
-    let has_put_off = c
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .is_none_or(|sql| sql.contains("'put_off'"));
-    if !has_put_off {
-        c.pragma_update(None, "foreign_keys", "OFF")?;
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let still_missing = tx
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .is_some_and(|sql| !sql.contains("'put_off'"));
-        if still_missing {
-            tx.execute_batch(PUT_OFF_SQL)?;
-            let bad: Option<String> = tx
-                .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
-                .optional()?;
-            if bad.is_some() {
-                return Err(Unkept);
-            }
-        }
-        tx.commit()?;
-        c.pragma_update(None, "foreign_keys", "ON")?;
-    }
     Ok(c)
 }
 
@@ -1156,7 +1126,7 @@ pub async fn act(
                 .with(move |c| {
                     let (tx, now) = (c.transaction()?, identity::now_ms());
                     tx.execute("INSERT INTO writes(id,task_id,at) VALUES(?1,?2,?3)", params![write, id, now])?;
-                    tx.execute("UPDATE tasks SET state='done',why=CASE WHEN why='helpers' THEN NULL ELSE why END,since=?2,updated_at=?2 WHERE id=?1 AND state<>'done'", params![id, now])?;
+                    tx.execute("UPDATE tasks SET state='done',why=CASE WHEN why IN ('helpers','put_off') THEN NULL ELSE why END,since=?2,updated_at=?2 WHERE id=?1 AND state<>'done'", params![id, now])?;
                     tx.commit()
                 })
                 .await?;
@@ -1600,7 +1570,7 @@ pub fn settle_soon(settings: &Settings, tasks: &Arc<Tasks>, pass: &Pass) {
             }
         }
         // Only after that, and the newest first: one that is still with her keeps every new one waiting.
-        let said = "t.state IN ('needs_you','ready','put_off') ORDER BY t.updated_at DESC";
+        let said = "t.state IN ('needs_you','ready') ORDER BY t.updated_at DESC";
         for t in tasks.all(&settings.account, said).await.unwrap_or_default() {
             if tasks.lacks(&t) && remember(&settings, &tasks, &pass, &t).await.is_err() {
                 return;

@@ -284,51 +284,41 @@ fn an_open_approval_keeps_not_now_words_in_the_plain_answer() {
     assert_eq!(closed.text, "Checked it.");
 }
 
-/// An older v1 database (without `'put_off'` in CHECK) opens, keeps its turns and writes, keeps user_version 1, and accepts `put_off`.
+/// The file is the one an app before this wrote, and stays that to the letter: no table is made anew for "put off". An older app
+/// finds an answer of hers there, and this one that she has put it off.
 #[tokio::test]
-async fn an_older_v1_file_migrates_in_place_without_bumping_schema_or_losing_rows() {
+async fn put_off_fits_into_the_file_as_it_has_always_been() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
     {
         let c = Connection::open(&path).unwrap();
-        c.execute_batch(
-            "CREATE TABLE tasks (
-              id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
-              state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
-              why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
-              touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
-              since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-            );
-            CREATE INDEX tasks_of ON tasks (user_id, updated_at);
-            CREATE TABLE turns (
-              task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, n INTEGER NOT NULL,
-              message_id TEXT NOT NULL UNIQUE, run TEXT, words TEXT, at INTEGER NOT NULL,
-              PRIMARY KEY (task_id, n)
-            );
-            CREATE TABLE writes (
-              id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, at INTEGER NOT NULL
-            );
-            PRAGMA user_version = 1;
-            INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at) VALUES('t1','u1','k1','Old task','ready',1,1,1);
-            INSERT INTO turns(task_id,n,message_id,run,at) VALUES('t1',1,'m1','r1',1);
-            INSERT INTO writes(id,task_id,at) VALUES('w1','t1',1);",
-        )
-        .unwrap();
+        c.execute_batch(include_str!("../../tests/fixtures/novie-tasks-76.sql")).unwrap();
     }
+    let all = |c: &Connection| -> Vec<(String, i64, String)> {
+        let mut q = c.prepare("SELECT name,rootpage,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name").unwrap();
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let before = all(&Connection::open(&path).unwrap());
     let on = |name: &str| if name == ENABLE_ENV { "1".to_owned() } else { String::new() };
-    let tasks = Tasks::read(&on, Some(dir.path().display().to_string())).unwrap().unwrap();
-    let (ver, turns, writes) = tasks
-        .with(|c| {
-            c.execute("UPDATE tasks SET state='put_off' WHERE id='t1'", [])?;
-            Ok((
-                c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-                c.query_row("SELECT count(*) FROM turns WHERE task_id='t1'", [], |r| r.get::<_, i64>(0))?,
-                c.query_row("SELECT count(*) FROM writes WHERE task_id='t1'", [], |r| r.get::<_, i64>(0))?,
-            ))
-        })
-        .await
-        .unwrap();
-    assert_eq!((ver, turns, writes), (1, 1, 1));
+    let read = || Tasks::read(&on, Some(dir.path().display().to_string())).unwrap().unwrap();
+    let tasks = read();
+    let said = super::read("Checked.\nTASK-NOT-NOW: Later.", false, &[]);
+    let now = ended(&Ending::Completed, None, said, false, true);
+    assert_eq!(now.state, "put_off");
+    tasks.put("t1", 1, now).await.unwrap();
+    // This app, also after a restart; and what stands in the file, as an older one reads it.
+    for tasks in [tasks, read()] {
+        let t = tasks.one("u1", "t1").await.unwrap().unwrap();
+        assert_eq!((t.state.as_str(), t.why.as_deref()), ("put_off", None));
+        assert_eq!(tasks.one("u1", "t2").await.unwrap().unwrap().state, "ready", "any other answer is one");
+    }
+    let c = Connection::open(&path).unwrap();
+    let old: (String, String) = c.query_row("SELECT state,why FROM tasks WHERE id='t1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(old, ("ready".into(), "put_off".into()));
+    assert_eq!(all(&c), before, "not one table was touched");
+    let count = |table: &str| c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!((count("tasks"), count("turns"), count("writes")), (2, 2, 2));
 }
 
 /// Says that what a future waits for has come. Until it is asked again it stands where it is.

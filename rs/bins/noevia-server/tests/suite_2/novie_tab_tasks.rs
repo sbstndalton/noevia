@@ -2055,6 +2055,6 @@ async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
     him.does("reply", json!({"task": first["task"], "text": "And now?"})).await;
     assert_eq!(him.until(&first, "put_off").await["put_off"], reason);
     let done = him.just("done", &first).await;
-    assert_eq!((&done["state"], &done["put_off"]), (&json!("done"), &Value::Null));
+    assert_eq!((&done["state"], &done["put_off"], &done["why"]), (&json!("done"), &Value::Null, &Value::Null));
     drop(app);
 }
