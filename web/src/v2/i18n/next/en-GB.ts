@@ -25,5 +25,7 @@ export const EN_GB_NEXT = {
   "next.her.working": "Working",
   "next.her.awake": "Awake",
   "next.her.asleep": "Asleep",
+  "next.menu.allChannels": "All channels",
+  "next.menu.earlierTalks": "Earlier talks and tasks",
 };
 export type NextKey = keyof typeof EN_GB_NEXT;

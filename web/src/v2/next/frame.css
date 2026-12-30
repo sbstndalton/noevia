@@ -1,0 +1,35 @@
+/* The frame of the next front end (Frame.tsx, HerMenu.tsx). Colours, glass, corners and the bar and menu themselves are in look.css and tokens.css; here is only where things stand. */
+[data-nav="next"] { isolation: isolate }
+[data-nav="next"] .nx-logo { flex: none; width: 2.125rem; height: 2.125rem }
+.nx-mark-button { display: grid; flex: none; place-items: center; min-width: var(--tap); min-height: var(--tap); border-radius: var(--radius-full) }
+.nx-name { flex: 1 1 auto; min-width: 0; padding-inline: var(--sp-2) }
+.nx-name-page { overflow: hidden; font-family: var(--display-font); font-size: 1.1875rem; font-weight: 600; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap }
+.nx-name p { margin: 0; overflow: hidden; color: var(--text-muted); font-size: 0.875rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap }
+[data-nav="next"] .top { border-color: transparent }
+/* No ground of its own: what moves behind the page is seen through it. */
+[data-nav="next"] :is(.shell-row > main, .top) { background: transparent }
+
+.nx-bar .i { width: 1.375rem; height: 1.375rem }
+.nx-bar[data-next-bar] { flex: none }
+/* As many places as this account has. */
+.nx-bar[data-next-bar] { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none }
+.nx-bar[data-next-bar="kept"] { min-height: 3.5rem }
+.nx-lines { display: flex; flex-direction: column; gap: 1px }
+.nx-nav-item { text-decoration: none }
+.nx-nav-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nx-nav-item > .i { flex: none; width: 1.25rem; height: 1.25rem }
+.nx-nav-item > small { color: var(--text-muted); font-size: 0.8125rem }
+.nx-menu-cat { margin: 0; font-weight: 500 }
+.nx-stop [data-agent-stop] { border-color: transparent }
+
+/* The drawer follows the finger: the shell moves it, frame by frame. */
+[data-menu-out] > .nx-menu { visibility: visible }
+[data-menu-out] > .nx-menu > * { transition: none }
+
+/* The side of a wide screen: the bar and the menu in one. */
+.nx-bar.nx-side { display: flex; flex: none; flex-direction: column; gap: 1px; width: 15rem; max-width: none; margin: var(--sp-2) 0 var(--sp-2) var(--sp-2); padding: var(--sp-3) var(--sp-2); overflow: hidden auto; border-radius: var(--nx-radius-top); scrollbar-width: none }
+.nx-side > .nx-bar-item { grid-template-columns: 1.375rem 1fr auto; flex: none; gap: var(--sp-3); place-content: center stretch; justify-items: start; align-items: center; min-height: 2.5rem; padding: 0 var(--sp-3); border-radius: var(--nx-radius-chip); font-size: 0.9375rem }
+.nx-side > .nx-bar-item > .nx-bar-badge { position: static; grid-column: 3 }
+.nx-side .nx-nav-item { min-height: 2.25rem; font-size: 0.9375rem }
+@media (pointer: coarse) { .nx-side :is(.nx-nav-item, .nx-bar-item) { min-height: var(--tap) } }
+@media (max-height: 480px) { .nx-name p { display: none } }
