@@ -614,7 +614,21 @@ async fn diary_provenance_and_corrupt_files_fail_closed_with_zero_calls() {
         );
     }
 
-    // Corrupt free-chats.json and projects.json MUST fail closed as Diary.
+    assert_eq!(*f.engine.models_hits.lock().unwrap(), 0);
+    assert!(f.engine.completions.lock().unwrap().is_empty());
+    assert_eq!(cache_file_count(&f), 0);
+}
+
+#[tokio::test]
+async fn corrupt_chat_and_project_files_fail_closed_as_diary() {
+    let f = boot(Some("1"), true, true).await;
+    let user_dir = server_projects::store::user_dir(f.dir.path(), &f.user).unwrap();
+    let base_hdrs = [
+        ("cookie", f.jar.as_str()),
+        ("x-csrf-token", f.csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+
     std::fs::write(user_dir.join("free-chats.json"), b"{corrupt").unwrap();
     let (st_c, text_c) = send(
         f.addr,

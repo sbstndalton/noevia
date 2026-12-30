@@ -914,12 +914,12 @@ pub fn validate_outline_drawing(raw: &str) -> Result<Value, &'static str> {
             }
             let cx = finite_in(arr.first().ok_or("bad-ellipse")?, -150.0, 150.0)
                 .ok_or("ellipse-cx-oob")?;
-            let cy = finite_in(arr.get(1).ok_or("bad-ellipse")?, -90.0, 90.0)
-                .ok_or("ellipse-cy-oob")?;
-            let rx = finite_in(arr.get(2).ok_or("bad-ellipse")?, 0.0, 150.0)
-                .ok_or("ellipse-rx-oob")?;
-            let ry = finite_in(arr.get(3).ok_or("bad-ellipse")?, 0.0, 90.0)
-                .ok_or("ellipse-ry-oob")?;
+            let cy =
+                finite_in(arr.get(1).ok_or("bad-ellipse")?, -90.0, 90.0).ok_or("ellipse-cy-oob")?;
+            let rx =
+                finite_in(arr.get(2).ok_or("bad-ellipse")?, 0.0, 150.0).ok_or("ellipse-rx-oob")?;
+            let ry =
+                finite_in(arr.get(3).ok_or("bad-ellipse")?, 0.0, 90.0).ok_or("ellipse-ry-oob")?;
             if rx <= 0.0 || ry <= 0.0 {
                 return Err("degenerate-ellipse");
             }
@@ -1099,7 +1099,9 @@ fn now_ms() -> i64 {
 #[cfg(unix)]
 mod cache_io {
     use super::*;
-    use rustix::fs::{mkdirat, open, openat, renameat, statat, unlinkat, AtFlags, Dir, Mode, OFlags};
+    use rustix::fs::{
+        mkdirat, open, openat, renameat, statat, unlinkat, AtFlags, Dir, Mode, OFlags,
+    };
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
 
