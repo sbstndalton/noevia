@@ -252,9 +252,11 @@ struct Task {
     run: Option<String>,
     words: Option<String>,
     sent_at: i64,
+    /// When he last allowed a command in this very message's run.
+    allowed: Option<i64>,
 }
 
-const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at \
+const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at,u.allowed \
  FROM tasks t JOIN turns u ON u.task_id=t.id AND u.n=(SELECT max(n) FROM turns WHERE task_id=t.id) WHERE t.user_id=?1";
 
 fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
@@ -280,6 +282,7 @@ fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
         run: r.get(15)?,
         words: r.get(16)?,
         sent_at: r.get(17)?,
+        allowed: r.get(18)?,
     })
 }
 
@@ -516,6 +519,27 @@ impl Tasks {
         Ok(())
     }
 
+    /// When he allowed a command in this run, and what stood there before: `None` takes it back.
+    pub async fn allowed(
+        self: &Arc<Self>,
+        id: &str,
+        run: &Id,
+        at: Option<i64>,
+    ) -> Result<Option<i64>, Refusal> {
+        let (id, run) = (id.to_owned(), String::from(run.clone()));
+        let was = self.with(move |c| {
+            let tx = c.transaction()?;
+            let of = "SELECT allowed FROM turns WHERE task_id=?1 AND run=?2";
+            let was: Option<i64> = tx.query_row(of, params![id, run], |r| r.get(0))?;
+            let to = "UPDATE turns SET allowed=?3 WHERE task_id=?1 AND run=?2";
+            tx.execute(to, params![id, run, at])?;
+            tx.commit().map(|()| was)
+        });
+        let was = was.await.map_err(|_| Refusal::Lost)?;
+        self.changed();
+        Ok(was)
+    }
+
     async fn stops(self: &Arc<Self>, id: &str, how: i64) -> Result<(), Unkept> {
         let id = id.to_owned();
         let done = self
@@ -617,6 +641,11 @@ fn open(dir: &Path) -> Result<Connection, Unkept> {
     if version < 1 {
         tx.execute_batch(SCHEMA_SQL)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
+    }
+    // Came later. The number stays: an app from before it goes on with this file, and doesn't miss it.
+    let there = "SELECT 1 FROM pragma_table_info('turns') WHERE name='allowed'";
+    if !tx.prepare(there)?.exists([])? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN allowed INTEGER")?;
     }
     tx.commit()?;
     Ok(c)
@@ -836,7 +865,7 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
     });
     let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
     json!({"task": t.id, "title": t.request, "state": t.state, "why": t.why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
-        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at,
+        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
         "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over, "delete": !t.with_her()}})
 }
 
@@ -1111,6 +1140,9 @@ async fn wake(
 
 /// Never "stopped" before her door has said so. When it can't be told, nothing stays behind that would say it later.
 async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) -> Result<(), Not> {
+    // An answer of his in the same moment is either there before this looks, and then its run is stopped, or it comes after
+    // it and finds her question gone. Nothing is asked of her door while this is held.
+    let one = tasks.begins.lock().await;
     let t = tasks.one(&settings.account, id).await?.ok_or(Not::Gone)?;
     if written(tasks, &settings.account, write).await?.is_some() {
         return Ok(());
@@ -1127,6 +1159,7 @@ async fn stop(settings: &Settings, tasks: &Arc<Tasks>, write: &str, id: &str) ->
         tasks.put(&t.id, t.n, bare("stopped", None)).await?;
         return Ok(marked.await?);
     }
+    drop(one);
     if !t.with_her() || t.only_helpers() {
         return Err(Not::MovedOn);
     }

@@ -385,6 +385,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.task.deleteSure": "Excluir esta tarefa aqui? A conversa dela sobre isso fica com a Novie.",
   "novie.task.r.noWords": "Ela respondeu, mas as palavras dela não podem ser encontradas agora.",
   "novie.task.r.unclear": "Ninguém sabe dizer como isto terminou. Veja a conversa. Se você tentar de novo, talvez ela faça duas vezes.",
+  "novie.task.r.allowed": "O que você permitiu às {time} talvez já tenha sido executado.",
   "novie.task.why.one_at_a_time": "A Novie está em outra tarefa. Suas palavras ficam aqui até ela terminar.",
   "novie.task.why.not_kept": "Não foi possível salvar, por isso não foi enviada.",
 };

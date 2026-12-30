@@ -293,7 +293,7 @@ those switches them on for a device in Settings. Without both the routes answer 
   only when it is his, must arrive within 10 seconds, takes one of 16 places, 64 KB and 50 seconds at most.
 - **Her question.** She gets his words with the task's number and one note (`framed` in `novie_tab/tasks.rs`; he can open it on the page of the task, letter for
   letter). An answer that ends with exactly this block is a question, anything else is her answer (`read`): a line `TASK-QUESTION: <question>`, then up to
-  eight lines that begin with `- `. Three of them are buttons, the others text. Not in a quote or in code, and not when that line stands in his own words.
+  eight lines that begin with `- `. Up to three are buttons. With more none is, and her words stand on the page as she wrote them. Not in a quote or in code, and not when that line stands in his own words.
   **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
 - **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
   (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
@@ -306,7 +306,8 @@ those switches them on for a device in Settings. Without both the routes answer 
   `own_has` names it), nobody else would wake her in that talk. So the server sends one line of its own there (`HELPED`), once for each time, saved before it is sent, only while he has her open,
   never after a Stop. While another task is with her it waits (`waiting`, `helped`). It has no words of his; the page shows it as the app's. An older door can't say it: then the task is `ready` with what she said before.
 - **Delete** takes a task with its messages out of the file and out of memory, unless it is with her. The same press again finds nothing and is no mistake. Her own talk about it stays with her.
-- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so.
+- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so. It wins against an answer of his in the same moment. When he had allowed a command in that
+  run, the time of it is kept (`allowed`), and the page says that it may already have run.
 
 ## What is kept
 

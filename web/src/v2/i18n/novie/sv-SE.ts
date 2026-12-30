@@ -385,6 +385,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.task.deleteSure": "Ta bort uppgiften här? Hennes eget samtal om den stannar hos Novie.",
   "novie.task.r.noWords": "Hon har svarat, men hennes ord går inte att hitta just nu.",
   "novie.task.r.unclear": "Ingen kan säga hur det här slutade. Titta i samtalet. Försöker du igen gör hon det kanske två gånger.",
+  "novie.task.r.allowed": "Det du tillät kl. {time} kan redan ha körts.",
   "novie.task.why.one_at_a_time": "Novie håller på med en annan uppgift. Dina ord stannar här tills hon är klar.",
   "novie.task.why.not_kept": "Det gick inte att spara, så det skickades inte.",
 };

@@ -96,6 +96,24 @@ test('E: what went along with his words can be opened, letter for letter, for ea
   });
 });
 
+test('the task is open and its talk can\'t be read this time: the old one stays, that is said, a question and an answer stand there all the same, and the next look brings the talk', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), four = ['Spring', 'Summer', 'Fall', 'Winter']; m.hers.asks(TITLE, 'Which one first?', ['Lemon', 'Basil']); const tab = await show(d, m, 'NovieTask', { id }), look = () => d.act(async () => { await m.later(); await tick(40); }); await send(d, 'Lemon');
+    m.its.reads = false; m.hers.asks(TITLE, 'Which season?', four); await look(); assert.equal(d.q('[data-novie-task]').dataset.state, 'needs_you'); assert.match(d.q('[data-task-stale]').textContent, /Still trying/);
+    const q = d.q('[data-task-question]'); assert.equal(q.querySelector('.nk-words').textContent, `Which season?\n- ${four.join('\n- ')}`); assert.equal(q.querySelectorAll('button').length, 0); assert.doesNotMatch(d.q('.nk-record').textContent, /Which season/);
+    m.its.reads = true; await look(); assert.ok(!d.q('[data-task-stale]')); assert.match([...d.q('.nk-record').children].at(-1).textContent, /TASK-QUESTION: Which season\?\n- Spring/); assert.doesNotMatch(d.q('[data-task-question]').textContent, /Winter/, 'once is enough');
+    await send(d, 'Winter'); m.its.reads = false; m.hers.ends(TITLE, 'A trip in the snow.'); await look(); assert.equal(d.q('[data-novie-task]').dataset.state, 'ready'); assert.ok(d.q('[data-task-stale]')); assert.doesNotMatch(d.q('.nk-record').textContent, /in the snow/);
+    m.its.reads = true; await look(); assert.ok(!d.q('[data-task-stale]')); assert.match(d.q('.nk-record').textContent, /A trip in the snow/);
+    // Between two questions no talk came: the one above is the old one, and the new one stands here, whole.
+    m.hers.asks(TITLE, 'By train?', ['Yes', 'No', 'Both', 'Neither']); await look(); m.its.reads = false; await send(d, 'Both'); m.hers.asks(TITLE, 'In which month?', four); await look(); assert.match(d.q('[data-task-question]').textContent, /In which month\?\n- Spring/); tab.close();
+  });
+  // It was never here: it is asked for again all the same, though nothing has changed since.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'A coat.'); m.its.reads = false; const tab = await show(d, m, 'NovieTask', { id }); assert.ok(d.q('[data-task-no-talk]')); assert.ok(!d.q('[data-task-stale]'), 'said once');
+    m.its.reads = true; await d.act(async () => { await m.later(); await tick(40); }); assert.ok(!d.q('[data-task-no-talk]')); assert.match(d.q('.nk-record').textContent, /A coat/); tab.close();
+  });
+});
+
 test('C: her question is text and nothing else, and a press on a choice is an answer to that one question', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), bad = '<a href="https://elsewhere.invalid">Pay</a> [x](https://elsewhere.invalid) https://elsewhere.invalid'; m.hers.asks(TITLE, bad, ['<b>Yes</b>', 'No']);
@@ -138,11 +156,18 @@ test('Delete: asks once more, says that her own talk stays, and then it is gone 
   await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.ends(TITLE, 'x'); m.its.find(TITLE).can = { reply: true, stop: false, retry: false, done: true }; const tab = await show(d, m, 'NovieTask', { id }); assert.ok(d.q('[data-task-done]')); assert.ok(!d.q('[data-task-delete]')); tab.close(); });
 });
 
-test('C: more than three choices: three are buttons, the others stand below as text, and he can write one of them', async () => {
+test('C: up to three choices are buttons, letter for letter; with a fourth none is, her words stand there as she wrote them, and what he writes is sent as his words', async () => {
   await withDom(server, {}, async (d) => {
-    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter', 'None']); const tab = await show(d, m, 'NovieTask', { id });
-    assert.deepEqual(d.qa('[data-task-choice]').map((b) => b.textContent), ['Spring', 'Summer', 'Fall']); assert.deepEqual([...d.q('[data-task-more-choices]').children].map((x) => x.textContent), ['Winter', 'None']); assert.equal(d.qa('[data-task-more-choices] button, [data-task-more-choices] a').length, 0);
-    await send(d, 'Winter'); assert.deepEqual([m.writes('answer')[0].text, m.writes('answer')[0].choice], ['Winter', undefined]); tab.close();
+    const m = madeUp(), { task: id } = m.its.add(TITLE), three = ['Spring, early', '“Summer”', 'Fall']; m.hers.asks(TITLE, 'Which season?', three); const tab = await show(d, m, 'NovieTask', { id });
+    assert.deepEqual(d.qa('[data-task-choice]').map((b) => b.textContent), three); assert.ok(box(d), 'his own words are possible, too');
+    m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter'], 'It is a long trip.'); await look(d, tab);
+    assert.equal(d.q('[data-task-question]').querySelectorAll('button').length, 0); assert.equal([...d.q('.nk-record').children].at(-1).querySelector('.nk-words').textContent, 'It is a long trip.\n\nTASK-QUESTION: Which season?\n- Spring\n- Summer\n- Fall\n- Winter');
+    await send(d, 'Winter'); assert.deepEqual(m.writes('answer').map((b) => [b.text, b.choice]), [['Winter', undefined]]); assert.ok(!d.q('[data-task-question]'), 'answered: it is gone'); tab.close();
+  });
+  // Her talk can't be read just now: the question and every choice stand here all the same, and none is a button.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.its.reads = false; m.hers.asks(TITLE, 'Which season?', ['Spring', 'Summer', 'Fall', 'Winter']); const tab = await show(d, m, 'NovieTask', { id }), q = d.q('[data-task-question]');
+    assert.equal(q.querySelector('.nk-words').textContent, 'Which season?\n- Spring\n- Summer\n- Fall\n- Winter'); assert.equal(q.querySelectorAll('button').length, 0); assert.ok(box(d)); tab.close();
   });
 });
 
@@ -163,6 +188,32 @@ test('F: a command in a task is asked on the page of that task, with the card an
   await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.ask(COMMAND()); const tab = await show(d, m, 'NovieTask', { id }); assert.equal(tab.snapshot().card.task, undefined); assert.ok(!d.q('[data-novie-ask]')); assert.equal(d.qa('[data-novie-allow]').length, 0); tab.close(); });
   // Where he has tasks switched off nothing of one is said.
   await withDom(server, {}, async (d) => { const m = madeUp(), { task: id } = m.its.add(TITLE); m.line.tries = false; m.ask(COMMAND(id)); const tab = await hersTab(d, m); assert.equal(tab.snapshot().card, null); tab.close(); });
+});
+
+test('F: a command in a task comes with the very next look at his tasks, and goes with one; a question of Our talk is left alone by it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), tab = await show(d, m, 'NovieTask', { id }), look = () => d.act(async () => { await m.later(); }), card = () => tab.snapshot().card; assert.equal(card(), null);
+    m.hers.wantsToRun(TITLE); m.ask(COMMAND(id)); await look(); assert.equal(card()?.task, id); assert.match(d.q('[data-novie-ask]').textContent, /rm -r made-up/);
+    m.ask(null); m.hers.is(TITLE, 'working'); await look(); assert.equal(card(), null); assert.ok(!d.q('[data-novie-ask]'));
+    // Its time is over: it doesn't come. Answered: it doesn't come back, though her door still names it.
+    m.ask({ ...COMMAND(id), request: 'a_2', expires: new Date(Date.now() - 1000).toISOString() }); await look(); assert.equal(card(), null, 'over');
+    const again = COMMAND(id); m.hers.wantsToRun(TITLE); m.ask(again); await look(); assert.equal(card()?.task, id); await d.waitFor(() => !d.q('[data-novie-deny]').disabled, { what: 'Deny' }); await press(d, d.q('[data-novie-deny]')); assert.equal(m.posts.filter((x) => x.p === '/approval').length, 1);
+    m.ask(again); await look(); assert.equal(card(), null, 'answered'); assert.ok(!d.q('[data-novie-ask]')); m.ask(null);
+    // In Our talk none of a task shows, however soon it is known.
+    m.ask({ ...COMMAND(id), request: 'a_3', generation: 3 }); await look(); assert.equal(card()?.request, 'a_3'); const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'); await d.mount(d.React.createElement(NovieChat, { tab })); await settle(d); assert.equal(card()?.request, 'a_3'); assert.ok(!d.q('[data-novie-ask]'), 'not in Our talk');
+    await show(d, m, 'NovieTask', { id }, tab); m.ask(null); await look(); assert.equal(card(), null);
+    // Hers in Our talk: this look brings none, and takes none away.
+    m.ask(COMMAND()); await look(); assert.equal(card(), null); m.ask({ ...COMMAND(), request: 'a_4' }); await d.act(async () => { await tab.open(); await tick(40); }); assert.equal(card()?.request, 'a_4'); m.ask(null); await look(); assert.equal(card()?.request, 'a_4'); tab.close();
+  });
+});
+
+test('stopped after he had allowed something: it says since when that may have run, in the task and in the list, and only then', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), at = new Date(); at.setHours(5, 12, 0, 0); m.hers.is(TITLE, 'working', { allowed: at.getTime() }); const tab = await show(d, m, 'NovieTask', { id }); assert.doesNotMatch(d.q('[data-novie-task]').textContent, /may already have run/, 'she is still at it');
+    m.hers.is(TITLE, 'stopped', { allowed: at.getTime() }); await look(d, tab); assert.match(d.q('[data-task-stands]').textContent, /Stopped/); assert.match(d.q('[data-task-line]').textContent, /^What you allowed at 0?5:12.* may already have run\.$/);
+    await show(d, m, 'NovieTasks', {}, tab); assert.match(d.q(`[data-task="${id}"]`).textContent, /may already have run/);
+    for (const [state, more] of [['stopped', { allowed: null }], ['ready', { allowed: at.getTime(), result: 'x' }]]) { m.hers.is(TITLE, state, more); await look(d, tab); assert.doesNotMatch(d.q(`[data-task="${id}"]`).textContent, /may already have run/); } tab.close();
+  });
 });
 
 test('F: the line above every page leads to where she asks, and is not there on that very page', async () => {

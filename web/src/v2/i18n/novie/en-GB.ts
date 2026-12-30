@@ -384,6 +384,7 @@ export const EN_GB_NOVIE = {
   "novie.task.deleteSure": "Delete this task here? Her own talk about it stays with Novie.",
   "novie.task.r.noWords": "She has answered, but her words can’t be found right now.",
   "novie.task.r.unclear": "Nobody can say how this ended. Look at the talk. If you try again, she may do it twice.",
+  "novie.task.r.allowed": "What you allowed at {time} may already have run.",
   "novie.task.why.one_at_a_time": "Novie is on another task. Your words stay here until she is done.",
   "novie.task.why.not_kept": "It couldn’t be saved, so it wasn’t sent.",
 };

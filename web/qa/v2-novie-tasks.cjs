@@ -59,7 +59,7 @@ async function one(browser, name, how, run, { tries = true, withTasks = true } =
     const history = Array.from({ length: 130 }, (_, i) => ({ message: `m_${i}`, at: new Date(Date.now() - (200 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `${i}. ${how.locale === 'de-DE' ? 'Ein Satz über den Balkon.' : 'A line about the balcony.'}`, cut: false, pictures: 0 }));
     await door({ history, withTasks, tasks: !withTasks ? [] : [
       ['add', say.radio], ['is', say.radio, 'stopped'], ['add', say.books], ['is', say.books, 'failed', { why: 'model' }], ['add', say.photos], ['ends', say.photos, say.ready], ['add', say.boats], ['is', say.boats, 'unclear'],
-      ['add', say.folders], ['add', say.frost], ['asks', say.frost, say.ask, [say.one, say.two, say.three, say.four], say.before],
+      ['add', say.folders], ['add', say.frost], ['asks', say.frost, say.ask, [say.one, say.two, say.three], say.before],
     ] });
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('WebAuthn.enable');
@@ -107,7 +107,7 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
   await fits('list'); await shot('2-list');
   // By the keyboard into a task and back to its row.
   const frost = await id(say.frost); await page.locator(`[data-task="${frost}"]`).focus(); await page.keyboard.press('Enter'); await page.locator(TASK).waitFor({ timeout: 8000 }); await wait(300);
-  check(await page.evaluate(() => document.activeElement?.tagName) === 'H1', `${name}: the focus is on the name of the task`); check(await page.locator('[data-task-choice]').count() === 3 && await page.locator('[data-task-more-choices] li').count() === 1, `${name}: three buttons, and the fourth choice as text`);
+  check(await page.evaluate(() => document.activeElement?.tagName) === 'H1', `${name}: the focus is on the name of the task`); check(await page.locator('[data-task-choice]').count() === 3, `${name}: three choices, three buttons`);
   await fits('a question'); await shot('3-question');
   const along = page.locator('[data-task-along] button'); await along.click(); await wait(200); check((await page.locator('[data-task-along] li').first().textContent()).startsWith(`[Noevia task ${frost}]`), `${name}: what was sent along, word for word`); await along.scrollIntoViewIfNeeded(); await fits('what went along'); await shot('4-along'); await along.click();
   await page.locator('.back-btn').first().click(); await page.locator(LIST).waitFor({ timeout: 8000 }); await wait(200); check(await page.evaluate((x) => document.activeElement?.dataset.task === x, frost), `${name}: back on its row`);
@@ -121,6 +121,13 @@ for (const [name, how] of Object.entries(SIZES)) CASES.push((b) => one(b, name, 
   check(await page.locator('.nk-age').count() === 0 && await page.locator('[data-task]').count() > 0 && await page.locator('[data-turns]').count() === 0, `${name}: out of reach the rows stay, nothing turns and no clock runs`); await fits('out of reach'); await shot('8-out-of-reach');
   // Stop alone stays, and says that it didn't get through.
   await page.locator(`[data-task="${frost}"]`).click(); const stop = page.locator('[data-task-stop]'); await stop.waitFor({ timeout: 8000 }); check(await stop.isEnabled(), `${name}: out of reach Stop can be pressed`); await stop.click(); await page.locator('[data-task-why]:not(:empty)').waitFor({ timeout: 25000 }); check(await stop.isEnabled(), `${name}: and it says that it didn't get through`); await shot('9-stop');
+}));
+
+// More choices than buttons: none is one, and her words stand there as she wrote them.
+for (const name of ['320-de-black', '1280-black']) CASES.push((b) => one(b, `${name}-four`, SIZES[name], async ({ page, door, go, shot, id, say, fits }) => {
+  const four = [say.one, say.two, say.three, say.four]; await door({ tasks: [['asks', say.frost, say.ask, four, say.before]] }); await go(`#/agents/our-tasks/${await id(say.frost)}`); await page.locator('[data-task-question]').waitFor({ timeout: 8000 }); await wait(300);
+  check(await page.locator('[data-task-choice]').count() === 0 && (await page.locator('.nk-record .nk-words').last().textContent()).endsWith(`${say.ask}\n- ${four.join('\n- ')}`), `${name}: four choices, no button, and her words whole`); await fits('four choices'); await shot('four');
+  await page.locator('[data-task-box] textarea').fill(say.four); await page.locator('[data-task-send]').click(); await page.locator('[data-task-question]').waitFor({ state: 'detached', timeout: 8000 }); check(true, `${name}: he answers in his words`);
 }));
 
 // F: a command she wants to run inside a task. The same card as in Our talk with the same guard, on the page of that task and nowhere else.

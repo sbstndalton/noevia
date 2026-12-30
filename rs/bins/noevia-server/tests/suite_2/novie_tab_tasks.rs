@@ -384,6 +384,7 @@ async fn the_same_press_twice_is_one_task_said_once() {
     for _ in 0..2 {
         assert_eq!(him.post("/task", retry.clone()).await.status, 200);
     }
+    him.until(&task, "failed").await;
     assert_eq!(sent(&door, "send").len(), 3);
 }
 
@@ -421,6 +422,8 @@ async fn an_answer_that_cant_be_saved_leaves_her_question_there() {
     assert_eq!((&still["question"], &still["choices"]), (&asks["question"], &asks["choices"]));
     c.execute_batch("DROP TRIGGER no").unwrap();
     assert_eq!(him.answer(&asks, json!({"choice": 0})).await.status, 200);
+    // It is saved when he hears of it, and goes out after that.
+    him.until(&task, "ready").await;
     assert_eq!(sent(&door, "send").len(), 2);
 }
 
@@ -569,15 +572,15 @@ async fn she_works_from_her_first_sign_on_and_not_before() {
     let now = him.task(&task).await;
     assert_eq!((&now["state"], &now["why"]), (&json!("waiting"), &json!("asleep")), "{waits}");
     // The same after a restart, from her door's own word.
-    let _app = app.again(data.path(), &door, &mut him);
+    let app = app.again(data.path(), &door, &mut him);
     assert_eq!(him.until(&task, "waiting").await["why"], "asleep");
     door.set(json!({"novie": "awake"}));
     him.until(&task, "ready").await;
     // One she is at says so after a restart, too.
     let task = him.add("#tillstop Run it").await;
     him.until(&task, "working").await;
-    let app = Running::start(data.path(), &door);
-    him.at = app.at;
+    // The one before is gone: otherwise it would still read along, and know how it ended.
+    let _app = app.again(data.path(), &door, &mut him);
     assert_eq!(him.task(&task).await["state"], "checking");
     him.until(&task, "working").await;
     // What was found again is never written down as untouched.
@@ -1002,6 +1005,91 @@ async fn a_stop_counts_when_her_door_says_so_and_not_before() {
     assert_eq!(him.just("stop", &asks).await["state"], "stopped");
 }
 
+/// He answers her question and presses Stop in the same moment, in every order: she doesn't go on.
+#[tokio::test]
+async fn a_stop_beside_his_answer_wins() {
+    let (_data, door, _app, him) = begin().await;
+    for (answers, stops) in [(0, 0), (0, 0), (0, 1), (0, 3), (0, 8), (0, 20), (0, 60), (2, 0), (10, 0)] {
+        door.set(json!({"says": [{"text": ASKS}]}));
+        let task = him.add("Plan the shelf").await;
+        let asks = him.until(&task, "needs_you").await;
+        let after = |ms: u64| tokio::time::sleep(Duration::from_millis(ms));
+        let answer = async {
+            after(answers).await;
+            him.answer(&asks, json!({"text": "#tillstop The short one"})).await.status
+        };
+        let stop = async {
+            after(stops).await;
+            him.press("stop", &task).await.status
+        };
+        let (answered, stopped) = tokio::join!(answer, stop);
+        assert_eq!(stopped, 200, "{answers} {stops}");
+        assert!(matches!(answered, 200 | 409), "{answers} {stops}: {answered}");
+        him.until(&task, "stopped").await;
+        // And so it stays.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(him.task(&task).await["state"], "stopped", "{answers} {stops}");
+    }
+}
+
+/// He allowed a command and stops her right after it: she stops, and it is known since when it may have run. Only then.
+#[tokio::test]
+async fn a_stop_after_an_allow_wins_and_the_time_of_the_allow_stays() {
+    let (data, door, app, mut him) = begin().await;
+    let from = noevia_server::identity::now_ms();
+    let task = him.add("#command #holds Clear the folder").await;
+    him.until(&task, "needs_you").await;
+    assert_eq!(him.task(&task).await["allowed"], Value::Null);
+    let card = him.card().await;
+    // An "Allow" that her door refuses hasn't run anything.
+    let mut wrong = question(&card, "once");
+    wrong["task"] = task["task"].clone();
+    wrong["step"] = json!("begin");
+    let begun = him.post("/approval", wrong.clone()).await.json();
+    wrong["step"] = json!("answer");
+    wrong["challenge_id"] = begun["challenge_id"].clone();
+    wrong["credential"] = door.touch(&begun);
+    wrong["generation"] = json!(8);
+    assert!(him.post("/approval", wrong).await.status >= 400);
+    assert_eq!(him.task(&task).await["allowed"], Value::Null);
+    let said = allow(&him, &door, &card, Some(&task["task"])).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    him.just("stop", &task).await;
+    let now = him.until(&task, "stopped").await;
+    let at = now["allowed"].as_i64().unwrap();
+    assert!(from <= at && at <= noevia_server::identity::now_ms());
+    let app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.task(&task).await["allowed"], at);
+    // His next message in it starts anew: what is stopped then is another run.
+    him.does("reply", json!({"task": task["task"], "text": "#tillstop Go on"})).await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    assert_eq!(him.until(&task, "stopped").await["allowed"], Value::Null);
+    // A "Deny" is none.
+    let other = him.add("#command #holds Clear the other").await;
+    him.until(&other, "needs_you").await;
+    let mut deny = question(&him.card().await, "deny");
+    deny["task"] = other["task"].clone();
+    assert_eq!(him.post("/approval", deny).await.status, 200);
+    assert_eq!(him.until(&other, "ready").await["allowed"], Value::Null);
+    drop(app);
+}
+
+/// The file of an app from before that: everything in it is there.
+#[tokio::test]
+async fn a_file_without_the_time_of_an_allow_goes_on() {
+    let (data, door, app, mut him) = begin().await;
+    let task = him.add("Plan the shelf").await;
+    let was = him.until(&task, "ready").await;
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    c.execute_batch("ALTER TABLE turns DROP COLUMN allowed").unwrap();
+    let _app = app.again(data.path(), &door, &mut him);
+    let now = him.task(&task).await;
+    assert_eq!((&now["result"], &now["allowed"]), (&was["result"], &Value::Null));
+    let number: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(number, 1, "an app from before this still takes the file");
+}
+
 // ── A: at rest ──
 
 #[tokio::test]
@@ -1042,7 +1130,7 @@ async fn a1_only_what_he_named_is_written_down_and_no_more_than_500_letters() {
         names,
         [
             "id user_id own request state why question choices result cut touched stopping since created_at updated_at",
-            "task_id n message_id run words at",
+            "task_id n message_id run words at allowed",
             "id task_id at"
         ]
     );

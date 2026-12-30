@@ -6,7 +6,7 @@ import { ArrowUp, Check, ChevronRight, CircleCheck, Square } from 'lucide-react'
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
-import { asksNow, BUTTONS, findTasks, FOLDED, groupOf, groupTasks, useTasksOf, type NovieTasksStore, type Task, type TaskLine, type TaskRow, type TasksState, type TaskState } from '../data/novie-tasks';
+import { asksNow, asText, findTasks, FOLDED, groupOf, groupTasks, useTasksOf, type NovieTasksStore, type Task, type TaskLine, type TaskRow, type TasksState, type TaskState } from '../data/novie-tasks';
 import { useNovieTab, type NovieState, type NovieTab } from '../data/novie-tab';
 import { goPath } from '../shell/routes';
 import { TASKS_SUB } from '../shell/nav-tasks';
@@ -56,6 +56,8 @@ const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', help
 /** Why it stands so, where there is more to say than the state. */
 function reason(r: TaskRow, t: Translate): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
+  // A Stop takes nothing back that had already run, and nobody here knows whether it had.
+  if (r.state === 'stopped' && r.allowed) return t('novie.task.r.allowed', { time: formatTime(new Date(r.allowed)) });
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
 /** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */
@@ -185,7 +187,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           <p className="nk-stands" data-task-stands=""><Sign state={it.state} still={at === null} /><span data-tone={at === null ? undefined : TONE[it.state]}>{standing(it, at, t)}</span></p>
           <p role="status" className="sr-only">{standing(it, null, t)}</p>
           <Known state={state} />
-          {!state.lost && one!.how === 'lost' && <p role="status" className="nk-says" data-task-stale="">{t('novie.task.stale')}</p>}
+          {!state.lost && one!.how === 'lost' && it.talk && <p role="status" className="nk-says" data-task-stale="">{t('novie.task.stale')}</p>}
           {says && <p className="nk-line" data-task-line="">{says}</p>}
           {/* A command she wants to run in this talk: the same card with the same guard as in her open talk (ApprovalCard), and only the one that belongs to this very task. */}
           {her.card?.task === id && <Ask key={her.card.request} card={her.card} state={her} tab={tab} />}
@@ -212,12 +214,14 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
 
 /** What she says before her question, whole. The question itself stands below, with its buttons. */
 const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUESTION:'); return (at < 0 ? text : text.slice(0, at)).trim(); };
+/** This line is the question she asks now, with everything she offers. An older one of hers, or a talk that couldn't be read since, is not. */
+const holds = (l: TaskLine | undefined, task: Task): boolean => l?.who === 'novie' && asksNow(task) && !!task.question && l.text.includes(`TASK-QUESTION: ${task.question}`) && task.choices.every((c) => l.text.includes(`\n- ${c}`));
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
 function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
   if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(task.result)}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
-  // Her question stands below, with its buttons: here only what she said before it.
-  const last = talk.at(-1), asked = asksNow(task) && task.question ? last : null;
+  // Her question stands below, with its buttons: here only what she said before it. With more choices than buttons it stands here, whole, as she wrote it.
+  const last = talk.at(-1), asked = !asText(task) && holds(last, task) ? last : null;
   // His first words are the name of the task, above.
   const lines = talk.filter((l, i) => !(i === 0 && !task.older && l.who === 'him' && l.text === task.title));
   return (
@@ -273,13 +277,15 @@ function Along({ lines }: { lines: TaskLine[] }) {
 
 /** Her question about a task, as text and nothing else. A press is an answer, and never an "Allow": that is another card, with its own rules (ApprovalCard), and shares nothing with this one. */
 function Question({ task, store }: { task: Task; store: NovieTasksStore }) {
-  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId();
+  const t = useT(), state = useTasksOf(store), busy = state.lost || store.busy('answer', task.task), head = useId(), text = asText(task);
+  // Her last words above are that very question: only then this leads there. Where they aren't, or can't be read just now, the question and all its choices stand here instead.
+  const above = holds(task.talk?.at(-1), task);
+  const says = !task.question || (text && above) ? null : text ? [task.question, ...task.choices.map((c) => `- ${c}`)].join('\n') : task.question;
   return (
     <section className="nk-question" data-task-question={task.round} aria-labelledby={head}>
-      <p id={head} className="nk-words" dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</p>
-      {task.choices.length > 0 && <div className="nk-acts">{task.choices.slice(0, BUTTONS).map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
-      {task.choices.length > BUTTONS && <ul data-task-more-choices="">{task.choices.slice(BUTTONS).map((c, i) => <li key={i} className="nk-words" dir="auto">{plain(c)}</li>)}</ul>}
-      <p className="nk-whose">{t('novie.task.own')}</p>
+      <p id={head} className="nk-words" dir="auto">{says ? plain(says) : t('novie.task.asksInTalk')}</p>
+      {!text && task.choices.length > 0 && <div className="nk-acts">{task.choices.map((c, i) => <HerButton key={i} kind="pill" data-task-choice={i} disabled={busy} onClick={() => store.answer(task.task, task.round, { choice: i })}><span dir="auto">{plain(c)}</span></HerButton>)}</div>}
+      {!text && <p className="nk-whose">{t('novie.task.own')}</p>}
     </section>
   );
 }
