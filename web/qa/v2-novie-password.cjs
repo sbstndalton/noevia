@@ -271,8 +271,10 @@ const CASES = [
     await open(page, base); await unlock(page); await notice.waitFor({ timeout: 10000 });
     const text = (await page.locator('[data-novie-opening]').allInnerTexts()).join(' | ').replace(/\n/g, ' ');
     check(await notice.getAttribute('data-novie-openings') === '2' && /Gerade offen/.test(text) && /Auf dem Gerät selbst geschlossen/.test(text), 'openings: the one that is open, and the one that was here for a second', text);
+    const gap = await notice.evaluate((e) => e.querySelector('li').getBoundingClientRect().top - e.firstElementChild.getBoundingClientRect().bottom);
+    check(gap >= 0 && gap <= 24, 'openings: the first one stands right below the heading', String(gap));
     await looks(his, 'openings-320');
-    await page.waitForTimeout(700); await page.locator('[data-novie-were-me]').click(); await notice.waitFor({ state: 'detached', timeout: 8000 });
+    await page.locator('[data-novie-were-me]').scrollIntoViewIfNeeded(); await looks(his, 'openings-320-end'); await page.waitForTimeout(700); /* what has just moved can't be pressed */ await page.locator('[data-novie-were-me]').click(); await notice.waitFor({ state: 'detached', timeout: 8000 });
     const other = await make({ ...LARGE, locale: 'de-DE' }, 'hers'); await open(other.page, base); await unlock(other.page); await other.page.waitForTimeout(1500);
     check(await other.page.locator('[data-novie-openings]').count() === 0, 'openings: his other browser doesn’t ask again');
     // With the password: seen, not answered, and it can be taken away there.
