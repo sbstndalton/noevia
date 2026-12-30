@@ -140,4 +140,12 @@ export const ES_ES_PASSWORD: Record<PasswordKey, string> = {
   "password.code.have": "Lo tengo",
   "password.code.lost": "No llegó respuesta. Puede que se haya creado un código nuevo que nadie ha visto, y entonces el anterior ya no vale. Crea uno nuevo.",
   "password.code.failed": "No ha funcionado. No se ha creado ningún código nuevo.",
+  "password.old.label": "La contraseña de ahora",
+  "password.old.useCode": "Usar el código de recuperación",
+  "password.old.usePassword": "Usar la contraseña de ahora",
+  "password.old.missing": "Escribe eso también: demuestra que eres tú.",
+  "password.old.done": "La nueva contraseña está puesta. Abre a Novie con ella.",
+  "password.fresh.open.do": "Abrir a Novie",
+  "password.fresh.open.about": "Abre a Novie durante 4 horas, sin el Diario. Después pon una contraseña nueva en su menú, en «Qué la abre».",
+  "password.need.most": "Has abierto a Novie con la contraseña. El Diario y las llaves nuevas necesitan una llave de acceso.",
 };

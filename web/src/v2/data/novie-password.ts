@@ -9,12 +9,12 @@ import type { Code } from './novie-tab';
 
 /** Why her door, or our server for `noevia`, doesn't take a password. */
 export type Weak = 'short' | 'long' | 'common' | 'leaked' | 'noevia' | 'any';
-export interface PasswordWhy { code: Code | 'differ'; weak: Weak | null }
+export interface PasswordWhy { code: Code | 'differ' | 'unproven'; weak: Weak | null }
 /** One open session, as her door says it. `name` and `from` are what a device or the server called it. */
 export interface Session { session: string; with: 'passkey' | 'password'; here: boolean; opened: string; last: string; name: string | null; from: string | null; new: boolean }
 /** One opening with the password, kept by her door past its end. `ended` and `how` are null while it is open; `said` until he has answered for it. */
 export interface Opening { session: string; opened: string; ended: string | null; how: string | null; said: 'me' | 'not_me' | null; name: string | null; from: string | null; new: boolean }
-export type Box = 'open' | 'first' | 'second';
+export type Box = 'open' | 'first' | 'second' | 'old';
 
 export interface PasswordState {
   /** Her door knows passwords. Null: not asked yet, or nobody could say. */
@@ -50,6 +50,14 @@ export interface PasswordState {
   dropped: number;
   /** All that her door has ever had no room for. It stands where what is open stands, always: there is a gap in what he can know. */
   droppedInAll: number;
+  /** Her door knows the recovery code. Null: nobody has said yet. */
+  codes: boolean | null;
+  /** Her door lets the password be changed with the old one typed again, without a passkey. */
+  changes: boolean;
+  /** What he types beside a new one on a page that no passkey has opened: the password of now, or the recovery code. */
+  proof: 'old' | 'recovery';
+  /** He has just set a new one on a page that the old one had opened. */
+  changed: boolean;
   /** He has just taken the password away on a page that it had opened. */
   removed: boolean;
   /** New devices that have opened her with the password, that he hasn't answered for in this browser, and that don't stand in the list as new: her door only counts them. */
@@ -82,7 +90,7 @@ const EVERY = 60_000;
 /** So many her door takes at once. */
 const AT_ONCE = 50;
 const A_DAY = 86_400_000;
-const START: PasswordState = { can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, openings: null, dropped: 0, droppedInAll: 0, removed: false, gone: 0, unsure: null, closing: null };
+const START: PasswordState = { codes: null, changes: false, proof: 'old', changed: false, can: null, asked: false, busy: false, why: null, ends: 0, ended: false, set: null, with: null, form: false, signs: 0, easy: null, said: null, list: null, listWhy: null, names: false, openings: null, dropped: 0, droppedInAll: 0, removed: false, gone: 0, unsure: null, closing: null };
 
 /** So that her door knows a new device from one it has seen. It opens nothing and says nothing about him. */
 export function deviceId(): string {
@@ -148,7 +156,7 @@ export class NoviePassword {
   private readonly listeners = new Set<() => void>();
   private closed = false;
   /** What he types. Not in the state, so that nothing that is drawn or compared holds it. */
-  private words: Record<Box, string> = { open: '', first: '', second: '' };
+  private words: Record<Box, string> = { open: '', first: '', second: '', old: '' };
   /** She was open on this page. */
   private open = false;
   private session: string | null = null;
@@ -198,7 +206,7 @@ export class NoviePassword {
     if (box === 'first') this.set({ signs: [...word].length, easy: easyToGuess(word) });
     if (this.state.why) this.set({ why: null });
   }
-  private wipe(): void { this.words = { open: '', first: '', second: '' }; }
+  private wipe(): void { this.words = { open: '', first: '', second: '', old: '' }; }
 
   /** Her page is there. Turning the phone can build it anew: then what he has typed stays. */
   here(): void { this.leaving = false; }
@@ -230,7 +238,7 @@ export class NoviePassword {
       this.counted = -1;
       this.signins = 0;
       this.wipe();
-      this.set({ ...START, can: this.state.can, ended });
+      this.set({ ...START, can: this.state.can, codes: this.state.codes, ended });
     } else if (ended !== this.state.ended) this.set({ ended });
   }
 
@@ -238,9 +246,13 @@ export class NoviePassword {
 
   /** Asks once whether her door knows passwords. An older one doesn't, and then there is no box. */
   async look(): Promise<void> {
-    if (this.state.can !== null || this.looking || this.closed) return;
+    if ((this.state.can !== null && (!this.state.can || this.state.codes !== null)) || this.looking || this.closed) return;
     this.looking = true;
-    try { const { can } = await this.deps.ask<{ can?: boolean }>('/password', { step: 'can' }); this.set({ can: can === true }); } catch { /* nobody knows: nothing is offered, and it is asked again */ }
+    try {
+      if (this.state.can === null) { const { can } = await this.deps.ask<{ can?: boolean }>('/password', { step: 'can' }); this.set({ can: can === true }); }
+      // A door that answers this at all takes the recovery code, also when it can do nothing else of it just now.
+      if (this.state.can) { const { does } = await this.deps.ask<{ does?: unknown }>('/password', { step: 'does' }); this.set({ codes: Array.isArray(does) }); }
+    } catch { /* nobody knows: nothing is offered, and it is asked again */ }
     this.looking = false;
   }
   show = (asked = true): void => { if (!asked) this.words.open = ''; this.set({ asked, why: null }); };
@@ -262,6 +274,11 @@ export class NoviePassword {
       this.set({ busy: false, asked: !open, why: open ? null : { code: 'door_failed', weak: null } });
     } catch (e) { this.failed(e); }
   }
+  /** The recovery code opens her as the password does. */
+  openWith = async (recovery: string): Promise<void> => {
+    await this.deps.ask('/password', { step: 'open', recovery, device: deviceId(), name: (this.deps.name() || 'Browser').slice(0, 60) });
+    if (!await this.deps.opened()) throw { code: 'door_failed' }; // taken, and still locked: the browser has not kept it
+  };
   private failed(e: unknown): void {
     const { code, retryAfter, weak } = this.whyOf(e);
     // Counted from the answer, so it is never shorter here than there.
@@ -279,6 +296,7 @@ export class NoviePassword {
     if (this.closed) return;
     const set = (s.password as { set?: unknown } | null | undefined)?.set, how = s.with === 'passkey' || s.with === 'password' ? s.with : null;
     const names = (s.password as { seen_names?: unknown } | null | undefined)?.seen_names === true, ever = (s.password as { opened?: unknown } | null | undefined)?.opened;
+    const does = (s.password as { does?: unknown } | null | undefined)?.does, codes = Array.isArray(does), changes = codes && does.includes('change');
     const count = Number.isInteger(ever) ? ever as number : null;
     const first = !this.open, was = { with: this.state.with, session: this.session };
     this.open = true;
@@ -288,9 +306,9 @@ export class NoviePassword {
     if (how === 'password' && this.session) this.hide('own', [this.session]); // this very browser: no news here
     if (how === 'password' && typeof s.until === 'string') safeLocal.set(UNTIL + this.userId, s.until); else safeLocal.remove(UNTIL + this.userId);
     // Opened with something less by now, in another tab: what only a passkey may do goes.
-    const less = this.state.form && how !== 'passkey';
+    const less = this.state.form && how !== 'passkey' && !codes;
     if (less) this.wipe();
-    if (first || less || set !== this.state.set || how !== this.state.with || names !== this.state.names) this.set({ ...(first ? { asked: false, busy: false, why: null, ends: 0, ended: false, removed: false } : {}), ...(less ? { form: false, signs: 0, easy: null } : {}), can: true, set, with: how, names });
+    if (first || less || set !== this.state.set || how !== this.state.with || names !== this.state.names || codes !== this.state.codes || changes !== this.state.changes) this.set({ codes, changes, proof: changes ? this.state.proof : 'recovery', ...(first ? { asked: false, busy: false, why: null, ends: 0, ended: false, removed: false, changed: false } : {}), ...(less ? { form: false, signs: 0, easy: null } : {}), can: true, set, with: how, names });
     // He has changed from the password to his passkey on this page: the session before that is nobody's any more.
     if (how === 'passkey' && was.with === 'password' && was.session && was.session !== this.session) { void this.step({ step: 'close', session: was.session }).catch(() => undefined); }
     const signins = typeof s.signins === 'number' ? s.signins : 0;
@@ -476,15 +494,23 @@ export class NoviePassword {
 
   // ── Setting it ────────────────────────────────────────────────────────────────────────────
 
-  change = (form = true): void => { this.wipe(); this.set({ form: form && this.state.with === 'passkey', signs: 0, easy: null, why: null, said: null }); };
+  /** With a passkey, with the old one typed again where her door takes that, or with the recovery code. */
+  mayChange(): boolean { return this.state.with === 'passkey' || (this.state.with === 'password' && this.state.codes === true); }
+  /** The other of the two that he can type beside it. */
+  prove = (proof: 'old' | 'recovery'): void => { this.words.old = ''; this.set({ proof, why: null }); };
+  change = (form = true): void => { this.wipe(); this.set({ proof: this.state.changes ? 'old' : 'recovery', form: form && this.mayChange(), signs: 0, easy: null, why: null, said: null }); };
   async save(): Promise<void> {
-    if (this.state.busy || this.state.with !== 'passkey' || this.paused()) return;
+    const { proof } = this.state, typed = this.state.with !== 'passkey', old = this.words.old.normalize('NFC');
+    // Her door never pauses the recovery code.
+    if (this.state.busy || !this.mayChange() || (this.paused() && !(typed && proof === 'recovery'))) return;
     const [first, second] = [this.words.first.normalize('NFC'), this.words.second.normalize('NFC')], signs = [...first].length;
     const weak = signs < LEAST ? 'short' : signs > MOST_SIGNS ? 'long' : null;
     if (weak) { this.set({ why: { code: 'weak', weak } }); return; }
     if (first !== second) { this.set({ why: { code: 'differ', weak: null } }); return; }
+    if (typed && !old) { this.set({ why: { code: 'unproven', weak: null } }); return; }
     this.set({ busy: true, why: null, said: null });
-    await this.keeps({ step: 'set', password: first }, true);
+    if (typed) this.words.old = ''; // it goes along once; whatever becomes of it, it is typed anew
+    await this.keeps({ step: 'set', password: first, ...(typed ? { [proof]: old } : {}) }, true);
   }
   /** It only makes less open, so a page that the password has opened may do it too, where her door says so. */
   mayRemove(): boolean { return this.state.with === 'passkey' || (this.state.with === 'password' && this.state.names); }
@@ -501,7 +527,7 @@ export class NoviePassword {
       if (set !== want) throw { code: 'door_failed' };
       this.wipe();
       // Everything the password had opened is closed, and this page is one of them.
-      if (this.state.with === 'password') { this.deps.locked(); this.set({ removed: true }); return; }
+      if (this.state.with === 'password') { this.deps.locked(); this.set(want ? { changed: true } : { removed: true }); return; }
       this.set({ busy: false, form: false, signs: 0, easy: null, set, said: want ? 'set' : 'removed' });
       this.sure();
       await this.fetch(); // what the old one had opened is closed

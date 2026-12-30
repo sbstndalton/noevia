@@ -27,7 +27,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
   let clock = 0;
   const drop = (id) => { she.list = she.list.filter((s) => s.session !== id); };
   const answers = {
-    '/password can': () => ({ can: she.set !== null }),
+    '/password can': () => ({ can: she.set !== null }), '/password does': () => ({ does: she.does ?? null }),
     '/password open': () => { she.unlocked = true; she.how = 'password'; return { until: soon(), with: 'password' }; },
     '/password set': () => { she.set = true; she.list = she.list.filter((s) => s.with === 'passkey'); return { set: true }; },
     '/password remove': () => { she.set = false; return { set: false }; },
@@ -42,7 +42,7 @@ function madeUp({ unlocked = true, how = 'passkey', set = false, list = [{ ...MI
       if (she.down) throw new TypeError('Failed to fetch');
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (says[step]) return ok(await says[step](body));
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set, ...(she.names ? { seen_names: true } : {}), ...('ever' in she ? { opened: she.ever } : {}) }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: she.until ?? soon(), novie: 'awake', wakes: null, runs: she.runs, waiting: [], approval: she.approval ?? null, keys: she.keys, ...(she.set === null ? {} : { password: { set: she.set, ...(she.does ? { does: she.does } : {}), ...(she.names ? { seen_names: true } : {}), ...('ever' in she ? { opened: she.ever } : {}) }, with: she.how, session: she.session, signins: she.signins }), ...('tap' in she ? { once_touch: she.tap } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_0', options: {} }); she.unlocked = true; she.how = 'passkey'; return ok({ until: soon() }); }
       if (step === '/key can') return ok({ can: true });
@@ -124,6 +124,58 @@ test('a browser without passkeys: the password comes first, with how to set one,
   await d.setValue(box(d), WORD);
   await submit(d, '[data-novie-password-form]');
   await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
+}));
+
+const CODE = '4K7M-PQ2R-MADE-0000-AAAA-BBBB-CCCC';
+test('a forgotten password: the recovery code opens her from the lock, also while the password is paused, and stays through every look', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ unlocked: false, set: true, does: [] }), tab = await form(d, m), open = () => d.q('[data-novie-fresh-open="code"]'), code = () => d.q('[data-novie-word="fresh"]');
+  m.says['/password open'] = (b) => (b.recovery === CODE ? m.answers['/password open'](b) : refuse('wrong', b.password ? { retry_after: 30 } : {}, 403));
+  await d.setValue(box(d), WORD); await submit(d, '[data-novie-password-form]'); await d.settle(20);
+  assert.equal(d.q('[data-novie-password-open]').disabled, true, 'the password waits');
+  await d.click(await d.waitFor(open, { what: 'the way with the code' }));
+  assert.match(d.q('[data-novie-fresh="open"]').textContent, /opens Novie for 4 hours.*Then set a new password/);
+  await d.setValue(code(), 'not the code');
+  await d.act(() => tab.open()); // she says "locked" again
+  assert.equal(code()?.value, 'not the code', 'the box stays');
+  await submit(d, '[data-novie-fresh="open"]'); await d.settle(20);
+  assert.match(d.q('[data-novie-fresh="open"] [role="alert"]').textContent, /isn’t the recovery code/);
+  await d.setValue(code(), CODE); await submit(d, '[data-novie-fresh="open"]');
+  await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
+  const sent = m.steps('/password open').at(-1);
+  assert.deepEqual([Object.keys(sent).sort(), sent.recovery], [['device', 'name', 'recovery', 'step'], CODE]);
+  assert.equal(anywhere(d, tab, CODE), false);
+  // An older door knows none of it.
+  const n = madeUp({ unlocked: false, set: true }); await page(d, n); await d.settle(50);
+  assert.equal(!!open(), false);
+}));
+
+test('a new password from a page without a passkey: with the one of now or the recovery code, typed for it, and that page closes', () => withDom(server, {}, async (d) => {
+  const NEW = 'seven slow lemon boats', old = () => box(d, 'old');
+  const begin = async (does) => { const m = madeUp({ how: 'password', set: true, does }), tab = await panel(d, m); m.answers['/password set'] = () => { m.she.unlocked = false; return { set: true }; }; await d.click(d.q('[data-novie-password-change]')); await d.setValue(box(d, 'first'), NEW); await d.setValue(box(d, 'second'), NEW); return { m, tab }; };
+  const save = async () => { await submit(d, '[data-novie-password-new]'); await d.settle(20); }, why = () => d.q('[data-novie-password-new] [role="alert"]').textContent;
+  const { m, tab } = await begin(['change']);
+  await save();
+  assert.deepEqual([m.steps('/password set').length, /shows that it’s you/.test(why())], [0, true], 'not without it');
+  m.says['/password set'] = () => refuse('wrong', {}, 403);
+  await d.setValue(old(), 'not that one'); await save();
+  assert.deepEqual([why(), old().value], ['That isn’t her password. Nothing was done.', '']);
+  // The code instead; what stood in the box goes.
+  await d.setValue(old(), WORD); await d.click(d.q('[data-novie-password-prove="recovery"]'));
+  assert.deepEqual([old().value, old().autocomplete], ['', 'off']);
+  await d.click(d.q('[data-novie-password-prove="old"]'));
+  delete m.says['/password set'];
+  await d.setValue(old(), WORD); await save();
+  assert.deepEqual(m.steps('/password set').at(-1), { step: 'set', password: NEW, old: WORD });
+  assert.match((await d.waitFor(() => d.q('[data-novie-password-changed]'), { what: 'the word about it' })).textContent, /new password is set\. Open Novie with it/);
+  for (const word of [NEW, WORD]) assert.equal(anywhere(d, tab, word), false);
+  // A door that takes only the code for it, and he has opened her with that.
+  const n = await begin([]);
+  assert.equal(!!d.q('[data-novie-password-prove]'), false, 'nothing to choose');
+  await d.setValue(old(), CODE); await save();
+  assert.deepEqual(n.m.steps('/password set').at(-1), { step: 'set', password: NEW, recovery: CODE });
+  // An older door: as it was.
+  await panel(d, madeUp({ how: 'password', set: true }));
+  assert.equal(!!d.q('[data-novie-password-change]'), false);
 }));
 
 test('a passkey that fails, as without Bluetooth, leaves the password beside the other ways', () => withDom(server, {}, async (d) => {

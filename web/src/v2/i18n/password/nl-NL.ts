@@ -140,4 +140,12 @@ export const NL_NL_PASSWORD: Record<PasswordKey, string> = {
   "password.code.have": "Ik heb hem",
   "password.code.lost": "Er kwam geen antwoord. Misschien is er een nieuwe code gemaakt die niemand heeft gezien, en dan werkt de oude niet meer. Maak een nieuwe.",
   "password.code.failed": "Dat is niet gelukt. Er is geen nieuwe code gemaakt.",
+  "password.old.label": "Het wachtwoord tot nu toe",
+  "password.old.useCode": "In plaats daarvan de herstelcode gebruiken",
+  "password.old.usePassword": "Het wachtwoord tot nu toe gebruiken",
+  "password.old.missing": "Vul dat ook in: het laat zien dat jij het bent.",
+  "password.old.done": "Het nieuwe wachtwoord is ingesteld. Open Novie ermee.",
+  "password.fresh.open.do": "Novie openen",
+  "password.fresh.open.about": "Hij opent Novie voor 4 uur, zonder het Dagboek. Stel daarna een nieuw wachtwoord in, in haar menu onder ‘Wat haar opent’.",
+  "password.need.most": "Je hebt Novie met het wachtwoord geopend. Voor het Dagboek en nieuwe sleutels is een toegangssleutel nodig.",
 };

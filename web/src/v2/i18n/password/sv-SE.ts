@@ -140,4 +140,12 @@ export const SV_SE_PASSWORD: Record<PasswordKey, string> = {
   "password.code.have": "Jag har den",
   "password.code.lost": "Det kom inget svar. Kanske skapades en ny kod som ingen har sett, och då fungerar inte den gamla längre. Skapa en ny.",
   "password.code.failed": "Det gick inte. Ingen ny kod skapades.",
+  "password.old.label": "Lösenordet fram till nu",
+  "password.old.useCode": "Använd återställningskoden i stället",
+  "password.old.usePassword": "Använd lösenordet fram till nu",
+  "password.old.missing": "Skriv det också: det visar att det är du.",
+  "password.old.done": "Det nya lösenordet är satt. Öppna Novie med det.",
+  "password.fresh.open.do": "Öppna Novie",
+  "password.fresh.open.about": "Den öppnar Novie i 4 timmar, utan Dagboken. Skapa sedan ett nytt lösenord i hennes meny, under ”Vad som öppnar henne”.",
+  "password.need.most": "Du öppnade Novie med lösenordet. Dagboken och nya nycklar behöver en passnyckel.",
 };

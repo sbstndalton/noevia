@@ -5,7 +5,7 @@ import { takesPassword, type Fresh, type FreshFor, type FreshKind } from '../dat
 import '../i18n/common';
 import '../i18n/password';
 import { useT } from '../i18n';
-import { Pause, useSeconds, Whose, Word } from './NoviePassword';
+import { Pause, useSeconds, Whose, Word } from './password-box';
 import './novie-password.css';
 
 const TOUCH = 'pointer-coarse:min-h-touch';
@@ -55,14 +55,14 @@ export function FreshPassword({ fresh, what, of, door, ends, held = false, code 
   return (
     <form method="post" className="np-form" data-novie-fresh={what} data-novie-fresh-kind={mine.kind} onSubmit={enter} onKeyDown={key}>
       {!isCode && <Whose />}
-      <Word words={fresh} box="fresh" label={t(isCode ? 'password.fresh.code.label' : `password.fresh.${what as Exclude<FreshFor, 'key'>}.label`)} fill={isCode ? 'off' : 'current-password'} describedBy={why ? `${whyId} ${aboutId}` : aboutId} invalid={why === 'wrong'} focus />
+      <Word words={fresh} box="fresh" label={t(isCode ? 'password.fresh.code.label' : `password.fresh.${what as Exclude<FreshFor, 'key' | 'open'>}.label`)} fill={isCode ? 'off' : 'current-password'} describedBy={why ? `${whyId} ${aboutId}` : aboutId} invalid={why === 'wrong'} focus />
       <p id={whyId} role="alert" className="nt-why" data-novie-fresh-why={why ?? undefined}>{why ? t(why === 'wrong' ? (isCode ? 'password.fresh.code.wrong' : 'password.fresh.wrong') : why === 'too_many' ? 'password.tooMany' : why === 'long' ? 'password.weak.long' : why === 'lost' ? 'password.fresh.lost' : 'password.fresh.not') : ''}</p>
       {!isCode && <Pause ends={ends} left={left} />}
       <div className="np-acts">
         <Button type="submit" variant="brand" className={TOUCH} data-novie-fresh-send="" disabled={off}>{t(busy ? 'password.fresh.busy' : `password.fresh.${what}.do`)}</Button>
         <Button type="button" variant="ghost" className={TOUCH} disabled={busy} data-novie-fresh-cancel="" onClick={fresh.close}>{t('common.cancel')}</Button>
       </div>
-      <p id={aboutId} className="nt-left">{t(what === 'diary' ? 'password.fresh.diary.about' : 'password.fresh.about')}</p>
+      <p id={aboutId} className="nt-left">{t(what === 'diary' ? 'password.fresh.diary.about' : what === 'open' ? 'password.fresh.open.about' : 'password.fresh.about')}</p>
     </form>
   );
 }

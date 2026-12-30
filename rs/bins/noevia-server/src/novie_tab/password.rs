@@ -217,13 +217,19 @@ pub async fn serve(
             let sender = sender_of(app, settings, parts).await;
             open(settings, him, secret, device, name, from, sender).await
         }
-        (Step::Set, Some(secret), old, None, None, None) => {
+        (Step::Set, Some(secret), old, recovery, None, None) => {
             let pass = need(pass)?;
-            let sender = match old {
+            let proof = match (old, recovery) {
+                (Some(old), None) => Some(("old", old)),
+                (None, Some(code)) => Some(("recovery", code)),
+                (None, None) => None,
+                _ => return Err(bad_request()),
+            };
+            let sender = match proof {
                 Some(_) => sender_of(app, settings, parts).await,
                 None => None,
             };
-            set(app, settings, pass, secret, old, sender).await
+            set(app, settings, pass, secret, proof, sender).await
         }
         (Step::Remove, None, None, None, None, None) => {
             let fields = json!({"step": "remove", "pass": need(pass)?.secret()});
@@ -339,7 +345,7 @@ async fn set(
     settings: &Settings,
     pass: Pass,
     secret: Secret,
-    old: Option<Secret>,
+    proof: Option<(&'static str, Secret)>,
     sender: Option<String>,
 ) -> Reply {
     // Somebody who has only his session could make an unlock up, and learn here what his Noevia password is not. So the
@@ -358,12 +364,16 @@ async fn set(
             password: Some(_),
             ..
         } => {}
-        // With the old one typed again, where her door takes that.
+        // With the old one typed again, where her door takes that; with the recovery code at every door that knows it.
         Event::State {
             with: Some(With::Password),
             password: Some(has),
             ..
-        } if old.is_some() && has.does(Does::Change) => {}
+        } if match proof {
+            Some(("old", _)) => has.does(Does::Change),
+            Some(_) => has.knows_codes(),
+            None => false,
+        } => {}
         Event::State {
             with: Some(With::Password),
             ..
@@ -399,10 +409,10 @@ async fn set(
         o.extend(sender.map(|v| ("sender".into(), json!(v))));
     }
     let mut secrets = vec![("password", secret.0.as_str())];
-    secrets.extend(old.as_ref().map(|old| ("old", old.0.as_str())));
+    secrets.extend(proof.as_ref().map(|(name, typed)| (*name, typed.0.as_str())));
     let ask = Ask::with_secrets("password", fields, &secrets).ok_or(Refusal::Odd)?;
     drop(secrets);
-    drop((secret, old));
+    drop((secret, proof));
     has(settings, ask, true).await
 }
 

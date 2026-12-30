@@ -4,10 +4,10 @@
 import { MOST_SIGNS } from './novie-password';
 import type { Code } from './novie-tab';
 
-/** What the word is for. A lasting key is let in only by a passkey or the recovery code, never by the password. */
-export type FreshFor = 'once' | 'diary' | 'forget' | 'known' | 'computer' | 'key';
+/** What the word is for. `open`: her lock screen, which has a box of its own for the password. A lasting key is let in only by a passkey or the recovery code, never by the password. */
+export type FreshFor = 'open' | 'once' | 'diary' | 'forget' | 'known' | 'computer' | 'key';
 export type FreshKind = 'password' | 'code';
-export const takesPassword = (what: FreshFor): boolean => what !== 'key';
+export const takesPassword = (what: FreshFor): boolean => what !== 'key' && what !== 'open';
 
 export interface FreshState {
   /** The box that is there: what for, which one of those (a question, a day), and what is typed into it. One at a time on the whole page. */
@@ -63,6 +63,8 @@ export class Fresh {
   };
   /** Its place is drawn for this one now. A box that was for another one goes, with what was typed. */
   only(what: FreshFor, of: string): void { const { at } = this.state; if (at?.what === what && at.of !== of) this.close(); }
+  /** She is locked, and says so again with every look: only the box for opening her stays. */
+  locked(): void { if (this.state.at?.what !== 'open') this.close(); }
   /** Its place is no longer there. */
   left(what: FreshFor): void { if (this.state.at?.what === what) this.close(); }
   private waits(): void { this.stop?.(); this.stop = this.deps.later(this.close, UNUSED_MS); }

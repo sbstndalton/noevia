@@ -140,4 +140,12 @@ export const NB_NO_PASSWORD: Record<PasswordKey, string> = {
   "password.code.have": "Jeg har den",
   "password.code.lost": "Det kom ikke noe svar. Kanskje ble det laget en ny kode som ingen har sett, og da virker ikke den gamle lenger. Lag en ny.",
   "password.code.failed": "Det gikk ikke. Det ble ikke laget noen ny kode.",
+  "password.old.label": "Passordet til nå",
+  "password.old.useCode": "Bruk gjenopprettingskoden i stedet",
+  "password.old.usePassword": "Bruk passordet til nå",
+  "password.old.missing": "Skriv inn det også: det viser at det er deg.",
+  "password.old.done": "Det nye passordet er satt. Åpne Novie med det.",
+  "password.fresh.open.do": "Åpne Novie",
+  "password.fresh.open.about": "Den åpner Novie i 4 timer, uten Dagboken. Lag så et nytt passord i menyen hennes, under «Hva som åpner henne».",
+  "password.need.most": "Du åpnet Novie med passordet. Dagboken og nye nøkler trenger en tilgangsnøkkel.",
 };

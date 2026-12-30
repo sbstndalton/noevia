@@ -399,6 +399,11 @@ impl HasPassword {
     pub fn does(&self, what: Does) -> bool {
         self.does.as_ref().is_some_and(|all| all.contains(&what))
     }
+
+    /// A door that says what it does knows the recovery code, whatever it does just now.
+    pub fn knows_codes(&self) -> bool {
+        self.does.is_some()
+    }
 }
 
 /// Seven groups of four, as the door writes them. It goes to the page once; it has no `Debug`, so that it gets into no log.

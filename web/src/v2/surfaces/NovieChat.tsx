@@ -178,7 +178,7 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
           </Button>
         )}
         <p role="alert" className="nt-why">{why && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
-        {!asks && <UsePassword password={tab.password} first={only} />}
+        {!asks && <UsePassword password={tab.password} fresh={tab.fresh} first={only} />}
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {(stuck || only) && !adding && (

@@ -52,7 +52,7 @@ const SHAPES = {
   // Section 18: he can open her with a password where no passkey works, and sees what is open.
   password: [[{ step: is('open'), password: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0), sender: text(64) }],
     [{ step: is('open'), recovery: text(4096), device: (v) => typeof v === 'string' && /^[\w-]{16,64}$/.test(v), name: text(60, 0) }, { from: text(60, 0), sender: text(64) }],
-    [{ step: is('set'), password: text(4096), ...pass }, { old: text(4096), sender: text(64) }], [{ step: is('remove'), ...pass }], [{ step: is('does') }],
+    [{ step: is('set'), password: text(4096), ...pass }, { old: text(4096), sender: text(64) }], [{ step: is('set'), password: text(4096), recovery: text(4096), ...pass }, { sender: text(64) }], [{ step: is('remove'), ...pass }], [{ step: is('does') }],
     [{ step: is('code_begin'), ...pass }], [{ step: is('code'), challenge_id: anId, credential, ...pass }], [{ step: is('code'), recovery: text(4096) }, { sender: text(64) }]],
   sessions: [[{ ...pass }], [{ step: is('close', 'not_me'), session: anId, ...pass }], [{ step: is('close_all', 'seen'), ...pass }],
     [{ step: is('seen'), sessions: (v) => Array.isArray(v) && v.length > 0 && v.length <= 50 && v.every(anId), ...pass }]], // names: only with `seenNames`, as her door has them together with `openings`
@@ -507,7 +507,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         return [{ ...newPass('password', { name: plainName(body.name), from: plainName(body.from), new: fresh }), ...door.falsely?.unlocked }];
       }
       needPass(body);
-      if (body.step === 'set' && 'old' in body && withPassword(body)) {
+      if (body.step === 'set' && 'recovery' in body) {
+        if (!door.recovery || plainCode(body.recovery) !== plainCode(door.recovery)) throw new Problem('wrong');
+        misses = 0; paused = 0;
+      } else if (body.step === 'set' && 'old' in body && withPassword(body)) {
         if (paused > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((paused - Date.now()) / 1000) });
         if (!door.does.includes('change')) throw new Problem('need_passkey');
         if (!secret || !crypto.timingSafeEqual(hashOf(body.old, secret.salt), secret.hash)) { misses += 1; throw new Problem('wrong'); }

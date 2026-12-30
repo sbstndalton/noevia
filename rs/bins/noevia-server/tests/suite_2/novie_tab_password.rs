@@ -598,6 +598,31 @@ async fn the_recovery_code_opens_her() {
     assert_eq!(new.post("/password", both).await.status, 400);
 }
 
+/// The way back when it is forgotten: the code opens her, and typed again it sets a new password; not without a good unlock.
+#[tokio::test]
+async fn with_the_recovery_code_he_sets_a_new_one() {
+    let (data, door, him) = tab().await;
+    noevias(data.path());
+    let recovery = "4K7M-PQ2R-MADE-0000";
+    door.set(json!({"password": WORD, "does": [], "recovery": recovery}));
+    let next = "seven slow lemon boats";
+    let with = |code: &str| json!({"step": "set", "password": next, "recovery": code});
+    // Somebody with only his session learns nothing here, whatever they type.
+    let new = stranger(him.at);
+    assert_eq!(new.post("/password", with(recovery)).await.status, 423);
+    let there = opened(him.at).await;
+    let wrong = there.post("/password", with("4K7M-PQ2R-MADE-0001")).await;
+    assert_eq!(code(&wrong), (403, "wrong".into()));
+    let mut both = with(recovery);
+    both["old"] = json!(WORD);
+    assert_eq!(there.post("/password", both).await.status, 400);
+    let done = there.post("/password", with(recovery)).await;
+    assert_eq!(done.json(), json!({"set": true}), "{}", done.text);
+    let mut body = open(next);
+    body["device"] = json!("d_madeUpDevice0000000003");
+    assert_eq!(new.post("/password", body).await.status, 200);
+}
+
 /// A new code with one touch for exactly that, or with the old one; never with the password. It is said once.
 #[tokio::test]
 async fn a_recovery_code_is_made_with_a_touch_or_with_the_old_one() {

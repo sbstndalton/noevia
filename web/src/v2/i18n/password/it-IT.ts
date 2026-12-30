@@ -140,4 +140,12 @@ export const IT_IT_PASSWORD: Record<PasswordKey, string> = {
   "password.code.have": "Ce l’ho",
   "password.code.lost": "Non è arrivata nessuna risposta. Forse è stato creato un nuovo codice che nessuno ha visto, e allora quello vecchio non vale più. Creane uno nuovo.",
   "password.code.failed": "Non ha funzionato. Non è stato creato nessun nuovo codice.",
+  "password.old.label": "La password di adesso",
+  "password.old.useCode": "Usa invece il codice di recupero",
+  "password.old.usePassword": "Usa la password di adesso",
+  "password.old.missing": "Scrivi anche questo: mostra che sei tu.",
+  "password.old.done": "La nuova password è impostata. Apri Novie con quella.",
+  "password.fresh.open.do": "Apri Novie",
+  "password.fresh.open.about": "Apre Novie per 4 ore, senza il Diario. Poi imposta una nuova password nel suo menu, sotto “Che cosa la apre”.",
+  "password.need.most": "Hai aperto Novie con la password. Il Diario e le nuove chiavi richiedono una passkey.",
 };

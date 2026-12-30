@@ -744,7 +744,7 @@ export class NovieTab {
     this.hush();
     this.keys.locked();
     this.password.locked();
-    this.fresh.close();
+    this.fresh.locked();
     this.recovery.locked();
     this.things.clear();
     this.made.clear();

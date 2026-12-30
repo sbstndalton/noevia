@@ -139,5 +139,13 @@ export const EN_GB_PASSWORD = {
   "password.code.have": "I have it",
   "password.code.lost": "No answer came back. A new code may have been made that nobody has seen, and then the old one no longer works. Make a new one.",
   "password.code.failed": "That didn’t work. No new code was made.",
+  "password.old.label": "The password until now",
+  "password.old.useCode": "Use the recovery code instead",
+  "password.old.usePassword": "Use the password until now",
+  "password.old.missing": "Type that too: it shows that it’s you.",
+  "password.old.done": "The new password is set. Open Novie with it.",
+  "password.fresh.open.do": "Open Novie",
+  "password.fresh.open.about": "It opens Novie for 4 hours, without the Diary. Then set a new password in her menu, under “What opens her”.",
+  "password.need.most": "You opened Novie with the password. The Diary and new keys need a passkey.",
 };
 export type PasswordKey = keyof typeof EN_GB_PASSWORD;
