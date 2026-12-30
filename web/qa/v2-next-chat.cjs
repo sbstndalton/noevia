@@ -98,10 +98,14 @@ async function one(browser, name, how, run) {
 
 const until = async (page, fn, ms = 8000, arg) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await page.evaluate(fn, arg)) return true; await page.waitForTimeout(60); } return false; };
 /** What of these he can't press, or what is too small for a finger. */
-const bad = (page, sel, touch) => page.evaluate(([s, finger]) => [...document.querySelectorAll(s)].filter((b) => b.getClientRects().length).flatMap((b) => {
-  const r = b.getBoundingClientRect(), low = Math.min(visualViewport.height, document.querySelector('.tabbar')?.getBoundingClientRect().top || Infinity), name = (b.getAttribute('aria-label') || b.textContent).trim().slice(0, 30), hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2), out = [];
-  if (r.left < -0.5 || r.right > innerWidth + 0.5 || r.top < 0 || r.bottom > low + 1) out.push(`${name}: outside`); if (finger && r.height < 43.5) out.push(`${name}: ${Math.round(r.height)} high`); if (b.scrollWidth > b.clientWidth + 1) out.push(`${name}: cut`); if (!b.disabled && hit && !b.contains(hit)) out.push(`${name}: under something`); return out;
-}), [sel, touch]);
+const bad = async (page, sel, touch) => {
+  // In the talk each one is looked at where he would scroll it to: with very large letters they don't all stand in view at once.
+  const out = []; for (const b of await page.locator(sel).all()) { if (!await b.isVisible()) continue; await b.evaluate((e) => { if (e.closest('.nt-scroll')) e.scrollIntoView({ block: 'center' }); }); await page.waitForTimeout(60); out.push(...await b.evaluate((e, finger) => {
+    const r = e.getBoundingClientRect(), low = Math.min(visualViewport.height, document.querySelector('.tabbar, .nx-bar[data-next-bar]')?.getBoundingClientRect().top || Infinity), name = (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30), hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2), no = [];
+    if (r.left < -0.5 || r.right > innerWidth + 0.5 || r.top < 0 || r.bottom > low + 1) no.push(`${name}: outside`); if (finger && r.height < 43.5) no.push(`${name}: ${Math.round(r.height)} high`); if (e.scrollWidth > e.clientWidth + 1) no.push(`${name}: cut`); if (!e.disabled && hit && !e.contains(hit)) no.push(`${name}: under something`); return no;
+  }, touch)); }
+  return out;
+};
 const wide = (page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
 const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how, async ({ page, door, say, shot }) => {
