@@ -127,6 +127,11 @@ test('the foot of the chat with a model covers the words beneath it with the pag
   assert.deepEqual(has, { 'border-color': 'transparent', background: 'var(--bg)', 'box-shadow': 'none', '-webkit-backdrop-filter': 'none', 'backdrop-filter': 'none' });
 });
 
+test('Transparency has four columns only where there is a fourth choice: today\'s page keeps its three', () => {
+  const found = []; tokens.walkRules((r) => { if (/data-ap="transparency"/.test(r.selector)) found.push(r.selector); });
+  assert.deepEqual([...new Set(found)], ['[data-ap="transparency"] .ap-three:has([data-transparency-choice="tinted"])']);
+});
+
 test('no pseudo-element stands inside :is() or :where(): a browser drops such a rule without a word', () => {
   for (const [file, sheet] of [['look.css', look], ['tokens.css', tokens], ['frame.css', read('next/frame.css')]]) sheet.walkRules((r) => /data-front|nx-/.test(r.selector) && assert.doesNotMatch(r.selector, /:(?:is|where)\([^()]*::/, `${file}: ${r.selector}`));
 });

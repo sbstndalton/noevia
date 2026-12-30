@@ -2423,11 +2423,11 @@ body { font: 0.9375rem/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; 
   --tint-c2-pct: var(--see-strength);
   --tint-c3-pct: var(--see-float);
 }
-/* Preview thumbnail and four-column Transparency selector (overrides appearance.css .ap-three). */
+/* Preview thumbnail; and four columns in Transparency where Tinted is one of the choices (appearance.css has three). */
 .glass-mini[data-t="tinted"] em { background: linear-gradient(180deg, color-mix(in oklab, var(--elevated) 55%, transparent), color-mix(in oklab, var(--surface) 68%, transparent)); -webkit-backdrop-filter: blur(5px) saturate(1.8); backdrop-filter: blur(5px) saturate(1.8); }
 [data-theme="light"] .glass-mini[data-t="tinted"] em { background: linear-gradient(180deg, #ffffffb3, color-mix(in oklab, var(--surface) 72%, transparent)); }
-[data-ap="transparency"] .ap-three { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-@media (max-width: 22rem) { [data-ap="transparency"] .ap-three { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+[data-ap="transparency"] .ap-three:has([data-transparency-choice="tinted"]) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 22rem) { [data-ap="transparency"] .ap-three:has([data-transparency-choice="tinted"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root[data-transparency="tinted"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) {
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float, .nv-glass, .feed-card, .pcard, .list, .appr-done, .inf, .seg, .tile, .nt-told, .nt-queue li, [data-slot="card"], .msg-u, .code-said > div) {
