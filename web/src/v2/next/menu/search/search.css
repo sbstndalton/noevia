@@ -1,0 +1,5 @@
+/* Search page under the next front end: concept halo subtitle, preserved glass edge on focus, calm search clear button. */
+html[data-front="next"] [data-next-page="search"] > .nx-subtitle { text-shadow: var(--nx-text-halo); }
+html[data-front="next"] [data-next-page="search"] .nxm-find-input:focus-visible { box-shadow: var(--nx-edge), var(--nx-focus-ring); }
+html[data-front="next"] [data-next-page="search"] .nxm-find-input::-webkit-search-cancel-button { opacity: 0.6; }
+html[data-front="next"] [data-next-page="search"] a.nx-row { text-decoration: none; }

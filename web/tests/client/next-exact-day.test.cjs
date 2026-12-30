@@ -134,3 +134,33 @@ test('code way-in: glass card, aligned nx-mark on door off and error rows, no ne
     assert.ok(off.querySelector('.nx-mark'));
   });
 });
+
+test('search page: result cards carry data-sky-glass, subtitle uses halo, focus keeps glass edge', async () => {
+  const searchCss = read('src/v2/next/menu/search/search.css');
+  assert.match(searchCss, /\[data-next-page="search"\] > \.nx-subtitle\s*\{\s*text-shadow:\s*var\(--nx-text-halo\)/);
+  assert.match(searchCss, /\.nxm-find-input:focus-visible\s*\{\s*box-shadow:\s*var\(--nx-edge\),\s*var\(--nx-focus-ring\)/);
+  assert.match(searchCss, /a\.nx-row\s*\{\s*text-decoration:\s*none/);
+
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'Lemon notes', updatedAt: 5, createdAt: 1 }] };
+    if (rel === '/api/features') return { flags: { diary: true }, features: [] };
+    if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/shared/api.ts')).resetProjectFileTextSearch();
+    const { NextSearchPage } = await d.ssr('/src/v2/next/menu/search/index.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+    const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(NextSearchPage))))));
+    await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    await d.setValue(d.q('[data-next-search-input]'), 'lemon');
+    await d.waitFor(() => d.q('[data-next-search-hit="chat:c1"]'), { what: 'chat hit' });
+    assert.ok(d.q('#next-search-results .nx-group').hasAttribute('data-sky-glass'));
+  });
+});
