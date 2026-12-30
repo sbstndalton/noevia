@@ -70,7 +70,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(say);
     watch?.observe(el);
     return () => { watch?.disconnect(); around.style.removeProperty('--nx-bar'); };
-  }, [there]);
+  }, [there, places.length === 0]); // the empty one that keeps the place is another element: gone from the page it has no measures, and would say NaN
   // The places stay, so the focus does; only the way back has turned into the Diary, which he didn't ask for: then it goes to where he is.
   const known = useRef(hers);
   useLayoutEffect(() => {

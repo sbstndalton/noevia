@@ -25,6 +25,9 @@ html[data-front="next"] .nt-msg[data-who] { flex-direction: column; cursor: poin
 html[data-front="next"] .nt-msg[data-who="him"] { align-items: flex-end }
 html[data-front="next"] .nt-msg[data-who="him"] .nxc-acts, html[data-front="next"] .nxc-waiting .nxc-acts { justify-content: flex-end }
 html[data-front="next"] .nxc-row { max-width: 100%; margin-top: 8px }
+html[data-front="next"] .nxc-acts .nx-chip { max-width: 100%; padding-block: 8px; white-space: normal }
+/* What a tap has opened isn't covered by the ways up and down. */
+html[data-front="next"] .nt:has(.nt-msg[data-open]) .nt-jump { display: none }
 html[data-front="next"] .nt-msg:not([data-open]) > .nxc-row:not(:has(:focus-visible)) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
 /* .me.waits: what waits for her stands where it will be said. */
 html[data-front="next"] .nxc-waiting, html[data-front="next"] .nxc-waiting ol { display: flex; flex-direction: column; gap: 14px }
