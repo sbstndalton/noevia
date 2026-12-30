@@ -244,6 +244,12 @@ fn marker_match_end(s: &str, at: usize) -> Option<usize> {
     if xid_len == 0 {
         return None;
     }
+    // Without a space before it the closing "--" is read as part of the id: Python's pattern gives
+    // it back.
+    if xid_len > 2 && rest.get(..xid_len)?.ends_with("--") && rest.get(xid_len..)?.starts_with('>')
+    {
+        return Some(consumed + xid_len + 1);
+    }
     consumed += xid_len;
     rest = rest.get(xid_len..)?;
     while let Some(c) = rest.chars().next() {
@@ -363,9 +369,14 @@ fn exchange_bounds<'a>(text: &'a str, xid: &str) -> Option<(Vec<&'a str>, usize,
         if any_marker(line) {
             return None;
         }
-        // One exchange has one note. Two labels are two exchanges, the upper one without a mark
-        // (labels inside saved words are escaped).
-        let label = line.starts_with("**Assistant:**") || line.starts_with("**Claude:**");
+        // One exchange has one note, an empty line before its label. Two of them are two exchanges,
+        // the upper one without a mark. Labels inside saved words are escaped; in an entry from
+        // before that, one right under a line of words is still taken for words.
+        let label = (line.starts_with("**Assistant:**") || line.starts_with("**Claude:**"))
+            && index
+                .checked_sub(1)
+                .and_then(|above| lines.get(above))
+                .is_some_and(|above| py_strip(above).is_empty());
         if label && noted {
             return None;
         }

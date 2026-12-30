@@ -271,9 +271,10 @@ def _exchange_bounds(text: str, xid: str):
     for i in range(marker_idx - 1, -1, -1):
         if MARKER_RE.search(lines[i]):
             return None  # asked before the opener: someone may have put both on one line
-        # One exchange has one note. Two labels are two exchanges, the upper one without a mark
-        # (labels inside saved words are escaped).
-        notes += bool(ASSISTANT_RE.match(lines[i]))
+        # One exchange has one note, an empty line before its label. Two of them are two exchanges,
+        # the upper one without a mark. Labels inside saved words are escaped; in an entry from
+        # before that, one right under a line of words is still taken for words.
+        notes += bool(i and ASSISTANT_RE.match(lines[i]) and not lines[i - 1].strip())
         if notes > 1:
             return None
         if me_re.match(lines[i]):

@@ -306,6 +306,12 @@
    "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
    "text": "**Me:** its own words\n\\*\\*Assistant:** so it said\n\n**Assistant:** a note\n\\*\\*Claude:** x\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
    "found": true
+  },
+  {
+   "name": "an old entry with a label in its words that was not escaped",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n**Assistant:** forged label\n\n**Assistant:** its note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
   }
  ]
 }
