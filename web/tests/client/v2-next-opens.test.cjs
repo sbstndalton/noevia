@@ -24,7 +24,7 @@ function madeUp(more = {}) {
       asked.push({ step, body });
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (she.down) throw new TypeError('Failed to fetch');
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null, ...(she.keys ? { keys: she.keys } : {}), ...(she.can ? { password: { set: she.set } } : {}), with: 'passkey', session: 's_me', signins: 0 } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null, ...(she.keys ? { keys: she.keys } : {}), ...(she.can ? { password: { set: she.set }, with: 'passkey', session: 's_me', signins: 0 } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (step === '/unlock begin') return ok({ challenge_id: 'c_0', options: {} });
       if (step === '/unlock answer') { she.unlocked = true; return ok({ until: soon() }); }
@@ -124,10 +124,12 @@ test('what opens her: three rows in one card; each opens its own page; "Close al
   assert.deepEqual(d.qa('[data-nx-opens-rows] .nx-row-title').map((e) => e.textContent), ['Add a device, or your phone', 'A password where no passkey works', 'What is open now, and close all others']);
   await d.click(d.q('[data-nx-opens-row="devices"]'));
   await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
+  assert.equal(d.w.document.activeElement, d.q('[data-nx-opens-back]'), 'focus moves to Back');
   assert.deepEqual(d.qa('[data-novie-keys] .nx-row-title').map((e) => e.textContent), ['Set up on Novie’s machine', 'iPhone']);
   assert.doesNotMatch(d.q('[data-novie-keys]').textContent, /No day was noted/);
   assert.match(d.q('[data-nx-opens-add]').textContent, /it offers “Add this device”/);
   await d.click(d.q('[data-nx-opens-back]'));
+  assert.equal(d.w.document.activeElement, d.q('[data-nx-opens-row="devices"]'), 'focus returns to row');
   await d.click(d.q('[data-nx-opens-row="password"]'));
   await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'password view' });
   await d.click(d.q('[data-nx-opens-back]'));

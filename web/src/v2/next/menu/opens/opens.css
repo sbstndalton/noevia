@@ -14,3 +14,4 @@ html[data-front="next"] .nx-opens .np-part > h3 { font-family: var(--display-fon
 html[data-front="next"] .nx-opens .np-part .np-form { padding: 0; background: none; box-shadow: none }
 html[data-front="next"] .nx-opens .np-part > .np-said:not(:empty) { background: var(--nx-on) }
 html[data-front="next"] .nx-opens .nx-unknown { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3) }
+html[data-front="next"] .nx-opens [data-nx-opens-back] { scroll-margin-top: calc(var(--bar-top, 0px) + var(--sp-3)) }

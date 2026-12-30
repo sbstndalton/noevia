@@ -1,7 +1,7 @@
 // "What opens her", in her menu: concept's three rows in one glass card, with all safety notices always above them.
 // Each row opens its own view reusing today's components (data/novie-keys.ts, data/novie-password.ts, NovieKeys.tsx, NoviePassword.tsx).
-import { useCallback, useContext, useEffect, useId, useState } from 'react';
-import { KeyRound } from 'lucide-react';
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { ArrowLeft, KeyRound } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { SessionContext } from '../../../data/session';
 import { useNovieTab, type NovieTab } from '../../../data/novie-tab';
@@ -41,7 +41,21 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
   const { keys } = useKeys(tab.keys), title = useId();
   const pwState = usePassword(tab.password), pwKnown = pwState.set !== null;
   const [view, setView] = useState<View>(() => wantedView(tab, 'home'));
-  const goHome = useCallback(() => { tab.password.change(false); setView('home'); }, [tab.password]);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const rowRefs = useRef<Partial<Record<Exclude<View, 'home'>, HTMLButtonElement | null>>>({});
+  const lastRow = useRef<Exclude<View, 'home'> | null>(null);
+  const focusBack = useRef(false);
+  const focusRow = useRef<Exclude<View, 'home'> | null>(null);
+  const openRow = useCallback((which: Exclude<View, 'home'>) => {
+    lastRow.current = which;
+    focusBack.current = true;
+    setView(which);
+  }, []);
+  const goHome = useCallback(() => {
+    tab.password.change(false);
+    focusRow.current = lastRow.current;
+    setView('home');
+  }, [tab.password]);
   const goWanted = useCallback(() => setView(wantedView(tab, 'open')), [tab]);
   useOpensHerWanted(tab, goWanted);
 
@@ -59,6 +73,17 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
   }, [tab.password, open, pwKnown]);
 
   const activeView: View = !pwKnown && (view === 'password' || view === 'open') ? 'home' : view;
+  useEffect(() => {
+    if (activeView !== 'home' && focusBack.current) {
+      focusBack.current = false;
+      backRef.current?.focus();
+      backRef.current?.scrollIntoView?.({ block: 'start' });
+    } else if (activeView === 'home' && focusRow.current) {
+      const k = focusRow.current;
+      focusRow.current = null;
+      rowRefs.current[k]?.focus();
+    }
+  }, [activeView]);
   return (
     <div className="nx-opens-scroll run-scroll" data-sky-scroll="">
       <div data-sky-stage="" aria-hidden="true" />
@@ -75,17 +100,17 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
             <Notices tab={tab} />
             {activeView === 'home' ? (
               <div className="nx-group" data-nx-opens-rows="">
-                <button type="button" className="nx-row" data-nx-opens-row="devices" onClick={() => setView('devices')}>
+                <button type="button" ref={(el) => { rowRefs.current.devices = el; }} className="nx-row" data-nx-opens-row="devices" onClick={() => openRow('devices')}>
                   <span className="nx-mark" aria-hidden />
                   <span className="nx-row-title">{t('nextMenu.opens.rowDevices')}</span>
                 </button>
                 {pwKnown && (
                   <>
-                    <button type="button" className="nx-row" data-nx-opens-row="password" onClick={() => setView('password')}>
+                    <button type="button" ref={(el) => { rowRefs.current.password = el; }} className="nx-row" data-nx-opens-row="password" onClick={() => openRow('password')}>
                       <span className="nx-mark" aria-hidden />
                       <span className="nx-row-title">{t('nextMenu.opens.rowPassword')}</span>
                     </button>
-                    <button type="button" className="nx-row" data-nx-opens-row="open" onClick={() => setView('open')}>
+                    <button type="button" ref={(el) => { rowRefs.current.open = el; }} className="nx-row" data-nx-opens-row="open" onClick={() => openRow('open')}>
                       <span className="nx-mark" aria-hidden />
                       <span className="nx-row-title">{t('nextMenu.opens.rowOpen')}</span>
                     </button>
@@ -95,8 +120,9 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
             ) : (
               <>
                 <div className="nx-actions">
-                  <button type="button" className="nx-chip" data-nx-opens-back="" onClick={goHome}>
-                    {t('nextMenu.opens.back')}
+                  <button type="button" ref={backRef} className="nx-chip" data-nx-opens-back="" onClick={goHome}>
+                    <ArrowLeft className="size-4" strokeWidth={1.75} aria-hidden />
+                    <span>{t('nextMenu.opens.back')}</span>
                   </button>
                 </div>
                 {activeView === 'devices' && (
