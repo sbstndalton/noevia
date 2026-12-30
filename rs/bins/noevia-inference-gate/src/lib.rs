@@ -1826,6 +1826,9 @@ impl InflightGuard {
     /// door-only `/gate/v1/seats` telemetry on seats 0 and 1).
     pub(crate) fn set_slot_requested(&mut self, slot: Option<usize>) {
         self.slot_requested = slot;
+        if self.affinity_lane == prefill_policy::AffinityLane::Wire {
+            return;
+        }
         let whose = if self.is_user_priority() {
             live::Whose::Him
         } else {

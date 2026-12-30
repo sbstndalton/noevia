@@ -44,7 +44,7 @@ const DOOR_SEATS: usize = 2;
 type SeatsTransitionKey = (&'static str, [(bool, SeatPhase, Whose); DOOR_SEATS]);
 
 /// The limits of the live status. Only tests use other values than the defaults.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LiveStatus {
     /// Feeds open at once. Callers without a lane's credential have as many of their own, so they
     /// cannot take one from a client.
@@ -69,6 +69,26 @@ pub struct LiveStatus {
     pub seats_ctx_total: u64,
     /// Maximum concurrent `/gate/v1/seats/events` streams open at once.
     pub seats_feeds: usize,
+}
+
+impl std::fmt::Debug for LiveStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveStatus")
+            .field("feeds", &self.feeds)
+            .field("tickets", &self.tickets)
+            .field("find_wait", &self.find_wait)
+            .field("linger", &self.linger)
+            .field("keep", &self.keep)
+            .field("every", &self.every)
+            .field("keep_alive", &self.keep_alive)
+            .field(
+                "seats_token",
+                &self.seats_token.as_ref().map(|_| "[redacted]"),
+            )
+            .field("seats_ctx_total", &self.seats_ctx_total)
+            .field("seats_feeds", &self.seats_feeds)
+            .finish()
+    }
 }
 
 impl Default for LiveStatus {
@@ -495,12 +515,17 @@ enum SeatPhase {
 }
 
 impl SeatPhase {
-    fn of_phase(phase: Phase) -> Self {
+    /// Maps a live run phase onto a busy seat's phase. Active seats never report `Idle`.
+    fn of_active_phase(phase: Phase) -> Self {
         match phase {
             Phase::Loading => Self::Loading,
-            Phase::Reading => Self::Reading,
             Phase::Writing => Self::Writing,
-            Phase::Waiting | Phase::Between | Phase::Done | Phase::Stopped | Phase::Failed => Self::Idle,
+            Phase::Waiting
+            | Phase::Between
+            | Phase::Reading
+            | Phase::Done
+            | Phase::Stopped
+            | Phase::Failed => Self::Reading,
         }
     }
 
@@ -593,7 +618,8 @@ fn round_tenth(v: f64) -> Option<f64> {
     if !v.is_finite() || v <= 0.0 {
         return None;
     }
-    Some((v * 10.0).round() / 10.0)
+    let r = (v * 10.0).round() / 10.0;
+    r.is_finite().then_some(r)
 }
 
 #[derive(Default)]
@@ -735,11 +761,19 @@ impl Live {
 
     /// Whether the door-only `/gate/v1/seats` routes are configured (`INFERENCE_GATE_SEATS_TOKEN`).
     pub(crate) fn seats_enabled(&self) -> bool {
-        self.limits.seats_token.is_some()
+        self.limits
+            .seats_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty())
     }
 
     fn seats_authorized(&self, headers: &HeaderMap) -> bool {
-        let Some(expected) = self.limits.seats_token.as_deref() else {
+        let Some(expected) = self
+            .limits
+            .seats_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+        else {
             return false;
         };
         crate::queue::single(headers, SEATS_TOKEN_HEADER)
@@ -902,6 +936,8 @@ impl Live {
             live: Arc::clone(self),
             id,
             seat: None,
+            seat_writing_from: None,
+            last_seat_tps_ms: 0,
             turn,
             tap: Tap::Off,
             answered: false,
@@ -945,7 +981,7 @@ impl Live {
                 runs.advance(id, next, now);
                 let now_u = unix_ms();
                 for s in &mut runs.seats {
-                    if s.active_run == Some(id) && s.set_phase(SeatPhase::of_phase(next), now_u) {
+                    if s.active_run == Some(id) && s.set_phase(SeatPhase::of_active_phase(next), now_u) {
                         seats_dirty = true;
                     }
                 }
@@ -1274,6 +1310,10 @@ pub(crate) struct LiveCall {
     id: u64,
     /// Door-visible seat index (`0` or `1`); `None` for wire slot >= 2 or unassigned calls.
     seat: Option<usize>,
+    /// Gate monotonic ms when seat writing started (avoids locking `runs` on every token).
+    seat_writing_from: Option<u64>,
+    /// Last gate monotonic ms when `tok_per_s` was published for this seat.
+    last_seat_tps_ms: u64,
     turn: Option<Turn>,
     tap: Tap,
     /// The engine's headers are here.
@@ -1474,17 +1514,19 @@ impl LiveCall {
     /// Records the assigned engine slot for door-only seat telemetry. Seats `>= 2` (such as the
     /// dedicated wire slot 2) are strictly ignored so they never appear in `/gate/v1/seats`.
     pub(crate) fn set_seat(&mut self, seat: usize, whose: Whose) {
-        if seat >= DOOR_SEATS {
+        if seat >= DOOR_SEATS || !self.live.seats_enabled() {
             return;
         }
         self.seat = Some(seat);
+        self.seat_writing_from = None;
+        self.last_seat_tps_ms = 0;
         let now_u = unix_ms();
         {
             let mut runs = guard(&self.live.runs);
             let phase = runs
                 .map
                 .get(&self.id)
-                .map_or(SeatPhase::Reading, |r| SeatPhase::of_phase(r.phase));
+                .map_or(SeatPhase::Reading, |r| SeatPhase::of_active_phase(r.phase));
             if let Some(s) = runs.seats.get_mut(seat) {
                 s.active_run = Some(self.id);
                 s.whose = whose;
@@ -1506,7 +1548,7 @@ impl LiveCall {
         if ok && stream {
             self.begins();
         }
-        if self.turn.is_some() || (self.seat.is_some() && self.live.seats_enabled()) {
+        if self.turn.is_some() || (ok && self.seat.is_some() && self.live.seats_enabled()) {
             self.tap = if ok && stream {
                 Tap::Stream(Lines::default())
             } else {
@@ -1553,7 +1595,8 @@ impl LiveCall {
     /// says that writing has begun).
     pub(crate) fn word(&mut self, thinking: Option<bool>) {
         let now = self.live.now();
-        if !std::mem::replace(&mut self.writing, true) {
+        let first_word = !std::mem::replace(&mut self.writing, true);
+        if first_word {
             let before = guard(&self.live.runs).advance(self.id, Phase::Writing, now);
             if let Some((Phase::Reading, ms)) = before {
                 self.read_ms = Some(ms);
@@ -1561,29 +1604,43 @@ impl LiveCall {
         }
         self.tokens = self.tokens.saturating_add(u64::from(thinking.is_some()));
         if let Some(seat) = self.seat {
-            let mut notify = false;
-            {
-                let mut runs = guard(&self.live.runs);
-                if let Some(s) = runs.seats.get_mut(seat) {
-                    if s.active_run == Some(self.id) {
-                        if s.set_phase(SeatPhase::Writing, unix_ms()) {
-                            notify = true;
-                        }
-                        let from = *s.writing_from.get_or_insert(now);
-                        s.tokens_written = s.tokens_written.saturating_add(u64::from(thinking.is_some()));
-                        let elapsed = now.saturating_sub(from);
-                        if s.tokens_written >= 2 && elapsed >= 100 {
-                            let tps = round_tenth((s.tokens_written as f64) * 1000.0 / (elapsed as f64));
-                            if tps != s.tok_per_s {
-                                s.tok_per_s = tps;
+            let from = *self.seat_writing_from.get_or_insert(now);
+            let elapsed = now.saturating_sub(from);
+            let tps_step = millis(self.live.limits.every).max(1);
+            let sample_tps = self.tokens >= 2
+                && elapsed >= 100
+                && (self.last_seat_tps_ms == 0
+                    || now.saturating_sub(self.last_seat_tps_ms) >= tps_step);
+            if first_word || sample_tps {
+                let mut notify = false;
+                {
+                    let mut runs = guard(&self.live.runs);
+                    if let Some(s) = runs.seats.get_mut(seat) {
+                        if s.active_run == Some(self.id) {
+                            if s.set_phase(SeatPhase::Writing, unix_ms()) {
                                 notify = true;
+                            }
+                            let s_from = *s.writing_from.get_or_insert(from);
+                            s.tokens_written = self.tokens;
+                            let s_elapsed = now.saturating_sub(s_from);
+                            if sample_tps && s_elapsed >= 100 {
+                                let tps = round_tenth(
+                                    (s.tokens_written as f64) * 1000.0 / (s_elapsed as f64),
+                                );
+                                if tps != s.tok_per_s {
+                                    s.tok_per_s = tps;
+                                    notify = true;
+                                }
                             }
                         }
                     }
                 }
-            }
-            if notify {
-                self.live.notify_seats();
+                if sample_tps {
+                    self.last_seat_tps_ms = now;
+                }
+                if notify {
+                    self.live.notify_seats();
+                }
             }
         }
         self.show(|v| {
@@ -2017,7 +2074,15 @@ pub(crate) fn seats(live: &Live, headers: &HeaderMap) -> Response {
         );
     }
     let (value, _, _) = live.seats_snapshot();
-    no_store(respond::json(200, &value))
+    seats_response(respond::json(200, &value))
+}
+
+fn seats_response(response: Response) -> Response {
+    let mut response = no_store(response);
+    response
+        .headers_mut()
+        .insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    response
 }
 
 /// `GET /gate/v1/seats/events`: door-only SSE stream of seats 0 and 1 (~1 Hz while busy, immediate
@@ -2044,7 +2109,7 @@ pub(crate) async fn seats_events(live: Arc<Live>, headers: HeaderMap) -> Respons
         let line = feed.next().await?;
         Some((Ok::<Bytes, std::io::Error>(line), feed))
     });
-    let mut response = no_store(Response::new(Body::from_stream(stream)));
+    let mut response = seats_response(Response::new(Body::from_stream(stream)));
     let headers = response.headers_mut();
     headers.insert(
         "content-type",
@@ -2076,7 +2141,7 @@ impl SeatsFeed {
                 Some((_, before_key, _)) if *before_key != key => Duration::ZERO,
                 Some((at, _, before_val)) => {
                     if *before_val != value {
-                        limits.every.saturating_sub(now - *at)
+                        limits.every.saturating_sub(now.saturating_duration_since(*at))
                     } else {
                         limits.keep_alive
                     }
@@ -2090,7 +2155,7 @@ data: {value}
 
 ")));
             }
-            let quiet = limits.keep_alive.saturating_sub(now - self.last_line);
+            let quiet = limits.keep_alive.saturating_sub(now.saturating_duration_since(self.last_line));
             if quiet.is_zero() {
                 self.last_line = now;
                 return Some(Bytes::from_static(b": keep-alive

@@ -1069,13 +1069,37 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("INFERENCE_GATE_SEATS_TOKEN"), "{err}");
 
-        let err_ctx = from_env(env(&[
+        let dbg = format!("{ls:?}");
+        assert!(!dbg.contains("door-seats-secret"), "Debug leaked token: {dbg}");
+        assert!(dbg.contains("[redacted]"), "Debug missing redaction: {dbg}");
+
+        for blank in ["", "   "] {
+            let c = from_env(env(&[
+                base,
+                ("INFERENCE_GATE_LIVE_STATUS", "1"),
+                ("INFERENCE_GATE_SEATS_TOKEN", blank),
+            ]))
+            .unwrap();
+            assert!(c.live_status.unwrap().seats_token.is_none());
+        }
+
+        let off = from_env(env(&[
             base,
-            ("INFERENCE_GATE_LIVE_STATUS", "1"),
-            ("INFERENCE_GATE_SEATS_CTX_TOTAL", "0"),
+            ("INFERENCE_GATE_LIVE_STATUS", "0"),
+            ("INFERENCE_GATE_SEATS_TOKEN", "door-seats-secret"),
         ]))
-        .unwrap_err();
-        assert!(err_ctx.contains("INFERENCE_GATE_SEATS_CTX_TOTAL"), "{err_ctx}");
+        .unwrap();
+        assert!(off.live_status.is_none());
+
+        for bad_ctx in ["0", "16777217"] {
+            let err_ctx = from_env(env(&[
+                base,
+                ("INFERENCE_GATE_LIVE_STATUS", "1"),
+                ("INFERENCE_GATE_SEATS_CTX_TOTAL", bad_ctx),
+            ]))
+            .unwrap_err();
+            assert!(err_ctx.contains("INFERENCE_GATE_SEATS_CTX_TOTAL"), "{bad_ctx}: {err_ctx}");
+        }
     }
 
     #[test]

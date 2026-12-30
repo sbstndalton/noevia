@@ -112,8 +112,22 @@ async fn start_engine() -> ScriptedEngine {
                         let raw = req.into_body().collect().await.unwrap().to_bytes();
                         let body: Value = serde_json::from_slice(&raw).unwrap_or(json!({}));
                         let slot = body.get("id_slot").and_then(Value::as_u64).unwrap_or(99);
+                        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
                         g.seen_slots.lock().unwrap().push(slot);
                         let hold = g.holds.lock().unwrap().get(&slot).cloned();
+
+                        if !stream {
+                            if let Some(mut rx_hold) = hold {
+                                let _ = rx_hold.wait_for(|v| *v).await;
+                            }
+                            return Ok(whole(
+                                200,
+                                &json!({
+                                    "choices": [{"message": {"role": "assistant", "content": "secret-nonstream-reply"}, "finish_reason": "stop"}],
+                                    "usage": {"prompt_tokens": 420, "completion_tokens": 12}
+                                }),
+                            ));
+                        }
 
                         let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(16);
                         tokio::spawn(async move {
@@ -516,6 +530,20 @@ async fn seats_events_sse_streams_transitions_and_caps_concurrent_feeds() {
     assert_eq!(over.status().as_u16(), 503);
 
     // Read initial event: seats (mode=idle)
+    assert_eq!(
+        resp.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        resp.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        resp.headers().get("x-accel-buffering").and_then(|v| v.to_str().ok()),
+        Some("no")
+    );
+    assert!(resp.headers().get("access-control-allow-origin").is_none());
+
     let first = tokio::time::timeout(Duration::from_secs(2), resp.chunk())
         .await
         .unwrap()
@@ -527,6 +555,28 @@ async fn seats_events_sse_streams_transitions_and_caps_concurrent_feeds() {
         serde_json::from_str(first_str.trim_start_matches("event: seats\ndata: ").trim()).unwrap();
     assert_eq!(first_json["mode"], "idle");
     assert_eq!(first_json["ctxTotal"], 262_144);
+
+    // Wire slot 2 traffic must produce ZERO SSE events while stream is open.
+    let w_resp = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-client", "t3-trial")
+        .header("x-noevia-class", "background")
+        .body(
+            json!({
+                "model": MODEL,
+                "stream": true,
+                "messages": [{"role": "user", "content": "wire-silent"}]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(w_resp.status().as_u16(), 200);
+    let _ = w_resp.bytes().await;
+    let silence = tokio::time::timeout(Duration::from_millis(250), resp.chunk()).await;
+    assert!(silence.is_err(), "SSE must not emit any event for wire slot 2 traffic");
 
     // Fire a user chat and confirm SSE emits a transition event (mode=single)
     let url_u = gate.url("/v1/chat/completions");
@@ -565,4 +615,109 @@ async fn seats_events_sse_streams_transitions_and_caps_concurrent_feeds() {
     }
     t_chat.await.unwrap();
     assert!(saw_single, "SSE stream did not emit mode=single transition");
+
+    // Dropping the SSE response must release the seats_feeds permit so a new stream gets 200.
+    drop(resp);
+    let mut reconnected = false;
+    for _ in 0..20 {
+        let r = client()
+            .get(gate.url("/gate/v1/seats/events"))
+            .header("x-noevia-seats-token", SEATS)
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 200 {
+            reconnected = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(reconnected, "dropping SSE client did not release seats_feeds permit");
+}
+
+#[tokio::test]
+async fn non_streaming_request_reports_reading_phase_and_security_headers() {
+    let engine = start_engine().await;
+    let (tx0, rx0) = watch::channel(false);
+    engine.gates.holds.lock().unwrap().insert(0, rx0);
+    let gate = start_gate(gate_cfg(&engine.url, Some(SEATS), 4)).await;
+
+    let url_u = gate.url("/v1/chat/completions");
+    let t_chat = tokio::spawn(async move {
+        let r = client()
+            .post(url_u)
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "user")
+            .header("x-noevia-class-token", USER)
+            .body(
+                json!({
+                    "model": MODEL,
+                    "stream": false,
+                    "messages": [{"role": "user", "content": "secret-nonstream-prompt"}]
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        r.text().await.unwrap()
+    });
+
+    let mut saw_busy_reading = false;
+    for _ in 0..40 {
+        let resp = client()
+            .get(gate.url("/gate/v1/seats"))
+            .header("x-noevia-seats-token", SEATS)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            resp.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(resp.headers().get("access-control-allow-origin").is_none());
+        let body_text = resp.text().await.unwrap();
+        assert!(!body_text.contains("secret-nonstream"));
+        let snap: Value = serde_json::from_str(&body_text).unwrap();
+        if snap["seats"][0]["busy"] == true {
+            assert_ne!(
+                snap["seats"][0]["phase"], "idle",
+                "busy seat must never report phase=idle: {snap}"
+            );
+            assert_eq!(snap["seats"][0]["phase"], "reading");
+            assert_eq!(snap["seats"][0]["whose"], "him");
+            saw_busy_reading = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let _ = tx0.send(true);
+    let reply = t_chat.await.unwrap();
+    assert!(reply.contains("secret-nonstream-reply"));
+    assert!(saw_busy_reading, "did not observe busy+reading on non-streaming call");
+
+    let mut saw_kept = false;
+    for _ in 0..40 {
+        let snap = json_of(
+            client()
+                .get(gate.url("/gate/v1/seats"))
+                .header("x-noevia-seats-token", SEATS)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        if snap["seats"][0]["busy"] == false && snap["seats"][0]["tokensKept"] == 432 {
+            saw_kept = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(saw_kept, "non-streaming completion did not record tokensKept=432");
 }
