@@ -387,7 +387,13 @@ pub async fn serve_proxied(
     // the bare address opened as a page, which is sent to the sign-in.
     let bare_root = is_bare_root_nav(req.method(), req.uri(), req.headers());
     // A session that is known here but no longer valid gets that same exception.
-    let ended = || if bare_root { signed_out_response(settings, state, rate_key, true) } else { not_found_response() };
+    let ended = || {
+        if bare_root {
+            signed_out_response(settings, state, rate_key, true)
+        } else {
+            not_found_response()
+        }
+    };
     let Some(token) = single_cookie(req.headers(), DOOR_COOKIE).ok().flatten()
         .filter(|t| decode_canonical_b64url_32(t).is_some()) else {
         note("proxy", "no_cookie", since);

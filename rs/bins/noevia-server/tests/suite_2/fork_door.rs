@@ -634,9 +634,17 @@ async fn parts_of(res: axum::response::Response) -> (StatusCode, axum::http::Hea
     (parts.status, parts.headers, bytes)
 }
 
+/// The served bare 404: `not_found_response()` plus the length the server adds.
 async fn assert_bare_not_found(res: axum::response::Response, what: &str) {
-    let want = parts_of(fork_door::not_found_response()).await;
-    assert_eq!(parts_of(res).await, want, "{what}");
+    let head = what.starts_with("HEAD ");
+    let (status, mut headers, body) = parts_of(res).await;
+    if let Some(len) = headers.remove(header::CONTENT_LENGTH) {
+        assert!(len == "10" || (head && len == "0"), "{what}: length {len:?}");
+    }
+    let (want_status, want_headers, want_body) = parts_of(fork_door::not_found_response()).await;
+    assert_eq!((status, headers), (want_status, want_headers), "{what}");
+    // A HEAD answer carries no body.
+    assert!(body == want_body || (head && body.is_empty()), "{what}: body {body:?}");
 }
 
 async fn assert_sent_to_sign_in(res: axum::response::Response, what: &str) {
