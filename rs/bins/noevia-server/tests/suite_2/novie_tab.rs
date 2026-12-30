@@ -1231,10 +1231,10 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
     let mut both = [one.status, two.status];
     both.sort_unstable();
     assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
-    assert_eq!(
-        code(&him.post("/approval", once).await),
-        (409, "approval_over".into())
-    );
+    // Her round may be over by now: then the door doesn't know it any more. Either way it is no second yes.
+    let late = code(&him.post("/approval", once).await);
+    assert_eq!(late.0, 409);
+    assert!(["approval_over", "not_found"].contains(&late.1.as_str()));
     // And his yes was for that question alone.
     let (next, _rest) = him.say_until("#command", "approval").await;
     let mut replay = question(&card, "once");
