@@ -62,5 +62,16 @@ export const EN_GB_NEXT = {
   "next.bar.screen": "Screen",
   "next.screen.none": "Her screen can’t be shown right now.",
   "next.her.onTask": "Working on a task",
+  "next.side.searchIn": "Search in {place}",
+  "next.side.searchAll": "Search everything",
+  "next.side.searchDiary": "Search in the Diary",
+  "next.side.onThisDay": "On this day",
+  "next.side.recentDays": "Recent days",
+  "next.side.noDays": "No days yet",
+  "next.side.pinned": "Pinned",
+  "next.side.yesterday": "Yesterday",
+  "next.side.activityLog": "What she’s been doing",
+  "next.side.codeHome": "Open Code",
+  "next.side.stopEverything": "Stop everything",
 };
 export type NextKey = keyof typeof EN_GB_NEXT;
