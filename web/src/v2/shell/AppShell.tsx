@@ -321,7 +321,7 @@ function Shell() {
   const themeState = useTheme(modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
-  useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
+  useEffect(() => { if (sessionUser && !next) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, next, setThemeChoice]);
   // Which second menus are out, one answer per entry and kept. The old single answer (the sidebar collapsed or not) is where each starts.
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});

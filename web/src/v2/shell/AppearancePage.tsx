@@ -130,7 +130,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     if (custom) set({ custom: null });
     setTheme(choice);
     setSyncFailed(false);
-    void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
+    if (!isNext()) void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
   };
   const toggle = (g: Group) => {
     const beside = (root.current?.clientWidth ?? 0) >= BESIDE_PX;
