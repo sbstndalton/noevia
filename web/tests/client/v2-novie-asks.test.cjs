@@ -180,9 +180,11 @@ const hands = (d) => { const send = (type, more) => d.act(async () => { const e 
 test('it doesn\'t come under a press: not while a finger is down, nor right after; with another page it comes at once', async () => {
   const door = { status: open(null) };
   await app({ door }, async (d) => {
+    // Longer than in the app: a slow machine must not be over it before the test has looked.
+    const { CALM_MS } = await d.ssr('/src/v2/lib/calm-hands.ts'), was = { ...CALM_MS }; CALM_MS.after = 1200;
     const h = hands(d); await h.finger(1); door.status = open(card()); await d.look(); assert.equal(line(d), null, 'a finger is down');
     await h.scrolls(); await d.settle(20); assert.equal(line(d), null, 'he scrolls with it: it is still down');
-    await h.finger(0); await d.settle(20); assert.equal(line(d), null, 'just let go'); await d.settle(650); assert.ok(line(d), 'and then it stands there');
+    await h.finger(0); await d.settle(350); assert.equal(line(d), null, 'just let go'); await d.waitFor(() => line(d), { timeout: 4000, what: 'the line, once nobody presses any more' }); Object.assign(CALM_MS, was);
     await h.finger(1); await d.settle(20); assert.ok(line(d), 'a press takes nothing away'); await h.finger(0);
     door.status = open(null); await d.look(); assert.equal(line(d), null, 'it goes at once');
     await h.mouse('pointerdown'); door.status = open(card()); await d.look(); assert.equal(line(d), null, 'the mouse, too'); await d.goTo('#/projects'); assert.ok(line(d), 'another page: it is there from the beginning');
