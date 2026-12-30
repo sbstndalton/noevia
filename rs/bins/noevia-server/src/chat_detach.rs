@@ -1226,4 +1226,152 @@ mod tests {
             .await
             .unwrap();
     }
+
+    async fn yield_all() {
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A kept turn whose client stops reading without closing the connection lets go of the client
+    /// after a bounded wait, keeps draining the answer to EOF, and releases the upstream body.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_kept_client_is_let_go_and_the_turn_keeps_draining() {
+        let d = kept_turn("qa-user-stall", "qa-chat-stall");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let mut client = res.into_body();
+        feed.send(Bytes::from_static(b"first\n")).unwrap();
+        let first = client.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from_static(b"first\n"));
+
+        // Stop reading without dropping `client`, and overflow the channel so `send` blocks.
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), d.client_gone())
+                .await
+                .is_ok(),
+            "stalled kept client must be dropped within 20 s"
+        );
+        assert!(d.is_client_gone());
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "upstream answer must keep draining after the stalled client is dropped"
+        );
+        assert!(feed.send(Bytes::from_static(b"after-drop\n")).is_ok());
+
+        // The client sees clean EOF after whatever frames were already buffered.
+        let mut buffered = 0;
+        let mut closed = false;
+        while let Ok(next) = tokio::time::timeout(Duration::from_secs(1), client.frame()).await {
+            let Some(frame) = next else {
+                closed = true;
+                break;
+            };
+            assert!(frame.is_ok());
+            buffered += 1;
+        }
+        assert!(closed, "client body must close after dropping stalled client");
+        assert_eq!(buffered, CLIENT_FRAMES);
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        // Closing upstream reaches EOF only because the drain is still polling `body`.
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// A kept client that pauses briefly between reads must not be dropped.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_but_reading_kept_client_is_not_dropped() {
+        let d = kept_turn("qa-user-slow-ok", "qa-chat-slow-ok");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let mut client = res.into_body();
+        let total = CLIENT_FRAMES + 4;
+        for i in 0..total {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        drop(feed);
+
+        let mut got = Vec::new();
+        for _ in 0..total {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(!d.is_client_gone(), "slow-but-reading client was dropped");
+            let data = client.frame().await.unwrap().unwrap().into_data().unwrap();
+            got.extend_from_slice(&data);
+        }
+        assert!(client.frame().await.is_none());
+        let want: String = (0..total).map(|i| format!("{i}\n")).collect();
+        assert_eq!(got, want.as_bytes());
+        assert!(!d.is_client_gone());
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// Non-kept turns (still pending or disowned) keep blocking on a slow client as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_non_kept_client_waits_as_before() {
+        for disown in [false, true] {
+            let chat = if disown {
+                "qa-chat-slow-disowned"
+            } else {
+                "qa-chat-slow-pending"
+            };
+            let d = Detach::start("qa-user-slow-nonkept", format!(r#"{{"chatId":"{chat}"}}"#).as_bytes())
+                .unwrap();
+            if disown {
+                assert!(d.disown());
+            }
+            let (res, feed, dropped) = scripted();
+            let res = drain(res, Arc::clone(&d), not_done());
+            let total = CLIENT_FRAMES + 4;
+            for i in 0..total {
+                feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+            }
+            yield_all().await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            assert!(!d.is_client_gone());
+            assert!(!dropped.load(Ordering::SeqCst));
+
+            drop(feed);
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            let want: String = (0..total).map(|i| format!("{i}\n")).collect();
+            assert_eq!(body, Bytes::from(want));
+            settle().await;
+            assert!(dropped.load(Ordering::SeqCst));
+        }
+    }
+
+    /// A turn that becomes kept while blocked sending to a stalled client arms the wait and drops it.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_turn_that_becomes_kept_while_stalled_lets_go_of_the_client() {
+        let d = Detach::start("qa-user-late-keep", br#"{"chatId":"qa-chat-late-keep"}"#).unwrap();
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let _client = res.into_body();
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(!d.is_client_gone());
+
+        assert!(d.keep());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), d.client_gone())
+                .await
+                .is_ok(),
+            "client stalled after turn became kept must be dropped within 20 s"
+        );
+        assert!(d.is_client_gone());
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
 }
