@@ -20,6 +20,7 @@ export const EN_GB_NEXTTASKS = {
   "nextTasks.g.ready": "She answered",
   "nextTasks.g.working": "Working",
   "nextTasks.g.waiting": "Waiting",
+  "nextTasks.g.put_off": "Put off by Novie",
   "nextTasks.g.schedule": "On a schedule",
   "nextTasks.g.unknown": "Others",
   "nextTasks.g.failed": "Stopped or failed",

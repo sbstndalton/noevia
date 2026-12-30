@@ -6,15 +6,15 @@ import { useSyncExternalStore } from 'react';
 import { keepTasks, keptTasks, leftTasks, trimTasks, type KeptTask } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
 
-/** `waiting`: she has it and hasn't begun. `checking`: nobody saw how it went on, and her door is being asked. `unclear`: it was asked, and nobody can say. `unknown`: a word of a later server. Then nothing is said of how it
+/** `waiting`: she has it and hasn't begun. `put_off`: she put it off with her own reason (in memory only). `checking`: nobody saw how it went on, and her door is being asked. `unclear`: it was asked, and nobody can say. `unknown`: a word of a later server. Then nothing is said of how it
  *  stands, and no button is offered. */
-export type TaskState = 'needs_you' | 'waiting' | 'working' | 'checking' | 'ready' | 'failed' | 'stopped' | 'unclear' | 'done' | 'unknown';
+export type TaskState = 'needs_you' | 'waiting' | 'working' | 'checking' | 'ready' | 'put_off' | 'failed' | 'stopped' | 'unclear' | 'done' | 'unknown';
 export interface TaskRow {
   task: string; /** His own first words. */ title: string; state: TaskState; why: string | null; /** Which message of his it stands at: her question belongs to it. */ round: number;
-  question: string | null; choices: string[]; /** The beginning of what she said. Null: it stands in the talk of the task only. */ result: string | null; cut: boolean;
+  question: string | null; choices: string[]; /** Her reason when she put the task off (memory only on the server). */ putOff: string | null; /** The beginning of what she said. Null: it stands in the talk of the task only. */ result: string | null; cut: boolean;
   /** Her words are written down here, too. `false` once the Diary may have been touched. */ kept: boolean;
   /** Stop is taken, and she hasn't ended yet. */ stopping: boolean; /** When this state began, and the last change, on the server's clock. */ since: number; updated: number; /** When he last allowed a command in it, since his last message. Null: he hasn't, or an older server. */ allowed: number | null;
-  /** What his Stop did to the helpers she had sent, once her door has said it: `left` null means that nobody can say whether one still works, never that none does. Null as a whole: nothing is known of helpers. */ helpers: { ended: number; left: number | null } | null;
+  /** What his Stop did to the helpers she had sent, once her door has said it: `left` null means that nobody can say whether one still works, never that none does. Null as a whole: nothing is known of helpers. */ helpers: { /** Null: nobody can say. */ ended: number | null; left: number | null } | null;
   /** The kind of step she is at right now, for its picture. Null: at none, or nobody knows. */ step: TaskStep | null;
   can: { reply: boolean; stop: boolean; retry: boolean; done: boolean };
 }
@@ -23,11 +23,11 @@ export interface TaskLine { id: string; who: 'him' | 'novie'; at: string; text: 
 /** `talk` is null when it couldn't be read just now. */
 export interface Task extends TaskRow { talk: TaskLine[] | null; older: string | null }
 
-export type TaskGroup = 'needs_you' | 'ready' | 'working' | 'waiting' | 'failed' | 'unknown' | 'done';
-const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'working', 'waiting', 'failed', 'unknown', 'done'];
+export type TaskGroup = 'needs_you' | 'ready' | 'working' | 'waiting' | 'put_off' | 'failed' | 'unknown' | 'done';
+const GROUPS: TaskGroup[] = ['needs_you', 'ready', 'working', 'waiting', 'put_off', 'failed', 'unknown', 'done'];
 /** Folded until he opens it. */
 export const FOLDED: ReadonlySet<TaskGroup> = new Set<TaskGroup>(['done']);
-const IN: Record<TaskState, TaskGroup> = { needs_you: 'needs_you', ready: 'ready', waiting: 'waiting', working: 'working', checking: 'working', failed: 'failed', stopped: 'failed', unclear: 'failed', done: 'done', unknown: 'unknown' };
+const IN: Record<TaskState, TaskGroup> = { needs_you: 'needs_you', ready: 'ready', waiting: 'waiting', put_off: 'put_off', working: 'working', checking: 'working', failed: 'failed', stopped: 'failed', unclear: 'failed', done: 'done', unknown: 'unknown' };
 /** Also a word that isn't in the list has its place: a task is never left out. */
 export const groupOf = (state: TaskState): TaskGroup => (Object.hasOwn(IN, state) ? IN[state] : 'unknown');
 /** The groups that have something in them. Inside a group the order is the server's. */
@@ -43,7 +43,7 @@ export const asksToRun = (r: TaskRow): boolean => r.state === 'needs_you' && r.w
 /** Looks through everything a row says. */
 export function findTasks(rows: readonly TaskRow[], words: string, locale?: string): TaskRow[] {
   const low = (s: string) => s.normalize('NFC').toLocaleLowerCase(locale), all = low(words).split(/\s+/).filter(Boolean);
-  return all.length ? rows.filter((r) => { const text = low([r.title, r.question, r.result].filter(Boolean).join('\n')); return all.every((w) => text.includes(w)); }) : [...rows];
+  return all.length ? rows.filter((r) => { const text = low([r.title, r.question, r.putOff, r.result].filter(Boolean).join('\n')); return all.every((w) => text.includes(w)); }) : [...rows];
 }
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -114,7 +114,7 @@ export type TaskStep = (typeof STEPS)[number];
 const whole = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
 function helpersOf(raw: unknown): TaskRow['helpers'] {
   const h = raw as Record<string, unknown> | null;
-  return h && typeof h === 'object' && 'left' in h ? { ended: whole(h.ended) ?? 0, left: whole(h.left) } : null;
+  return h && typeof h === 'object' && 'left' in h ? { ended: whole(h.ended), left: whole(h.left) } : null;
 }
 /** What the server says of a task. A state this page doesn't know is one it says so of, never a task that isn't there. */
 export function rowOf(raw: unknown): TaskRow | null {
@@ -122,7 +122,7 @@ export function rowOf(raw: unknown): TaskRow | null {
   if (!r || typeof r !== 'object' || typeof r.task !== 'string' || !ID.test(r.task) || typeof r.title !== 'string') return null;
   const state = typeof r.state === 'string' && Object.hasOwn(IN, r.state) ? r.state as TaskState : 'unknown', may = (x: unknown) => state !== 'unknown' && x === true, time = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
   return {
-    task: r.task, title: r.title, state, why: word(r.why), round: typeof r.round === 'number' ? r.round : 0, question: word(r.question), choices: Array.isArray(r.choices) ? r.choices.filter((c): c is string => word(c) !== null).slice(0, 8) : [],
+    task: r.task, title: r.title, state, why: word(r.why), round: typeof r.round === 'number' ? r.round : 0, question: word(r.question), choices: Array.isArray(r.choices) ? r.choices.filter((c): c is string => word(c) !== null).slice(0, 8) : [], putOff: word(r.put_off),
     result: word(r.result), cut: r.cut === true, kept: r.kept === true, stopping: r.stopping === true, since: time(r.since), updated: time(r.updated), allowed: time(r.allowed) || null, helpers: helpersOf(r.helpers), step: state === 'working' && STEPS.includes(r.step as TaskStep) ? r.step as TaskStep : null, can: { reply: may(can.reply), stop: may(can.stop), retry: may(can.retry), done: may(can.done) },
   };
 }

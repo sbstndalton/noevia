@@ -21,6 +21,7 @@ export const SV_SE_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.g.ready": "Hon har svarat",
   "nextTasks.g.working": "Pågår",
   "nextTasks.g.waiting": "Väntar",
+  "nextTasks.g.put_off": "Uppskjuten av Novie",
   "nextTasks.g.schedule": "Enligt schema",
   "nextTasks.g.unknown": "Övriga",
   "nextTasks.g.failed": "Stoppade eller misslyckade",

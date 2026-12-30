@@ -21,6 +21,7 @@ export const NL_NL_NEXTTASKS: Record<NextTasksKey, string> = {
   "nextTasks.g.ready": "Ze heeft geantwoord",
   "nextTasks.g.working": "Bezig",
   "nextTasks.g.waiting": "Wacht",
+  "nextTasks.g.put_off": "Uitgesteld door Novie",
   "nextTasks.g.schedule": "Volgens schema",
   "nextTasks.g.unknown": "Andere",
   "nextTasks.g.failed": "Gestopt of mislukt",

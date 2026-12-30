@@ -24,7 +24,7 @@ import '../../i18n/novie';
 import '../../i18n/nextTasks';
 import './next-tasks.css';
 
-const GROUPS = ['needs_you', 'ready', 'working', 'waiting', 'unknown', 'failed', 'done'] as const;
+const GROUPS = ['needs_you', 'ready', 'working', 'waiting', 'put_off', 'unknown', 'failed', 'done'] as const;
 /** As on the page, from top to bottom: "3 of 7" and "Next" go by it. */
 export const inOrder = (rows: readonly TaskRow[]): TaskRow[] => GROUPS.flatMap((g) => rows.filter((r) => groupOf(r.state) === g));
 const open = (id: string): void => goPath('agents', TASKS_SUB, id);
@@ -225,12 +225,15 @@ function Inside({ id, her, tab, store, state }: { id: string; her: NovieState; t
           <Known state={state} />
           {!state.lost && one!.how === 'lost' && <p role="status" data-task-stale="">{t('novie.task.stale')}</p>}
           {says && <p className="nxt-line" data-task-line="">{says}</p>}
+          {it.state === 'put_off' && it.putOff && <p className="nx-prose nxt-line" dir="auto" data-task-put-off="">{plain(it.putOff)}</p>}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
           {it.state === 'ready' && !it.result && it.why !== 'no_words' && <p>{t('nextTasks.belowInTalk')}</p>}
           {(stops || it.can.retry || it.can.done) && (
             <div className="nx-actions nxt-acts">
               {it.can.done && <Chip kind="main" data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</Chip>}
-              {it.can.retry && <Chip data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</Chip>}
+              {it.can.retry && (it.state === 'put_off'
+                ? <Chip data-task-ask-again="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('novie.task.askAgain')}</Chip>
+                : <Chip data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</Chip>)}
               {stops && <Chip data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</Chip>}
             </div>
           )}

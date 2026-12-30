@@ -102,6 +102,16 @@ test('Search opens its field and closes it again, with nothing left out; Repeat 
   await withDom(server, answers(null), async (d) => { const m = madeUp(), tab = await show(d, m); assert.equal(d.qa('[data-task-repeats], [data-task-seeks]').length, 0); tab.close(); });
 });
 
+test('put off by her: a group of its own without a light or a number, her words once, "Ask again" and Done, and no word of it in the box of the browser', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE), why = 'PUTOFF4412 the oven is busy'; m.hers.putsOff(TITLE, why, 'I looked at it.');
+    const tab = await show(d, m); assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['put_off']); assert.equal(d.q('.nxt-list .nxt-big').textContent, 'Nothing needs you'); assert.equal(d.q('[data-task-group=put_off] .nx-mark').dataset.state, 'waiting', 'no light'); assert.match(d.q('[data-task]').textContent, /PUTOFF4412/);
+    await press(d, d.q('[data-task]')); await show(d, m, one.task, tab); assert.match(d.q('[data-task-stands]').textContent, /Put off by Novie/); assert.equal(d.q('[data-task-put-off]').textContent, why); assert.doesNotMatch(d.q('[data-next-task]').textContent, /TASK-NOT-NOW/); assert.match(d.q('.nk-record').textContent, /I looked at it\./);
+    assert.ok(!d.q('[data-task-retry]') && !d.q('[data-task-stop]') && d.q('[data-task-done]') && d.q('[data-task-box] textarea')); assert.doesNotMatch(JSON.stringify({ ...d.w.localStorage }), /PUTOFF4412/);
+    await press(d, d.q('[data-task-ask-again]')); assert.equal(m.writes('retry').length, 1); assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.ok(!d.q('[data-task-put-off]')); tab.close();
+  });
+});
+
 test('F: a command of this task stands here with the same guarded card, and nothing else here could answer it', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'x'); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task });

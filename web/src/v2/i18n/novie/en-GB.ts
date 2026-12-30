@@ -392,9 +392,14 @@ export const EN_GB_NOVIE = {
   "novie.task.r.helpersEnded.other": "{count} helpers ended.",
   "novie.task.r.helpersLeft.one": "{count} helper is still working.",
   "novie.task.r.helpersLeft.other": "{count} helpers are still working.",
-  "novie.task.r.nothingRuns": "Nothing of it runs any more.",
+  "novie.task.r.noHelperWorks": "No helper is working any more.",
   "novie.task.r.helpersUnknown": "We can’t tell whether a helper is still working.",
   "novie.task.why.one_at_a_time": "Novie is on another task. Your words stay here until she is done.",
   "novie.task.why.not_kept": "It couldn’t be saved, so it wasn’t sent.",
+  "novie.task.g.put_off": "Put off by Novie",
+  "novie.task.s.put_off": "Put off by Novie",
+  "novie.task.askAgain": "Ask again",
+  "novie.task.r.putOffAt": "Put off at {time}.",
+  "novie.task.r.putOffOn": "Put off on {day} at {time}.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;
