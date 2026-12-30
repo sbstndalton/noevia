@@ -266,6 +266,13 @@ test('Back leads to the everyday page he came from, and so does the phone\'s own
     assert.equal(at(d), hash); if (how === 'bar') await press(d, 'back'); else { d.w.history.back(); await d.settle(150); } await d.waitFor(() => at(d) !== hash, { timeout: 3000, what: `${how} out of ${hash}` });
     assert.deepEqual([at(d), has(d)], ['#/diary', false], `${how}: ${hash}: ${JSON.stringify(d.w.history.state)} of ${d.w.history.length}`);
   });
+  // Pressed twice before the browser has gone, it is one press: never a page too far.
+  await app({ hash: '#/code' }, async (d) => {
+    await press(d, 'classic'); const from = at(d); await press(d, 'novie'); await press(d, 'tasks'); const { backToDay, toHers } = await d.ssr('/src/v2/next/steps.ts');
+    await d.act(async () => { backToDay('#/diary', d.w); backToDay('#/diary', d.w); }); await d.settle(300); assert.equal(at(d), from, 'Back twice');
+    await press(d, 'novie'); await press(d, 'tasks'); d.w.location.hash = '#/agents/our-tasks/t1'; await d.settle(150);
+    await d.act(async () => { toHers('#/agents', d.w); toHers('#/agents/more/made', d.w); }); await d.settle(300); assert.equal(at(d), '#/agents/more/made', 'the last press counts'); await press(d, 'back'); assert.equal(at(d), from);
+  });
   // The mark stands in the step itself, so a reload (the watching begins anew) changes nothing.
   await app({ hash: '#/code' }, async (d) => {
     await press(d, 'novie'); await press(d, 'tasks'); const { watchSteps } = await d.ssr('/src/v2/next/steps.ts'), steps = d.w.history.length; watchSteps('#/diary', d.w)(); assert.equal(d.w.history.length, steps);
@@ -387,4 +394,12 @@ test('the lights of her tasks are kept for every page, without a question to her
   });
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx'); assert.match(shell, /\{next && novie\.on && <Later fallback=\{null\}><KeepsLights userId=\{userId\} \/><\/Later>\}/); assert.equal(shell.match(/<KeepsLights/g).length, 1);
   assert.doesNotMatch(read('src', 'v2', 'next', 'KeepsLights.tsx'), /\.open\(|useNovieTab/, 'it does not open her tab');
+});
+
+test('the dots have a switch of their own in each front end; Settings has no empty group where the way to the new page would stand', async () => {
+  for (const [next, own, other] of [[true, 'movingBackgroundNext', 'movingBackground'], [false, 'movingBackground', 'movingBackgroundNext']]) await app({ next, hash: '#/chat' }, async (d) => {
+    const { setMovingBackground } = await d.ssr('/src/v2/lib/moving-background.ts'), kept = (k) => d.w.localStorage.getItem(`noevia.v2.${k}`);
+    d.w.localStorage.removeItem(`noevia.v2.${own}`); d.w.localStorage.removeItem(`noevia.v2.${other}`); setMovingBackground(false); assert.deepEqual([kept(own), kept(other)], ['false', null]); setMovingBackground(true); assert.deepEqual([kept(own), kept(other)], ['true', null]); d.w.localStorage.removeItem(`noevia.v2.${own}`);
+  });
+  await app({ phone: false, hash: '#/settings' }, async (d) => { await d.waitFor(() => d.q('.snav-group'), { what: 'Settings' }); assert.deepEqual(d.qa('.snav-group').filter((g) => !g.textContent.trim()).length, 0); });
 });
