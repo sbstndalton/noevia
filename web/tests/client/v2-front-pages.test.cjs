@@ -81,7 +81,7 @@ test('a large title is drawn again alongside the header name; one heading of the
 });
 
 test('at her tasks the header is hers, and a screen reader hears "Tasks"; made, her screen and the everyday pages name themselves', async () => {
-  for (const [hash, word] of [['#/agents', 'Novie'], ['#/agents/our-tasks', 'Novie'], ['#/agents/our-tasks/t1', 'Novie'], ['#/agents/more/made', 'What she made'], ['#/diary', 'Diary'], ['#/code', 'Code']]) await app({ hash, flags: { ...BOTH } }, async (d) => {
+  for (const [hash, word] of [['#/agents', 'Novie'], ['#/agents/our-tasks', 'Novie'], ['#/agents/our-tasks/t1', 'Novie'], ['#/agents/more/made', 'Novie'], ['#/diary', 'Diary'], ['#/code', 'Code']]) await app({ hash, flags: { ...BOTH } }, async (d) => {
     await d.waitFor(() => d.q('main .nx-word')?.textContent === word, { what: `${word} at ${hash}` }); await quiet(d); assert.equal(d.q('main .nx-word')?.textContent, word, hash);
     if (hash.endsWith('our-tasks')) { assert.equal(d.q('main .nx-name h1')?.textContent, 'Tasks'); assert.equal(d.qa('main [role="heading"][aria-level="1"]').length, 0); }
     if (hash.endsWith('/t1')) assert.equal(d.q('main .nx-name h1'), null, 'inside a task its own name is the heading');
@@ -145,7 +145,7 @@ test('Projects, Spaces and Assistants share the sky ground and unified main New 
 test('her screen that can\'t be shown says so, with the way back to her', async () => {
   await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
     await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
-    assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
+    assert.equal(d.q('main .nx-word').textContent, 'Novie'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
   });
 });
 

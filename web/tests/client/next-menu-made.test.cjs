@@ -188,19 +188,31 @@ async function hers(d, answers, { tasks = true } = {}) {
 }
 const page = (list, older = null, complete = true) => jsonRes({ list, older, complete });
 
-test('all she made: the newest first, a page at a time, each opens and is saved as in the talk, and one from a task leads there', async () => {
+test('all she made: tiles with drawn sheets, newest first, a page at a time; date, size, save and task link inside the opened file', async () => {
   await withDom(server, {}, async (d) => {
     const kept = JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]);
-    const p = await hers(d, [page([file(1), file(2, { task: 't_9' })], 'a_2'), page([file(3), file(4, { gone: true, type: 'application/octet-stream', size: 0 })])]);
-    assert.deepEqual(p.names(), ['plan 1.md', 'plan 2.md']); assert.deepEqual(p.asked, ['/api/novie-tab/made-all?limit=30'], 'no file is fetched before he presses');
-    assert.equal(d.qa('[data-next-made-task]').length, 1); assert.equal(d.q('[data-next-made-task]').getAttribute('href'), '#/agents/our-tasks/t_9'); assert.equal(d.qa('.nxm-made time').length, 2); assert.ok(!d.q('[data-next-made-older]'));
-    await p.press('[data-next-made-more]'); assert.equal(p.asked[1], '/api/novie-tab/made-all?limit=30&before=a_2'); assert.deepEqual(p.names(), ['plan 1.md', 'plan 2.md', 'plan 3.md', 'plan 4.md']); assert.ok(!d.q('[data-next-made-more]')); assert.ok(d.w.document.activeElement === d.q('.nxm-made'), 'the focus stays with the list');
-    const last = d.qa('.nxm-made > li')[3]; assert.match(last.textContent, /This file is gone\./); assert.doesNotMatch(last.textContent, /0 B/); assert.equal(last.querySelector('[data-novie-made-save]').getAttribute('aria-disabled'), 'true');
+    const p = await hers(d, [page([file(1), file(2, { task: 't_9', type: 'image/png', name: 'boat.png' }), file(3, { type: 'text/html', name: 'page.html' })], 'a_3'), page([file(4, { gone: true, type: 'application/octet-stream', size: 0 })]), new Response('plan', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } })]);
+    assert.deepEqual(p.names(), ['plan 1.md', 'boat.png', 'page.html']); assert.deepEqual(p.asked, ['/api/novie-tab/made-all?limit=30'], 'no file is fetched before he presses');
+    assert.equal(d.qa('.nxm-made time').length, 0, 'no date on the tile');
+    assert.equal(d.qa('.nxm-made [data-novie-made-save]').length, 0, 'no download button on the tile');
+    assert.equal(d.qa('.nxm-made svg.nxm-art').length, 3, 'drawn sheet for text, picture and web page');
+    assert.doesNotMatch(d.q('.nxm-made').textContent, /4 B/, 'no size on the tile');
+    assert.ok(!d.q('[data-next-made-older]'));
+    await p.press('[data-next-made-more]'); assert.equal(p.asked[1], '/api/novie-tab/made-all?limit=30&before=a_3'); assert.deepEqual(p.names(), ['plan 1.md', 'boat.png', 'page.html', 'plan 4.md']); assert.ok(!d.q('[data-next-made-more]')); assert.ok(d.w.document.activeElement === d.q('.nxm-made'), 'the focus stays with the list');
+    const last = d.qa('.nxm-made > li')[3]; assert.match(last.textContent, /This file is gone\./); assert.ok(last.querySelector('.nxm-art-unknown')); assert.equal(last.querySelector('.nxm-tile').getAttribute('aria-disabled'), 'true');
+    // Date, size, Save and task link stand inside the opened dialog.
+    await d.click(d.qa('.nxm-made > li .nxm-tile')[1]); await d.settle(30);
+    const dialog = d.q('[data-novie-made-open]');
+    assert.ok(dialog && dialog.querySelector('time'));
+    assert.equal(dialog.querySelector('[data-next-made-task]').getAttribute('href'), '#/agents/our-tasks/t_9');
     assert.equal(JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]), kept, 'nothing of it is kept in the browser');
   });
   await withDom(server, {}, async (d) => {
     const p = await hers(d, [page([file(1, { task: 't_9' })]), new Response('plan', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } })], { tasks: false });
-    assert.ok(!d.q('[data-next-made-task]'), 'no way to tasks where he has none'); await p.press('[data-novie-made-save]'); assert.deepEqual(p.saved, [['plan 1.md', 'plan']]);
+    await p.press('.nxm-made > li .nxm-tile');
+    const dialog = d.q('[data-novie-made-open]');
+    assert.ok(!dialog.querySelector('[data-next-made-task]'), 'no way to tasks where he has none');
+    await p.press('[data-novie-made-open] [data-novie-made-save]'); assert.deepEqual(p.saved, [['plan 1.md', 'plan']]);
   });
 });
 

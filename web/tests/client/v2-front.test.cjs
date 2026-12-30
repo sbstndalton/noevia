@@ -99,9 +99,9 @@ test('the drawer: a line leads to its page and closes it, Escape closes it, and 
     await d.click(d.q('[data-menu-button]')); await d.waitFor(isOpen, { what: 'the drawer again' });
     await d.click(d.q('[data-next-line="made"]')); await quiet(d);
     if (!d.w.location.hash.includes('made')) await moves(d, '#/agents/more/made', () => { d.w.location.hash = '#/agents/more/made'; });
-    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
+    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'Novie' && d.q('h1.nx-title')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
     assert.equal(isOpen(), false);
-    assert.equal(d.q('.nx-word').textContent, 'What she made');
+    assert.equal(d.q('.nx-word').textContent, 'Novie');
   });
 });
 

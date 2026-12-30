@@ -67,13 +67,60 @@ html[data-front="next"] [data-next-page="made"] [data-next-made-nothing] {
   font-size: 1rem;
   text-shadow: var(--nx-text-glow);
 }
-/* Everything she gave him: the cards of the talk, on the glass of this page. */
-html[data-front="next"] .nxm-made { max-width: none; margin: 0 0 14px; outline: none; }
-html[data-front="next"] .nxm-made > li { border: 0; border-radius: var(--nx-radius-code); background: var(--nx-card); box-shadow: var(--nx-edge); }
-html[data-front="next"] .nxm-where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sp-3); }
-html[data-front="next"] .nxm-where > a { display: inline-flex; align-items: center; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
-@media (pointer: coarse) { html[data-front="next"] .nxm-where > a { min-height: 44px; } }
-@media (min-width: 900px) { html[data-front="next"] .nxm-made { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); } }
+/* Everything she gave him: concept's drawn-sheet tiles, two by two on a phone. Size, date and download live inside the opened file. */
+html[data-front="next"] .nxm-made {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 16px 12px;
+  max-width: none;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+  outline: none;
+}
+html[data-front="next"] .nxm-made > li { min-width: 0; }
+html[data-front="next"] .nxm-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+html[data-front="next"] .nxm-tile[aria-disabled="true"] { cursor: default; opacity: 0.65; }
+html[data-front="next"] .nxm-tile > b {
+  display: block;
+  margin-top: 7px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-front="next"] .nxm-tile > small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+html[data-front="next"] .nxm-art {
+  display: block;
+  width: 100%;
+  aspect-ratio: 150 / 96;
+  border-radius: var(--nx-radius-chip);
+  overflow: hidden;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-art-unknown {
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+}
 
 /* Projects, Spaces and Assistants inside the next sky ground: same starting height, title, glass cards, tabs and one main New button. */
 html[data-front="next"] .nxm-ground[data-sky-on] [data-column="page"] { padding-top: 0; }

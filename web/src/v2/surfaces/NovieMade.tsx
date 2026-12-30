@@ -59,19 +59,78 @@ function Card({ it, how, store, nameless = false, children }: { it: Made; how: M
   );
 }
 
+/** The same card as a tile in "What she made" (next/menu/made): concept's drawn sheet, name and kind only. Never fetches bytes before he presses. */
+export function NovieMadeTile({ it, gone, store }: { it: Made; gone: boolean; store: NovieMadeStore }) {
+  const { cards } = useMade(store);
+  const t = useT(), name = showDirectionControls(it.name), how = gone ? 'gone' : cards[it.made], kind = t(KIND[it.type].word);
+  return (
+    <li data-novie-made-file={it.type} data-how={how}>
+      <button
+        type="button"
+        className="nt-made-look nxm-tile"
+        aria-disabled={gone || undefined}
+        aria-label={gone ? name : `${t('novie.made.open', { name })}, ${kind}`}
+        onClick={() => { if (!gone) void store.look(it); }}
+      >
+        <MadeArt type={it.type} gone={gone} />
+        <b><bdi>{short(name)}</bdi></b>
+        <small>{gone ? t('novie.made.gone') : kind}</small>
+        {(how === 'fetching' || how === 'lost') && <small role="status">{t(how === 'fetching' ? 'novie.made.fetching' : 'novie.made.lost')}</small>}
+      </button>
+    </li>
+  );
+}
+
+/** Drawn sheet from the concept (noevia-v62) for each file kind; never runs or fetches file contents. */
+function MadeArt({ type, gone }: { type: MadeType; gone: boolean }) {
+  if (gone || type === 'application/octet-stream') {
+    return <span className="nxm-art nxm-art-unknown" aria-hidden="true"><File className="size-7" strokeWidth={1.75} /></span>;
+  }
+  if (type === 'text/html') {
+    return (
+      <svg className="nxm-art" viewBox="0 0 150 96" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <rect width="150" height="96" fill="#2a2024" />
+        <rect x="16" y="16" width="118" height="64" rx="8" fill="#1a1114" />
+        <rect x="28" y="30" width="40" height="36" rx="5" fill="#68132d" />
+        <path d="M80 36h40M80 50h28" stroke="#b3a6aa" strokeWidth="5" />
+      </svg>
+    );
+  }
+  if (type === 'text/markdown' || type === 'text/plain' || type === 'application/pdf') {
+    return (
+      <svg className="nxm-art" viewBox="0 0 150 96" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <rect width="150" height="96" fill="#2a2024" />
+        <path d="M20 24h74M20 38h100M20 52h88M20 66h60" stroke="#8d7a80" strokeWidth="5" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="nxm-art" viewBox="0 0 150 96" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <rect width="150" height="96" fill="#0a1024" />
+      <circle cx="118" cy="24" r="9" fill="#f0d9a8" />
+      <path d="M0 62h150v34H0z" fill="#142a55" />
+      <path d="M52 66l-10-12h34l-9 12zM59 53V34l13 19z" fill="#f4ead6" />
+    </svg>
+  );
+}
+
 /** The one that is open. It stands beside the talk, not in it: a line that is drawn anew must not shut what he reads. */
-export function NovieMadeOpen({ store }: { store: NovieMadeStore }) {
+export function NovieMadeOpen({ store, extra }: { store: NovieMadeStore; extra?: (it: Made) => { about?: ReactNode; acts?: ReactNode } | undefined }) {
   const t = useT(), about = useAbout(), { open } = useMade(store);
   // He leaves her page: it doesn't stand there again when he comes back, and its bytes go.
   useEffect(() => () => store.shut(), [store]);
+  const more = open ? extra?.(open.it) : undefined;
   return (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) store.shut(); }}>
       {open && (
-        <NovieView data-novie-made-open={open.how} className="sm:max-w-5xl" title={<bdi className="nt-made-title">{showDirectionControls(open.it.name)}</bdi>} about={<>{t('novie.preview.title')} · {about(open.it)}</>} close={() => store.shut()}>
-          {open.got ? <Shown key={open.it.made} it={open.it} got={open.got} store={store} /> : (
+        <NovieView data-novie-made-open={open.how} className="sm:max-w-5xl" title={<bdi className="nt-made-title">{showDirectionControls(open.it.name)}</bdi>} about={<>{t('novie.preview.title')} · {about(open.it)}{more?.about ? <> · {more.about}</> : null}</>} close={() => store.shut()}>
+          {open.got ? <Shown key={open.it.made} it={open.it} got={open.got} store={store} acts={more?.acts} /> : (
             <>
               <p role={open.how === 'fetching' ? 'status' : 'alert'} className="text-sm text-fg-muted">{t(open.how === 'gone' ? 'novie.made.gone' : open.how === 'lost' ? 'novie.made.lost' : 'novie.made.fetching')}</p>
-              {open.how === 'lost' && <div><Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button></div>}
+              <div className="nt-acts">
+                {open.how === 'lost' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-again="" onClick={() => void store.look(open.it)}>{t('common.tryAgain')}</Button>}
+                {more?.acts}
+              </div>
             </>
           )}
         </NovieView>
@@ -80,7 +139,7 @@ export function NovieMadeOpen({ store }: { store: NovieMadeStore }) {
   );
 }
 
-function Shown({ it, got, store }: { it: Made; got: NonNullable<NonNullable<MadeState['open']>['got']>; store: NovieMadeStore }) {
+function Shown({ it, got, store, acts }: { it: Made; got: NonNullable<NonNullable<MadeState['open']>['got']>; store: NovieMadeStore; acts?: ReactNode }) {
   const t = useT(), drawn = useMemo(() => drawnFrom(it, got), [it, got]), [bad, setBad] = useState(false), [copied, setCopied] = useState<'yes' | 'no' | null>(null);
   const copy = (text: string) => { const no = () => setCopied('no'); if (!navigator.clipboard) { no(); return; } navigator.clipboard.writeText(text).then(() => { setCopied('yes'); window.setTimeout(() => setCopied((c) => (c === 'yes' ? null : c)), 1500); }, no); };
   const says = (text: string) => <p className="text-sm text-fg-muted" data-novie-made-says="">{text}</p>;
@@ -97,6 +156,7 @@ function Shown({ it, got, store }: { it: Made; got: NonNullable<NonNullable<Made
       <div className="nt-acts">
         {drawn.as === 'words' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-copy="" onClick={() => copy(drawn.whole ?? drawn.text)}><Copy aria-hidden /> {t(copied === 'yes' ? 'common.copied' : 'common.copy')}</Button>}
         <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-made-save="" onClick={() => void store.save(it)}><Download aria-hidden /> {t('novie.picture.save')}</Button>
+        {acts}
         <span role="status" className="text-sm text-fg-muted">{copied === 'no' ? t('novie.made.notCopied') : copied === 'yes' ? <span className="sr-only">{t('common.copied')}</span> : ''}</span>
       </div>
     </>
