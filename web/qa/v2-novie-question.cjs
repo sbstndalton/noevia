@@ -79,7 +79,7 @@ async function one(browser, name, how, run) {
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await ctx.request.put(`${base}/api/account/preferences`, { data: { locale: how.locale } });
     await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, how.light);
-    if (how.task) { const { user } = await (await ctx.request.get(`${base}/api/auth/session`)).json(); await door({ withTasks: true, tasks: [['add', 'Water plan']] }); await ctx.addInitScript((id) => { try { localStorage.setItem(`noevia.v2.tryNew.tasks.${id}`, 'true'); } catch { /* no storage */ } }, user.id); }
+    if (how.task) { const { user } = await (await ctx.request.get(`${base}/api/auth/session`)).json(); await door({ withTasks: true, tasks: [['add', 'Water plan'], ['ends', 'Water plan', 'It is on the fridge.']] }); await ctx.addInitScript((id) => { try { localStorage.setItem(`noevia.v2.tryNew.tasks.${id}`, 'true'); } catch { /* no storage */ } }, user.id); }
     if (how.letters) await ctx.addInitScript((n) => { const set = () => { document.documentElement.style.fontSize = `${n}%`; }; if (document.documentElement) set(); else document.addEventListener('DOMContentLoaded', set); }, how.letters);
     page = await ctx.newPage(); page.setDefaultTimeout(8000); const errors = []; page.on('pageerror', (e) => errors.push(e.message));
     if (CHROME) {
