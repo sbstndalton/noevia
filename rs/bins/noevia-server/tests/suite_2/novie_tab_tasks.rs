@@ -817,6 +817,24 @@ async fn a_stop_counts_when_her_door_says_so_and_not_before() {
     assert_eq!(him.just("stop", &asks).await["state"], "stopped");
 }
 
+/// He presses Stop while her door hasn't said yet that she has it: nobody knows the run then. With her first word she is
+/// stopped, once, and not before.
+#[tokio::test]
+async fn a_stop_before_her_first_word_goes_out_with_it() {
+    let (data, door, _app, him) = begin().await;
+    door.set(json!({"yesMs": 900}));
+    let task = him.add("#tillstop Run it").await;
+    assert_eq!(him.press("stop", &task).await.status, 200);
+    let c = Connection::open(data.path().join(FILE)).unwrap();
+    let run = "SELECT run FROM turns";
+    let known: Option<String> = c.query_row(run, [], |r| r.get(0)).unwrap();
+    assert_eq!((known, sent(&door, "stop").len()), (None, 0), "she hasn't said a word");
+    let now = him.task(&task).await;
+    assert_eq!((&now["state"], &now["stopping"]), (&json!("waiting"), &json!(true)));
+    him.until(&task, "stopped").await;
+    assert_eq!(sent(&door, "stop").len(), 1);
+}
+
 // ── A: at rest ──
 
 #[tokio::test]
