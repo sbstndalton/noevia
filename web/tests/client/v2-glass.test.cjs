@@ -147,7 +147,9 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
 });
 
 test('the frames are counted for Tinted as well: slow frames turn it solid', async () => {
-  await withDom(server, {}, async (d) => {
+  // It decides once for a visit, and the test before has decided: a page of its own.
+  const own = await startServer();
+  try { await withDom(own, {}, async (d) => {
     const { Drawer, DrawerContent, DrawerTitle } = await d.ssr('/src/v2/components/ui/drawer.tsx');
     const queue = new Map(); let id = 0; let now = 0;
     const real = [global.requestAnimationFrame, global.cancelAnimationFrame];
@@ -162,7 +164,7 @@ test('the frames are counted for Tinted as well: slow frames turn it solid', asy
       await frames(40, 80);
       assert.equal(root.dataset.glass, 'solid');
     } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
-  });
+  }); } finally { await own.close(); }
 });
 
 test('in the next front end Tinted is the default until another is chosen there, and today\'s choice and that one leave each other alone', async () => {
