@@ -103,9 +103,11 @@ async function stitch(browser, title, items, outFile) {
         { message: 'm_2', at, who: 'novie', text: 'I am checking both against the disks you already have. One clear pick shortly.', cut: false, pictures: 0 },
       ],
       tasks: [
-        { id: 't_plan', title: 'Compare two backup plans', state: 'working', area: 'Server', updated_at: at },
-        { id: 't_pic', title: 'Photos for the first listing', state: 'needs', area: 'Shop', question: 'Which picture should come first?', options: ['The dark one', 'The bright one'], updated_at: at },
-        { id: 't_list', title: 'Reading list for the course', state: 'ready', area: 'School', result: 'Five short texts, easiest first.', updated_at: at },
+        ['add', 'Compare two backup plans', 't_plan'],
+        ['add', 'Photos for the first listing', 't_pic'],
+        ['asks', 't_pic', 'Which picture should come first?', ['The dark one', 'The bright one']],
+        ['add', 'Reading list for the course', 't_list'],
+        ['ends', 't_list', 'Five short texts, easiest first.'],
       ],
     });
     for (const c of COLOURS) {
@@ -131,27 +133,33 @@ async function stitch(browser, title, items, outFile) {
       await page.goto(`${base}/ui-next.html#/agents`);
       await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 });
       if (await page.locator('[data-novie-unlock]').count()) {
-        await page.locator('[data-novie-unlock]').click({ timeout: 5000 }).catch(() => {});
-        await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 }).catch(() => {});
+        await page.locator('[data-novie-unlock]').click({ timeout: 5000 });
       }
+      await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 });
       await waitPaint(page);
       const chatFile = path.join(OUT, `chat-${c.id}.png`);
       await page.screenshot({ path: chatFile });
       chatItems.push({ label: c.label, file: chatFile });
       console.log(`PASS: captured chat-${c.id}`);
 
-      await page.goto(`${base}/ui-next.html#/agents/our-tasks`);
+      await page.evaluate(() => { location.hash = '#/agents/our-tasks'; });
+      await page.locator('[data-task]').first().waitFor({ timeout: 15000 });
       await waitPaint(page);
+      const taskCount = await page.locator('[data-task]').count();
+      if (taskCount < 3) throw new Error(`expected >= 3 tasks for ${c.id}, got ${taskCount}`);
       const taskFile = path.join(OUT, `tasks-${c.id}.png`);
       await page.screenshot({ path: taskFile });
       taskItems.push({ label: c.label, file: taskFile });
-      console.log(`PASS: captured tasks-${c.id}`);
+      console.log(`PASS: captured tasks-${c.id} (${taskCount} tasks)`);
 
       if (c.id === 'burgundy') {
-        await page.goto(`${base}/ui-next.html#/settings/appearance`);
+        await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+        await page.locator('.nx-swatch').first().waitFor({ timeout: 15000 });
         await waitPaint(page);
+        const swatchCount = await page.locator('.nx-swatch').count();
+        if (swatchCount < 11) throw new Error(`expected >= 11 swatches, got ${swatchCount}`);
         await page.screenshot({ path: path.join(OUT, 'chooser-burgundy.png') });
-        console.log('PASS: captured chooser-burgundy');
+        console.log(`PASS: captured chooser-burgundy (${swatchCount} swatches)`);
       }
       await ctx.close();
     }

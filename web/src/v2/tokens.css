@@ -3209,7 +3209,7 @@ html[data-front="next"] .nx-swatch[data-nx-own="on"] {
   --text: #f7f2f3;
   --text-muted: #cbb8bb;
   --text-subtle: #b19d9f;
-  --accent: color-mix(in srgb, var(--nx-own) 55%, #ffffff);
+  --accent: color-mix(in srgb, var(--nx-own) 48%, #ffffff);
   --accent-fg: #0b0b0b;
   --nx-logo-0: color-mix(in srgb, var(--nx-own) 12%, #ffffff);
   --nx-logo-1: color-mix(in srgb, var(--nx-own) 42%, #ffffff);
