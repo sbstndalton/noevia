@@ -549,7 +549,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "Es ist noch nicht sicher, ob alles weg ist. Versuch es noch einmal.",
   "diary.del.why.storageAway": "Nicht gelöscht: Der Speicher deines Tagebuchs ist nicht erreichbar.",
   "diary.del.why.storageLogin": "Nicht gelöscht: Der Speicher deines Tagebuchs hat die Anmeldung abgelehnt. Verbinde ihn in den Einstellungen neu.",
-  "diary.del.why.byHand": "Nicht gelöscht: Dieser Eintrag wurde in seiner Datei von Hand geändert, und es ist nicht klar, wo er endet. Du kannst stattdessen den ganzen Tag löschen.",
+  "diary.del.why.byHand": "Nicht gelöscht: In der Datei ist nicht klar, wo dieser Eintrag anfängt oder endet. Du kannst stattdessen den ganzen Tag löschen.",
   "diary.del.why.unclear": "Nicht gelöscht: In der Datei dieses Tages steht eine Überschrift mit einem Datum, und es ist nicht klar, ob dort ein anderer Tag beginnt. Du findest sie unter Dateien.",
   "diary.del.why.moment": "Noch nicht gelöscht. Versuch es gleich noch einmal.",
   "diary.del.why.noTalk": "Hier ist nichts vom Gespräch mehr da, was sich löschen lässt.",

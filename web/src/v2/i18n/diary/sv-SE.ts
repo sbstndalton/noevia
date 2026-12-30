@@ -549,7 +549,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "Det är inte säkert än att allt är borta. Försök igen.",
   "diary.del.why.storageAway": "Inte raderat: det går inte att nå dagbokens lagring.",
   "diary.del.why.storageLogin": "Inte raderat: dagbokens lagring nekade inloggningen. Anslut den igen i Inställningar.",
-  "diary.del.why.byHand": "Inte raderat: den här posten har ändrats för hand i sin fil, och det är inte klart var den slutar. Du kan radera hela dagen i stället.",
+  "diary.del.why.byHand": "Inte raderat: det är inte klart i filen var den här posten börjar eller slutar. Du kan radera hela dagen i stället.",
   "diary.del.why.unclear": "Inte raderat: i dagens fil finns en rubrik med ett datum, och det är inte klart om en annan dag börjar där. Du hittar den under Filer.",
   "diary.del.why.moment": "Inte raderat än. Försök igen om en stund.",
   "diary.del.why.noTalk": "Det finns inget kvar av samtalet att radera här.",

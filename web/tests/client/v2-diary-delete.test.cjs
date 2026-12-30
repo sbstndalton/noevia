@@ -63,7 +63,7 @@ test('Keep it: nothing is asked of the server', async () => {
 for (const [name, step, text, left] of [
   ['the storage is away', { code: 'storageAway', changed: false }, /Not deleted: your Diary’s storage can’t be reached\./, false],
   ['another day may begin in it', { code: 'unclear', status: 409, changed: false }, /there is a heading with a date, and it isn’t clear whether another day begins there\. You find it in Files\./, false],
-  ['changed by hand', { code: 'byHand', status: 409, changed: false }, /changed by hand in its file/, false],
+  ['changed by hand', { code: 'byHand', status: 409, changed: false }, /it isn’t clear in the file where this entry begins or ends\. You can delete the whole day instead\./, false],
   ['a page of somebody else answers instead of the server', { code: 'x', status: 200, changed: true }, /It isn’t known yet whether all of it is gone\./, true],
   ['begun, and then nobody knows', { code: 'companionAway', changed: true }, /It isn’t known yet whether all of it is gone\./, true],
 ]) test(`an error is never called deleted: ${name}`, async () => {

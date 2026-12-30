@@ -549,7 +549,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "Non si sa ancora se è sparito tutto. Riprova.",
   "diary.del.why.storageAway": "Non eliminato: l’archivio del tuo diario non è raggiungibile.",
   "diary.del.why.storageLogin": "Non eliminato: l’archivio del tuo diario ha rifiutato l’accesso. Collegalo di nuovo nelle impostazioni.",
-  "diary.del.why.byHand": "Non eliminato: questa voce è stata modificata a mano nel suo file e non è chiaro dove finisca. Puoi eliminare l’intero giorno.",
+  "diary.del.why.byHand": "Non eliminato: nel file non è chiaro dove questa voce inizi o finisca. Puoi eliminare l’intero giorno.",
   "diary.del.why.unclear": "Non eliminato: nel file di questo giorno c’è un titolo con una data e non è chiaro se lì inizi un altro giorno. Lo trovi in File.",
   "diary.del.why.moment": "Non ancora eliminato. Riprova tra un momento.",
   "diary.del.why.noTalk": "Qui non resta nulla della conversazione da eliminare.",

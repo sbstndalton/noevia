@@ -549,7 +549,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "Het is nog niet zeker of alles weg is. Probeer het opnieuw.",
   "diary.del.why.storageAway": "Niet verwijderd: de opslag van je dagboek is niet bereikbaar.",
   "diary.del.why.storageLogin": "Niet verwijderd: de opslag van je dagboek weigerde de aanmelding. Koppel hem opnieuw in Instellingen.",
-  "diary.del.why.byHand": "Niet verwijderd: deze notitie is met de hand in het bestand gewijzigd en het is niet duidelijk waar ze eindigt. Je kunt in plaats daarvan de hele dag verwijderen.",
+  "diary.del.why.byHand": "Niet verwijderd: in het bestand is niet duidelijk waar deze notitie begint of eindigt. Je kunt in plaats daarvan de hele dag verwijderen.",
   "diary.del.why.unclear": "Niet verwijderd: in het bestand van deze dag staat een kop met een datum en het is niet duidelijk of daar een andere dag begint. Je vindt hem bij Bestanden.",
   "diary.del.why.moment": "Nog niet verwijderd. Probeer het zo opnieuw.",
   "diary.del.why.noTalk": "Er is hier niets meer van het gesprek om te verwijderen.",

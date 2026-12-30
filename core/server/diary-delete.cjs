@@ -24,7 +24,7 @@ const WORDS = {
   busy: 'The Diary is busy. It is not deleted yet.',
   companionAway: 'The Diary service did not answer. It is not known whether it is deleted.',
   serviceTooOld: 'The Diary service is too old to delete; nothing was deleted.',
-  byHand: 'The entry was changed by hand and cannot be cut out safely; nothing was deleted.',
+  byHand: 'It is not clear in the file where the entry begins or ends; nothing was deleted.',
   unclear: 'Another day may begin at a heading in the file of this day; nothing was deleted.',
   recordLeft: 'The stored answer could not be deleted yet.',
   newer: 'There are newer messages on this day than he was asked about; nothing was deleted.',

@@ -549,7 +549,7 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "Aún no se sabe si se ha eliminado todo. Inténtalo de nuevo.",
   "diary.del.why.storageAway": "No eliminado: no se puede acceder al almacenamiento de tu diario.",
   "diary.del.why.storageLogin": "No eliminado: el almacenamiento de tu diario rechazó el inicio de sesión. Vuelve a conectarlo en Ajustes.",
-  "diary.del.why.byHand": "No eliminado: esta entrada se cambió a mano en su archivo y no está claro dónde termina. Puedes eliminar el día entero.",
+  "diary.del.why.byHand": "No eliminado: en el archivo no está claro dónde empieza o termina esta entrada. Puedes eliminar el día entero.",
   "diary.del.why.unclear": "No eliminado: en el archivo de este día hay un título con una fecha y no está claro si ahí empieza otro día. Lo encuentras en Archivos.",
   "diary.del.why.moment": "Aún no eliminado. Inténtalo de nuevo en un momento.",
   "diary.del.why.noTalk": "Aquí ya no queda nada de la conversación que eliminar.",

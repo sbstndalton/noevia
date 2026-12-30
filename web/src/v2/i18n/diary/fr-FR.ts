@@ -549,7 +549,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "On ne sait pas encore si tout est supprimé. Réessayez.",
   "diary.del.why.storageAway": "Non supprimé : le stockage de votre journal est inaccessible.",
   "diary.del.why.storageLogin": "Non supprimé : le stockage de votre journal a refusé la connexion. Reconnectez-le dans les réglages.",
-  "diary.del.why.byHand": "Non supprimé : cette entrée a été modifiée à la main dans son fichier, et on ne sait pas où elle se termine. Vous pouvez supprimer toute la journée.",
+  "diary.del.why.byHand": "Non supprimé : dans le fichier, on ne sait pas où cette entrée commence ou se termine. Vous pouvez supprimer toute la journée.",
   "diary.del.why.unclear": "Non supprimé : le fichier de cette journée contient un titre avec une date, et on ne sait pas si une autre journée commence là. Vous le trouvez dans Fichiers.",
   "diary.del.why.moment": "Pas encore supprimé. Réessayez dans un instant.",
   "diary.del.why.noTalk": "Il ne reste rien de la conversation à supprimer ici.",

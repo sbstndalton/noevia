@@ -549,7 +549,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.del.why.half": "Det er ikke sikkert ennå at alt er borte. Prøv igjen.",
   "diary.del.why.storageAway": "Ikke slettet: lagringen til dagboken din kan ikke nås.",
   "diary.del.why.storageLogin": "Ikke slettet: lagringen til dagboken din avviste påloggingen. Koble den til på nytt i Innstillinger.",
-  "diary.del.why.byHand": "Ikke slettet: denne oppføringen er endret for hånd i filen, og det er ikke klart hvor den slutter. Du kan slette hele dagen i stedet.",
+  "diary.del.why.byHand": "Ikke slettet: det er ikke klart i filen hvor denne oppføringen begynner eller slutter. Du kan slette hele dagen i stedet.",
   "diary.del.why.unclear": "Ikke slettet: i filen for denne dagen står det en overskrift med en dato, og det er ikke klart om en annen dag begynner der. Du finner den under Filer.",
   "diary.del.why.moment": "Ikke slettet ennå. Prøv igjen om et øyeblikk.",
   "diary.del.why.noTalk": "Her er det ikke noe igjen av samtalen å slette.",
