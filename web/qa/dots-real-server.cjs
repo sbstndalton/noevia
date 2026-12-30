@@ -178,7 +178,24 @@ const WORDS_FOR = {
   code: new Set(['running a command', 'using a tool', 'working with a helper']),
   voice: new Set(['listening']),
 };
-const ALL_WORDS = [...new Set(Object.values(WORDS_FOR).flatMap((s) => [...s]))];
+const KIND_META = {
+  reading: { scene: 'read', word: 'reading' },
+  memory: { scene: 'read', word: 'looking into her memory' },
+  looking: { scene: 'look', word: 'looking at a picture' },
+  searching: { scene: 'look', word: 'searching' },
+  browsing: { scene: 'look', word: 'reading a web page' },
+  screen: { scene: 'look', word: 'using a screen' },
+  writing: { scene: 'write', word: 'writing' },
+  drawing: { scene: 'write', word: 'drawing' },
+  planning: { scene: 'weigh', word: 'planning' },
+  thinking: { scene: 'weigh', word: 'thinking' },
+  asking: { scene: 'weigh', word: 'asking something' },
+  terminal: { scene: 'code', word: 'running a command' },
+  tool: { scene: 'code', word: 'using a tool' },
+  helping: { scene: 'code', word: 'working with a helper' },
+  listening: { scene: 'voice', word: 'listening' },
+};
+const ALL_KINDS = Object.keys(KIND_META);
 const cleanStepText = (raw) => String(raw || '').replace(/\s*·.*$/, '').trim().toLowerCase();
 
 const checkSunStill = async (page, waitMs = 1_200) => {
@@ -610,14 +627,29 @@ const checkSunStill = async (page, waitMs = 1_200) => {
           ms: Math.round(stepData.log[i + 2].at - e.at),
         }));
         const leastMs = durations.length ? Math.min(...durations.map((d) => d.ms)) : 0;
-        check(durations.length === EXPECTED_SCENES.length && leastMs >= 1_150, `${at}: state 3: every picture shown >= 1.2 s (min ${leastMs} ms)`, durations);
+        check(durations.length === EXPECTED_SCENES.length && leastMs >= 1_150, `${at}: state 3: every picture shown >= 1,150 ms (min ${leastMs} ms)`, durations);
         const mismatches = activeLog.filter((e) => {
           const w = cleanStepText(e.words);
           return !WORDS_FOR[e.pic]?.has(w);
         });
         check(mismatches.length === 0, `${at}: state 3: words and picture agree at every scene change`, mismatches);
-        const missingWords = ALL_WORDS.filter((w) => !stepData.words.includes(w));
-        console.log(`  ${at}: state 3: observed ${stepData.words.length} distinct step label(s); not caught in DOM: ${missingWords.join(', ') || 'none'}`);
+        const provenKinds = new Set(ALL_KINDS.filter((k) => stepData.words.includes(KIND_META[k].word)));
+        const missingKinds = ALL_KINDS.filter((k) => !provenKinds.has(k));
+        console.log(`  ${at}: state 3 (#allsteps): saw ${provenKinds.size}/15 kind label(s); re-checking at 1.5 s: ${missingKinds.join(', ') || 'none'}`);
+        for (const kind of missingKinds) {
+          const { scene, word } = KIND_META[kind];
+          await say(`#step-${kind} please`);
+          const sawWord = await page.locator('[data-novie-now]').filter({ hasText: new RegExp(word, 'i') }).waitFor({ timeout: 15_000 }).then(() => true, () => false);
+          const kwAt = Date.now();
+          const sawScene = sawWord && await page.locator(`[data-moving-background="${scene}"][data-works]`).waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
+          const kwTook = Date.now() - kwAt;
+          if (sawWord && sawScene && kwTook < 2_000) provenKinds.add(kind);
+          else check(false, `${at}: state 3 (re-check ${kind}): expected "${word}" with moving "${scene}" within 2 s (${kwTook} ms)`, { sawWord, sawScene, kwTook });
+          await page.locator('[data-novie-live]').waitFor({ state: 'detached', timeout: 15_000 });
+          await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
+          await settled(page);
+        }
+        check(provenKinds.size === ALL_KINDS.length, `${at}: state 3: all 15 step kinds proven with matching words and picture (${provenKinds.size}/15)`, ALL_KINDS.filter((k) => !provenKinds.has(k)));
 
         // State 4: unknown kind arrives as `tool` (door.rs:225) -> "Using a tool" and picture `code` must agree.
         await say('#badstep #slow please');
@@ -776,23 +808,23 @@ const checkSunStill = async (page, waitMs = 1_200) => {
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 10_000 });
         check(await settled(page), `${at}: state 9: after Stop returns to still sun`);
 
-        // State 10: asleep / away with a future time -> the boat, still.
+        // State 10: asleep / away with a future time (when he looks at the page again) -> the boat, still.
         await ask({ test: 'set', novie: 'asleep', wakes: Date.now() + 3_600_000, doing: null });
         await glance();
         await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 15_000 });
-        check(await settled(page), `${at}: state 10 (asleep): boat stands still`);
+        check(await settled(page), `${at}: state 10 (asleep, when he looks at the page again): boat stands still`);
         const s10Asleep = await look();
         const asleepWords = /asleep until/i.test(await page.locator('.nt').innerText());
-        check(s10Asleep?.picture === 'sleep' && !s10Asleep.works && s10Asleep.drawn && s10Asleep.bright > 100 && !s10Asleep.strong.length && asleepWords, `${at}: state 10 (asleep): shows still boat with asleep time`, { asleepWords, s10Asleep });
+        check(s10Asleep?.picture === 'sleep' && !s10Asleep.works && s10Asleep.drawn && s10Asleep.bright > 100 && !s10Asleep.strong.length && asleepWords, `${at}: state 10 (asleep, when he looks at the page again): shows still boat with asleep time`, { asleepWords, s10Asleep });
         await shot('10-asleep');
 
         await ask({ test: 'set', novie: 'away', wakes: Date.now() + 3_600_000, doing: null });
         await glance();
         await page.locator('[data-novie-away]').waitFor({ timeout: 15_000 });
         await page.locator('[data-moving-background="sleep"]').waitFor({ state: 'attached', timeout: 15_000 });
-        check(await settled(page), `${at}: state 10 (away with time): boat stands still`);
+        check(await settled(page), `${at}: state 10 (away with time, when he looks at the page again): boat stands still`);
         const s10Away = await look();
-        check(s10Away?.picture === 'sleep' && !s10Away.works && s10Away.drawn && s10Away.bright > 100 && !s10Away.strong.length, `${at}: state 10 (away with time): shows still boat`, s10Away);
+        check(s10Away?.picture === 'sleep' && !s10Away.works && s10Away.drawn && s10Away.bright > 100 && !s10Away.strong.length, `${at}: state 10 (away with time, when he looks at the page again): shows still boat`, s10Away);
         await shot('10-away');
 
         await ask({ test: 'set', novie: 'awake', wakes: null, doing: null });
@@ -800,7 +832,7 @@ const checkSunStill = async (page, waitMs = 1_200) => {
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 15_000 });
         await settled(page);
 
-        // State 11: she does something elsewhere (status.doing) -> that step's picture.
+        // State 11: she does something elsewhere (status.doing) -> first measure by itself (no push), then verify clearing when he looks again.
         await ask({
           test: 'set',
           novie: 'awake',
@@ -816,23 +848,30 @@ const checkSunStill = async (page, waitMs = 1_200) => {
             thread: null,
           },
         });
-        await glance();
-        await page.locator('[data-novie-doing]').filter({ hasText: /reading/i }).waitFor({ timeout: 15_000 });
+        const noPushStart = Date.now();
+        const sawByItself = await page.locator('[data-novie-doing]').filter({ hasText: /reading/i }).waitFor({ timeout: 25_000 }).then(() => true, () => false);
+        const noPushMs = Date.now() - noPushStart;
+        console.log(`  ${at}: state 11 (no push, page lies open): ${sawByItself ? `appeared by itself in ${noPushMs} ms` : `did not appear within ${noPushMs} ms`}`);
+        if (!sawByItself) {
+          await glance();
+          await page.locator('[data-novie-doing]').filter({ hasText: /reading/i }).waitFor({ timeout: 15_000 });
+        }
         const doingWordsAt = Date.now();
         const sawDoingRead = await page.locator('[data-moving-background="read"][data-works]').waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
         const doingTook = Date.now() - doingWordsAt;
-        check(sawDoingRead && doingTook < 2_000, `${at}: state 11: status.doing shows "read" within 2 s of words (${doingTook} ms)`, { sawDoingRead, doingTook });
+        const how = sawByItself ? `by itself after ${noPushMs} ms` : 'when he looks at the page again';
+        check(sawDoingRead && doingTook < 2_000, `${at}: state 11 (${how}): status.doing shows "read" within 2 s of words (${doingTook} ms)`, { sawByItself, noPushMs, sawDoingRead, doingTook });
         await wait(1_200);
         const s11 = await look();
-        check(s11?.picture === 'read' && s11.works && s11.drawn && s11.bright > 100 && !s11.strong.length, `${at}: state 11: elsewhere step renders moving "read" legibly`, s11);
+        check(s11?.picture === 'read' && s11.works && s11.drawn && s11.bright > 100 && !s11.strong.length, `${at}: state 11 (${how}): elsewhere step renders moving "read" legibly`, s11);
         const pics11 = await page.evaluate(() => window.qa.pictures);
         const moved11 = await page.waitForFunction((n) => window.qa.pictures > n + 6, pics11, { timeout: 5_000 }).then(() => true, () => false);
-        check(moved11, `${at}: state 11: "read" picture moves`, { pics11 });
+        check(moved11, `${at}: state 11 (${how}): "read" picture moves`, { pics11 });
         await shot('11-elsewhere');
         await ask({ test: 'set', doing: null });
         await glance();
         await page.locator('[data-moving-background="rest"]').waitFor({ state: 'attached', timeout: 15_000 });
-        check(await settled(page), `${at}: state 11: clearing status.doing returns to still sun`);
+        check(await settled(page), `${at}: state 11 (when he looks at the page again): clearing status.doing returns to still sun`);
 
         check(!wrong.length, `${at}: no page errors`, wrong);
       } catch (e) {
