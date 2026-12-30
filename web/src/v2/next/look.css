@@ -456,10 +456,13 @@ html[data-front="next"] .nx-box :is(.nx-btn, .nx-chip) {
   min-width: var(--tap);
   padding: 0 12px;
   border-radius: var(--nx-radius-box-chip);
+}
+html[data-front="next"] .nx-box :is(.nx-btn, .nx-chip):not(.nx-btn-main, .nx-chip-main, .nx-btn-quiet, .nx-chip-quiet) {
   background: var(--nx-on-pane);
 }
 html[data-front="next"] .nx-box :is(.nx-btn-main, .nx-chip-main) {
   background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
 }
 html[data-front="next"] .nx-box :is(.nx-btn-quiet, .nx-chip-quiet) {
   background: transparent;
@@ -728,7 +731,7 @@ html[data-front="next"] .nx-tray p {
   font-size: 0.875rem;
   color: var(--nx-menu-muted);
 }
-html[data-front="next"] .nx-tray :is(.nx-btn, .nx-chip) {
+html[data-front="next"] .nx-tray :is(.nx-btn, .nx-chip):not(.nx-btn-main, .nx-chip-main, .nx-btn-quiet, .nx-chip-quiet) {
   background: var(--nx-on-pane);
 }
 html[data-front="next"] .nx-tray :is(.nx-btn[aria-pressed="true"], .nx-chip[aria-pressed="true"]) {
@@ -737,6 +740,11 @@ html[data-front="next"] .nx-tray :is(.nx-btn[aria-pressed="true"], .nx-chip[aria
 }
 html[data-front="next"] .nx-tray :is(.nx-btn-main, .nx-chip-main) {
   background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+}
+html[data-front="next"] .nx-tray :is(.nx-btn-quiet, .nx-chip-quiet) {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Honest states: empty, not finished yet, or unreadable. */
