@@ -24,7 +24,7 @@
   font-size: 2rem;
   font-weight: 600;
   line-height: 1.1;
-  text-shadow: 0 0 10px var(--bg), 0 0 4px var(--bg);
+  text-shadow: var(--nx-text-glow);
 }
 .nxt-sub { margin: 4px 0 14px; color: var(--text-muted); }
 @media (max-height: 620px) {
@@ -57,7 +57,7 @@
   font-size: 1rem;
   font-weight: 600;
   line-height: 1.1;
-  text-shadow: 0 0 10px var(--bg), 0 0 4px var(--bg);
+  text-shadow: var(--nx-text-glow);
 }
 
 /* Concept .g .group */
@@ -88,7 +88,7 @@
   border: 0;
   border-bottom: 1px solid var(--nx-line);
   background: transparent;
-  text-align: left;
+  text-align: start;
   color: var(--text);
 }
 .nxt-row-static { border-bottom-color: transparent; padding-bottom: 4px; }
@@ -163,7 +163,7 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
 .nxt-name {
   margin: 0;
   font-family: var(--display-font);
-  font-size: 1.6875rem;
+  font-size: 1.625rem;
   line-height: 1.14;
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -207,7 +207,8 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   padding: 8px 16px 16px;
 }
 
-/* The message box is the look's (.nx-box), as in Chat; here only that it grows with his words. */
+/* The message box is the look's (.nx-box), as in Chat; here only its outer spacing and that it grows with his words. */
+html[data-front="next"] .nxt-box { width: calc(100% - 20px); max-width: 700px; margin: 0 auto 7px; }
 html[data-front="next"] .nxt-box .nx-box-row { align-items: flex-end; }
 html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.5; }
 
@@ -215,7 +216,7 @@ html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, cal
 html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }
 
 /* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
-.nxt-beside-name { margin: 4px 0; font-family: var(--display-font); font-size: 1.375rem; font-weight: 600; line-height: 1.1; }
+.nxt-beside-name { margin: 4px 0; font-family: var(--display-font); font-size: 1.375rem; font-weight: 600; line-height: 1.1; text-shadow: var(--nx-text-glow); }
 .nxt-beside .nxt-cols { display: block; }
 .nxt-beside .nxt-board-page { padding-inline: 16px; }
 
@@ -236,9 +237,9 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
     justify-content: center;
   }
   .nxt[data-inside] .nxt-list { display: flex; }
-  .nxt[data-inside] .nxt-top .nx-chip { display: none; }
   .nxt[data-inside] .nxt-cols { display: block; }
   .nxt[data-inside] .nxt-board-page { padding-inline: 16px; }
   .nxt[data-inside] .nxt-big,
   .nxt[data-inside] .nxt-sub { display: none; }
+  html[data-front="next"] .nxt-box { margin-bottom: 14px; }
 }
