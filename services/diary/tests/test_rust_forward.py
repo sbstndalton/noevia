@@ -118,6 +118,17 @@ def index_db(state_dir, uid):
     return sqlite3.connect(state_dir / 'users' / uid / 'managed-index.db')
 
 
+def _wait_for_reindex(timeout=10):
+    """Join recovery re-index threads (services#256) and assert they finished."""
+    with appmod._tenant_lock:
+        states = list(appmod._tenant_states.values())
+    for st in states:
+        thread = getattr(st, 'reindexing', None)
+        if thread is not None:
+            thread.join(timeout)
+            assert not thread.is_alive(), 'diary-recovery-reindex did not finish'
+
+
 def seed(state_dir, python):
     today = datetime.datetime.now().date()
     jan = datetime.date(2030, 1, 6)
@@ -140,6 +151,7 @@ def seed(state_dir, python):
     finally:
         _close_fixture_resources(monthly.close)
     assert python.get('/api/storage-status', headers=signed(MONTHLY, 'GET', '/api/storage-status')).status_code == 200
+    _wait_for_reindex()
 
 
 class Recording(rust_forward.ForwardMiddleware):
@@ -293,6 +305,7 @@ def test_parity_table_python_vs_rust(both):
     for case in CASES:
         modes.python()
         p = request(client, case)
+        _wait_for_reindex()
         modes.rust()
         Recording.served = []
         r = request(client, case)
@@ -473,6 +486,7 @@ def test_dirty_state_first_read_is_served_and_recovered_by_python(both, world, m
     Recording.served = []
     # A forged "recovered" header from the client is dropped: Python serves and recovers first.
     first = client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months', {'X-Noevia-Diary-Recovered': '1'}))
+    _wait_for_reindex()
     assert first.status_code == 200 and Recording.served == [False] and calls
     with index_db(world, DAILY) as db:
         assert db.execute('SELECT COUNT(*) FROM dirty_documents').fetchone()[0] == 0
