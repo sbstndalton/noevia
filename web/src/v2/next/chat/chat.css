@@ -58,8 +58,9 @@ html[data-front="next"] .nxc-told { color: var(--text-muted); font-size: 0.875re
 html[data-front="next"] .nx-box .nxc-end > .nxc-told { flex: 1 1 100%; text-align: end }
 /* #files */
 html[data-front="next"] .nx-box .nt-files { display: flex; flex-flow: row wrap; gap: 6px; padding: 6px 6px 2px }
-html[data-front="next"] .nx-box .nt-files > .nt-file { width: auto; max-width: 100%; min-height: 40px; padding: 0 0 0 12px; border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-on-pane); box-shadow: var(--nx-edge); font-size: 0.875rem; font-weight: 500 }
-html[data-front="next"] .nx-box .nt-files > [data-novie-file="there"] :is(small, svg.size-5) { display: none }
+html[data-front="next"] .nx-box .nt-files > .nt-file { width: auto; max-width: 100%; min-height: 40px; gap: 8px; padding: 4px 4px 4px 10px; border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-on-pane); box-shadow: var(--nx-edge); font-size: 0.875rem; font-weight: 500 }
+html[data-front="next"] .nx-box .nt-files > [data-novie-file="there"] svg.size-5 { width: 1rem; height: 1rem; color: var(--text-muted) }
+html[data-front="next"] .nx-box .nt-files > [data-novie-file="there"] small { color: var(--text-muted); font-size: 0.75rem; font-weight: 400 }
 /* #tools */
 html[data-front="next"] .nxc-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 2px 2px }
 html[data-front="next"] .nxc-tools > div { display: contents }

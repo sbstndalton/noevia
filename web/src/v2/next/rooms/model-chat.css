@@ -271,12 +271,17 @@ html[data-front="next"] [data-next-chat] [data-role="assistant"]:not([data-open]
   }
 }
 
-/* Assistant reply (plain on the sky, no bubble). */
+/* Assistant reply (plain on the sky, no bubble; 1.45 matches the concept's 23.2 px at 16 px). */
 html[data-front="next"] [data-next-chat] .msg-a {
   gap: 10px;
   font-size: 1rem;
-  line-height: 1.5;
+  line-height: 1.45;
   text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-next-chat] .msg-a .text-prose,
+html[data-front="next"] [data-next-chat] .msg-a .markdown-preview,
+html[data-front="next"] [data-next-chat] .msg-a .markdown-preview p {
+  line-height: 1.45;
 }
 html[data-front="next"] [data-next-chat] .msg-by {
   color: var(--text-muted);
@@ -655,6 +660,17 @@ html[data-front="next"] [data-next-chat] .nxr-end {
 }
 html[data-front="next"] [data-next-chat] .nxr-plus {
   position: relative;
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 1.5rem;
+  font-weight: 400;
+  line-height: 1;
 }
 html[data-front="next"] [data-next-chat] .nxr-plus-dot,
 html[data-front="next"] .nxr-menu-dot {
