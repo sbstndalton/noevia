@@ -182,7 +182,7 @@ test('shouldPollWhileHidden keeps the Tasks count fresh once a minute only insid
     format: 'cjs',
     external: ['react'],
     loader: { '.css': 'empty' },
-    define: { 'import.meta.glob': '(() => ({}))' },
+    define: { 'import.meta.glob': 'Object' /* vite's; the logo's drawings are not needed here */ },
     write: false,
   });
   const mod = { exports: {} };

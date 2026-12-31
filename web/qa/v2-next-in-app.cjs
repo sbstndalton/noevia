@@ -110,14 +110,25 @@ async function main() {
   const launchOpts = { headless: true };
   if (process.env.QA_CHROME_PATH) launchOpts.executablePath = process.env.QA_CHROME_PATH;
   const browser = await chromium.launch(launchOpts);
+  const STUB_404_OK = new Set(['/version.json', '/api/inference/queue', '/api/model-library']);
   const errors = [];
   const httpErrors = [];
 
   try {
     const attach = (page) => {
-      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+      page.on('console', (m) => {
+        if (m.type() !== 'error') return;
+        const text = m.text();
+        if (text === 'Failed to load resource: the server responded with a status of 404 (Not Found)') return;
+        errors.push(`console: ${text}`);
+      });
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-      page.on('response', (r) => { if (r.status() >= 400) httpErrors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+      page.on('response', (r) => {
+        if (r.status() < 400) return;
+        const p = new URL(r.url()).pathname;
+        if (r.status() === 404 && STUB_404_OK.has(p)) return;
+        httpErrors.push(`${r.status()} ${p}`);
+      });
     };
 
     // --- 1. Phone 390 x 844: everyday (#/chat) ---
@@ -237,7 +248,7 @@ async function main() {
       await ctx.close();
     }
 
-    if (httpErrors.length) console.log(`HTTP>=400: ${JSON.stringify([...new Set(httpErrors)])}`);
+    check(httpErrors.length === 0, 'zero unexpected HTTP>=400 responses', [...new Set(httpErrors)]);
     check(errors.length === 0, 'zero console/page errors', errors);
     console.log(`SUMMARY: pass=${passed} fail=${failed}`);
   } finally {
