@@ -447,8 +447,16 @@ async function walk(browser, at, phone) {
         const withFiles = await dePage.evaluate(() => {
           const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
           const head = document.querySelector('header.top')?.getBoundingClientRect();
+          const stop = document.querySelector('[data-next-chat] .send.stop')?.getBoundingClientRect();
           const chips = document.querySelectorAll('[data-next-chat] .nxr-composer > .composer > ul > li').length;
-          return box && head ? { chips, boxTop: Math.round(box.top), boxH: Math.round(box.height), headBottom: Math.round(head.bottom), ok: box.top >= head.bottom - 1 } : null;
+          return box && head ? {
+            chips,
+            boxTop: Math.round(box.top),
+            boxH: Math.round(box.height),
+            headBottom: Math.round(head.bottom),
+            stopOk: !!stop && stop.bottom <= box.bottom + 1 && stop.top >= box.top - 1,
+            ok: box.top >= head.bottom - 1 && !!stop && stop.bottom <= box.bottom + 1 && stop.top >= box.top - 1,
+          } : null;
         });
         check(!!withFiles?.ok, '320x640 de 200%: many words with files attached keep box top at or below header.top bottom', withFiles);
       }

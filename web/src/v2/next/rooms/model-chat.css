@@ -595,6 +595,9 @@ html[data-front="next"] [data-next-chat] .nxr-composer > .composer {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: calc(var(--visible-viewport-height, 100dvh) - 156px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 7px;
   border: 0;
   border-radius: var(--nx-radius-pane);
@@ -622,7 +625,14 @@ html[data-front="next"] [data-next-chat] .nxr-main-row {
   min-width: 0;
 }
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul {
+  flex: none;
   max-height: calc(var(--visible-viewport-height, 100dvh) * 0.15);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer > p {
+  flex: none;
+  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.12);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -638,6 +648,9 @@ html[data-front="next"] [data-next-chat] .nxr-main-row > textarea {
   font-size: 1rem;
   line-height: 1.45;
   color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea {
+  max-height: min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.24));
 }
 html[data-front="next"] [data-next-chat] .nxr-main-row > textarea:placeholder-shown {
   overflow: hidden;
