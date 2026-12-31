@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
+import { ScreenModelSelector } from '../components/ScreenModelSelector';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -492,6 +493,7 @@ export function EverythingFeed({
   const approval: TaskApproval = fullAuto ? pickedApproval : 'ask';
   const [effort, setEffort] = useState<Effort>('auto');
   const [provider, setProvider] = useState<string | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -1156,6 +1158,16 @@ export function EverythingFeed({
                     <button type="button" onClick={() => { setPlusOpen(false); shell.openSettings('Providers'); }} className="text-fg-muted underline hover:text-fg">
                       {t('agents.draft.manage')}
                     </button>
+                  </div>
+                  <div className="px-2 pb-1.5">
+                    <ScreenModelSelector
+                      scope="tasks"
+                      compact
+                      selectedModelId={selectedModelId}
+                      effort={effort === 'auto' ? null : effort}
+                      onEffortChange={(next) => setEffort(next === 'low' || next === 'high' ? next : 'auto')}
+                      onSelect={(selection) => setSelectedModelId(selection.modelId)}
+                    />
                   </div>
                   <button
                     type="button"

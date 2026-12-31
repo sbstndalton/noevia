@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronDown, FileText, Paperclip, Plus, Shield, ShieldCheck, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
+import { ScreenModelSelector } from '../components/ScreenModelSelector';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { useShell } from '../shell/shell-context';
 import { useT } from '../i18n';
@@ -41,6 +42,7 @@ export function AgentDraft({ onStarted, fullAuto = false }: { onStarted?: (runId
   // A pick only counts while full auto is allowed: if the setting turns off after the pick, the task asks first again.
   const approval: TaskApproval = fullAuto ? picked : 'ask';
   const [provider, setProvider] = useState<string | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const effortName = useId();
   const [effort, setEffort] = useState<Effort>('auto');
   const [panel, setPanel] = useState<'tools' | 'approval' | 'provider' | null>(null);
@@ -163,6 +165,14 @@ export function AgentDraft({ onStarted, fullAuto = false }: { onStarted?: (runId
             </span>
           )}
           <span className="sp" />
+          <ScreenModelSelector
+            scope="tasks"
+            compact
+            selectedModelId={selectedModelId}
+            effort={effort === 'auto' ? null : effort}
+            onEffortChange={(next) => setEffort(next === 'low' || next === 'high' ? next : 'auto')}
+            onSelect={(selection) => setSelectedModelId(selection.modelId)}
+          />
           <Popover open={panel === 'provider'} onOpenChange={open => setPanel(open ? 'provider' : null)}>
             <PopoverTrigger asChild>
               <button type="button" className="chip-btn" data-draft-provider="" aria-label={t('agents.draft.provider') + ' · ' + providerName}>

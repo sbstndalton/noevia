@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { ArrowDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Composer } from '../components/Composer';
+import { ScreenModelSelector } from '../components/ScreenModelSelector';
 import { DiaryBox } from '../next/diary/DiaryBox';
 import { tellDiaryDay } from '../next/diary/open';
 import { ReplyProse } from '../components/ReplyProse';
@@ -60,6 +61,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
   const draft = useTabDraft(talkDraftKey(userId, day));
   const isToday = day === today;
   const [goOn, setGoOn] = useState('');
+  const [diaryModelId, setDiaryModelId] = useState<string | null>(null);
   const writing = isToday || goOn === day || !!draft.text.trim() || state.turns.some((x) => x.wordsState === 'sending' || x.wordsState === 'unsaved');
   const yesterday = shiftDay(today, -1);
   const name = (d: string) => (d === today ? t('diary.cal.today') : d === yesterday ? t('diary.talk.yesterday') : shiftDay(today, -7) < d ? formatWeekdayLong(at(d), t.locale) : formatMonthDay(at(d), t.locale));
@@ -180,7 +182,16 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
             {writing ? (
               <div>
                 {state.stopFailed && <p role="alert" className="dt-quiet">{t('diary.talk.stopFailed')}</p>}
-                <p className="dt-who">{t('diary.talk.who')}</p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <p className="dt-who">{t('diary.talk.who')}</p>
+                  <ScreenModelSelector
+                    scope="diary"
+                    compact
+                    hideWhenEmpty
+                    selectedModelId={diaryModelId}
+                    onSelect={(selection) => setDiaryModelId(selection.modelId)}
+                  />
+                </div>
                 {top ? <DiaryBox placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} onStop={() => void talk.stop()} />
                   : <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} sendWhileStreaming onStop={() => void talk.stop()} />}
               </div>

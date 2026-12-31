@@ -22,6 +22,7 @@ import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
+import { ScreenModelSelector } from '../components/ScreenModelSelector';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { cancelTask } from '../../shared/code/api';
@@ -275,6 +276,7 @@ export function TasksPanel({
   const [archivedOpen, setArchivedOpen] = useState(false);
 
   const [draft, setDraft] = useState('');
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [addBusy, setAddBusy] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [startedRunId, setStartedRunId] = useState<string | null>(null);
@@ -637,6 +639,13 @@ export function TasksPanel({
               aria-label={t('agents.tasksPanel.addAria')}
               data-tasks-add-input=""
               className="min-h-7 min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-subtle"
+            />
+            <ScreenModelSelector
+              scope="tasks"
+              compact
+              selectedModelId={selectedModelId}
+              disabled={addBusy}
+              onSelect={(selection) => setSelectedModelId(selection.modelId)}
             />
             <button
               type="submit"

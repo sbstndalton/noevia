@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { ArrowUp } from 'lucide-react';
 import type { CodeState } from '../../shared/code/api';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { Textarea } from '../components/ui/textarea';
+import { ScreenModelSelector } from '../components/ScreenModelSelector';
 import type { CodeForm } from '../data/code-form';
 import { codePaused } from '../lib/code-tab-model';
 import { openSettingsPage } from '../shell/settings-nav';
@@ -27,6 +29,7 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
 }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const send = () => { if (f.needsFolder) onNoFolder(); else void f.start(); };
   return (
     <>
@@ -46,6 +49,14 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
           {folder}
           <MayChoice state={state} form={f} />
           <AssistantChoice state={state} form={f} />
+          <ScreenModelSelector
+            scope="code"
+            compact
+            hideWhenEmpty
+            selectedModelId={selectedModelId}
+            disabled={f.held || f.noRepositories}
+            onSelect={(selection) => setSelectedModelId(selection.modelId)}
+          />
           <span className="sp" />
           <button type="submit" className="send" aria-label={busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')} title={t('projects.code.startTask')} aria-describedby={f.noHarnesses ? 'code-no-harness-note' : undefined} disabled={!f.ready && !f.needsFolder}><ArrowUp className="i" aria-hidden /></button>
         </div>
