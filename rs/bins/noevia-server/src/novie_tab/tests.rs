@@ -1043,10 +1043,10 @@ fn laid_in_status_and_history_is_closed() {
             serde_json::from_value(json!({"event": "page", "older": null})).unwrap(),
         ]
     };
-    let (main_msgs, _) = history_messages(make_history(), None).unwrap();
+    let (main_msgs, _) = history_messages(make_history(), None).map_err(|r| r.word()).unwrap();
     assert_eq!(main_msgs[0].get("laid"), Some(&json!(["5f0c2a9b71de"])));
     assert_eq!(main_msgs[1].get("laid"), None);
-    let (own_msgs, _) = history_messages(make_history(), Some("task-own-key")).unwrap();
+    let (own_msgs, _) = history_messages(make_history(), Some("task-own-key")).map_err(|r| r.word()).unwrap();
     assert_eq!(own_msgs[0].get("laid"), None);
     assert_eq!(own_msgs[1].get("laid"), None);
 
