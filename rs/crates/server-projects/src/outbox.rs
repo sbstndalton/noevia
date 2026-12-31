@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_project ON jobs(project);
 CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(state, kind, generation, key) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS jobs_pending_index ON jobs(state, generation, key) WHERE state = 'pending' AND kind IN ('index','unindex');
 CREATE TABLE IF NOT EXISTS tombstones (project TEXT PRIMARY KEY, generation INTEGER NOT NULL, at INTEGER NOT NULL);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('generation', 0);
 ";
@@ -393,7 +394,17 @@ fn open_claims(dir: &Path) -> Result<Connection, OutboxError> {
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
     ensure_error_column(&mut conn)?;
+    ensure_pending_indexes(&conn)?;
+    let _ = conn.execute_batch("PRAGMA optimize=0x10002;");
     Ok(conn)
+}
+
+fn ensure_pending_indexes(conn: &Connection) -> Result<(), OutboxError> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(state, kind, generation, key) WHERE state = 'pending';
+         CREATE INDEX IF NOT EXISTS jobs_pending_index ON jobs(state, generation, key) WHERE state = 'pending' AND kind IN ('index','unindex');",
+    )?;
+    Ok(())
 }
 
 /// A single RAG claim. The worker holds its lifetime owner lock before recovery.
@@ -1007,12 +1018,86 @@ mod tests {
         );
         assert!(
             q447.iter()
-                .any(|l| l.contains("SEARCH jobs USING INDEX jobs_pending")),
-            "q447 missing jobs_pending: {q447:?}"
+                .any(|l| l.contains("SEARCH jobs USING INDEX jobs_pending_index")),
+            "q447 missing jobs_pending_index: {q447:?}"
         );
         assert!(
             !q447.iter().any(|l| l.contains("TEMP B-TREE")),
             "q447 unexpected TEMP B-TREE: {q447:?}"
+        );
+
+        let d2 = tempfile::tempdir().unwrap();
+        let legacy = Connection::open(path(d2.path())).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+                 CREATE TABLE jobs (
+                   key TEXT PRIMARY KEY,
+                   kind TEXT NOT NULL,
+                   project TEXT NOT NULL,
+                   file TEXT,
+                   payload TEXT,
+                   generation INTEGER NOT NULL,
+                   state TEXT NOT NULL DEFAULT 'pending',
+                   attempts INTEGER NOT NULL DEFAULT 0,
+                   claimed_at INTEGER,
+                   created_at INTEGER NOT NULL,
+                   last_error TEXT
+                 );
+                 CREATE INDEX jobs_project ON jobs(project);
+                 CREATE TABLE tombstones (project TEXT PRIMARY KEY, generation INTEGER NOT NULL, at INTEGER NOT NULL);
+                 INSERT INTO meta (key, value) VALUES ('generation', 0);",
+            )
+            .unwrap();
+        drop(legacy);
+
+        let upgraded = open_claims(d2.path()).unwrap();
+        let mut idx_stmt = upgraded
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index'                  AND name IN ('jobs_pending', 'jobs_pending_index') ORDER BY name",
+            )
+            .unwrap();
+        let indexes: Vec<String> = idx_stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        println!("OUTBOX_UPGRADED_INDEXES={indexes:?}");
+        assert_eq!(indexes, vec!["jobs_pending", "jobs_pending_index"]);
+        let up_eqp = |sql: &str| -> Vec<String> {
+            let mut stmt = upgraded
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let u337 = up_eqp(
+            "SELECT key, project, payload, generation, attempts FROM jobs              WHERE state = 'pending' AND kind = 'sweep' ORDER BY generation, key",
+        );
+        let u447 = up_eqp(
+            "SELECT key,project,file,generation,attempts,kind FROM jobs              WHERE kind IN ('index','unindex') AND state='pending' ORDER BY generation,key",
+        );
+        println!("EQP_OUTBOX_UPGRADED_337={u337:?}");
+        println!("EQP_OUTBOX_UPGRADED_447={u447:?}");
+        assert!(
+            u337.iter()
+                .any(|l| l.contains("SEARCH jobs USING INDEX jobs_pending")),
+            "u337 missing jobs_pending: {u337:?}"
+        );
+        assert!(
+            !u337.iter().any(|l| l.contains("TEMP B-TREE")),
+            "u337 unexpected TEMP B-TREE: {u337:?}"
+        );
+        assert!(
+            u447.iter()
+                .any(|l| l.contains("SEARCH jobs USING INDEX jobs_pending_index")),
+            "u447 missing jobs_pending_index: {u447:?}"
+        );
+        assert!(
+            !u447.iter().any(|l| l.contains("TEMP B-TREE")),
+            "u447 unexpected TEMP B-TREE: {u447:?}"
         );
     }
 }
