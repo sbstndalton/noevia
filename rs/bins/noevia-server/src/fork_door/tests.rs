@@ -897,13 +897,11 @@ fn signed_out_backoff_cannot_push_out_sign_in_backoff() {
     let st = State::new();
     for _ in 0..BACKOFF_FREE_FAILURES {
         st.record_failure("exchange:198.51.100.1");
-        st.record_desktop_failure("desktop_exchange:198.51.100.1");
     }
     for i in 0..(BACKOFF_MAX_ENTRIES * 2) {
         st.record_signed_out_failure(&format!("signed_out:{i}"));
     }
     assert!(st.backoff_blocked("exchange:198.51.100.1"));
-    assert!(st.desktop_backoff_blocked("desktop_exchange:198.51.100.1"));
 }
 
 #[test]

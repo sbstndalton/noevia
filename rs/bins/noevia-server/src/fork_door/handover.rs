@@ -11,7 +11,7 @@ use super::settings::{
     decode_canonical_b64url_32, normalize_host, note, SignedOutMode, Settings,
     CONTINUE_HASH_PATH, DESKTOP_TICKET_HASH_PREFIX,
     DESKTOP_TICKET_PURPOSE, DESKTOP_TICKET_TTL_MS, DOOR_COOKIE, DOOR_SESSION_TTL_MS,
-    EXCHANGE_CONTINUE_HTML, EXCHANGE_PAGE_CSP, MAX_CONTROL_BODY, MAX_DESKTOP_BODY,
+    EXCHANGE_CONTINUE_HTML, EXCHANGE_PAGE_CSP, MAX_CONTROL_BODY,
     MAX_DOOR_SESSIONS, MAX_PENDING_TICKETS, MAX_SPENT_NONCES, NONCE_COOKIE,
     NONCE_COOKIE_MAX_AGE_S, RATE_EXCHANGE_PER_MIN, RATE_SIGNED_OUT_PER_MIN, RATE_START_PER_MIN,
     SIGN_OUT_PATH, START_PATH, TICKET_PATH, TICKET_TTL_MS,
@@ -586,120 +586,9 @@ pub struct PendingDesktopTicket {
     pub expires_at_ms: i64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DesktopExchangeRequest {
-    ticket: String,
-    code_verifier: String,
-}
-
 pub fn is_valid_pkce_verifier(verifier: &str) -> bool {
     (43..=128).contains(&verifier.len())
         && verifier
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
-}
-
-/// Door-host desktop PKCE exchange (`POST /_door/desktop/exchange`):
-/// bare 404 to every stranger/failure, lockout on repeated bad attempts, atomic single-use consume
-/// before cookie issuance, constant-time S256 verify, issues ONLY `__Host-fork_door` for the exact
-/// same `DoorSession` object that sign-out cuts in <1 s.
-pub async fn serve_desktop_exchange(
-    app: &Arc<App>,
-    settings: &Settings,
-    state: &Arc<State>,
-    rate_key: &str,
-    req: Request<Body>,
-) -> Response<Body> {
-    let since = Instant::now();
-    let bk = format!("desktop_exchange:{rate_key}");
-    let now_ms = identity::now_ms();
-    if state.desktop_backoff_blocked(&bk)
-        || state.rate_limited(&bk, RATE_EXCHANGE_PER_MIN)
-        || state.desktop_exchange_total_limited()
-    {
-        state.record_desktop_failure(&bk);
-        note("desktop_exchange", "rate_limited", since);
-        return not_found_response();
-    }
-    let ct_json = single_header(req.headers(), "content-type").ok().flatten()
-        .is_some_and(|ct| ct.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json")));
-    if req.method() != Method::POST
-        || req.uri().query().is_some()
-        || req.headers().contains_key(header::ORIGIN)
-        || req.headers().contains_key("sec-fetch-site")
-        || !ct_json
-    {
-        state.record_desktop_failure(&bk);
-        note("desktop_exchange", "bad_precheck", since);
-        return not_found_response();
-    }
-    let Ok(collected) = Limited::new(req.into_body(), MAX_DESKTOP_BODY).collect().await else {
-        state.record_desktop_failure(&bk);
-        note("desktop_exchange", "bad_body", since);
-        return not_found_response();
-    };
-    let Ok(parsed) = serde_json::from_slice::<DesktopExchangeRequest>(&collected.to_bytes()) else {
-        state.record_desktop_failure(&bk);
-        note("desktop_exchange", "bad_json", since);
-        return not_found_response();
-    };
-    let ticket_str = Zeroizing::new(parsed.ticket);
-    let verifier_str = Zeroizing::new(parsed.code_verifier);
-    if decode_canonical_b64url_32(ticket_str.as_str()).is_none() || !is_valid_pkce_verifier(verifier_str.as_str()) {
-        state.record_desktop_failure(&bk);
-        note("desktop_exchange", "bad_fields", since);
-        return not_found_response();
-    }
-    let ticket = match state.consume_desktop_ticket_at(
-        ticket_str.as_str(),
-        verifier_str.as_str(),
-        &settings.door_origin,
-        &settings.account,
-        now_ms,
-    ) {
-        Ok(t) => t,
-        Err(reason) => {
-            state.record_desktop_failure(&bk);
-            note("desktop_exchange", reason, since);
-            return not_found_response();
-        }
-    };
-    let app_c = Arc::clone(app);
-    let sid_c = ticket.main_session_id_hash.clone();
-    let acc_c = ticket.account_id.clone();
-    let ep = ticket.credential_epoch;
-    let alive = tokio::time::timeout(
-        settings.hard_cut.min(Duration::from_secs(5)),
-        tokio::task::spawn_blocking(move || session_still_live_sync(&app_c, &sid_c, &acc_c, ep).unwrap_or(false)),
-    ).await.is_ok_and(|r| r.unwrap_or(false));
-    if !alive {
-        state.record_desktop_failure(&bk);
-        note("desktop_exchange", "session_dead", since);
-        return not_found_response();
-    }
-    let door_token = match issue_door_session(
-        app,
-        settings,
-        state,
-        ticket.main_session_id_hash, // desktop_same_session
-        ticket.account_id,
-        ticket.credential_epoch,
-        now_ms,
-    ) {
-        Ok(tok) => tok,
-        Err(reason) => {
-            state.record_desktop_failure(&bk);
-            note("desktop_exchange", reason, since);
-            return not_found_response();
-        }
-    };
-    state.record_desktop_success(&bk);
-    note("desktop_exchange", "ok", since);
-    let mut res = Response::new(Body::from(r#"{"ok":true}"#));
-    *res.status_mut() = StatusCode::OK;
-    apply_plain_security_headers(res.headers_mut());
-    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
-    write_cookie(&mut res, DOOR_COOKIE, door_token.as_str(), DOOR_SESSION_TTL_MS / 1000); // desktop_cookie_only
-    res
 }

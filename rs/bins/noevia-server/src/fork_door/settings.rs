@@ -59,7 +59,6 @@ pub const TICKET_TTL_MS: i64 = 30_000;
 pub const DESKTOP_TICKET_TTL_MS: i64 = 60_000;
 pub const DESKTOP_TICKET_PURPOSE: &str = "noevia-fork-door-desktop-v1";
 pub const DESKTOP_TICKET_HASH_PREFIX: &[u8] = b"noevia-fork-door-desktop-v1\n";
-pub const MAX_DESKTOP_BODY: usize = 1024;
 pub const NONCE_COOKIE_MAX_AGE_S: i64 = 300;
 pub const DOOR_SESSION_TTL_MS: i64 = 12 * 3600 * 1000;
 pub const MAX_PENDING_TICKETS: usize = 16;
