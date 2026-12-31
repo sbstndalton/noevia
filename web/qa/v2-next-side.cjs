@@ -280,13 +280,46 @@ async function runDesktop(browser) {
     await page.waitForTimeout(400);
     check((await page.evaluate(() => location.hash)) === '#/chat', 'desktop Settings Back returns to previous place (#/chat)', await page.evaluate(() => location.hash));
 
-    // Search everything never leaks diary sentinel
+    // Search everything never leaks diary sentinel and shows Search heading with no switcher place lit.
     await page.evaluate(() => { location.hash = '#/agents/more/search'; });
     await page.locator('[data-next-search-input]').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(300);
+    const searchSide = await page.evaluate(() => ({
+      place: document.querySelector('[data-side-place]')?.getAttribute('data-side-place') ?? null,
+      heading: document.querySelector('[data-next-side] .nx-side-place-name')?.textContent?.trim() ?? null,
+      litSwitcher: [...document.querySelectorAll('[data-next-side] [data-next-place][aria-current="page"]')].map((e) => e.getAttribute('data-next-place')),
+      footLit: document.querySelector('[data-next-side] [data-next-line="search"]')?.getAttribute('aria-current') ?? null,
+    }));
+    check(searchSide.place === 'search' && searchSide.heading === 'Search' && searchSide.litSwitcher.length === 0 && searchSide.footLit === 'page', 'desktop Search everything shows Search heading, lights no switcher place, lights foot search', searchSide);
     await page.locator('[data-next-search-input]').fill(DIARY_SENTINEL);
     await page.waitForTimeout(600);
     const searchText = await page.locator('main').innerText();
     check(!searchText.includes(DIARY_SENTINEL) || await page.locator('[data-next-search-hit]').count() === 0, 'Search everything returns 0 diary hits');
+
+    // Channels: "All channels" is lit on list; "New channel" is not lit and opens the create form.
+    await page.evaluate(() => { location.hash = '#/agents/more/channels'; });
+    await page.locator('[data-next-page="channels"]').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(300);
+    const chLines = await page.evaluate(() => ({
+      allText: document.querySelector('[data-next-side] [data-next-line="channels"]')?.textContent?.trim() ?? null,
+      allLit: document.querySelector('[data-next-side] [data-next-line="channels"]')?.getAttribute('aria-current') ?? null,
+      newText: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.textContent?.trim() ?? null,
+      newLit: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.getAttribute('aria-current') ?? null,
+    }));
+    check(chLines.allText === 'All channels' && chLines.allLit === 'page' && chLines.newText === 'New channel' && chLines.newLit === null, 'desktop Channels lights All channels and keeps New channel unlit', chLines);
+    await page.locator('[data-next-side] [data-next-line="channels-new"]').click();
+    await page.locator('[data-next-channels-form]').waitFor({ timeout: 5000 });
+    check(await page.locator('[data-next-channels-form]').count() === 1, 'clicking New channel in side bar opens the create-channel form');
+
+    // Earlier: side-bar line and page heading say the same true thing ("Earlier chats").
+    await page.evaluate(() => { location.hash = '#/agents/more/earlier'; });
+    await page.locator('[data-next-page="earlier"]').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(300);
+    const earlierLabels = await page.evaluate(() => ({
+      line: document.querySelector('[data-next-side] [data-next-line="earlier"]')?.textContent?.trim() ?? null,
+      title: document.querySelector('main h1.nx-title')?.textContent?.trim() ?? null,
+    }));
+    check(earlierLabels.line === 'Earlier chats' && earlierLabels.title === 'Earlier chats', 'Earlier side line and page title both say Earlier chats', earlierLabels);
 
     // Measure contrast over brightest dot across ALL 10 presets (dark & light) + transparency "More"
     await page.evaluate(() => { location.hash = '#/agents'; });
@@ -321,6 +354,13 @@ async function runDesktop(browser) {
 
     // Real rendered phone sheet width is already asserted in runPhone against window.innerWidth.
     check(await page.locator('[data-next-side] [data-her-stop]').count() === 0, 'desktop side bar has no duplicate data-her-stop button');
+    // Stop row text must never truncate (desktop 236 px side bar).
+    const desktopStop = await page.evaluate(() => {
+      const span = document.querySelector('[data-next-side] .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar)');
+      if (!span || !span.getClientRects().length) return null;
+      return { text: span.textContent, scrollW: span.scrollWidth, clientW: span.clientWidth };
+    });
+    check(desktopStop === null || desktopStop.scrollW <= desktopStop.clientW + 1, 'desktop Stop row text fits without clipping', desktopStop);
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -486,7 +526,7 @@ async function runPhone(browser) {
 }
 
 async function run320German200(browser) {
-  const { base, child } = startStub();
+  const { base, child } = startStub({ QA_RUNNING_AGENTS: '1' });
   let ctx;
   try {
     await waitUp(base);
@@ -502,7 +542,24 @@ async function run320German200(browser) {
     await page.waitForTimeout(400);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(overflow <= 0, '320px German 200% phone sheet has zero horizontal overflow', overflow);
+    const stopFit = await page.evaluate(() => {
+      const span = document.querySelector('.nx-menu-panel .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar)');
+      if (!span || !span.getClientRects().length) return null;
+      return { text: span.textContent, scrollW: span.scrollWidth, clientW: span.clientWidth, overflow: getComputedStyle(span).textOverflow, wrap: getComputedStyle(span).whiteSpace };
+    });
+    check(stopFit && stopFit.scrollW <= stopFit.clientW + 1 && stopFit.wrap !== 'nowrap', '320px German 200% Stop row wraps and fits without clipping', stopFit);
     await page.screenshot({ path: path.join(OUT, 'phone-320-de-200-sheet.png') });
+    // Also check at 100% in 236 px desktop German side bar so German "Frühere Aufgaben stoppen" fits cleanly there too.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+    await page.waitForTimeout(400);
+    const deSideStop = await page.evaluate(() => {
+      const span = document.querySelector('[data-next-side] .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar)');
+      if (!span || !span.getClientRects().length) return null;
+      return { text: span.textContent, scrollW: span.scrollWidth, clientW: span.clientWidth, h: Math.round(span.getBoundingClientRect().height) };
+    });
+    check(deSideStop && deSideStop.scrollW <= deSideStop.clientW + 1, '1440px German 236px side bar Stop row wraps and fits without clipping', deSideStop);
+    await page.screenshot({ path: path.join(OUT, 'desktop-1440-de-stop.png') });
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -563,11 +620,107 @@ async function runPlanetMotion(browser) {
   }
 }
 
+async function runNoCode(browser) {
+  const { base, child } = startStub({ QA_CODE: '0' });
+  let ctxPhone;
+  let ctxDesk;
+  try {
+    await waitUp(base);
+    ctxDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
+    await ctxDesk.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const desk = await ctxDesk.newPage();
+    desk.on('pageerror', (e) => check(false, `no-code desktop pageerror: ${e.message}`));
+    await desk.goto(`${base}/next#/chat`);
+    await desk.locator('[data-next-side]').waitFor({ timeout: 20000 });
+    await desk.waitForTimeout(400);
+    const deskPlaces = await desk.locator('[data-next-side] [data-next-place]').evaluateAll((els) => els.map((e) => e.getAttribute('data-next-place')));
+    check(!deskPlaces.includes('code'), 'desktop side bar hides Code sign on account without Code', deskPlaces);
+
+    ctxPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
+    await ctxPhone.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const phone = await ctxPhone.newPage();
+    phone.on('pageerror', (e) => check(false, `no-code phone pageerror: ${e.message}`));
+    await phone.goto(`${base}/next#/chat`);
+    await phone.locator('[data-next-bar] [data-next-place]').first().waitFor({ timeout: 20000 });
+    await phone.waitForTimeout(400);
+    const barLayout = await phone.evaluate(() => {
+      const bar = document.querySelector('[data-next-bar]');
+      if (!bar) return null;
+      const r = bar.getBoundingClientRect();
+      const btns = [...bar.querySelectorAll('[data-next-place]')];
+      return {
+        n: bar.style.getPropertyValue('--n'),
+        places: btns.map((b) => b.getAttribute('data-next-place')),
+        xs: btns.map((b) => Math.round(b.getBoundingClientRect().left)),
+        ws: btns.map((b) => Math.round(b.getBoundingClientRect().width)),
+        barLeft: Math.round(r.left),
+        barW: Math.round(r.width),
+      };
+    });
+    const evenWidth = barLayout && !barLayout.places.includes('code') && barLayout.n === String(barLayout.places.length) &&
+      barLayout.xs.every((x, i) => Math.abs(x - (barLayout.barLeft + 4 + i * (barLayout.barW - 8) / barLayout.places.length)) <= 2);
+    check(Boolean(evenWidth), 'phone bar without Code shares full width evenly across remaining places', barLayout);
+  } finally {
+    child.kill();
+    await ctxDesk?.close().catch(() => {});
+    await ctxPhone?.close().catch(() => {});
+  }
+}
+
+async function runTouchWide(browser) {
+  const { base, child } = startStub();
+  try {
+    await waitUp(base);
+    for (const [label, vp] of [['844x390', { width: 844, height: 390 }], ['1024x768', { width: 1024, height: 768 }]]) {
+      const ctx = await browser.newContext({ viewport: vp, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
+      try {
+        await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+        const page = await ctx.newPage();
+        page.on('pageerror', (e) => check(false, `touch-${label} pageerror: ${e.message}`));
+        await page.goto(`${base}/next#/agents`);
+        await page.locator('[data-next-side] .nx-side-places').waitFor({ timeout: 20000 });
+        await page.waitForTimeout(400);
+        const info = await page.evaluate(() => {
+          const row = document.querySelector('[data-next-side] .nx-side-places');
+          if (!row) return null;
+          const r = row.getBoundingClientRect();
+          const btns = [...row.querySelectorAll('[data-next-place]')].map((b) => {
+            const br = b.getBoundingClientRect();
+            return { id: b.getAttribute('data-next-place'), left: Math.round(br.left * 10) / 10, right: Math.round(br.right * 10) / 10, w: Math.round(br.width * 10) / 10, h: Math.round(br.height * 10) / 10 };
+          });
+          return {
+            coarse: matchMedia('(pointer: coarse)').matches,
+            rowLeft: Math.round(r.left * 10) / 10,
+            rowRight: Math.round(r.right * 10) / 10,
+            rowW: Math.round(r.width * 10) / 10,
+            scrollW: row.scrollWidth,
+            clientW: row.clientWidth,
+            btns,
+          };
+        });
+        const allFiveFit = Boolean(
+          info &&
+          info.coarse &&
+          info.btns.length === 5 &&
+          info.scrollW <= info.clientW + 1 &&
+          info.btns.every((b) => b.left >= info.rowLeft - 0.5 && b.right <= info.rowRight + 0.5 && b.h >= 43.5),
+        );
+        check(allFiveFit, `touch ${label}: all 5 place signs fit whole inside the side-bar row at >= 44 px tall`, info);
+        await page.screenshot({ path: path.join(OUT, `touch-${label}-places.png`) });
+      } finally {
+        await ctx.close().catch(() => {});
+      }
+    }
+  } finally {
+    child.kill();
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
-    await Promise.all([runDesktop(browser), runPhone(browser), runPlanetMotion(browser), run320German200(browser)]);
+    await Promise.all([runDesktop(browser), runPhone(browser), runPlanetMotion(browser), run320German200(browser), runNoCode(browser), runTouchWide(browser)]);
   } finally {
     await browser.close();
   }

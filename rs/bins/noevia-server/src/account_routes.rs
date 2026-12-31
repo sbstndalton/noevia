@@ -425,10 +425,24 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
+                viewer_may_try_new && app.config.draw_blocks,
+                &request.method,
+                &request.path,
+                crate::draw_blocks::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
                 viewer_may_see_next_page,
                 &request.method,
                 &request.path,
                 crate::next_page::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_try_new && app.config.task_offer,
+                &request.method,
+                &request.path,
+                crate::task_offer_routes::FLAG,
                 r,
             );
             let r = crate::chat_model::with_flag_named(
@@ -510,12 +524,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let signed_out = r.status == 200;
-            if request.path == crate::fork_door::PASSKEY_VERIFY_PATH
-                && request.method == "POST"
-                && r.status == 200
-            {
-                crate::fork_door::after_passkey_sign_in(app, &r.cookies);
-            }
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
@@ -1071,6 +1079,150 @@ mod tests {
             "{member_flags}"
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn features_advertises_draw_blocks_only_when_switch_on_and_enrolled() -> Result<(), Error> {
+        use http_body_util::BodyExt;
+
+        async fn run_case(switch_on: bool, enrolled: bool) -> Result<serde_json::Value, Error> {
+            let dir = tempfile::tempdir()?;
+            let db = Connection::open(db_path(dir.path()))?;
+            db.execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))?;
+            let now = crate::identity::now_ms();
+            let uid = "00000000-0000-4000-8000-000000000077";
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synthetic','synthetic','Synthetic','member','unused','wa',?2,?2)",
+                (uid, now),
+            )?;
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1')",
+                (
+                    server_auth::js::digest("synthetic-session"),
+                    uid,
+                    server_auth::js::digest("synthetic-csrf"),
+                    now,
+                    now + 60_000,
+                ),
+            )?;
+            let lookup = |key: &str| match key {
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+                "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+                "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+                "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+                "TRUST_PROXY" => Some("true".into()),
+                k if k == crate::draw_blocks::SWITCH => {
+                    Some(if switch_on { "1" } else { "0" }.into())
+                }
+                k if k == crate::try_new::ACCOUNTS_ENV && enrolled => Some(uid.to_owned()),
+                _ => None,
+            };
+            let app = App::new(crate::config::Config::from_lookup(lookup)?);
+            let _controller = register(&app)?;
+            let req = Request::get("/api/features")
+                .header("origin", "https://noevia.example.test")
+                .header(
+                    "cookie",
+                    "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
+                )
+                .body(Body::empty())?;
+            let res = serve(&app, connection()?, req, "/api/features".into()).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = res.into_body().collect().await?.to_bytes();
+            let parsed: serde_json::Value = serde_json::from_slice(&body)?;
+            Ok(parsed
+                .get("flags")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null))
+        }
+
+        let off = run_case(false, true).await?;
+        assert!(off.get("drawBlocks").is_none(), "{off}");
+
+        let unenrolled = run_case(true, false).await?;
+        assert!(unenrolled.get("drawBlocks").is_none(), "{unenrolled}");
+
+        let on = run_case(true, true).await?;
+        assert_eq!(
+            on.get("drawBlocks").and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{on}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn features_advertises_task_offer_only_when_switch_on_and_enrolled() -> Result<(), Error> {
+        use http_body_util::BodyExt;
+
+        async fn run_case(switch_on: bool, enrolled: bool) -> Result<serde_json::Value, Error> {
+            let dir = tempfile::tempdir()?;
+            let db = Connection::open(db_path(dir.path()))?;
+            db.execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))?;
+            let now = crate::identity::now_ms();
+            let uid = "00000000-0000-4000-8000-000000000078";
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synthetic','synthetic','Synthetic','member','unused','wa',?2,?2)",
+                (uid, now),
+            )?;
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1')",
+                (
+                    server_auth::js::digest("synthetic-session"),
+                    uid,
+                    server_auth::js::digest("synthetic-csrf"),
+                    now,
+                    now + 60_000,
+                ),
+            )?;
+            let lookup = |key: &str| match key {
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+                "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+                "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+                "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+                "TRUST_PROXY" => Some("true".into()),
+                k if k == crate::task_offer_routes::SWITCH => {
+                    Some(if switch_on { "1" } else { "0" }.into())
+                }
+                k if k == crate::try_new::ACCOUNTS_ENV && enrolled => Some(uid.to_owned()),
+                _ => None,
+            };
+            let app = App::new(crate::config::Config::from_lookup(lookup)?);
+            let _controller = register(&app)?;
+            let req = Request::get("/api/features")
+                .header("origin", "https://noevia.example.test")
+                .header(
+                    "cookie",
+                    "__Host-noevia_session=synthetic-session; __Host-noevia_csrf=synthetic-csrf",
+                )
+                .body(Body::empty())?;
+            let res = serve(&app, connection()?, req, "/api/features".into()).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = res.into_body().collect().await?.to_bytes();
+            let parsed: serde_json::Value = serde_json::from_slice(&body)?;
+            Ok(parsed
+                .get("flags")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null))
+        }
+
+        let off = run_case(false, true).await?;
+        assert!(off.get("taskOffer").is_none(), "{off}");
+
+        let unenrolled = run_case(true, false).await?;
+        assert!(unenrolled.get("taskOffer").is_none(), "{unenrolled}");
+
+        let on = run_case(true, true).await?;
+        assert_eq!(
+            on.get("taskOffer").and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{on}"
+        );
         Ok(())
     }
 

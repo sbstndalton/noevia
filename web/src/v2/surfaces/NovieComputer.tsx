@@ -125,7 +125,6 @@ export function NovieComputer({ tools, handTools, framed = false, back = '' }: {
   const tap = useCallback((sym: number) => hand.current?.tap(sym), []);
 
   const live = state.at === 'live';
-  const still = !live && !!state.still;
   const line = who.at === 'mine' && (live || who.backIn !== null) ? (who.backIn === null ? t('shell.novieComputer.mine') : t('shell.novieComputer.backSoon', { seconds: who.backIn }))
     : live ? t('shell.novieComputer.live')
       : state.at === 'off' ? t('shell.novieComputer.since', { time: formatTime(state.since) })
@@ -164,12 +163,12 @@ export function NovieComputer({ tools, handTools, framed = false, back = '' }: {
           onKeyDownCapture={(e) => { if (mine && e.shiftKey && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); main.current?.focus(); } }}>
           {/* The finger belongs to her screen here, never to the phone's menu. While watching, the canvas inside takes no touches, so this says it for it. */}
           <div className="her-screen-scroll" data-own-swipe="" tabIndex={near && live && !mine ? 0 : undefined} role={mine ? 'application' : 'img'} aria-label={t('shell.novieComputer.picture')}>
-            <div ref={picture} className="her-screen-picture" style={part} data-seen={live || still ? '' : undefined} data-old={still ? state.at : undefined} />
+            <div ref={picture} className="her-screen-picture" style={part} data-seen={live ? '' : undefined} />
           </div>
           {mark && <span key={mark.key} aria-hidden className="her-screen-mark" data-what={mark.what} style={mark.style} />}
           {!live && (
-            <div className="her-screen-off" data-over={still ? '' : undefined}>
-              {state.at === 'connecting' && (mine ? <b>{t('shell.novieComputer.connecting')}</b> : !still && <span>{t('shell.novieComputer.connecting')}</span>)}
+            <div className="her-screen-off">
+              {state.at === 'connecting' && (mine ? <b>{t('shell.novieComputer.connecting')}</b> : <span>{t('shell.novieComputer.connecting')}</span>)}
               {state.at === 'off' && <><b>{t(OFF_TITLE[state.why])}</b><span>{t('shell.novieComputer.retrying')}</span></>}
               {mine && <span role="alert">{t('shell.novieComputer.notSent')}</span>}
             </div>

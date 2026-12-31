@@ -149,7 +149,7 @@ test('Projects, Spaces and Assistants share the sky ground and unified main New 
 test('her screen that can\'t be shown says so, with the way back to her', async () => {
   await app({ hash: '#/workspace/novie-computer', flags: { ...BOTH, workspaceNovieComputer: undefined } }, async (d) => {
     await d.waitFor(() => d.q('[data-next-no-screen]'), { what: 'the sentence' }); const back = d.q('[data-next-screen-back]'); assert.deepEqual([back.getAttribute('href'), back.textContent], ['#/agents', 'Back to our talk']);
-    assert.equal(d.q('main .nx-word').textContent, 'Novie'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
+    assert.equal(d.q('main .nx-word').textContent, 'Her screen'); assert.equal(d.qa('main h1, main [role="heading"][aria-level="1"]').length, 1);
   });
 });
 
@@ -173,7 +173,7 @@ test('behind the pages of her menu the picture says what the header says', async
     const { herState } = await d.ssr('/src/v2/next/Frame.tsx'), { behindHer } = await d.ssr('/src/v2/lib/dots/steps.ts'), lights = (known, state) => ({ known, tasks: state ? [{ id: 'a', state }] : [] });
     const HER = { at: 'open', mood: 'awake', asks: false, working: false, asleepOver: false, step: null }, both = (her, at = lights(true)) => [herState({ ...HER, ...her }, at), behindHer({ ...HER, ...her }, at)?.picture ?? null];
     assert.deepEqual([both({}), both({ mood: 'asleep' }), both({ working: true }), both({ step: 'reading' }), both({ step: 'terminal', working: true }), both({ asks: true, step: 'reading' }), both({ at: 'unreachable', mood: null }), both({ mood: null }), both({}, lights(true, 'working')), both({}, lights(false, 'working')), both({}, lights(true, 'ready'))],
-      [['next.her.awake', 'rest'], ['next.her.asleep', 'sleep'], ['next.her.working', 'weigh'], ['next.step.reading', 'read'], ['next.step.terminal', 'code'], ['next.her.asks', 'rest'], ['next.her.away', null], ['next.unknown', null], ['next.her.onTask', 'planet'], ['next.unknown', null], ['next.her.awake', 'rest']]);
+      [['next.her.awake', 'planet'], ['next.her.asleep', 'sleep'], ['next.her.working', 'weigh'], ['next.step.reading', 'read'], ['next.step.terminal', 'code'], ['next.her.asks', 'planet'], ['next.her.away', null], ['next.unknown', null], ['next.her.onTask', 'planet'], ['next.unknown', null], ['next.her.awake', 'planet']]);
   });
 });
 
@@ -185,7 +185,7 @@ test('behind the pages of her menu and her screen: their own picture, or what sh
     const sky = async (own, her = {}, tasks = []) => { tellHer({ at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, wrote: false, stop: null, step: null, ...her }); setTaskLights(tasks, true); await d.mount(d.React.createElement(See, { key: n += 1, own })); return [got.picture, got.works, !!got.calm]; };
     const busy = [{ id: 'a', state: 'working' }];
     try {
-      assert.deepEqual(await sky(null), ['rest', false, false]); assert.deepEqual(await sky(null, {}, busy), ['rest', false, false], 'no planet here');
+      assert.deepEqual(await sky(null), ['planet', true, false]); assert.deepEqual(await sky(null, {}, busy), ['planet', true, false], 'living Saturn when quiet or working');
       assert.deepEqual(await sky(null, { step: 'reading' }, busy), ['read', true, false]); assert.deepEqual(await sky(null, { working: true }), ['weigh', true, true], 'she answers'); assert.deepEqual(await sky(null, { mood: 'asleep' }), ['sleep', true, true]);
       for (const her of [{}, { step: 'reading' }, { working: true }, { mood: 'asleep' }]) { assert.deepEqual(await sky('look', her, busy), ['look', false, false], 'Search: the glass, still'); assert.deepEqual(await sky('boat', her, busy), ['boat', false, false]); assert.deepEqual(await sky('code', her, busy), ['code', false, false]); }
       assert.deepEqual(await sky('look', { step: 'searching' }), ['look', true, false], 'it moves while she really looks');

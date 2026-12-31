@@ -41,7 +41,7 @@ test('still (known=false) stops both clocks, lets in-flight dots arrive, and onc
     assert.equal(e.y[i], settledY[i], `dot ${i} stayed put after stop`);
   }
   assert.equal(skyBehind.resolveSkyPicture('planet', parts.PICTURES.code, false), parts.PICTURES.code);
-  assert.equal(skyBehind.resolveSkyPicture('planet', null, false), parts.PICTURES.rest);
+  assert.equal(skyBehind.resolveSkyPicture('planet', null, false), parts.PICTURES.planet);
   const kept = [{ id: 'w1', state: 'working' }];
   assert.equal(skyBehind.resolveSkyTasks('planet', [], kept, false), kept);
 });
@@ -363,6 +363,8 @@ test('behind the phone\'s open sheet every dot is a little soft and none is brig
     assert.ok(under.every((d) => d.a <= most && d.s >= 4 && d.s <= 16), JSON.stringify([Math.max(...under.map((d) => d.a)), Math.max(...under.map((d) => d.s))])); assert.ok(under.some((d) => d.stamp === e.frost[2]), 'the yellow light is still yellow');
     // Asleep or nobody can tell: one drawing is asked for all the same, both ways.
     e.still = true; look(); e.through([]); assert.ok(made.raf, 'it draws once when the sheet goes'); const after = look(); assert.ok(after.some(halo) && after.some((d) => !soft.has(d.stamp))); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.ok(made.raf, 'and once when it comes'); assert.equal(look().length, engine.COUNT);
+    // The same box, a sheet or not: that alone is a change.
+    e.through([{ x: 0, y: 0, w: 1e5, h: 1e5 }]); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.ok(made.raf); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.equal(made.raf, null, 'and the same once more is none');
     e.softOff = true; e.through([]); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.equal(look().filter((d) => soft.has(d.stamp)).length, 0, 'a slow device draws them as ever: the canvas is dim by itself');
     assert.equal(e.check().min, engine.COUNT); assert.equal(e.check().max, engine.COUNT);
   } finally {
@@ -714,17 +716,17 @@ test('behind what she made stands the paper boat, still, and it isn\'t the one t
 test('behind the other pages of her menu stands what she is doing, as the header says it, else the sun; never the moon, whatever stood there before', async () => {
   const { behindHer } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
   const none = { tasks: [], known: true }, busy = (known, state = 'working') => ({ known, tasks: [{ id: 'a', state }] }), HER = { at: 'open', mood: 'awake', asks: false, working: false, asleepOver: false, step: null };
-  const REST = { picture: 'rest', works: false }, is = (her, lights = none) => behindHer({ ...HER, ...her }, lights);
-  assert.deepEqual(is({}), REST);
+  const STILL_PLANET = { picture: 'planet', works: false }, QUIET = { picture: 'planet', works: true }, is = (her, lights = none) => behindHer({ ...HER, ...her }, lights);
+  assert.deepEqual(is({}), QUIET);
   for (const [step, picture] of [['reading', 'read'], ['searching', 'look'], ['drawing', 'write'], ['planning', 'weigh'], ['terminal', 'code'], ['listening', 'voice']]) { assert.deepEqual(is({ step }), { picture, works: true }, step); }
-  for (const step of [null, 'diary', '__proto__']) { assert.deepEqual(is({ step }), REST, 'a step without a word is none'); assert.deepEqual(is({ step, working: true }), { picture: 'weigh', works: true, between: true }); }
+  for (const step of [null, 'diary', '__proto__']) { assert.deepEqual(is({ step }), QUIET, 'a step without a word shows the living Saturn'); assert.deepEqual(is({ step, working: true }), { picture: 'weigh', works: true, between: true }); }
   assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: true, between: true }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: true, between: true });
-  assert.deepEqual(is({}, busy(true)), { picture: 'planet', works: true }); assert.equal(is({}, busy(false)), null); assert.deepEqual(is({}, busy(true, 'ready')), REST);
-  for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
+  assert.deepEqual(is({}, busy(true)), { picture: 'planet', works: true }); assert.equal(is({}, busy(false)), null); assert.deepEqual(is({}, busy(true, 'ready')), QUIET);
+  for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), STILL_PLANET, JSON.stringify(her));
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
   assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
   const page = read('next/menu/index.tsx') + read('next/menu/sky.ts') + read('next/menu/screen/index.tsx'); assert.doesNotMatch(page, /'last'|"last"|'moon'/);
-  assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;/);
+  assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('planet'\);\n {2}if \(now\) told\.current = now\.picture;/);
 });
 
 test('each page has its own picture: Search the magnifying glass, what she made the boat, Code its lines, the Diary the moon without lights; the others and her screen what she is doing, never the planet', async () => {

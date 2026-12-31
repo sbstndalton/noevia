@@ -7,6 +7,7 @@ import { isNext } from '../front';
 import { collectGlass } from '../lib/dots/glass';
 import { freeTop, pictureHeight, sky as skyHeight, start as wordStart } from '../lib/dots/room';
 import { useTaskLights } from '../lib/dots/task-lights';
+import { useDrawnPicture } from '../lib/dots/draw-hook';
 import { useShown } from '../lib/dots/shown';
 import { pictureOf, type Behind } from '../lib/dots/steps';
 import { measure, Words } from '../lib/dots/words';
@@ -24,12 +25,24 @@ const TAP = { ms: 300, px: 8 };
 /** The room her page keeps for what she is doing (.nt-sky). In the next face that stands in the header, and the picture begins right under it. */
 const ROOM = 40;
 
+/** Pulse only for a newly appended last line while already open and without an open approval card. */
+export interface LinePulseSnap { at: NovieState['at']; len: number; lastKey: string | null; card: boolean }
+export function shouldPulseLine(prev: LinePulseSnap | null, next: LinePulseSnap): boolean {
+  if (!prev) return false;
+  if (prev.at !== 'open' || next.at !== 'open') return false;
+  if (next.card) return false;
+  if (next.len <= prev.len) return false;
+  if (!next.lastKey || next.lastKey === prev.lastKey) return false;
+  return true;
+}
+
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const nextFace = isNext(), STEP = nextFace ? 0 : ROOM;
   const lights = useTaskLights();
   const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure(), tasks: lights }), told = useRef<Behind['picture']>('rest');
   if (now) told.current = now.picture;
   const shown = useShown(now ?? { picture: told.current, works: false });
+  const drawn = useDrawnPicture(state, tab, asks);
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), went = useRef(-Infinity), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
@@ -82,6 +95,15 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
     return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
   };
+  // Send a small plain white wave through the dots when a new last line arrives while open and no card asks.
+  const seenLines = useRef<LinePulseSnap | null>(null);
+  const lastLine = state.lines.at(-1);
+  const lastKey = lastLine ? `${lastLine.kind}:${lastLine.id}` : null;
+  useEffect(() => {
+    const snap: LinePulseSnap = { at: state.at, len: state.lines.length, lastKey, card: !!state.card };
+    if (nextFace && shouldPulseLine(seenLines.current, snap)) it.current?.pulse();
+    seenLines.current = snap;
+  }, [nextFace, state.at, state.lines.length, lastKey, state.card]);
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
   useEffect(() => {
@@ -153,5 +175,5 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  return <MovingBackground ref={it} picture={drawn ?? shown.picture} works={drawn ? !!drawn.move : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }

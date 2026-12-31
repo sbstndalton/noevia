@@ -37,6 +37,7 @@ import { DEFAULT_LAYOUT, RESET_NEXT_PREF_KEYS, clearUiPrefs, useLayout } from '.
 import { HiddenByColors } from './SafeColors';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
+import { NextChatGround } from '../next/rooms/ChatSky';
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
 import { MODE_LABEL, useAgentLabel, useStartMode } from './ModeSwitch';
 import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
@@ -200,7 +201,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
     case 'waiting': return <WaitingSurface />;
-    default: return <ChatSurface />;
+    default: return isNext() ? <NextChatGround><ChatSurface /></NextChatGround> : <ChatSurface />;
   }
 }
 
@@ -726,7 +727,9 @@ function Shell() {
                     </Later>
                   )}
                   {surface === 'settings' && (
-                    <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
+                    next && !settingsDialog
+                      ? <NextGround><Later fallback={null}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later></NextGround>
+                      : <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
                   )}
                 </>
               ) : null}

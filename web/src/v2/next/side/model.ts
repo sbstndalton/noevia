@@ -2,8 +2,8 @@
 import { isDayId } from '../../lib/diary-model';
 import type { TaskRow } from '../../data/novie-tasks';
 
-export type SidePlace = 'diary' | 'chat' | 'novie' | 'tasks' | 'code' | 'settings';
-export const SIDE_PLACES: readonly SidePlace[] = ['diary', 'chat', 'novie', 'tasks', 'code', 'settings'];
+export type SidePlace = 'diary' | 'chat' | 'novie' | 'tasks' | 'code' | 'settings' | 'search';
+export const SIDE_PLACES: readonly SidePlace[] = ['diary', 'chat', 'novie', 'tasks', 'code', 'settings', 'search'];
 
 /** Every data-next-line id that existed in HerMenu.tsx before next/side (used to assert 0 lost). */
 export const EVERY_TODAY_LINE: readonly string[] = [
@@ -19,6 +19,7 @@ export function sidePlaceOf(
   hers: boolean,
 ): SidePlace {
   if (!app && page === 'settings') return 'settings';
+  if (!app && page === 'agents' && sub[0] === 'more' && sub[1] === 'search') return 'search';
   if (!app && page === 'diary') return 'diary';
   if (!app && (page === 'code' || (page === 'agents' && sub[0] === 'more' && sub[1] === 'code'))) return 'code';
   if (!app && page === 'agents' && sub[0] === 'our-tasks') return 'tasks';

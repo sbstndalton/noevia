@@ -84,7 +84,8 @@ async function sheAsks(page, base, at, size, shot) {
   const both = () => page.evaluate(() => { const p = document.querySelector('.nt [data-moving-background]'); return `${p?.dataset.movingBackground} ${p?.hasAttribute('data-works') ? 'moves' : 'still'}, ${document.querySelector('main [data-next-her]')?.dataset.nextHer}`; });
   const becomes = async (want) => { let is = ''; for (let i = 0; i < 70; i += 1) { /* On a phone in Chat the page asks for the tasks every 20 seconds. */ is = await both(); if (is === want) break; await page.waitForTimeout(500); } return is; };
   await go('#/agents'); const works = await becomes('planet moves, next.her.onTask'); check(works === 'planet moves, next.her.onTask', `${at}: she works at a task and he is in Chat: planet and line say so`, works); await shot(page, '9-works-at-a-task');
-  await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('rest still, next.her.awake'); check(rests === 'rest still, next.her.awake', `${at}: stopped: the sun, and "Here"`, rests);
+  // On /next (c64a374ae), quiet awake state with a stopped task keeps Saturn turning (never the flat grey half sun).
+  await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('planet moves, next.her.awake'); check(rests === 'planet moves, next.her.awake', `${at}: stopped: living Saturn, and "Here"`, rests);
 }
 
 /** The button that unlocks her, before anybody has scrolled: whole between the header and the bar, large enough for a finger, and a press on it lands there. Empty: all well. */
@@ -228,10 +229,10 @@ async function walk(browser, size) {
       l = await fits(page, id);
       const lit = id === 'day' ? (hash === CODE ? 'code' : 'diary') : id === 'novie' ? 'agent' : (!size.phone && (id === 'made' || id === 'screen')) ? 'agent' : id;
       check(l.lit.join() === lit, `${at}: ${id}: ${lit} is lit`, l.lit); await shot(page, `3-${id}`);
-      // With large letters her screen's page scrolls: at its end both ways on are there, whole and above the message box.
+      // With large letters her screen's page scrolls: scrolled to, both ways on are there, whole and above the message box. What she is at stands below them.
       if (id === 'screen') {
-        const end = await page.evaluate(() => { const e = document.querySelector('.nx-screen-scroll'); if (!e || e.scrollHeight <= e.clientHeight + 4 || getComputedStyle(e).overflowY !== 'auto') return null; e.scrollTop = e.scrollHeight; const foot = document.querySelector('.nx-foot')?.getBoundingClientRect(); return { foot: foot?.height ? foot.top : innerHeight, ways: [...document.querySelectorAll('.her-screen-act > *')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), b.scrollWidth - b.clientWidth]; }) }; });
-        if (end) { await shot(page, '3-screen-end'); check(end.ways.length > 0 && end.ways.every(([top, bottom, over]) => top >= 0 && bottom <= end.foot + 1 && over <= 1), `${at}: screen: at the end of the page the ways on are whole and above the box`, end); await page.evaluate(() => { document.querySelector('.nx-screen-scroll').scrollTop = 0; }); }
+        const end = await page.evaluate(() => { const e = document.querySelector('.nx-screen-scroll'); if (!e || e.scrollHeight <= e.clientHeight + 4 || getComputedStyle(e).overflowY !== 'auto') return null; [...document.querySelectorAll('.her-screen-act > *')].pop()?.scrollIntoView({ block: 'end' }); const foot = document.querySelector('.nx-foot')?.getBoundingClientRect(); return { foot: foot?.height ? foot.top : innerHeight, ways: [...document.querySelectorAll('.her-screen-act > *')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), b.scrollWidth - b.clientWidth]; }) }; });
+        if (end) { await shot(page, '3-screen-end'); check(end.ways.length > 0 && end.ways.every(([top, bottom, over]) => top >= 0 && bottom <= end.foot + 1 && over <= 1), `${at}: screen: scrolled to, the ways on are whole and above the box`, end); await page.evaluate(() => { document.querySelector('.nx-screen-scroll').scrollTop = 0; }); }
       }
       if (size.phone) check(l.slots.length === 5 && l.slots.every((x, i) => Math.abs(x - (l.bar.x + 4 + i * (l.bar.w - 8) / 5)) <= 1), `${at}: ${id}: five equal places, the same in both bars`, l.slots);
       if (size.phone) check(l.places.join() === (['tasks', 'made', 'screen', 'novie'].includes(id) ? 'back,made,agent,tasks,screen' : 'diary,classic,novie,tasks,code'), `${at}: ${id}: the bar that belongs there`, l.places);
@@ -275,7 +276,7 @@ async function walk(browser, size) {
     await page.evaluate(() => { location.hash = '#/agents'; }); await page.waitForTimeout(450);
     await menu(page);
     const novieLines = (await readIds()).map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
-    check(novieLines.join() === 'our-talk,earlier,channels,made,screen,place,opens,search,settings,account', `${at}: Novie menu, in order`, novieLines);
+    check(novieLines.join() === 'our-talk,earlier,channels,channels-new,made,screen,place,opens,search,settings,account', `${at}: Novie menu, in order`, novieLines);
     if (size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
     await menu(page); await page.locator('[data-next-line="settings"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="settings"]'); await page.waitForTimeout(500);
     check((await page.evaluate(() => location.hash)).startsWith('#/settings'), `${at}: Settings open`); await fits(page, 'Settings'); await shot(page, '6-settings');

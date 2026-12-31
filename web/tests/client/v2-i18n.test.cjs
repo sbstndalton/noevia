@@ -581,7 +581,7 @@ test('an export the server refuses for now says why in every language, as the pa
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
-  { file: 'next/chat/Locked.tsx' }, { file: 'next/chat/HerFoot.tsx' }, { file: 'next/menu/opens/OpensHer.tsx' },
+  { file: 'next/chat/Locked.tsx' }, { file: 'next/chat/HerFoot.tsx' }, { file: 'next/chat/TaskOfferCard.tsx' }, { file: 'next/code/lights-ui.tsx' }, { file: 'next/menu/opens/OpensHer.tsx' },
   { file: 'next/menu/channels/index.tsx' }, { file: 'next/menu/code/index.tsx' }, { file: 'next/menu/earlier/index.tsx' }, { file: 'next/menu/made/index.tsx' }, { file: 'next/menu/made/AllSheMade.tsx' }, { file: 'next/menu/place/index.tsx' }, { file: 'next/menu/screen/index.tsx' }, { file: 'next/menu/search/index.tsx' },
   { file: 'shell/MailPane.tsx' }, { file: 'lib/mail-model.ts' },
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
@@ -612,7 +612,7 @@ const CONVERTED = [
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
   { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryOnThisDay.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
-  { file: 'next/diary/DiaryBox.tsx' }, { file: 'next/diary/DiaryTop.tsx' }, { file: 'next/diary/DiaryUnder.tsx' }, { file: 'next/side/NextSideBar.tsx' }, { file: 'next/side/SidePlaces.tsx' }, { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryTalk.tsx' }, { file: 'surfaces/DiaryWaiting.tsx' }, { file: 'shell/SignOutAsk.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
+  { file: 'next/diary/DiaryBox.tsx' }, { file: 'next/diary/DiaryTop.tsx' }, { file: 'next/diary/DiaryUnder.tsx' }, { file: 'next/side/NextSideBar.tsx' }, { file: 'next/side/SidePlaces.tsx' }, { file: 'next/rooms/ChatTalk.tsx' }, { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryTalk.tsx' }, { file: 'surfaces/DiaryWaiting.tsx' }, { file: 'shell/SignOutAsk.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
   // The Agents sample screens (run, plan, remote browser, routines, outputs, access rules, console, stream) are translated too (#328): nothing in Agents.tsx stays English.
   { file: 'surfaces/Agents.tsx' }, { file: 'surfaces/BriefingScheduleLine.tsx' }, { file: 'surfaces/RunDetail.tsx' }, { file: 'surfaces/AgentHome.tsx' }, { file: 'surfaces/AgentDraft.tsx' }, { file: 'surfaces/TasksPanel.tsx' }, { file: 'surfaces/EverythingFeed.tsx' }, { file: 'components/AgentApprovalArgs.tsx' }, { file: 'components/PreviewNote.tsx' },
@@ -662,7 +662,9 @@ test('every v2 file that routes text through the language layer is on the conver
 });
 
 /** Files that hold English on purpose, with why. Everything else under src/v2 is checked by the whole-tree test below. */
-const SAMPLE_FILES = {};
+const SAMPLE_FILES = {
+  'next/tasks/versions-i18n.ts': 'Translation catalogue for task versions (all 9 languages) living inside next/tasks/.',
+};
 /** English sentences allowed in a file that is not on CONVERTED (so not checked by the list above): administrator-only "unfinished features" switches. */
 const WHOLE_TREE_ALLOW = {
 };

@@ -1,0 +1,8 @@
+/* Search page under the next front end: concept halo subtitle, one visible accent edge on focus, calm search clear button. */
+html[data-front="next"] [data-next-page="search"] > .nx-subtitle { text-shadow: var(--nx-text-halo); }
+html[data-front="next"] [data-next-page="search"] .nxm-find-input:focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+@media (forced-colors: active) {
+  html[data-front="next"] [data-next-page="search"] .nxm-find-input:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+html[data-front="next"] [data-next-page="search"] .nxm-find-input::-webkit-search-cancel-button { opacity: 0.6; }
+html[data-front="next"] [data-next-page="search"] a.nx-row { text-decoration: none; }

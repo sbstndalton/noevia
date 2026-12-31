@@ -235,6 +235,38 @@ test('search page: supplied Novie tasks use /agents/our-tasks/<id>', async () =>
   });
 });
 
+test('search page: supplied made files appear under What she made and nothing shows when locked (null)', async () => {
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
+    return undefined;
+  };
+  const taskId = '22222222-2222-4222-8222-222222222222';
+  const made = [
+    { made: { made: 'm-talk', name: 'planting-plan.md', type: 'text/markdown', size: 120 }, task: null },
+    { made: { made: 'm-task', name: 'seed-chart.png', type: 'image/png', size: 4200 }, task: taskId },
+  ];
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    await mountSearch(d, { made });
+    await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    await d.setValue(d.q('[data-next-search-input]'), 'planting');
+    await d.waitFor(() => d.q('[data-next-search-hit="made:m-talk"]'), { what: 'talk made hit' });
+    assert.equal(d.q('[data-next-search-hit="made:m-talk"]').getAttribute('href'), '#/agents/more/made');
+    await d.setValue(d.q('[data-next-search-input]'), 'seed-chart');
+    await d.waitFor(() => d.q('[data-next-search-hit="made:m-task"]'), { what: 'task made hit' });
+    assert.equal(d.q('[data-next-search-hit="made:m-task"]').getAttribute('href'), `#/agents/our-tasks/${taskId}`);
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    await mountSearch(d, { tasks: null, made: null });
+    await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    await d.setValue(d.q('[data-next-search-input]'), 'planting');
+    await d.waitFor(() => d.q('[data-next-search-empty]'), { what: 'locked empty result' });
+    assert.equal(d.q('[data-next-search-hit="made:m-talk"]'), null);
+  });
+});
+
 test('all 9 nextMenu locales define every search key', () => {
   const en = read('src/v2/i18n/nextMenu/en-GB.ts');
   const keys = [...en.matchAll(/"(nextMenu\.search\.[^"]+)":/g)].map((m) => m[1]);

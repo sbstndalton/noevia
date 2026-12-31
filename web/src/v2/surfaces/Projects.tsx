@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import '../next/rooms/workspace.css';
 import { PROJECT_NAME_MAX_LENGTH } from '../../shared/project-limits';
 import { plainError } from '../lib/errors';
 import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon, Trash2 } from 'lucide-react';

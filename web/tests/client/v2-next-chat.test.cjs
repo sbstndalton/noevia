@@ -206,7 +206,7 @@ test('the logo stays, and the page with it, when she begins to ask and when that
 
 test('every rule of its stylesheet stands under the mark of the new front end', () => {
   const css = [...['chat/chat', 'chat/box', 'chat/question', 'his-answer']].map((f) => fs.readFileSync(path.join(__dirname, `../../src/v2/next/${f}.css`), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const rule of css.replace(/@(?:media|supports)[^{]*\{/g, '').split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\](\[data-short-viewport\])?(:root)? /, one);
+  for (const rule of css.replace(/@(?:media|supports)[^{]*\{/g, '').split('}').map((r) => r.split('{')[0].trim()).filter(Boolean)) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^html\[data-front="next"\](\[data-short-viewport\]|\[data-motion="reduce"\])?(:root)? /, one);
 });
 
 test('the box on her other pages: the same draft, his words go as in the talk, he stays there and a line leads to it; while she asks to be allowed something there is none, and none while she is locked', () => withDom(server, { hash: '#/agents/more/made' }, async (d) => {
