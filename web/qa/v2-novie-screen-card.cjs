@@ -117,7 +117,7 @@ async function addPasskey(ctx, page, base) {
 async function unlockIfLocked(page) {
   const btn = page.locator('[data-novie-unlock]');
   if (await btn.count()) {
-    await btn.first().click();
+    try { await btn.first().click({ timeout: 3000 }); } catch { /* auto-unlock may finish before click */ }
     await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 });
   }
 }

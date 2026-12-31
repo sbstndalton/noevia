@@ -75,6 +75,9 @@
   "surfaces/NovieComputer.tsx": {
    "place": "Menu > Her screen"
   },
+  "surfaces/NovieScreenCard.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NovieKeyboard.tsx": {
    "place": "Menu > Her screen"
   },

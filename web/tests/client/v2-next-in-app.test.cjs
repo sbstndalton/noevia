@@ -180,7 +180,7 @@ test('shouldPollWhileHidden keeps the Tasks count fresh once a minute only insid
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    external: ['react'],
+    external: ['react', '@novnc/novnc'],
     loader: { '.css': 'empty' },
     define: { 'import.meta.glob': 'Object' /* vite's; the logo's drawings are not needed here */ },
     write: false,
