@@ -62,6 +62,8 @@ pub struct Settings {
     recheck: Duration,
     viewers: Arc<Semaphore>,
     pub(crate) hand: Option<Hand>,
+    /// Signals all open screen and hand lines immediately whenever any poll sees the door close.
+    closed: tokio::sync::broadcast::Sender<()>,
 }
 
 /// Where the hand listens. Its certificate is the screen's.
@@ -129,6 +131,7 @@ impl Settings {
             password_file,
             recheck,
             viewers: Arc::new(Semaphore::new(VIEWERS)),
+            closed: tokio::sync::broadcast::channel(16).0,
         }))
     }
 
@@ -281,20 +284,34 @@ pub(crate) async fn door_allows(app: &App) -> bool {
     let Some(tab) = app.config.novie_tab.as_ref() else {
         return false;
     };
-    crate::novie_tab::door_check::screen_open(tab, crate::novie_tab::door_check::LATE_AFTER).await
+    let ok = crate::novie_tab::door_check::screen_open(tab, crate::novie_tab::door_check::LATE_AFTER).await;
+    if !ok {
+        if let Some(screen) = app.config.novie_screen.as_ref() {
+            let _ = screen.closed.send(());
+        }
+    }
+    ok
 }
 
-/// Completes as soon as the door stops saying the screen may be shown (false, missing, late, or unreachable).
+/// Completes as soon as the door stops saying the screen may be shown (false, missing, late, or unreachable),
+/// or immediately when any sibling watch/hand line sees it close so watching is never shut while hand stays open.
 pub(crate) async fn until_door_closes(app: &App) {
-    let Some(tab) = app.config.novie_tab.as_ref() else {
+    let (Some(tab), Some(screen)) = (app.config.novie_tab.as_ref(), app.config.novie_screen.as_ref()) else {
         return;
     };
-    crate::novie_tab::door_check::until_closed(
-        crate::novie_tab::door_check::POLL_EVERY,
-        crate::novie_tab::door_check::LATE_AFTER,
-        |wait| crate::novie_tab::door_check::screen_open(tab, wait),
-    )
-    .await;
+    let mut sibling = screen.closed.subscribe();
+    let closed = screen.closed.clone();
+    tokio::select! {
+        biased;
+        _ = sibling.recv() => {}
+        () = crate::novie_tab::door_check::until_closed(
+            crate::novie_tab::door_check::POLL_EVERY,
+            crate::novie_tab::door_check::LATE_AFTER,
+            |wait| crate::novie_tab::door_check::screen_open(tab, wait),
+        ) => {
+            let _ = closed.send(());
+        }
+    }
 }
 
 async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
