@@ -219,65 +219,67 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
         <LayoutPresetTiles layoutState={layoutState} />
       </Section>
 
-      <Section title={t('settings.rail.title')} hint={t('settings.rail.hint')}>
-        <ol aria-label={t('settings.rail.list')} className="flex flex-col gap-1.5">
-          {layout.rail.map((entry, i) => {
-            const m = meta(entry.id);
-            return (
-              <li
-                key={entry.id}
-                draggable
-                onDragStart={(e) => { setDragFrom(i); e.dataTransfer.effectAllowed = 'move'; }}
-                onDragOver={(e) => { if (dragFrom !== null) e.preventDefault(); }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (dragFrom !== null) set('rail', reorderRail(layout.rail, dragFrom, i));
-                  setDragFrom(null);
-                }}
-                onDragEnd={() => setDragFrom(null)}
-                className={cn(
-                  'flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2 transition-colors duration-fast',
-                  dragFrom === i && 'ring-2 ring-brand',
-                  entry.visible === false && 'text-fg-subtle',
-                )}
-              >
-                <GripVertical aria-hidden className="size-4 shrink-0 cursor-grab text-fg-subtle" strokeWidth={1.75} />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm">{m?.label}</span>
-                  <span className="text-xs text-fg-subtle">{m?.hint}</span>
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('settings.rail.moveUp', { name: m?.label ?? '' })}
-                  disabled={i === 0}
-                  data-rail-move={`${entry.id}:up`}
-                  onClick={() => moveRail(entry.id, -1)}
+      {!isNext() && (
+        <Section title={t('settings.rail.title')} hint={t('settings.rail.hint')}>
+          <ol aria-label={t('settings.rail.list')} className="flex flex-col gap-1.5">
+            {layout.rail.map((entry, i) => {
+              const m = meta(entry.id);
+              return (
+                <li
+                  key={entry.id}
+                  draggable
+                  onDragStart={(e) => { setDragFrom(i); e.dataTransfer.effectAllowed = 'move'; }}
+                  onDragOver={(e) => { if (dragFrom !== null) e.preventDefault(); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragFrom !== null) set('rail', reorderRail(layout.rail, dragFrom, i));
+                    setDragFrom(null);
+                  }}
+                  onDragEnd={() => setDragFrom(null)}
+                  className={cn(
+                    'flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2 transition-colors duration-fast',
+                    dragFrom === i && 'ring-2 ring-brand',
+                    entry.visible === false && 'text-fg-subtle',
+                  )}
                 >
-                  <ArrowUp strokeWidth={1.75} />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('settings.rail.moveDown', { name: m?.label ?? '' })}
-                  disabled={i === layout.rail.length - 1}
-                  data-rail-move={`${entry.id}:down`}
-                  onClick={() => moveRail(entry.id, 1)}
-                >
-                  <ArrowDown strokeWidth={1.75} />
-                </Button>
-                <Switch
-                  aria-label={t('settings.rail.show', { name: m?.label ?? '' })}
-                  checked={entry.visible}
-                  onCheckedChange={(v) => set('rail', setRailVisible(layout.rail, entry.id, v))}
-                />
-              </li>
-            );
-          })}
-        </ol>
-      </Section>
+                  <GripVertical aria-hidden className="size-4 shrink-0 cursor-grab text-fg-subtle" strokeWidth={1.75} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-sm">{m?.label}</span>
+                    <span className="text-xs text-fg-subtle">{m?.hint}</span>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('settings.rail.moveUp', { name: m?.label ?? '' })}
+                    disabled={i === 0}
+                    data-rail-move={`${entry.id}:up`}
+                    onClick={() => moveRail(entry.id, -1)}
+                  >
+                    <ArrowUp strokeWidth={1.75} />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('settings.rail.moveDown', { name: m?.label ?? '' })}
+                    disabled={i === layout.rail.length - 1}
+                    data-rail-move={`${entry.id}:down`}
+                    onClick={() => moveRail(entry.id, 1)}
+                  >
+                    <ArrowDown strokeWidth={1.75} />
+                  </Button>
+                  <Switch
+                    aria-label={t('settings.rail.show', { name: m?.label ?? '' })}
+                    checked={entry.visible}
+                    onCheckedChange={(v) => set('rail', setRailVisible(layout.rail, entry.id, v))}
+                  />
+                </li>
+              );
+            })}
+          </ol>
+        </Section>
+      )}
 
-      {surfaceVisible('agents', facts) && (
+      {!isNext() && surfaceVisible('agents', facts) && (
         <Section title={t('settings.agentRail.title')} hint={t('settings.agentRail.hint')}>
           <div data-agent-rail-settings="" className="flex flex-col gap-2">
             <Segmented label={t('settings.agentRail.recent')} options={onOff} value={layout.agentRecent} onChange={(v) => set('agentRecent', v)} />
@@ -366,7 +368,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const [unfinishedOn] = useUnfinishedSetting();
   // Mail is there only once the server has said that it is.
   const mail = useFeature('mail');
-  const canSeePage = (c: string) => (c === 'Mail' ? mail.on : isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c));
+  const nextFace = isNext();
+  const phonePages = nextFace ? PHONE_PAGES.filter((p) => p !== 'Mods') : PHONE_PAGES;
+  const canSeePage = (c: string) => (nextFace && c === 'Mods') ? false : c === 'Mail' ? mail.on : isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c);
 
   // A phone lists six groups; wider screens list every page in a sidebar and show one at a time.
   const resolved = resolveSettingsRoute(slug, isAdmin, fragment);
@@ -402,17 +406,19 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     }
   }, [slug, fragment, isMobile, resolved.redirected, resolved.groupId, resolved.sectionId, view.sectionId, view.canonical]);
 
-  // The address of a Mail page this person does not have opens the page beside it.
+  // The address of a Mail page this person does not have opens the page beside it; Mods is today-only so /next opens Appearance instead.
   const noMail = !isMobile && view.page === 'Mail' && !mail.on;
+  const noMods = nextFace && (isMobile ? resolved.sectionId === 'mods' : view.page === 'Mods');
   // Nor does a word that came back from Google wait here for somebody who has it.
   useEffect(() => { if (mail.known && !mail.failed && !mail.on) forgetMailReturn(); }, [mail.known, mail.failed, mail.on]);
   useEffect(() => { if (noMail && mail.known) window.location.replace('#/settings/providers'); }, [noMail, mail.known]);
+  useEffect(() => { if (noMods) window.location.replace('#/settings/appearance'); }, [noMods]);
 
   // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.
   const onList = isMobile && !resolved.groupId;
   const activeGroup: SettingsGroupId = resolved.groupId ?? DEFAULT_SETTINGS_GROUP;
   // On a phone Layout and Mods have a row in the list and a page of their own; their address is `appearance#layout`, the one the old links lead to.
-  const alone = isMobile && activeGroup === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === resolved.sectionId) ?? null : null;
+  const alone = isMobile && activeGroup === 'appearance' ? phonePages.find((p) => settingsSlug(p) === resolved.sectionId) ?? null : null;
   const phonePage: SettingsPageName = alone ?? 'Appearance';
   const [askedGroup, setAskedGroup] = useState<{ group: AppearanceGroup; n: number } | null>(null);
   // Going to Appearance from a search opens the group the typed word is about.
@@ -424,7 +430,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
     // A hit on one of the page's own switches counts as the page.
-    const own = id === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === section || (isFeaturePlace(p) && switchSection(p) === section)) : undefined;
+    const own = id === 'appearance' ? phonePages.find((p) => settingsSlug(p) === section || (isFeaturePlace(p) && switchSection(p) === section)) : undefined;
     if (id === 'appearance' && !own) askGroup();
     triggerSection(section);
     selectSettingsPage(own ?? id);
@@ -810,7 +816,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
               if (m.groupId !== 'appearance') return [row];
               // While searching, each row is there for what its own page has.
               const has = (p: SettingsPageName) => !searching || pageMatches.some((x) => x.page === p);
-              return [...(has('Appearance') || !PHONE_PAGES.some(has) ? [row] : []), ...PHONE_PAGES.filter(has).map((p) => {
+              return [...(has('Appearance') || !phonePages.some(has) ? [row] : []), ...phonePages.filter(has).map((p) => {
                 const PageIcon = PAGE_ICONS[p];
                 return (
                   <button key={p} type="button" data-settings-page-btn={settingsSlug(p)} onClick={() => openTargetPage(p)}>

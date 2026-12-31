@@ -518,6 +518,26 @@ impl<U: Upstream> Relayed<U> {
         &self.content_type
     }
 
+    /// A clone of the lease cancellation token (cancelled when the lease closes or expires).
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
+    /// The request's end-to-end deadline (`REQUEST_TIMEOUT`).
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// Record a `relay.failed` event with `code` for this stream (never any prompt or token).
+    pub fn note_failed(&self, code: &str) {
+        self.table.record(note(
+            "relay.failed",
+            &self.slot.lease.task_id,
+            self.status,
+            Some(code),
+        ));
+    }
+
     pub async fn next(&mut self) -> Chunk {
         let Some(up) = self.upstream.as_mut() else {
             return Chunk::End;

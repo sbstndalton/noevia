@@ -12,11 +12,11 @@ import '../../i18n/common';
 import '../../i18n/next';
 import '../../i18n/shell';
 import { AgentStopSection } from '../../shell/Rail';
-import { openSettingsPage } from '../../shell/settings-nav';
+import { closeSettingsPage, openSettingsPage } from '../../shell/settings-nav';
 import { NextIcon, type NextIconName } from '../icons';
 import { NextLogo } from '../NextLogo';
 import { MORE_SUB } from '../menu/pages';
-import { getSettingsBackHash, getSideScroll, rememberNonSettingsHash, setSideScroll, sidePlaceOf, type SidePlace } from './model';
+import { getSideScroll, rememberNonSettingsHash, setSideScroll, sidePlaceOf, type SidePlace } from './model';
 import { ChatSideBody, CodeSideBody, DiarySideBody, NovieSideBody, SettingsSideBody, TasksSideBody, type SidePlacesProps } from './SidePlaces';
 import './side.css';
 
@@ -26,6 +26,10 @@ export interface NextSideBarProps extends SidePlacesProps {
   onClose?: () => void;
   /** Optional count of tasks needing attention (only when unlocked & known). */
   tasksCount?: number | null;
+  /** Optional count of Code tasks waiting for approval (never gated on Novie lock). */
+  codeCount?: number | null;
+  /** True when Code tasks could not be read right now. */
+  codeUnknown?: boolean;
 }
 
 const PLACE_ICON: Record<Exclude<SidePlace, 'settings' | 'search'>, NextIconName | 'logo'> = {
@@ -45,11 +49,11 @@ const PLACE_HASH: Record<Exclude<SidePlace, 'settings' | 'search'>, string> = {
 };
 const hashFor = (id: Exclude<SidePlace, 'settings' | 'search'>, hers: boolean): string => (id === 'code' && hers ? '#/agents/more/code' : PLACE_HASH[id]);
 
-export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>): string {
+export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>, hers = true): string {
   switch (place) {
     case 'diary': return surfaceLabel(t, 'diary');
     case 'chat': return t('next.bar.chat');
-    case 'novie': return t('shell.mode.novie');
+    case 'novie': return hers ? t('shell.mode.novie') : surfaceLabel(t, 'agents');
     case 'tasks': return t('next.bar.tasks');
     case 'code': return surfaceLabel(t, 'code');
     case 'settings': return t('common.settings');
@@ -69,11 +73,13 @@ export function NextSideBar({
   onClose,
   onGo,
   tasksCount,
+  codeCount,
+  codeUnknown,
 }: Omit<NextSideBarProps, 'query'>) {
   const t = useT();
   const session = useContext(SessionContext);
   const place = sidePlaceOf(page, sub, app, hers);
-  const heading = placeHeading(place, t);
+  const heading = placeHeading(place, t, hers);
   const [query, setQuery] = useState('');
   const [entering, setEntering] = useState(false);
   const prevPlace = useRef<SidePlace>(place);
@@ -100,14 +106,13 @@ export function NextSideBar({
   }, [place]);
 
   const handleBack = () => {
-    const target = getSettingsBackHash('#/chat');
-    window.location.hash = target;
+    closeSettingsPage();
   };
 
   const switcherPlaces: Exclude<SidePlace, 'settings' | 'search'>[] = [
     'diary',
     'chat',
-    ...(hers ? ['novie' as const, 'tasks' as const] : []),
+    ...(hers ? ['novie' as const, 'tasks' as const] : places.agents ? ['novie' as const] : []),
     ...(places.code !== false ? ['code' as const] : []),
   ];
 
@@ -137,7 +142,7 @@ export function NextSideBar({
           )}
         </div>
 
-        {place !== 'search' && (
+        {place !== 'search' && place !== 'code' && (
           <label className="nx-side-search" data-side-search="">
             <Search aria-hidden="true" strokeWidth={1.8} />
             <input
@@ -154,9 +159,15 @@ export function NextSideBar({
         {!phone && (
           <div className="nx-side-places" role="navigation" aria-label={t('shell.nav.main')}>
             {switcherPlaces.map((id) => {
-              const icon = PLACE_ICON[id];
-              const label = placeHeading(id, t);
-              const count = id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0 ? tasksCount : null;
+              const icon = id === 'novie' && !hers ? 'tasks' : PLACE_ICON[id];
+              const label = placeHeading(id, t, hers);
+              const count =
+                id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0
+                  ? tasksCount
+                  : id === 'code' && typeof codeCount === 'number' && codeCount > 0
+                    ? codeCount
+                    : null;
+              const isUnknown = id === 'code' && count === null && Boolean(codeUnknown);
               return (
                 <a
                   key={id}
@@ -173,7 +184,18 @@ export function NextSideBar({
                   ) : (
                     <NextIcon name={icon} />
                   )}
-                  {count !== null && <em aria-hidden="true">{formatCount(count)}</em>}
+                  {count !== null && (
+                    <>
+                      <span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span>
+                      <em aria-hidden="true" data-side-wait={id}>{formatCount(count)}</em>
+                    </>
+                  )}
+                  {isUnknown && (
+                    <>
+                      <span className="sr-only">, {t('shell.waiting.unknown')}</span>
+                      <em aria-hidden="true" data-side-wait={id} data-unknown="true">?</em>
+                    </>
+                  )}
                 </a>
               );
             })}

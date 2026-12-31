@@ -20,8 +20,10 @@ pub mod door;
 pub mod door_check;
 pub mod hear;
 mod key;
+pub mod log;
 pub mod made;
 mod password;
+pub mod screen_card;
 pub mod tasks;
 pub mod things;
 
@@ -119,8 +121,11 @@ pub struct Settings {
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
     made: Arc<Semaphore>,
+    log: Arc<log::Shown>,
     /// Writes to tasks that go on when his app is shut.
     going: Arc<Semaphore>,
+    /// View-only screen card concurrency cap and immediate lock/sign-out signal.
+    screen_card: Arc<screen_card::Cuts>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -167,12 +172,14 @@ impl Settings {
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
+            log: Arc::default(),
             urgent: Arc::new(Semaphore::new(URGENT)),
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
             made: Arc::new(Semaphore::new(MADE)),
             going: Arc::new(Semaphore::new(GOING)),
+            screen_card: Arc::new(screen_card::Cuts::new()),
         }))
     }
 
@@ -480,7 +487,7 @@ pub fn turned_down(req: &mut Request<Body>) {
 }
 
 /// The unlock in the cookie, if it was made in this session. After a new sign-in she asks for a touch again.
-fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
+pub(super) fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
     let cookie = creds.cookie(COOKIE)?;
     let (seal, pass) = cookie.split_once('.')?;
     if seal != him.seal {
@@ -547,6 +554,13 @@ enum Meanwhile {
 #[serde(deny_unknown_fields)]
 struct Stop {
     run: Id,
+}
+
+/// One thing at a time, and never the model.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choose {
+    thinking: door::Level,
 }
 
 #[derive(Deserialize)]
@@ -627,22 +641,34 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
     let Some(settings) = app.config.novie_tab.clone() else {
         return reply::error(StatusCode::NOT_FOUND, "Not found", true);
     };
+    let kept = settings.tasks.clone();
+    let kept = kept.filter(|_| app.config.try_new.has(&settings.account));
+    // View-only screen card WebSocket: upgrade needs the whole request, and no log line is ever written about it.
+    if req.method() == Method::GET
+        && req.uri().path().strip_prefix(PREFIX) == Some(screen_card::PATH)
+    {
+        return screen_card::serve(app, &settings, &him, &creds, kept.as_ref(), req).await;
+    }
     let pass = pass_of(&creds, &him);
     let (parts, body) = req.into_parts();
     let route = parts.uri.path().strip_prefix(PREFIX).unwrap_or_default();
     let since = Instant::now();
     // Two switches: the server keeps tasks at all, and this account may try what is new.
-    let kept = settings.tasks.clone();
-    let kept = kept.filter(|_| app.config.try_new.has(&settings.account));
     let (what, answer) = match (parts.method.as_str(), route) {
         ("GET", "/status") => ("status", status(&settings, kept.as_ref(), pass).await),
         ("GET", "/history") => (
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/choices") => ("choices", choices(&settings, pass).await),
+        ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/log") => (
+            "log",
+            log::page(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
         ("GET", "/made") => (
             "made",
@@ -784,6 +810,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::ApprovalOver
             | Code::AlreadySent
             | Code::NotRead
+            | Code::NotOffered
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
@@ -881,8 +908,9 @@ async fn status(
     pass: Option<Pass>,
 ) -> Reply {
     let _place = place(&settings.shorts).await?;
-    let with_pass = pass.clone();
-    let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
+    let fields = pass
+        .as_ref()
+        .map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
         until,
@@ -896,11 +924,13 @@ async fn status(
         began,
         chat,
         things,
+        log,
         whose,
         files,
         once_touch,
         approval,
         keys,
+        choice,
         password,
         with,
         session,
@@ -909,6 +939,8 @@ async fn status(
         own_has: _,
         screen_open: _,
         made_all,
+        screen,
+        memory_percent,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -918,7 +950,7 @@ async fn status(
     }
     let mut approval = approval.map(|card| json!(card));
     let tasks = tasks.filter(|_| own == Some(true));
-    if let (Some(tasks), Some(pass)) = (tasks, &with_pass) {
+    if let (Some(tasks), Some(pass)) = (tasks, &pass) {
         tasks::settle_soon(settings, tasks, pass);
         if approval.is_none() {
             approval = tasks.card(&settings.account).await;
@@ -943,6 +975,13 @@ async fn status(
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
     }
+    // Without the number her door has nothing to choose, or can't say.
+    if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
+        state.insert("choice".into(), json!(choice));
+    }
+    if let (Some(log), Some(pass), Some(state)) = (log, &pass, state.as_object_mut()) {
+        state.insert("log".into(), json!(log::number(settings, pass, log)));
+    }
     // An older door says none of these; then nothing about a password is offered.
     if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
         state.insert("password".into(), json!(password));
@@ -959,7 +998,42 @@ async fn status(
     if let (Some(false), Some(state)) = (once_touch, state.as_object_mut()) {
         state.insert("once_touch".into(), json!(false));
     }
+    if let Some(state) = state.as_object_mut() {
+        if screen.is_some_and(door::ScreenCard::is_shown) {
+            state.insert("screen".into(), json!({"shown": true}));
+        }
+        if let Some(percent) = memory_percent {
+            state.insert("memory_percent".into(), json!(percent));
+        }
+    }
     ok(state)
+}
+
+/// How much she thinks, and which levels there are. A door from before this says `bad_request`, and the page shows
+/// nothing of it.
+async fn choices(settings: &Settings, pass: Option<Pass>) -> Reply {
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("choices", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Choices { thinking } => ok(json!({"thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Another level, from his next message on. The answer is what the door says is set now, also when that is not the one
+/// he chose.
+async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Choose { thinking } = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "thinking": thinking});
+    match only(door::once(settings, Ask::new("choose", fields)).await?)? {
+        Event::Chosen {
+            thinking: Some(thinking),
+        } => ok(json!({"thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
 }
 
 /// He has seen what she began, up to `mark`. Kept by the door, for all his devices.
@@ -1345,6 +1419,8 @@ async fn unlock(
         }
         Unlock::Lock {} => {
             if let Some(pass) = pass {
+                // Cut any open screen card line for this pass immediately, even before the door answers.
+                settings.screen_card.cut(&pass);
                 lock(settings, &pass).await?;
             }
             let mut res = reply::json(StatusCode::OK, &json!({"locked": true}), true);
@@ -1635,6 +1711,7 @@ pub fn after_sign_out(app: &Arc<App>, pass: Pass, res: &mut Response<Body>) {
     let Some(settings) = app.config.novie_tab.clone() else {
         return;
     };
+    settings.screen_card.cut(&pass);
     egress::spawn_in_context(async move {
         let since = Instant::now();
         let how = lock(&settings, &pass).await;

@@ -18,10 +18,11 @@ pub mod thinking;
 pub use compaction::{
     build_compacted_prefix, compact_overflow, compact_overflow_with_ceiling,
     extract_hard_ctx_from_model_entry, extract_preserved_state, extractive_summary,
-    format_preserved_block, parse_ctx_size_from_args, resolve_hard_ctx, CompactionCheckpoint,
-    CompactionPolicy, OverflowCompacted, PreservedState, COMPACTION_THRESHOLD_CAP,
-    FALLBACK_HARD_CTX, HEADER_ACTIVE_GOAL, HEADER_OPEN_DECISIONS, HEADER_SUMMARY,
-    HEADER_TOOL_STATE, MIN_VALID_CTX, OVERFLOW_RESERVE_FLOOR, OVERFLOW_RESERVE_PCT,
+    format_preserved_block, parse_ctx_size_from_args, remap_saved_to_raw_history, resolve_hard_ctx,
+    CompactionCheckpoint, CompactionPolicy, OverflowCompacted, PreservedState,
+    COMPACTION_THRESHOLD_CAP, FALLBACK_HARD_CTX, HEADER_ACTIVE_GOAL, HEADER_OPEN_DECISIONS,
+    HEADER_SUMMARY, HEADER_TOOL_STATE, MIN_VALID_CTX, OVERFLOW_RESERVE_FLOOR,
+    OVERFLOW_RESERVE_PCT,
 };
 
 use js_json::{wtf16, JValue};

@@ -1,0 +1,21 @@
+{
+  "name": "@noevia/look",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "React-free visual engine, action-to-movement contract, motion helpers, logo data, and design tokens for Noevia.",
+  "sideEffects": [
+    "./src/css/*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./worker": "./src/worker.ts",
+    "./css/tokens.css": "./src/css/tokens.css",
+    "./css/alive.css": "./src/css/alive.css",
+    "./css/logo.css": "./src/css/logo.css",
+    "./css/forced-colors.css": "./src/css/forced-colors.css"
+  },
+  "files": [
+    "src"
+  ]
+}

@@ -114,6 +114,8 @@ export const ES_ES_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.rowPassword": "Una contraseña donde no funcione una llave de acceso",
   "nextMenu.opens.rowOpen": "Qué está abierto ahora y cerrar todos los demás",
   "nextMenu.opens.back": "Qué la abre",
+  "nextMenu.place.memoryHeading": "Memoria",
+  "nextMenu.place.memoryLabel": "Memoria al {percent} %",
   "nextMenu.chatList.today": "Hoy",
   "nextMenu.chatList.yesterday": "Ayer",
   "nextMenu.chatList.earlier": "Antes",

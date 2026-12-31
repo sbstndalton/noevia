@@ -16,7 +16,7 @@ export function sidePlaceOf(
   page: string | null,
   sub: readonly string[],
   app: string | null,
-  hers: boolean,
+  _hers: boolean,
 ): SidePlace {
   if (!app && page === 'settings') return 'settings';
   if (!app && page === 'agents' && sub[0] === 'more' && sub[1] === 'search') return 'search';
@@ -33,7 +33,7 @@ export function sidePlaceOf(
       || (sub[0] === 'more' && (sub[1] === 'made' || sub[1] === 'opens' || sub[1] === 'earlier' || sub[1] === 'channels'))
     ))
   ) {
-    return hers ? 'novie' : (page === 'agents' && sub[0] === 'tasks' ? 'tasks' : 'chat');
+    return 'novie';
   }
   return 'chat';
 }
